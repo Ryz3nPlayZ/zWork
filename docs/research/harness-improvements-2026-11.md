@@ -313,7 +313,7 @@ Ranked by value to an office user, weighed against cost. "Fit" means two things:
 - **Evidence.** Medium. Three harnesses build it (one behind a flag), but none publish task-level gains.
 - **zWork files.** `sidecar-rust/src/chatstore.rs`, `sidecar-rust/src/memory.rs` (200, 235), and `sidecar-rust/src/tools/mod.rs` (418, 873).
 - **Size.** S for memory edits, M for search.
-- **Already?** No. The edit functions exist without callers (F13).
+- **Already?** Built on 2026-11-29. `save_memory` takes `action: replace|remove` (8c1c78b), and `search_chats` reads the chat files directly instead of keeping an FTS5 index (24af7c5). A typical folder of a few dozen chats scans in milliseconds; move to FTS5 if people keep thousands.
 - **Fit.**
   - Binary: FTS5 is already compiled into the bundled SQLite.
   - Users: nothing to set up.
@@ -327,7 +327,7 @@ Ranked by value to an office user, weighed against cost. "Fit" means two things:
 - **Evidence.** Strong. It removes a silent data loss.
 - **zWork files.** `sidecar-rust/src/connectors/mcp/tool.rs:193-206` and `sidecar-rust/src/connectors/composio.rs:950`.
 - **Size.** S.
-- **Already?** Partly: web and document tools do it, connectors don't.
+- **Already?** Built on 2026-11-29 (847212d). MCP and Composio results now spill to a file the agent can `read`.
 - **Fit.** Pure Rust and invisible to users.
 
 ### 5. Safer skill installs, and updates
