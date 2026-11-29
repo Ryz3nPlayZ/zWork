@@ -907,9 +907,14 @@ mod tests {
     #[test]
     fn transform_context_chains_fail_open() {
         let registry = HookRegistry::new();
-        registry.on_transform_context(Arc::new(|_ctx, _event| {
+        // One stamped message, compared with itself: two calls to
+        // `user_text` a millisecond apart carry different timestamps, which
+        // made this test fail whenever the clock ticked in between.
+        let swapped = AgentMessage::user_text("swapped");
+        let replacement = swapped.clone();
+        registry.on_transform_context(Arc::new(move |_ctx, _event| {
             Ok(Some(TransformContextResult {
-                messages: Some(vec![AgentMessage::user_text("swapped")]),
+                messages: Some(vec![replacement.clone()]),
                 system_prompt: None,
             }))
         }));
@@ -928,7 +933,7 @@ mod tests {
                 &gate(),
             )
             .unwrap();
-        assert_eq!(result.messages.unwrap(), vec![AgentMessage::user_text("swapped")]);
+        assert_eq!(result.messages.unwrap(), vec![swapped]);
         assert_eq!(result.system_prompt.unwrap(), "base+extra");
     }
 

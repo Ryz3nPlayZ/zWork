@@ -460,8 +460,18 @@ mod tests {
         let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         let _ = std::fs::remove_file(&pidfile);
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok() && !is_zombie(pid);
         assert!(!alive, "grandchild {pid} survived the dropped run");
+    }
+
+    /// A killed process whose new parent (often PID 1 in a container) hasn't
+    /// reaped it yet still answers `kill(pid, 0)`, but it isn't running.
+    #[cfg(unix)]
+    fn is_zombie(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| stat.rsplit(')').next().map(|rest| rest.trim_start().starts_with('Z')))
+            .unwrap_or(false)
     }
 
     #[cfg(unix)]
