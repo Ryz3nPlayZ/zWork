@@ -1,7 +1,7 @@
 //! An MCP server tool as a native harness [`AgentTool`].
 
 use crate::harness::agent_types::{AgentTool, AgentToolResult, AgentToolUpdateCallback, ReplayPolicy, ToolFuture};
-use crate::harness::tools::truncate::{format_size, truncate_head, TruncationOptions};
+use crate::harness::tools::truncate::{format_size, truncate_or_spill};
 use crate::harness::types::{AbortSignal, ImageContent, UserContent};
 use serde_json::{json, Value};
 
@@ -190,20 +190,10 @@ pub fn convert_content(result: &Value) -> Vec<UserContent> {
     out
 }
 
-/// Keep tool output inside the same budget as the built-in tools.
+/// Keep tool output inside the same budget as the built-in tools; the rest
+/// goes to a file the model can page through instead of being dropped.
 fn text(body: &str) -> UserContent {
-    let t = truncate_head(body, TruncationOptions::default());
-    if !t.truncated {
-        return UserContent::text(body);
-    }
-    UserContent::text(format!(
-        "{}\n\n[Output truncated: showing {} of {} lines ({} of {}).]",
-        t.content,
-        t.output_lines,
-        t.total_lines,
-        format_size(t.output_bytes),
-        format_size(t.total_bytes)
-    ))
+    UserContent::text(truncate_or_spill("", body, "txt"))
 }
 
 #[cfg(test)]

@@ -222,24 +222,28 @@ pub fn truncate_line(line: &str, max_chars: usize) -> (String, bool) {
     (format!("{head}... [truncated]"), true)
 }
 
-/// `header`, then `text` cut to the shared tool budget. Past the budget the
-/// full text is written to a temp file (named by content hash, so repeats
-/// reuse it) and the model is told to page through it with `read`.
-pub fn truncate_or_spill(header: &str, text: &str, ext: &str) -> String {
-    let t = truncate_head(text, TruncationOptions::default());
-    if !t.truncated {
-        return format!("{header}\n\n{text}");
-    }
+/// Write `text` to a temp file named by its content hash, so repeats reuse it.
+pub fn spill(text: &str, ext: &str) -> Option<std::path::PathBuf> {
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     let path = std::env::temp_dir().join(format!("zwork-output-{hash:016x}.{ext}"));
-    let saved = std::fs::write(&path, text).is_ok();
-    let more = if saved {
-        format!("Full content saved to {} — use `read` with offset/limit to see the rest.", path.display())
-    } else {
-        "Could not save the rest.".into()
+    std::fs::write(&path, text).ok().map(|_| path)
+}
+
+/// `header` (if any), then `text` cut to the shared tool budget. Past the
+/// budget the full text is spilled to a temp file and the model is told to
+/// page through it with `read`.
+pub fn truncate_or_spill(header: &str, text: &str, ext: &str) -> String {
+    let header = if header.is_empty() { String::new() } else { format!("{header}\n\n") };
+    let t = truncate_head(text, TruncationOptions::default());
+    if !t.truncated {
+        return format!("{header}{text}");
+    }
+    let more = match spill(text, ext) {
+        Some(path) => format!("Full content saved to {} — use `read` with offset/limit to see the rest.", path.display()),
+        None => "Could not save the rest.".into(),
     };
     format!(
-        "{header}\n\n{}\n\n[Showing {} of {} lines ({} of {}). {more}]",
+        "{header}{}\n\n[Showing {} of {} lines ({} of {}). {more}]",
         t.content,
         t.output_lines,
         t.total_lines,
@@ -303,5 +307,8 @@ mod tests {
         let path = out.rsplit("saved to ").next().unwrap().split(" — ").next().unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
         let _ = std::fs::remove_file(path);
+        // MCP results pass no header: no blank lines in front.
+        assert!(truncate_or_spill("", &text, "txt").starts_with("line 0"));
+        assert_eq!(truncate_or_spill("", "short", "txt"), "short");
     }
 }
