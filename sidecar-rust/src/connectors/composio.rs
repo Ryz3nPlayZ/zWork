@@ -873,6 +873,26 @@ pub async fn call_tool(prefixed_name: &str, params: Value) -> Value {
     })
 }
 
+/// Run an app action and hand back its raw `data`, unshaped, for code that
+/// reads the result itself (the Today page's calendar) rather than a model.
+pub async fn execute_raw(slug: &str, params: Value) -> Result<Value, String> {
+    let client = authed_client().ok_or_else(|| "Not signed in to zWork Cloud".to_string())?;
+    let endpoint = format!("{}/tools/execute/{}", cloud_base(), slug);
+    let resp = client.post(&endpoint).json(&params).send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("{slug}: {}", status.as_u16()));
+    }
+    let raw = unwrap_proxy_reply(resp.json::<Value>().await.map_err(|e| e.to_string())?);
+    if raw.get("isError").and_then(|v| v.as_bool()) == Some(true)
+        || raw.get("successful").and_then(|v| v.as_bool()) == Some(false)
+    {
+        let err = raw.get("error").and_then(|e| e.as_str()).unwrap_or("the action failed");
+        return Err(format!("{slug}: {}", err.chars().take(200).collect::<String>()));
+    }
+    Ok(raw.get("data").cloned().unwrap_or(raw))
+}
+
 /// The cloud proxy returns Composio's reply as a JSON string inside
 /// `{ isError: false, content: [{ text }] }`; parse it back out so the
 /// failure check and result shaping below see `successful` / `data`.

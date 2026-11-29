@@ -770,6 +770,12 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
     }
 
+    // Local notes always; the mail cache once Gmail is connected on this device.
+    schemas.extend(crate::notes::tool_schemas());
+    if crate::mail::is_connected() {
+        schemas.extend(crate::mail::tool_schemas());
+    }
+
     // Benchmark / coding-only mode: when ZWORK_CODING_ONLY is set (by the
     // SWE-bench harness), restrict the advertised toolset to a fixed coding
     // allowlist. This is an allowlist (not a denylist) on purpose — a
@@ -863,6 +869,9 @@ pub fn execute_tool(
                 let hypotheses = params.get("hypotheses").and_then(|v| v.as_str()).unwrap_or("");
                 crate::academic::check_novelty(topic, hypotheses).await
             }
+            "search_mail" => crate::mail::run_search_tool(&params),
+            "read_mail" => crate::mail::run_read_tool(&params),
+            "search_notes" | "read_note" | "save_note" => crate::notes::run_tool(&name, &params),
             "read_skill" => {
                 let slug = params.get("slug").and_then(|v| v.as_str()).unwrap_or("");
                 match crate::skills::read_skill(slug) {

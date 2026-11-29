@@ -57,6 +57,9 @@ A Rust port of pi (pi-agent-core + pi-ai). Specs: `harness/SPEC*.md`.
 | `cua/` | Desktop control through the CuaDriver daemon |
 | `browser_bridge.rs`, `zbctl.rs` | Chrome control through the zbctl extension (`/ws`) |
 | `telegram.rs` | Telegram notifications |
+| `mail/` | On-device Gmail: Google sign-in (`auth.rs`), the Gmail API (`gmail.rs`), the SQLite copy (`store.rs`), the five-minute sync (`sync.rs`), and the `search_mail`/`read_mail` tools and `/api/mail/*` (`mod.rs`). See [TODAY.md](TODAY.md) |
+| `today.rs` | The Today page: meetings with their mail and notes, Waiting on you and its drafts, Overnight (`/api/today*`) |
+| `notes.rs` | Markdown notes in `ZWORK_HOME/notes`, the `search_notes`/`read_note`/`save_note` tools and `/api/notes*` |
 
 ### State on disk
 

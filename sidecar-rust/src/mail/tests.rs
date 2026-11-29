@@ -1,0 +1,190 @@
+//! End to end against a local stand-in for Google: the browser sign-in
+//! (loopback redirect, PKCE, token exchange), the first full pull, then an
+//! incremental sync from Gmail's change history.
+
+use super::*;
+use axum::{extract::State, routing::{get, post}, Router};
+use base64::Engine;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Mock {
+    /// Message id → (thread id, labels, subject).
+    messages: Vec<(String, String, Vec<String>, String)>,
+    history: Value,
+    token_calls: usize,
+    verifier_seen: bool,
+}
+
+type Shared = Arc<Mutex<Mock>>;
+
+fn b64(s: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)
+}
+
+async fn token(State(m): State<Shared>, body: String) -> Json<Value> {
+    let mut m = m.lock().unwrap();
+    m.token_calls += 1;
+    if body.contains("code_verifier=") && body.contains("grant_type=authorization_code") {
+        m.verifier_seen = true;
+    }
+    Json(json!({ "access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600 }))
+}
+
+async fn profile() -> Json<Value> {
+    Json(json!({ "emailAddress": "me@example.com", "historyId": "100" }))
+}
+
+async fn list(State(m): State<Shared>) -> Json<Value> {
+    let m = m.lock().unwrap();
+    let msgs: Vec<Value> = m.messages.iter().map(|(id, t, _, _)| json!({ "id": id, "threadId": t })).collect();
+    Json(json!({ "messages": msgs }))
+}
+
+async fn message(State(m): State<Shared>, axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
+    let m = m.lock().unwrap();
+    let Some((id, thread, labels, subject)) = m.messages.iter().find(|x| x.0 == id).cloned() else {
+        return (axum::http::StatusCode::NOT_FOUND, "gone").into_response();
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    Json(json!({
+        "id": id, "threadId": thread, "labelIds": labels, "internalDate": now.to_string(), "snippet": subject,
+        "payload": { "mimeType": "text/plain", "headers": [
+            { "name": "From", "value": "Ana <ana@acme.com>" },
+            { "name": "To", "value": "me@example.com" },
+            { "name": "Subject", "value": subject }
+        ], "body": { "data": b64(&format!("Body of {subject}")) } }
+    }))
+    .into_response()
+}
+
+async fn history(State(m): State<Shared>) -> Json<Value> {
+    Json(m.lock().unwrap().history.clone())
+}
+
+async fn serve(state: Shared) -> String {
+    let app = Router::new()
+        .route("/token", post(token))
+        .route("/gmail/profile", get(profile))
+        .route("/gmail/messages", get(list))
+        .route("/gmail/messages/:id", get(message))
+        .route("/gmail/history", get(history))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn sign_in_then_full_and_incremental_sync() {
+    let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_home = std::env::var_os("ZWORK_HOME");
+    let home = std::env::temp_dir().join(format!("zwork-mail-e2e-{}", uuid::Uuid::new_v4()));
+    std::env::set_var("ZWORK_HOME", &home);
+
+    let mock: Shared = Arc::new(Mutex::new(Mock::default()));
+    {
+        let mut m = mock.lock().unwrap();
+        m.messages = vec![
+            ("m1".into(), "t1".into(), vec!["INBOX".into(), "UNREAD".into()], "Contract draft".into()),
+            ("m2".into(), "t2".into(), vec!["INBOX".into()], "Lunch?".into()),
+            ("d1".into(), "t3".into(), vec!["DRAFT".into()], "Unsent draft".into()),
+        ];
+    }
+    let base = serve(mock.clone()).await;
+    std::env::set_var("ZWORK_GMAIL_API_BASE", format!("{base}/gmail"));
+    std::env::set_var("ZWORK_GOOGLE_TOKEN_URL", format!("{base}/token"));
+    std::env::set_var("ZWORK_GOOGLE_AUTH_URL", format!("{base}/auth"));
+    std::env::set_var("ZWORK_GOOGLE_REVOKE_URL", format!("{base}/token"));
+    std::env::set_var("ZWORK_GOOGLE_CLIENT_ID", "test-client.apps.googleusercontent.com");
+
+    // ── Sign in: open the consent URL's redirect the way Google would. ──
+    assert!(!is_connected());
+    let url = auth::start_connect().await.expect("consent url");
+    let url = reqwest::Url::parse(&url).unwrap();
+    let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(q["scope"], auth::SCOPE);
+    assert_eq!(q["code_challenge_method"], "S256");
+    assert_eq!(q["access_type"], "offline");
+    let redirect = &q["redirect_uri"];
+    assert!(redirect.starts_with("http://127.0.0.1:"));
+
+    // A stray request first (browsers ask for a favicon).
+    let client = reqwest::Client::new();
+    assert_eq!(client.get(format!("{redirect}/favicon.ico")).send().await.unwrap().status(), 404);
+    let page = client
+        .get(format!("{redirect}/?code=abc&state={}&scope={}", q["state"], auth::SCOPE))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("signed in"), "{page}");
+    for _ in 0..50 {
+        if matches!(auth::connect_state(), auth::ConnectState::Done { .. }) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(matches!(auth::connect_state(), auth::ConnectState::Done { ref email } if email == "me@example.com"));
+    assert!(mock.lock().unwrap().verifier_seen, "the code exchange carries the PKCE verifier");
+    assert!(is_connected());
+    assert_eq!(account_email().as_deref(), Some("me@example.com"));
+
+    // ── Full sync (the one the sign-in kicked off may already have run). ──
+    let _ = sync::sync_once().await.unwrap();
+    for _ in 0..50 {
+        if store::count() == 2 && !sync::status().running {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(store::count(), 2, "drafts stay out of the cache");
+    assert_eq!(store::meta_get("history_id").as_deref(), Some("100"));
+    assert_eq!(store::get("m1").unwrap().body, "Body of Contract draft");
+
+    // ── Incremental: one new message, one deleted, one read. ──
+    {
+        let mut m = mock.lock().unwrap();
+        m.messages.push(("m3".into(), "t1".into(), vec!["INBOX".into()], "Re: Contract draft".into()));
+        m.history = json!({
+            "historyId": "150",
+            "history": [
+                { "messagesAdded": [{ "message": { "id": "m3", "threadId": "t1" } }] },
+                { "messagesDeleted": [{ "message": { "id": "m2" } }] },
+                { "labelsRemoved": [{ "message": { "id": "m1", "labelIds": ["INBOX"] }, "labelIds": ["UNREAD"] }] }
+            ]
+        });
+    }
+    assert_eq!(sync::sync_once().await.unwrap(), 1);
+    assert_eq!(store::meta_get("history_id").as_deref(), Some("150"));
+    assert!(!store::has("m2"));
+    assert!(!store::get("m1").unwrap().unread());
+    assert_eq!(store::thread("t1").len(), 2);
+
+    // ── The agent's tools read the same cache. ──
+    let found = run_search_tool(&json!({ "query": "contract" })).unwrap();
+    assert!(found.contains("thread t1"), "{found}");
+    let read = run_read_tool(&json!({ "thread_id": "t1" })).unwrap();
+    assert!(read.contains("Body of Re: Contract draft"), "{read}");
+    assert!(prompt_block().contains("me@example.com"));
+
+    // ── Clear pauses the cache; disconnect forgets the account. ──
+    let _ = clear_handler().await;
+    assert_eq!(store::count(), 0);
+    assert!(auth::account().unwrap().paused);
+    let _ = disconnect_handler().await;
+    assert!(!is_connected());
+    assert!(run_search_tool(&json!({})).is_err());
+
+    for key in ["ZWORK_GMAIL_API_BASE", "ZWORK_GOOGLE_TOKEN_URL", "ZWORK_GOOGLE_AUTH_URL", "ZWORK_GOOGLE_REVOKE_URL", "ZWORK_GOOGLE_CLIENT_ID"] {
+        std::env::remove_var(key);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    match prev_home {
+        Some(p) => std::env::set_var("ZWORK_HOME", p),
+        None => std::env::remove_var("ZWORK_HOME"),
+    }
+}

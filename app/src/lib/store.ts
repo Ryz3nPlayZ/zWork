@@ -572,7 +572,7 @@ export interface Chat {
   queuedItems?: QueuedItem[];
 }
 
-export type View = "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
+export type View = "today" | "mail" | "notes" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
 
 export type SettingsSection =
   | "account"
@@ -960,6 +960,19 @@ function pickAvailableModel(providers: ProvidersResponse | null, current = "") {
 }
 
 const SIDEBAR_OPEN_KEY = "zwork:sidebar-open";
+/** "today" (default on desktop) or "chat": what the app opens on. */
+export const START_VIEW_KEY = "zwork:start-view";
+
+/** The desktop app opens on Today; the web app, which has no local mail or
+ *  notes, opens on chat. */
+function initialView(): View {
+  if (typeof window === "undefined" || IS_WEB || isDemoMode()) return "chat";
+  try {
+    return window.localStorage.getItem(START_VIEW_KEY) === "chat" ? "chat" : "today";
+  } catch {
+    return "today";
+  }
+}
 
 function loadSidebarOpen(): boolean {
   if (typeof window === "undefined") return true;
@@ -979,7 +992,7 @@ export const useApp = create<AppState>((set, get) => ({
     try { window.localStorage.setItem(SIDEBAR_OPEN_KEY, String(v)); } catch {}
     set({ sidebarOpen: v });
   },
-  view: "chat",
+  view: initialView(),
   setView: (v) => set({ view: v }),
   settingsSection: null,
   openSettings: (section) =>

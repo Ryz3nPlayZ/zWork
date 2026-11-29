@@ -2,6 +2,16 @@
 
 All notable changes to zWork are documented in this file.
 
+## Unreleased
+
+### New
+- **Today.** zWork opens on a page for the day: your meetings, each with the latest mail from the people in it and notes from last time, a Prep me button and a note to take; up to five emails waiting on your reply, each with a drafted answer you can edit and send in one press (nothing goes out until you do); and what your scheduled tasks did overnight, with the pages and tools they checked. Preferences on the page switch the start screen back to a new chat and turn the background drafts off.
+- **Mail on your computer.** Connect Gmail on the Mail page and zWork keeps a read-only copy of the last 90 days on this computer, synced every five minutes. zWork finds and reads your mail from it instantly, and Mail is a plain reader with search, folders and a reply box. Clear cached mail and Disconnect Gmail are in its menu. It needs a Google sign-in client in the build (docs/TODAY.md).
+- **Notes.** A Notes page keeps Markdown notes on this computer, one per meeting when you start them from Today. zWork can search, read and add to them, so what was said comes back the next time that person or topic does.
+
+### Fixes
+- Two tests that failed now and then on a busy machine (a hook-chain test that compared two separate timestamps, and a dropped-run test that saw a killed but not yet reaped process) no longer do.
+
 ## v0.7.1
 
 ### New

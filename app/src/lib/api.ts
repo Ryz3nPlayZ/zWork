@@ -419,6 +419,130 @@ export interface InboxItem {
   files?: string[];
 }
 
+// --- Mail cache, Today and Notes ---
+
+export interface MailStatus {
+  /** This build knows zWork's Google OAuth client. */
+  configured: boolean;
+  connected: boolean;
+  email: string | null;
+  paused: boolean;
+  needs_reauth: boolean;
+  connect: { state: "idle" | "waiting" | "done" | "failed"; email?: string; error?: string };
+  messages: number;
+  retention_days: number;
+  sync: { running: boolean; last_sync_at: number | null; last_error: string | null; last_fetched: number };
+}
+
+export interface MailSummary {
+  id: string;
+  thread_id: string;
+  from_name: string;
+  from_addr: string;
+  to: string[];
+  subject: string;
+  snippet: string;
+  date_ms: number;
+  unread: boolean;
+  labels: string[];
+  thread_count: number;
+}
+
+export interface MailMessage {
+  id: string;
+  thread_id: string;
+  from_name: string;
+  from_addr: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  snippet: string;
+  body: string;
+  date_ms: number;
+  labels: string[];
+}
+
+export interface MeetingRef {
+  id: string;
+  title: string;
+  start: string;
+  attendees: string[];
+}
+
+export interface NoteSummary {
+  id: string;
+  title: string;
+  excerpt: string;
+  created_at: number;
+  updated_at: number;
+  meeting: MeetingRef | null;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  body: string;
+  created_at: number;
+  updated_at: number;
+  meeting: MeetingRef | null;
+  tags: string[];
+}
+
+export interface TodayMeeting {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  all_day: boolean;
+  location: string;
+  link: string | null;
+  attendees: { email: string; name: string }[];
+  source: "google" | "zwork";
+  related_mail: MailSummary[];
+  past_notes: NoteSummary[];
+  note_id: string | null;
+  note_ref: MeetingRef;
+}
+
+export interface TodayWaiting {
+  thread_id: string;
+  message_id: string;
+  subject: string;
+  from_name: string;
+  from_addr: string;
+  date_ms: number;
+  snippet: string;
+  unread: boolean;
+  reason: string;
+  draft: { item_id: string; body: string } | null;
+}
+
+export interface OvernightRun {
+  task_id: string;
+  title: string;
+  ran_at: number;
+  status: "done" | "failed" | "needs_you";
+  headline: string | null;
+  summary: string | null;
+  item_ids: string[];
+  chat_id: string | null;
+  sources: { label: string; url: string | null }[];
+}
+
+export interface TodayResponse {
+  now_ms: number;
+  name: string;
+  meetings: TodayMeeting[];
+  calendar: { state: "connected" | "not_connected" | "error"; error: string | null };
+  waiting: TodayWaiting[];
+  /** The Gmail app connection that sends approved replies is connected. */
+  can_send: boolean;
+  overnight: { label: string; since_ms: number; runs: OvernightRun[] };
+  mail: MailStatus;
+  auto_draft: boolean;
+  inbox_unread: number;
+}
+
 export interface SkillMeta {
   slug: string;
   name: string;
@@ -974,6 +1098,61 @@ export const api = {
     localFetch(`/api/inbox/${id}`, { method: "DELETE" }).then((r) =>
       j<{ success: boolean }>(r),
     ),
+
+  // --- Mail cache (on-device Gmail) ---
+  mailStatus: () => localFetch("/api/mail/status").then((r) => j<MailStatus>(r)),
+  mailConnect: () =>
+    localFetch("/api/mail/connect", { method: "POST" }).then((r) => j<{ ok: boolean; url?: string; error?: string }>(r)),
+  mailDisconnect: () => localFetch("/api/mail/disconnect", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
+  mailSync: () => localFetch("/api/mail/sync", { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
+  mailClear: () => localFetch("/api/mail/clear", { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
+  mailList: (opts: { q?: string; folder?: "inbox" | "unread" | "sent" | "all"; limit?: number; before_ms?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (opts.q) p.set("q", opts.q);
+    if (opts.folder) p.set("folder", opts.folder);
+    if (opts.limit) p.set("limit", String(opts.limit));
+    if (opts.before_ms) p.set("before_ms", String(opts.before_ms));
+    return localFetch(`/api/mail/messages?${p}`).then((r) => j<{ messages: MailSummary[] }>(r));
+  },
+  mailThread: (threadId: string) =>
+    localFetch(`/api/mail/threads/${encodeURIComponent(threadId)}`).then((r) => j<{ messages: MailMessage[]; draft: { item_id: string; body: string } | null; can_send: boolean }>(r)),
+
+  // --- Today ---
+  today: (refresh = false) => localFetch(`/api/today${refresh ? "?refresh=1" : ""}`).then((r) => j<TodayResponse>(r)),
+  todaySettings: (body: { auto_draft?: boolean }) =>
+    localFetch("/api/today/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) =>
+      j<{ ok: boolean; auto_draft: boolean }>(r),
+    ),
+  todayDraft: (threadId: string) =>
+    localFetch(`/api/today/waiting/${encodeURIComponent(threadId)}/draft`, { method: "POST" }).then((r) =>
+      j<{ ok: boolean; item?: InboxItem; error?: string }>(r),
+    ),
+  todayDismiss: (threadId: string) =>
+    localFetch(`/api/today/waiting/${encodeURIComponent(threadId)}/dismiss`, { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
+  todayEditDraft: (itemId: string, body: string) =>
+    localFetch(`/api/today/drafts/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    }).then((r) => j<{ ok: boolean; item?: InboxItem; error?: string }>(r)),
+  todayPrep: (meeting: MeetingRef) =>
+    localFetch("/api/today/prep", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ meeting }) }).then((r) =>
+      j<{ ok: boolean; note?: Note; error?: string }>(r),
+    ),
+
+  // --- Notes ---
+  listNotes: (q?: string) =>
+    localFetch(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => j<{ notes: NoteSummary[] }>(r)),
+  getNote: (id: string) => localFetch(`/api/notes/${id}`).then((r) => j<{ ok: boolean; note?: Note; error?: string }>(r)),
+  createNote: (body: { title?: string; body?: string; meeting?: MeetingRef }) =>
+    localFetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) =>
+      j<{ ok: boolean; note?: Note; error?: string }>(r),
+    ),
+  updateNote: (id: string, body: { title?: string; body?: string }) =>
+    localFetch(`/api/notes/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) =>
+      j<{ ok: boolean; note?: Note; error?: string }>(r),
+    ),
+  deleteNote: (id: string) => localFetch(`/api/notes/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
 
   me: () => localFetch("/api/me").then((r) => j<MeResponse>(r)),
 

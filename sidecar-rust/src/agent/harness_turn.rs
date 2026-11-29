@@ -674,7 +674,7 @@ fn mcp_prompt_block(mcp: &crate::connectors::mcp::Toolset) -> String {
 /// reading these don't know what `bash` or `update_todos` means, so each
 /// says what happened in their terms: "Read expenses.csv", "Ran Python
 /// script clean.py", "Updated the plan".
-fn step_labels(name: &str, params: &Value) -> (String, String) {
+pub(crate) fn step_labels(name: &str, params: &Value) -> (String, String) {
     let name = name.strip_prefix(crate::connectors::composio::TOOL_PREFIX).unwrap_or(name);
     let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("").trim();
     let file = |k: &str| {
@@ -700,6 +700,12 @@ fn step_labels(name: &str, params: &Value) -> (String, String) {
         "web_search" => pair("Searching the web for", "Searched the web for", quoted(arg("query"))),
         "generate_image" => pair("Making an image", "Made an image", String::new()),
         "browser_navigate" => pair("Opening", "Opened", arg("url").to_string()),
+        "web_fetch" => pair("Reading", "Read", arg("url").to_string()),
+        "search_mail" => pair("Searching your mail for", "Searched your mail for", quoted(arg("query"))),
+        "read_mail" => pair("Reading an email", "Read an email", String::new()),
+        "search_notes" => pair("Searching your notes for", "Searched your notes for", quoted(arg("query"))),
+        "read_note" => pair("Reading a note", "Read a note", String::new()),
+        "save_note" => pair("Saving a note", "Saved a note", String::new()),
         "extract_document" => pair("Reading", "Read", file("path")),
         "spawn_agent" => pair("Handing off a subtask", "Handed off a subtask", String::new()),
         "save_memory" => pair("Saving to memory", "Saved to memory", String::new()),
@@ -1957,7 +1963,9 @@ pub fn run_agent_turn(
         let context_files = crate::harness::context_files::load(std::path::Path::new(&cwd));
         let system_prompt = system_prompt
             + &crate::harness::context_files::prompt_block(&context_files)
-            + &mcp_prompt_block(&mcp);
+            + &mcp_prompt_block(&mcp)
+            + &crate::mail::prompt_block()
+            + &crate::notes::prompt_block();
         let browser_connected = crate::browser_bridge::extension_connected().await;
         let system_prompt = format!(
             "{system_prompt}\n\n## Live environment status\n{}",

@@ -125,6 +125,9 @@ mod office;
 mod runtime;
 mod fileopen;
 mod logs_report;
+mod mail;
+mod notes;
+mod today;
 
 fn main() {
     // Before the runtime starts threads: `set_var` is only sound while the
@@ -298,6 +301,24 @@ async fn run() {
             patch(server::mark_inbox_read).delete(server::delete_inbox_item),
         )
         .route("/api/inbox/:item_id/approve", post(server::approve_inbox_item))
+        .route("/api/mail/status", get(mail::status_handler))
+        .route("/api/mail/connect", post(mail::connect_handler))
+        .route("/api/mail/disconnect", post(mail::disconnect_handler))
+        .route("/api/mail/sync", post(mail::sync_handler))
+        .route("/api/mail/clear", post(mail::clear_handler))
+        .route("/api/mail/messages", get(mail::list_handler))
+        .route("/api/mail/threads/:thread_id", get(mail::thread_handler))
+        .route("/api/today", get(today::today_handler))
+        .route("/api/today/settings", put(today::settings_handler))
+        .route("/api/today/waiting/:thread_id/draft", post(today::draft_handler))
+        .route("/api/today/waiting/:thread_id/dismiss", post(today::dismiss_handler))
+        .route("/api/today/drafts/:item_id", patch(today::edit_draft_handler))
+        .route("/api/today/prep", post(today::prep_handler))
+        .route("/api/notes", get(notes::list_handler).post(notes::create_handler))
+        .route(
+            "/api/notes/:note_id",
+            get(notes::get_handler).put(notes::update_handler).delete(notes::delete_handler),
+        )
         .route("/api/uploads", get(server::list_uploads).post(server::upload_files))
         .route("/api/uploads/:filename", get(server::get_upload))
         .route("/api/files/open", post(fileopen::open_file))
@@ -344,6 +365,10 @@ async fn run() {
     // schedules (every N min, or daily at HH:MM) and posts findings to the
     // inbox. See scheduler::scheduler_loop.
     tokio::spawn(scheduler::scheduler_loop());
+
+    // On-device Gmail cache: syncs every few minutes once the user connects
+    // Gmail on the Mail page; idle until then. See mail::sync.
+    tokio::spawn(mail::sync::sync_loop());
 
     // Finance: fill practice limit orders and fire price alerts every 15 minutes.
     tokio::spawn(finance::portfolio::watch_loop());

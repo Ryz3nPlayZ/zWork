@@ -19,6 +19,9 @@ import {
   Clock,
   Bot,
   ChartLine,
+  Sun,
+  Mail,
+  NotebookPen,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { GlideGroup } from "./Glide";
@@ -143,6 +146,14 @@ export function Sidebar() {
           {/* Desktop-only views — hidden on the web. */}
           {!demo && (
             <SidebarButton
+              icon={<Sun />}
+              label="Today"
+              onClick={() => setView("today")}
+              active={view === "today"}
+            />
+          )}
+          {!demo && (
+            <SidebarButton
               icon={<Clock />}
               label="Scheduled"
               onClick={() => setView("scheduled")}
@@ -156,6 +167,22 @@ export function Sidebar() {
               badge={inboxUnread}
               onClick={() => setView("inbox")}
               active={view === "inbox"}
+            />
+          )}
+          {!demo && (
+            <SidebarButton
+              icon={<Mail />}
+              label="Mail"
+              onClick={() => setView("mail")}
+              active={view === "mail"}
+            />
+          )}
+          {!demo && (
+            <SidebarButton
+              icon={<NotebookPen />}
+              label="Notes"
+              onClick={() => setView("notes")}
+              active={view === "notes"}
             />
           )}
           {!demo && (
