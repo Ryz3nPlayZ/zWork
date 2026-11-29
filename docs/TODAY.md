@@ -73,6 +73,49 @@ The client secret of a Desktop client isn't a real secret (Google says as
 much for installed apps), and the sign-in uses PKCE. It still doesn't belong
 in the repo.
 
+## First run: what to check
+
+Go in this order. Each step says what working looks like and what a failure
+usually means. The sign-in and the calendar call were only tested against a
+fake Google, so steps 2 and 5 are the ones to watch.
+
+1. **Mail knows the client.** Open Mail. "Mail isn't set up in this copy of
+   zWork" means the sidecar didn't find the client id: check the file's name
+   and folder, or the two variables, then restart zWork.
+2. **Sign-in.** Press Connect Gmail. Google's consent page opens; go past the
+   "unverified app" warning and allow read access. The tab then says "You're
+   signed in". If it doesn't:
+   - "Access blocked" or "has not completed the Google verification process"
+     on Google's page: that Google account isn't a test user yet.
+   - `redirect_uri_mismatch` on Google's page: the client isn't a Desktop
+     app client. A Web client won't work.
+   - "Google refused the sign-in (…, invalid_client)" in zWork: the client
+     secret is missing or doesn't match the client id.
+   - "Read access to Gmail wasn't granted": the Gmail box was unticked on
+     the consent page. Connect again and leave it ticked.
+3. **First sync.** Mail's subtitle shows the message count and "synced just
+   now". A big mailbox takes a few minutes (it stops at 5,000 messages). A
+   banner saying the Gmail API is turned off means setup step 2 was skipped.
+4. **The assistant reads the copy.** In a new chat, ask about an email from
+   last week. Its steps should say "Searched your mail for …" rather than a
+   Gmail app call.
+5. **Today's meetings.** With Google Calendar connected in Connectors, today's
+   meetings show under Meetings, each with recent mail from its attendees. If
+   the section stays empty on a day with meetings, that's the calendar call:
+   send the log lines below.
+6. **Waiting on you.** Threads show once something qualifies, and drafts
+   appear after the next sync when the Composio Gmail connection is there.
+   Approve and send sends a real email, so try it first on a mail you sent
+   yourself from another account.
+7. **Notes.** Take notes on a meeting, then ask the assistant about that
+   meeting in a new chat. It should find the note.
+
+**What to send back when a step fails:** the step's number, the exact words
+on the banner or on Google's page, and the lines in `backend.log` (Settings,
+Open log folder) that start with `mail:`, `mail sync:` or `today:`. Those
+lines hold counts, error text and, for the calendar, only the names of the
+fields Composio answered with, never mail or event content.
+
 ## Sending replies
 
 The cache is read-only. A drafted reply goes into the Inbox as an approval,

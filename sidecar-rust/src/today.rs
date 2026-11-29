@@ -230,7 +230,7 @@ async fn google_meetings(now: DateTime<Local>) -> (Vec<Meeting>, CalendarState) 
     )
     .await;
     let result = match primary {
-        Ok(v) => Ok(v),
+        Ok(v) => Ok(("GOOGLECALENDAR_EVENTS_LIST", v)),
         // Older toolkits name it FIND_EVENT, with snake_case arguments.
         Err(first) => crate::connectors::composio::execute_raw(
             "GOOGLECALENDAR_FIND_EVENT",
@@ -240,10 +240,25 @@ async fn google_meetings(now: DateTime<Local>) -> (Vec<Meeting>, CalendarState) 
             }),
         )
         .await
-        .map_err(|_| first),
+        .map(|v| ("GOOGLECALENDAR_FIND_EVENT", v))
+        .map_err(|second| {
+            tracing::info!("today: GOOGLECALENDAR_FIND_EVENT failed too: {second}");
+            first
+        }),
     };
     match result {
-        Ok(v) => (parse_google_events(&v), CalendarState { state: "connected", error: None }),
+        Ok((tool, v)) => {
+            let meetings = parse_google_events(&v);
+            if find_events(&v).is_none() {
+                // An answer with no event list in it: log its shape (key names
+                // only, never event details) so a test run shows what to parse.
+                let keys: Vec<String> = v.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+                tracing::info!("today: {tool} answered without an event list; top-level keys: {keys:?}");
+            } else {
+                tracing::info!("today: {tool} read {} meetings for today", meetings.len());
+            }
+            (meetings, CalendarState { state: "connected", error: None })
+        }
         Err(e) => {
             tracing::info!("today: calendar read failed: {e}");
             (Vec::new(), CalendarState { state: "error", error: Some("Couldn't read Google Calendar just now.".into()) })

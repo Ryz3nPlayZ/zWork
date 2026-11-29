@@ -276,15 +276,23 @@ pub async fn start_connect() -> Result<String, String> {
     .map_err(|e| e.to_string())?
     .to_string();
     set_connect_state(ConnectState::Waiting);
+    tracing::info!("mail: Google sign-in started (loopback port {port})");
     tokio::spawn(async move {
         let outcome = tokio::time::timeout(CONNECT_TIMEOUT, finish_connect(listener, cfg, redirect_uri, verifier, state)).await;
         match outcome {
             Ok(Ok(email)) => {
+                tracing::info!("mail: Google sign-in finished; first sync starting");
                 set_connect_state(ConnectState::Done { email });
                 tokio::spawn(super::sync::sync_now());
             }
-            Ok(Err(error)) => set_connect_state(ConnectState::Failed { error }),
-            Err(_) => set_connect_state(ConnectState::Failed { error: "The Google sign-in timed out. Try again.".into() }),
+            Ok(Err(error)) => {
+                tracing::info!("mail: Google sign-in failed: {error}");
+                set_connect_state(ConnectState::Failed { error })
+            }
+            Err(_) => {
+                tracing::info!("mail: Google sign-in timed out");
+                set_connect_state(ConnectState::Failed { error: "The Google sign-in timed out. Try again.".into() })
+            }
         }
     });
     Ok(url)
@@ -345,9 +353,15 @@ async fn finish_connect(
         let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{path}")) else { continue };
         let query: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
         if let Some(err) = query.get("error") {
-            let reason = if err == "access_denied" { "You didn't allow access." } else { "Google returned an error." };
-            respond(&mut stream, "200 OK", &failed_page(reason)).await;
-            return Err(reason.to_string());
+            // Google's error is a short code such as `access_denied`; keep only that.
+            let code: String = err.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect();
+            let reason = if code == "access_denied" {
+                "You didn't allow access.".to_string()
+            } else {
+                format!("Google returned an error ({code}).")
+            };
+            respond(&mut stream, "200 OK", &failed_page(&reason)).await;
+            return Err(reason);
         }
         let Some(code) = query.get("code") else {
             // The browser asking for /favicon.ico and the like.
@@ -392,7 +406,14 @@ async fn exchange_code(cfg: &ClientConfig, code: &str, redirect_uri: &str, verif
     let status = res.status();
     let body: Value = res.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        return Err(format!("Google refused the sign-in ({status})"));
+        // `invalid_client` here almost always means the client secret is
+        // missing or wrong; the code is safe to show and to log.
+        let code: String = body["error"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect();
+        return Err(if code.is_empty() {
+            format!("Google refused the sign-in ({status}).")
+        } else {
+            format!("Google refused the sign-in ({status}, {code}).")
+        });
     }
     let refresh = body["refresh_token"].as_str().unwrap_or("");
     let access = body["access_token"].as_str().unwrap_or("");
