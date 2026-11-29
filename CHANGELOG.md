@@ -2,7 +2,9 @@
 
 All notable changes to zWork are documented in this file.
 
-## Unreleased
+## v0.7.2-beta.1
+
+A test build of the work below, from the `test/today-mail` branch. Not published as a release.
 
 ### New
 - **Today.** zWork opens on a page for the day: your meetings, each with the latest mail from the people in it and notes from last time, a Prep me button and a note to take; up to five emails waiting on your reply, each with a drafted answer you can edit and send in one press (nothing goes out until you do); and what your scheduled tasks did overnight, with the pages and tools they checked. Preferences on the page switch the start screen back to a new chat and turn the background drafts off.
