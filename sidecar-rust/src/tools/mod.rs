@@ -219,6 +219,19 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             }
         }),
         json!({
+            "name": "search_chats",
+            "description": "Search the user's past chats with you, to recall what was discussed, decided or made before (\"like last time\", \"what did we decide about…\"). Returns matching chats with short excerpts. Pass a result's chat_id to read that chat in full.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words to look for. Every word must appear in the chat, so use a few distinctive ones." },
+                    "chat_id": { "type": "string", "description": "Read this past chat in full instead of searching." },
+                    "limit": { "type": "integer", "description": "Most chats to return (default 5, max 20)." }
+                },
+                "required": []
+            }
+        }),
+        json!({
             "name": "read_skill",
             "description": "Load the playbook for a domain-specific skill by slug.",
             "parameters": {
@@ -864,6 +877,37 @@ pub fn execute_tool(
                 let topic = params.get("topic").and_then(|v| v.as_str()).unwrap_or("");
                 let hypotheses = params.get("hypotheses").and_then(|v| v.as_str()).unwrap_or("");
                 crate::academic::check_novelty(topic, hypotheses).await
+            }
+            "search_chats" => {
+                let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let (query, past_id) = (arg("query"), arg("chat_id"));
+                if !past_id.is_empty() {
+                    match crate::chatstore::transcript(&past_id) {
+                        Some(text) => Ok(crate::harness::tools::truncate::truncate_or_spill("", &text, "md")),
+                        None => Ok(format!("No past chat with id '{past_id}'.")),
+                    }
+                } else if query.is_empty() {
+                    Ok("Pass a query to search past chats, or a chat_id to read one.".to_string())
+                } else {
+                    let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(5).clamp(1, 20) as usize;
+                    let hits = crate::chatstore::search(&query, &chat_id, limit);
+                    if hits.is_empty() {
+                        Ok(format!("No past chats mention all of: {query}. Try fewer or different words."))
+                    } else {
+                        let mut out = format!("{} past chat(s) match:\n", hits.len());
+                        for h in hits {
+                            let date = chrono::DateTime::from_timestamp_millis(h.updated_at as i64)
+                                .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
+                                .unwrap_or_default();
+                            let kind = if h.kind == "automation" { ", scheduled task run" } else { "" };
+                            out.push_str(&format!("\n\"{}\" ({date}{kind}) chat_id: {}\n", h.title, h.id));
+                            for e in h.excerpts {
+                                out.push_str(&format!("  {e}\n"));
+                            }
+                        }
+                        Ok(out)
+                    }
+                }
             }
             "read_skill" => {
                 let slug = params.get("slug").and_then(|v| v.as_str()).unwrap_or("");
