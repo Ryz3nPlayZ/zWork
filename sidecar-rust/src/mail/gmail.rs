@@ -48,6 +48,32 @@ fn client() -> reqwest::Client {
         .clone()
 }
 
+/// A refusal in words someone setting zWork up can act on. The two a first
+/// run meets are the Gmail API being off in the Cloud project and a sign-in
+/// that didn't include read access.
+pub fn describe_error(status: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let message = v["error"]["message"].as_str().unwrap_or("").trim();
+    let reason = v["error"]["errors"][0]["reason"].as_str().unwrap_or("");
+    let state = v["error"]["status"].as_str().unwrap_or("");
+    let disabled = reason == "accessNotConfigured"
+        || state == "SERVICE_DISABLED"
+        || message.contains("has not been used in project")
+        || message.contains("it is disabled");
+    if status == 403 && disabled {
+        return "The Gmail API is turned off in zWork's Google Cloud project. Turn it on (APIs & Services, Library, Gmail API), wait a minute, then press Sync now.".into();
+    }
+    if status == 403 && (reason == "insufficientPermissions" || message.contains("insufficient authentication scopes")) {
+        return "Google didn't give zWork read access to Gmail. Disconnect Gmail, connect again and leave the Gmail box ticked.".into();
+    }
+    let detail: String = if message.is_empty() { body.trim() } else { message }.chars().take(200).collect();
+    if detail.is_empty() {
+        format!("Gmail answered {status}.")
+    } else {
+        format!("Gmail answered {status}: {detail}")
+    }
+}
+
 /// GET with the token, retrying rate limits and server errors with backoff.
 async fn get(token: &str, path: &str, query: &[(&str, String)]) -> Result<Value, GmailError> {
     let url = format!("{}{}", api_base(), path);
@@ -82,7 +108,7 @@ async fn get(token: &str, path: &str, query: &[(&str, String)]) -> Result<Value,
             }
             _ => {
                 let body = res.text().await.unwrap_or_default();
-                return Err(GmailError::Other(format!("Gmail answered {status}: {}", body.chars().take(200).collect::<String>())));
+                return Err(GmailError::Other(describe_error(status, &body)));
             }
         }
     }
@@ -354,6 +380,16 @@ fn html_unescape(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn explains_the_refusals_a_first_run_meets() {
+        let off = r#"{"error":{"code":403,"message":"Gmail API has not been used in project 123 before or it is disabled.","errors":[{"reason":"accessNotConfigured"}],"status":"PERMISSION_DENIED"}}"#;
+        assert!(describe_error(403, off).starts_with("The Gmail API is turned off"));
+        let scope = r#"{"error":{"code":403,"message":"Request had insufficient authentication scopes.","errors":[{"reason":"insufficientPermissions"}]}}"#;
+        assert!(describe_error(403, scope).starts_with("Google didn't give zWork read access"));
+        assert_eq!(describe_error(400, r#"{"error":{"message":"Invalid id"}}"#), "Gmail answered 400: Invalid id");
+        assert_eq!(describe_error(502, ""), "Gmail answered 502.");
+    }
 
     fn b64(s: &str) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s)

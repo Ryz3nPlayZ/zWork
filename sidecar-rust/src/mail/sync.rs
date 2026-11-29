@@ -87,8 +87,11 @@ pub async fn sync_once() -> Result<usize, String> {
             Err(e) => s.last_error = Some(e.clone()),
         }
     });
-    if result.is_ok() {
+    if let Ok(n) = &result {
         let _ = store::meta_set("last_sync_at", &now.to_string());
+        if *n > 0 {
+            tracing::info!("mail sync: {n} new, {} cached", store::count());
+        }
     }
     result
 }
@@ -124,7 +127,9 @@ async fn full(token: &str) -> Result<usize, GmailError> {
     // missed by the next incremental sync.
     let profile = gmail::profile(token).await?;
     let ids = gmail::list_ids(token, &format!("newer_than:{}d -in:drafts", store::RETENTION_DAYS), store::MAX_MESSAGES).await?;
+    let listed = ids.len();
     let missing: Vec<String> = ids.into_iter().filter(|id| !store::has(id)).collect();
+    tracing::info!("mail sync: full pass, {listed} messages in range, {} to fetch", missing.len());
     let fetched = fetch_and_store(token, missing).await?;
     let _ = store::meta_set("history_id", &profile.history_id);
     Ok(fetched)
