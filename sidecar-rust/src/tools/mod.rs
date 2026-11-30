@@ -429,7 +429,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "save_memory",
-            "description": "Save, fix or forget a fact in the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task. When a saved fact is out of date, replace it instead of adding a second one that contradicts it.",
+            "description": "Save, fix or forget a fact in the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task; its saved notes can be fixed and forgotten the same way. When a saved fact is out of date, replace it instead of adding a second one that contradicts it.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -925,18 +925,23 @@ pub fn execute_tool(
                 // scheduled task's last_chat_id (set when the run starts).
                 // Interactive chats have no task context, so "task" is rejected.
                 let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("add");
-                if target_str.eq_ignore_ascii_case("task") && action != "add" {
-                    // shortcut: task memory is add-only; generalise memory::replace/remove to a path if runs need to fix notes.
-                    Ok("Task memory can only be added to. Save a corrected note instead.".to_string())
-                } else if target_str.eq_ignore_ascii_case("task") {
+                if target_str.eq_ignore_ascii_case("task") {
                     let task = crate::schedulestore::get_all()
                         .into_iter()
                         .find(|t| t.last_chat_id.as_deref() == Some(chat_id.as_str()));
                     match task {
-                        Some(t) => match crate::memory::append_task(&t.id, content) {
-                            Ok(msg) => Ok(msg),
-                            Err(e) => Ok(format!("Could not save task memory: {}", e)),
-                        },
+                        Some(t) => {
+                            let old_text = params.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
+                            let done = match action {
+                                "replace" => crate::memory::replace_task(&t.id, old_text, content),
+                                "remove" => crate::memory::remove_task(&t.id, old_text),
+                                _ => crate::memory::append_task(&t.id, content),
+                            };
+                            match done {
+                                Ok(msg) => Ok(msg),
+                                Err(e) => Ok(format!("Could not save task memory: {}", e)),
+                            }
+                        }
                         None => Ok(
                             "Task memory is only available inside a scheduled-task run. \
                              Use `target: \"memory\"` for general memory."
