@@ -430,7 +430,7 @@ function ProjectDetailBody({ project }: { project: Project }) {
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-paper">
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[1080px] px-6 pb-16 pt-6">
+        <div className="mx-auto w-full max-w-[1080px] px-6 pb-16 pt-8">
           <button
             type="button"
             onClick={() => setActiveProject(null)}
