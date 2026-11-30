@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import { Download, Loader2, Plus, RefreshCw, Server, Trash2, X } from "lucide-react";
+import { Download, Loader2, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
 import { api, type McpDiscoverySource, type McpServer } from "../lib/api";
 import { cn } from "../lib/cn";
-import { Badge, Button, EmptyState, IconTile, ListGroup, ListRow, RowIconButton, SectionHeading, Switch } from "./page/Page";
+import {
+  Badge,
+  Button,
+  Dialog,
+  EmptyState,
+  Field,
+  IconTile,
+  inputClass,
+  ListGroup,
+  ListRow,
+  RowIconButton,
+  SectionHeading,
+  Segmented,
+  Switch,
+} from "./page/Page";
 
 /**
  * Custom servers (MCP): any Model Context Protocol server, a local command
@@ -407,140 +421,111 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
     }
   }
 
-  const input =
-    "ring-focus w-full rounded-xl border border-line bg-paper px-3 py-2 text-[13px] text-ink placeholder:text-ink-muted";
   return (
-    <Modal title="Add a connector" onClose={onClose}>
-      <div className="mb-4 inline-flex rounded-xl border border-line bg-paper p-0.5 text-[12.5px]">
-        {(
-          [
-            ["paste", "Paste config"],
-            ["command", "Command"],
-            ["url", "URL"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setMode(id)}
-            className={cn(
-              "press rounded-[10px] px-3 py-1.5 font-medium transition-colors",
-              mode === id ? "bg-paper-raised text-ink shadow-sm" : "text-ink-muted hover:text-ink",
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+    <Dialog
+      title="Add a connector"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{error?.startsWith("Saved") ? "Done" : "Cancel"}</Button>
+          <Button variant="primary" disabled={saving} onClick={() => void submit()}>
+            {saving && <Loader2 className="animate-spin" />}
+            {saving ? "Connecting…" : "Add"}
+          </Button>
+        </>
+      }
+    >
+      <Segmented
+        label="How to add the server"
+        value={mode}
+        onChange={setMode}
+        options={[
+          { value: "paste", label: "Paste config" },
+          { value: "command", label: "Command" },
+          { value: "url", label: "URL" },
+        ]}
+      />
 
       {mode === "paste" && (
-        <div className="space-y-2">
-          <p className="text-[12.5px] leading-relaxed text-ink-soft">
-            Most servers' instructions include a JSON block for Claude, Cursor or VS Code — paste it as is.
-          </p>
+        <Field label="Setup text" hint="Most servers' instructions include a JSON block for Claude, Cursor or VS Code. Paste it as is.">
           <textarea
             value={paste}
             onChange={(e) => setPaste(e.target.value)}
             rows={9}
             spellCheck={false}
             placeholder={'{\n  "mcpServers": {\n    "filesystem": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Documents"]\n    }\n  }\n}'}
-            className={cn(input, "font-mono text-[12px] leading-relaxed")}
+            className={cn(inputClass, "font-mono text-[12px] leading-relaxed")}
           />
-        </div>
+        </Field>
       )}
 
       {mode !== "paste" && (
-        <div className="space-y-3">
-          <label className="block">
-            <span className="mb-1 block text-[12px] font-medium text-ink-soft">Name</span>
+        <>
+          <Field label="Name" htmlFor="mcp-add-name">
             <input
+              id="mcp-add-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={suggestName(mode, commandLine, url) || "my-connector"}
-              className={input}
+              className={inputClass}
             />
-          </label>
+          </Field>
           {mode === "command" ? (
             <>
-              <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-ink-soft">Command</span>
+              <Field label="Command" htmlFor="mcp-add-command">
                 <input
+                  id="mcp-add-command"
                   value={commandLine}
                   onChange={(e) => setCommandLine(e.target.value)}
                   spellCheck={false}
                   placeholder="npx -y @modelcontextprotocol/server-filesystem ~/Documents"
-                  className={cn(input, "font-mono text-[12px]")}
+                  className={cn(inputClass, "font-mono text-[12px]")}
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-ink-soft">
-                  Environment variables <span className="font-normal text-ink-muted">— one KEY=value per line</span>
-                </span>
+              </Field>
+              <Field label="Environment variables" hint="One KEY=value per line.">
                 <textarea
                   value={env}
                   onChange={(e) => setEnv(e.target.value)}
                   rows={3}
                   spellCheck={false}
                   placeholder="API_KEY=…"
-                  className={cn(input, "font-mono text-[12px]")}
+                  className={cn(inputClass, "font-mono text-[12px]")}
                 />
-              </label>
+              </Field>
             </>
           ) : (
             <>
-              <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-ink-soft">Server URL</span>
+              <Field label="Server URL" htmlFor="mcp-add-url">
                 <input
+                  id="mcp-add-url"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   spellCheck={false}
                   placeholder="https://example.com/mcp"
-                  className={cn(input, "font-mono text-[12px]")}
+                  className={cn(inputClass, "font-mono text-[12px]")}
                 />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-ink-soft">
-                  Headers <span className="font-normal text-ink-muted">— optional, one Name: value per line</span>
-                </span>
+              </Field>
+              <Field label="Headers" optional hint="One Name: value per line.">
                 <textarea
                   value={headers}
                   onChange={(e) => setHeaders(e.target.value)}
                   rows={2}
                   spellCheck={false}
                   placeholder="Authorization: Bearer …"
-                  className={cn(input, "font-mono text-[12px]")}
+                  className={cn(inputClass, "font-mono text-[12px]")}
                 />
-              </label>
+              </Field>
             </>
           )}
-        </div>
+        </>
       )}
 
       {error && (
-        <pre className="mt-3 whitespace-pre-wrap break-words rounded-xl border border-error/20 bg-error/5 px-3 py-2 font-sans text-[12px] leading-relaxed text-error">
+        <pre className="whitespace-pre-wrap break-words rounded-xl border border-error/20 bg-error/5 px-3 py-2 font-sans text-[12px] leading-relaxed text-error">
           {error}
         </pre>
       )}
-
-      <div className="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onClose}
-          className="press ring-focus rounded-xl px-3.5 py-2 text-[13px] text-ink-soft hover:text-ink"
-        >
-          {error?.startsWith("Saved") ? "Done" : "Cancel"}
-        </button>
-        <button
-          type="button"
-          onClick={() => void submit()}
-          disabled={saving}
-          className="press ring-focus inline-flex items-center gap-2 rounded-xl bg-ink px-4 py-2 text-[13px] font-medium text-paper disabled:opacity-60"
-        >
-          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {saving ? "Connecting…" : "Add"}
-        </button>
-      </div>
-    </Modal>
+    </Dialog>
   );
 }
 
@@ -576,11 +561,21 @@ function ImportDialog({
   }
 
   return (
-    <Modal title={`Import from ${source.label}`} onClose={onClose}>
-      <p className="mb-3 text-[12.5px] text-ink-soft">
-        These servers are set up in {source.label}. zWork copies their settings; {source.label} is not changed.
-      </p>
-      <ul className="max-h-[320px] divide-y divide-line overflow-y-auto rounded-xl border border-line">
+    <Dialog
+      title={`Import from ${source.label}`}
+      description={`These servers are set up in ${source.label}. zWork copies their settings; ${source.label} is not changed.`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={saving || picked.size === 0} onClick={() => void submit()}>
+            {saving && <Loader2 className="animate-spin" />}
+            Import {picked.size}
+          </Button>
+        </>
+      }
+    >
+      <ul className="divide-y divide-line rounded-xl border border-line">
         {candidates.map((c) => (
           <li key={c.name}>
             <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5">
@@ -603,60 +598,7 @@ function ImportDialog({
           </li>
         ))}
       </ul>
-      {error && <p className="mt-3 text-[12px] text-error">{error}</p>}
-      <div className="mt-5 flex justify-end gap-2">
-        <button
-          type="button"
-          onClick={onClose}
-          className="press ring-focus rounded-xl px-3.5 py-2 text-[13px] text-ink-soft hover:text-ink"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={() => void submit()}
-          disabled={saving || picked.size === 0}
-          className="press ring-focus inline-flex items-center gap-2 rounded-xl bg-ink px-4 py-2 text-[13px] font-medium text-paper disabled:opacity-60"
-        >
-          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          Import {picked.size}
-        </button>
-      </div>
-    </Modal>
-  );
-}
-
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-paper/80 p-4 backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="w-full max-w-[520px] rounded-2xl border border-line bg-paper-raised p-6 shadow-pop max-h-[calc(100vh-32px)] overflow-y-auto"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h3 className="text-[17px] font-semibold text-ink">{title}</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="press rounded-lg p-1.5 text-ink-muted hover:bg-state-hover hover:text-ink"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
+      {error && <p className="text-[12px] text-error">{error}</p>}
+    </Dialog>
   );
 }
