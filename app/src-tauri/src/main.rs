@@ -546,17 +546,17 @@ fn is_http_url(url: &str) -> bool {
     }
 }
 
+/// Lets the window note things in backend.log, e.g. why it decided the backend was offline.
+#[tauri::command]
+fn log_event(msg: String) {
+    append_log(&format!("[app] {}", msg.chars().take(500).map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()));
+}
+
 /// Open a macOS Privacy & Security pane in System Settings. The Settings
 /// permission UI uses this to deep-link the user to the right pane to grant
 /// CuaDriver a permission the driver's own grant flow can't reliably raise
 /// (Screen Recording). The pane name is validated; macOS opens it via `open`,
 /// other platforms resolve the name but do nothing.
-/// Lets the window note things in backend.log, e.g. why it decided the backend was offline.
-#[tauri::command]
-fn log_event(msg: String) {
-    append_log(&format!("[app] {}", msg.chars().take(500).collect::<String>()));
-}
-
 #[tauri::command]
 fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
     let url = match pane.as_str() {
@@ -1490,8 +1490,9 @@ fn main() {
     app.run(|app_handle, event| {
         // Clicking zWork in the Dock or Finder while it runs doesn't start a second copy on macOS;
         // the running one gets Reopen. A login launch starts hidden, so without this the click did nothing.
+        // Don't trust has_visible_windows: the companion pill counts as visible while "main" is hidden.
         #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { has_visible_windows: false, .. } = event {
+        if let RunEvent::Reopen { .. } = event {
             if let Some(w) = app_handle.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
