@@ -5761,7 +5761,7 @@ dependencies = [
 
 [[package]]
 name = "zwork"
-version = "0.7.2-beta.1"
+version = "0.7.3-beta.1"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",

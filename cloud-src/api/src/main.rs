@@ -137,8 +137,8 @@ struct GatewayConfig {
     pro_max_concurrent_roots: i64,
     max_max_concurrent_roots: i64,
     dev_coupon_codes: Vec<String>,
-    /// Weekly API spend per plan, in USD. Pro defaults to $4 a month of its
-    /// $12 price; Max to the same third of its $50.
+    /// Weekly API spend per plan, in USD. Pro defaults to $6.50 a month of
+    /// its $12 price; Max to $26 of its $50 (docs/ROUTER-COST-2026-11.md).
     pro_weekly_usd: f64,
     max_weekly_usd: f64,
     /// One weekly pool shared by all free users, split evenly across those
@@ -155,6 +155,12 @@ struct GatewayConfig {
     router_ab_percent: u64,
     /// A run this many calls long moves to the stronger model (0 = never).
     escalate_after_calls: i64,
+    /// A run the classifier escalated goes back to Flash after this many
+    /// calls on the stronger model (0 = never).
+    escalated_handback_calls: i64,
+    /// Send runs with a new image to the Vision route (Gemini). Off: they
+    /// stay on Flash, whose models read images too.
+    vision_for_images: bool,
     /// How far past the budget a run already under way may go.
     continuation_headroom: f64,
     /// Dollars per usage unit shown in the app (≈ one typical Flash message).
@@ -390,20 +396,34 @@ fn request_has_tools(body: &Value) -> bool {
     body.get("tools").and_then(|t| t.as_array()).is_some_and(|t| !t.is_empty())
 }
 
+/// An image in the newest messages: those after the model's last reply (the
+/// user's new message, or the tool results it is about to read). Older
+/// screenshots in the history don't count.
+fn latest_has_images(body: &Value) -> bool {
+    let messages = request_messages(body);
+    let start = messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(|r| r.as_str()) == Some("assistant"))
+        .map_or(0, |i| i + 1);
+    messages[start..].iter().any(|m| value_has_images(m))
+}
+
 /// An image anywhere in the conversation (OpenAI `image_url`, Anthropic
 /// `image`, Responses-style `input_image`).
+#[cfg(test)]
 fn request_has_images(body: &Value) -> bool {
-    fn walk(v: &Value) -> bool {
-        match v {
-            Value::Array(items) => items.iter().any(walk),
-            Value::Object(obj) => {
-                matches!(obj.get("type").and_then(|t| t.as_str()), Some("image_url" | "image" | "input_image"))
-                    || obj.values().any(walk)
-            }
-            _ => false,
+    request_messages(body).iter().any(value_has_images)
+}
+
+fn value_has_images(v: &Value) -> bool {
+    match v {
+        Value::Array(items) => items.iter().any(value_has_images),
+        Value::Object(obj) => {
+            matches!(obj.get("type").and_then(|t| t.as_str()), Some("image_url" | "image" | "input_image"))
+                || obj.values().any(value_has_images)
         }
+        _ => false,
     }
-    request_messages(body).iter().any(walk)
 }
 
 fn content_text(content: &Value) -> String {
@@ -418,22 +438,51 @@ fn content_text(content: &Value) -> String {
     }
 }
 
-/// The latest thing the user typed, which is what the classifier reads.
-fn last_user_text(body: &Value) -> String {
-    request_messages(body)
+/// What the classifier reads: the end of the latest user message, without
+/// the app's `<turn-context>` block. The desktop app puts its own context
+/// (earlier work, crew, skills, headlines) in front of what the user typed,
+/// so the user's words are at the end.
+fn classifier_input(body: &Value) -> String {
+    const TAIL_CHARS: usize = 2000;
+    let text = request_messages(body)
         .iter()
         .rev()
         .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
-        .map(|m| content_text(m.get("content").unwrap_or(&Value::Null)))
+        .map(|m| match m.get("content") {
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .filter(|t| !t.trim_start().starts_with("<turn-context>"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Some(other) => content_text(other),
+            None => String::new(),
+        })
+        .map(|t| strip_turn_context(&t))
         .find(|t| !t.trim().is_empty())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let chars: Vec<char> = text.trim().chars().collect();
+    chars[chars.len().saturating_sub(TAIL_CHARS)..].iter().collect()
+}
+
+fn strip_turn_context(text: &str) -> String {
+    let mut out = text.to_string();
+    while let (Some(start), Some(end)) = (out.find("<turn-context>"), out.find("</turn-context>")) {
+        if end < start {
+            break;
+        }
+        out.replace_range(start..end + "</turn-context>".len(), "");
+    }
+    out
 }
 
 /// Signs in the request itself that a run is stuck: the same tool call made
 /// over and over, or most recent tool results being errors.
 #[derive(Debug, Default, PartialEq)]
 struct StruggleSignals {
-    /// Most times one identical tool call appears among the last 8.
+    /// Longest stretch of one identical tool call made back to back, among
+    /// the last 8. Looking again between actions (capture, act, capture) is
+    /// normal work, so only calls in a row count.
     repeated_call: usize,
     /// Errors among the last 6 tool results.
     recent_errors: usize,
@@ -469,11 +518,12 @@ fn struggle_signals(body: &Value) -> StruggleSignals {
         }
     }
     let recent_calls = &calls[calls.len().saturating_sub(8)..];
-    let repeated_call = recent_calls
-        .iter()
-        .map(|c| recent_calls.iter().filter(|o| *o == c).count())
-        .max()
-        .unwrap_or(0);
+    let mut repeated_call = 0;
+    let mut streak = 0;
+    for (i, c) in recent_calls.iter().enumerate() {
+        streak = if i > 0 && recent_calls[i - 1] == *c { streak + 1 } else { 1 };
+        repeated_call = repeated_call.max(streak);
+    }
     let recent_errors = results[results.len().saturating_sub(6)..].iter().filter(|e| **e).count();
     StruggleSignals { repeated_call, recent_errors }
 }
@@ -497,12 +547,20 @@ fn should_escalate(signals: &StruggleSignals, calls_in_run: i64, escalate_after_
     }
 }
 
+/// Whether an escalated run goes back to Flash. Only runs the classifier
+/// escalated hand back (a struggling run stays on the stronger model), only
+/// once, and not while the run carries images.
+fn should_hand_back(first_escalation: Option<&str>, escalated_calls: i64, handed_back: bool, has_images: bool, after: i64) -> bool {
+    after > 0 && !handed_back && !has_images && first_escalation == Some("classifier") && escalated_calls >= after
+}
+
 const CLASSIFIER_PROMPT: &str = "You route requests for an AI assistant that works on the user's computer (files, apps, browser, documents). \
 Reply with one word. HARD: the task needs a strong model, such as multi-step research, writing or fixing substantial code, \
 complex analysis, careful planning across many steps, or long documents that must be right. \
 EASY: a small fast model can do it, such as conversation, a quick question, a short piece of writing, \
 a simple edit, one lookup, or a simple action in a file or app. Most requests are EASY: say HARD only when a small model \
-would likely get it wrong.";
+would likely get it wrong. The message may start with context the app adds (earlier work, notes, headlines); judge only \
+the user's request, which comes last.";
 
 /// Ask the cheap model whether the run's first message needs the stronger
 /// one. Costs a few hundredths of a cent; any failure or timeout reads as
@@ -511,7 +569,6 @@ async fn classify_needs_strong_model(state: &AppState, text: &str) -> (bool, Opt
     let Some(provider) = state.gateway.providers.iter().find(|p| p.protocol == GatewayProtocol::OpenAi) else {
         return (false, None);
     };
-    let text: String = text.chars().take(4000).collect();
     if text.trim().is_empty() {
         return (false, None);
     }
@@ -567,9 +624,12 @@ async fn free_escalations_used(state: &AppState, user_id: &str) -> Result<i64, S
 ///
 /// - `zwork-apex` is always Sol.
 /// - A run keeps the route of its earlier calls; it moves up to `Escalated`
-///   when the request shows it struggling, or to `Vision` once images appear.
-/// - A new run is escalated when the classifier calls it hard, goes to
-///   `Vision` when it has images, and otherwise runs on Flash (or, for a
+///   when the request shows it struggling. Images stay on Flash, whose models
+///   all read them, unless `vision_for_images` sends them to `Vision`.
+///   A run the classifier escalated goes back to Flash once, after
+///   `escalated_handback_calls` calls on the stronger model.
+/// - A new run is escalated when the classifier calls it hard, and otherwise
+///   runs on Flash (or, for a
 ///   small slice of paid runs, an A/B model).
 ///
 /// Only agent requests (ones that carry tools) are classified or escalated,
@@ -587,7 +647,10 @@ async fn choose_route(
         return (Route::Apex, serde_json::json!({ "reason": "apex" }));
     }
     let has_tools = request_has_tools(body);
-    let has_images = request_has_images(body);
+    // Every Flash model reads images, so a screenshot only moves a run to
+    // the Vision route when `ROUTER_VISION_FOR_IMAGES` is on.
+    let has_images = latest_has_images(body);
+    let to_vision = has_images && state.gateway.vision_for_images;
     let paid = user.is_some_and(|u| plan_rank(&u.tier) > 0);
 
     let (prior, calls_in_run): (Option<String>, i64) = match user {
@@ -620,6 +683,29 @@ async fn choose_route(
     };
 
     if prior == Some(Route::Escalated) {
+        let after = state.gateway.escalated_handback_calls;
+        if let (Some(u), true) = (user, after > 0 && !has_images) {
+            let (first, escalated_calls, handed_back): (Option<String>, i64, bool) = sqlx::query_as(
+                r#"
+                SELECT
+                  (SELECT routing_decision->'why'->>'reason' FROM gateway_requests
+                    WHERE user_id = $1 AND run_id = $2 AND route = 'escalated'
+                    ORDER BY created_at ASC LIMIT 1),
+                  (SELECT COUNT(*) FROM gateway_requests
+                    WHERE user_id = $1 AND run_id = $2 AND route = 'escalated'),
+                  EXISTS(SELECT 1 FROM gateway_requests
+                    WHERE user_id = $1 AND run_id = $2 AND routing_decision->'why'->>'reason' = 'handback')
+                "#,
+            )
+            .bind(&u.user_id)
+            .bind(run_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or((None, 0, true));
+            if should_hand_back(first.as_deref(), escalated_calls, handed_back, has_images, after) {
+                return (Route::Flash, serde_json::json!({ "reason": "handback", "escalated_calls": escalated_calls }));
+            }
+        }
         return (Route::Escalated, serde_json::json!({ "reason": "sticky" }));
     }
 
@@ -635,18 +721,18 @@ async fn choose_route(
                 }
             }
         }
-        if has_images && matches!(route, Route::Flash | Route::AbLuna | Route::AbHaiku | Route::AbGlm) {
+        if to_vision && matches!(route, Route::Flash | Route::AbLuna | Route::AbHaiku | Route::AbGlm) {
             return (Route::Vision, serde_json::json!({ "reason": "images", "from": route.as_str() }));
         }
         return (route, serde_json::json!({ "reason": "sticky" }));
     }
 
     if has_tools && can_escalate().await {
-        let (hard, cost) = classify_needs_strong_model(state, &last_user_text(body)).await;
+        let (hard, cost) = classify_needs_strong_model(state, &classifier_input(body)).await;
         if hard {
             return (Route::Escalated, serde_json::json!({ "reason": "classifier", "classifier_cost_usd": cost }));
         }
-        if has_images {
+        if to_vision {
             return (Route::Vision, serde_json::json!({ "reason": "images", "classifier_cost_usd": cost }));
         }
         if let Some(ab) = ab_route(run_id, if paid { state.gateway.router_ab_percent } else { 0 }) {
@@ -654,7 +740,7 @@ async fn choose_route(
         }
         return (Route::Flash, serde_json::json!({ "reason": "classifier_easy", "classifier_cost_usd": cost }));
     }
-    if has_images {
+    if to_vision {
         return (Route::Vision, serde_json::json!({ "reason": "images" }));
     }
     (Route::Flash, serde_json::json!({ "reason": "default" }))
@@ -684,11 +770,16 @@ fn load_gateway_providers() -> Vec<GatewayProvider> {
     ]
 }
 
-/// Ask OpenRouter to report the billed cost in the response's `usage`, and
-/// pass the effort level through as its unified `reasoning` parameter.
-fn prepare_upstream_body(body: &mut Value, model: &str) {
+/// Ask OpenRouter to report the billed cost in the response's `usage`, pass
+/// the effort level through as its unified `reasoning` parameter, and send
+/// the run id as `session_id` so every call of a run goes to the same
+/// provider and reuses its prompt cache.
+fn prepare_upstream_body(body: &mut Value, model: &str, run_id: &str) {
     let Some(obj) = body.as_object_mut() else { return };
     obj.insert("model".to_string(), Value::String(model.to_string()));
+    if !run_id.is_empty() && !obj.contains_key("session_id") {
+        obj.insert("session_id".to_string(), Value::String(run_id.chars().take(256).collect()));
+    }
     obj.insert("usage".to_string(), serde_json::json!({ "include": true }));
     // Effort may arrive as OpenAI's `reasoning_effort`; OpenRouter's own
     // `reasoning.effort` wins when both are set.
@@ -1226,6 +1317,47 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
     )
     .execute(db)
     .await?;
+
+    // A plan an admin picked by hand. While set, Stripe events don't change
+    // `tier` (they used to reset a hand-set Max to Pro on every renewal).
+    sqlx::query(
+        r#"
+        ALTER TABLE app_users
+        ADD COLUMN IF NOT EXISTS admin_tier TEXT CHECK (admin_tier IN ('free', 'pro', 'max'));
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // The web app (Better Auth) and the desktop app (Google directly) give the
+    // same person different ids. Every other id a person signs in with points
+    // at their one app_users row.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS app_user_aliases (
+            alias_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // One row per email. Fails while old duplicates are still there (see
+    // cloud-src/db/migrations/2026-11-25-merge-duplicate-app-users.sql), so
+    // it only warns: sign-in links by email either way.
+    if let Err(err) = sqlx::query(
+        r#"
+        CREATE UNIQUE INDEX IF NOT EXISTS app_users_email_lower_key
+        ON app_users (lower(email)) WHERE email <> '';
+        "#,
+    )
+    .execute(db)
+    .await
+    {
+        warn!("app_users email unique index not created (duplicate emails left?): {err}");
+    }
 
     sqlx::query(
         r#"
@@ -1856,7 +1988,12 @@ async fn ensure_gateway_access(
     Err(StatusCode::UNAUTHORIZED)
 }
 
+/// Background calls (chat titles) belong to a task already counted, so they
+/// are never a new task against the quota or the running-task limit.
 fn request_kind_from_headers(headers: &HeaderMap) -> RequestKind {
+    if header_str(headers, "x-zwork-trigger").is_some_and(|t| t.eq_ignore_ascii_case("background")) {
+        return RequestKind::Continuation;
+    }
     match headers
         .get("x-zwork-request-kind")
         .and_then(|v| v.to_str().ok())
@@ -1911,37 +2048,136 @@ fn run_id_from_headers(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
+const APP_USER_COLUMNS: &str = "user_id, email, name, tier, coupon_code, \
+     stripe_customer_id, subscription_id, subscription_status, \
+     subscription_price_id, subscription_current_period_end, created_at, updated_at";
+
+/// Which app_users row a sign-in belongs to.
+#[derive(Debug, PartialEq)]
+enum SignInMatch {
+    /// This id has a row, or was linked to one before.
+    Existing(String),
+    /// A new id with an email we already have: the same person signing in
+    /// from the other app. Link the id to that row.
+    LinkTo(String),
+    /// Someone new.
+    New,
+}
+
+fn match_sign_in(
+    login_id: &str,
+    linked_to: Option<String>,
+    id_has_row: bool,
+    row_with_email: Option<String>,
+) -> SignInMatch {
+    if let Some(user_id) = linked_to {
+        return SignInMatch::Existing(user_id);
+    }
+    if id_has_row {
+        return SignInMatch::Existing(login_id.to_string());
+    }
+    match row_with_email {
+        Some(user_id) => SignInMatch::LinkTo(user_id),
+        None => SignInMatch::New,
+    }
+}
+
+/// The row for a signed-in person, created on first sign-in. The web app and
+/// the desktop app give one person two different ids (Better Auth's and
+/// Google's), so both are matched to one row by email; before this, each app
+/// made its own row and a plan set on one didn't show in the other. Both
+/// emails are verified: Google's, and Better Auth's (requireEmailVerification).
 async fn upsert_app_user(
     state: &AppState,
     auth_user: &BetterAuthUser,
 ) -> Result<AppUser, StatusCode> {
-    let email = auth_user.email.clone().unwrap_or_default();
+    let email = auth_user.email.clone().unwrap_or_default().trim().to_string();
     let name = auth_user
         .name
         .clone()
         .unwrap_or_else(|| "zWork user".to_string());
+    let db_err = |_| StatusCode::INTERNAL_SERVER_ERROR;
 
-    sqlx::query_as::<_, AppUser>(
-        r#"
-        INSERT INTO app_users (user_id, email, name)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (user_id)
-        DO UPDATE SET
-            email = EXCLUDED.email,
-            name = EXCLUDED.name,
-            updated_at = NOW()
-        RETURNING user_id, email, name, tier, coupon_code,
-                  stripe_customer_id, subscription_id, subscription_status,
-                  subscription_price_id, subscription_current_period_end,
-                  created_at, updated_at
-        "#,
-    )
-    .bind(&auth_user.id)
-    .bind(&email)
-    .bind(&name)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    // Two first sign-ins at once can both see "New"; the email index stops
+    // the second insert, and the retry links it instead.
+    for _attempt in 0..2 {
+        let (linked_to, id_has_row, row_with_email): (Option<String>, bool, Option<String>) =
+            sqlx::query_as(
+                r#"
+                SELECT
+                    (SELECT user_id FROM app_user_aliases WHERE alias_id = $1),
+                    EXISTS (SELECT 1 FROM app_users WHERE user_id = $1),
+                    (SELECT user_id FROM app_users
+                      WHERE $2 <> '' AND lower(email) = lower($2)
+                      ORDER BY created_at LIMIT 1)
+                "#,
+            )
+            .bind(&auth_user.id)
+            .bind(&email)
+            .fetch_one(&state.db)
+            .await
+            .map_err(db_err)?;
+
+        let user_id = match match_sign_in(&auth_user.id, linked_to, id_has_row, row_with_email) {
+            SignInMatch::Existing(user_id) => user_id,
+            SignInMatch::LinkTo(user_id) => {
+                sqlx::query(
+                    "INSERT INTO app_user_aliases (alias_id, user_id) VALUES ($1, $2) \
+                     ON CONFLICT (alias_id) DO NOTHING",
+                )
+                .bind(&auth_user.id)
+                .bind(&user_id)
+                .execute(&state.db)
+                .await
+                .map_err(db_err)?;
+                user_id
+            }
+            SignInMatch::New => {
+                let inserted = sqlx::query_as::<_, AppUser>(&format!(
+                    "INSERT INTO app_users (user_id, email, name) VALUES ($1, $2, $3) \
+                     ON CONFLICT (user_id) DO NOTHING RETURNING {APP_USER_COLUMNS}"
+                ))
+                .bind(&auth_user.id)
+                .bind(&email)
+                .bind(&name)
+                .fetch_optional(&state.db)
+                .await;
+                match inserted {
+                    Ok(Some(user)) => return Ok(user),
+                    // Lost a race (same id or same email): look again.
+                    Ok(None) => continue,
+                    Err(sqlx::Error::Database(e)) if e.is_unique_violation() => continue,
+                    Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            }
+        };
+
+        // Keep the name and email fresh, unless the new email is another
+        // person's row.
+        return sqlx::query_as::<_, AppUser>(&format!(
+            r#"
+            UPDATE app_users
+            SET name = $3,
+                email = CASE
+                    WHEN $2 <> '' AND NOT EXISTS (
+                        SELECT 1 FROM app_users o
+                        WHERE lower(o.email) = lower($2) AND o.user_id <> $1
+                    ) THEN $2
+                    ELSE email
+                END,
+                updated_at = NOW()
+            WHERE user_id = $1
+            RETURNING {APP_USER_COLUMNS}
+            "#
+        ))
+        .bind(&user_id)
+        .bind(&email)
+        .bind(&name)
+        .fetch_one(&state.db)
+        .await
+        .map_err(db_err);
+    }
+    Err(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 fn is_owner_email(state: &AppState, email: &str) -> bool {
@@ -2917,7 +3153,7 @@ async fn ai_proxy(
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
         let mut attempt_body = body_json.clone();
-        prepare_upstream_body(&mut attempt_body, model_name);
+        prepare_upstream_body(&mut attempt_body, model_name, &run_id);
         if wants_stream {
             if let Some(obj) = attempt_body.as_object_mut() {
                 obj.insert("stream_options".to_string(), serde_json::json!({ "include_usage": true }));
@@ -3321,7 +3557,7 @@ async fn ai_proxy_anthropic(
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
         let mut attempt_body = body_json.clone();
-        prepare_upstream_body(&mut attempt_body, model_name);
+        prepare_upstream_body(&mut attempt_body, model_name, &run_id);
         if let Some(obj) = attempt_body.as_object_mut() {
             obj.insert("stream".to_string(), Value::Bool(true));
         }
@@ -3862,6 +4098,17 @@ fn subscription_tier(status: &str, price_id: Option<&String>) -> String {
     }
 }
 
+/// The plan a person gets: what they pay for, or the plan an admin picked if
+/// that's higher. So a renewal can't undo a hand-set Max, and an admin can't
+/// take away a plan someone pays for (cancel it in Stripe for that).
+/// The Stripe webhook's SQL does the same.
+fn effective_plan(admin_tier: Option<&str>, paid_tier: &str) -> String {
+    match admin_tier {
+        Some(admin) if plan_rank(admin) > plan_rank(paid_tier) => admin.to_string(),
+        _ => paid_tier.to_string(),
+    }
+}
+
 fn stripe_timestamp_to_datetime(value: Option<i64>) -> Option<DateTime<Utc>> {
     value.and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
 }
@@ -4104,7 +4351,8 @@ async fn stripe_webhook(
                     SET stripe_customer_id = NULLIF($2, ''),
                         subscription_id = NULLIF($3, ''),
                         updated_at = NOW()
-                    WHERE user_id = $1
+                    WHERE user_id = COALESCE(
+                        (SELECT a.user_id FROM app_user_aliases a WHERE a.alias_id = $1), $1)
                     "#,
                 )
                 .bind(user_id)
@@ -4163,62 +4411,71 @@ async fn stripe_webhook(
                 let is_active = status == "active" || status == "trialing";
                 let is_terminated = event_type == "customer.subscription.deleted"
                     || status == "canceled";
-                let result = if user_id.is_empty() {
-                    sqlx::query(
-                        r#"
-                        UPDATE app_users
-                        SET subscription_id = CASE WHEN $2 = 'customer.subscription.deleted' THEN NULL ELSE NULLIF($3, '') END,
-                            subscription_status = NULLIF($4, ''),
-                            subscription_price_id = $5,
-                            subscription_current_period_end = $6,
-                            tier = $7,
-                            subscription_started_at = COALESCE(subscription_started_at, CASE WHEN $8 THEN NOW() ELSE NULL END),
-                            subscription_ended_at = CASE WHEN $9 THEN NOW() ELSE subscription_ended_at END,
-                            updated_at = NOW()
-                        WHERE stripe_customer_id = $1
-                        "#,
+                // Find the row by user id (or an id linked to it), else by
+                // Stripe customer. `prev` holds the plan from before the
+                // update, for the audit log.
+                let stripe_tier = subscription_tier(status, price_id.as_ref());
+                let changed: Vec<(String, String, String)> = sqlx::query_as(
+                    r#"
+                    WITH prev AS (
+                        SELECT user_id, tier FROM app_users
+                        WHERE CASE
+                            WHEN $1 <> '' THEN user_id = COALESCE(
+                                (SELECT a.user_id FROM app_user_aliases a WHERE a.alias_id = $1), $1)
+                            ELSE stripe_customer_id = NULLIF($2, '')
+                        END
+                        FOR UPDATE
                     )
-                    .bind(customer_id)
-                    .bind(event_type)
-                    .bind(subscription_id)
-                    .bind(status)
-                    .bind(&price_id)
-                    .bind(current_period_end)
-                    .bind(subscription_tier(status, price_id.as_ref()))
-                    .bind(is_active)
-                    .bind(is_terminated)
-                    .execute(&state.db)
-                    .await
-                } else {
-                    sqlx::query(
-                        r#"
-                        UPDATE app_users
-                        SET stripe_customer_id = NULLIF($2, ''),
-                            subscription_id = CASE WHEN $3 = 'customer.subscription.deleted' THEN NULL ELSE NULLIF($4, '') END,
-                            subscription_status = NULLIF($5, ''),
-                            subscription_price_id = $6,
-                            subscription_current_period_end = $7,
-                            tier = $8,
-                            subscription_started_at = COALESCE(subscription_started_at, CASE WHEN $9 THEN NOW() ELSE NULL END),
-                            subscription_ended_at = CASE WHEN $10 THEN NOW() ELSE subscription_ended_at END,
-                            updated_at = NOW()
-                        WHERE user_id = $1
-                        "#,
+                    UPDATE app_users u
+                    SET stripe_customer_id = COALESCE(NULLIF($2, ''), u.stripe_customer_id),
+                        subscription_id = CASE WHEN $3 = 'customer.subscription.deleted' THEN NULL ELSE NULLIF($4, '') END,
+                        subscription_status = NULLIF($5, ''),
+                        subscription_price_id = $6,
+                        subscription_current_period_end = $7,
+                        tier = CASE
+                            WHEN u.admin_tier IS NOT NULL
+                             AND (CASE u.admin_tier WHEN 'max' THEN 3 WHEN 'pro' THEN 2 ELSE 1 END)
+                               > (CASE $8 WHEN 'max' THEN 3 WHEN 'pro' THEN 2 ELSE 1 END)
+                            THEN u.admin_tier ELSE $8 END,
+                        subscription_started_at = COALESCE(u.subscription_started_at, CASE WHEN $9 THEN NOW() ELSE NULL END),
+                        subscription_ended_at = CASE WHEN $10 THEN NOW() ELSE u.subscription_ended_at END,
+                        updated_at = NOW()
+                    FROM prev
+                    WHERE u.user_id = prev.user_id
+                    RETURNING u.user_id, prev.tier, u.tier
+                    "#,
+                )
+                .bind(&user_id)
+                .bind(customer_id)
+                .bind(event_type)
+                .bind(subscription_id)
+                .bind(status)
+                .bind(&price_id)
+                .bind(current_period_end)
+                .bind(&stripe_tier)
+                .bind(is_active)
+                .bind(is_terminated)
+                .fetch_all(&state.db)
+                .await
+                .unwrap_or_else(|err| {
+                    error!("stripe webhook: app_users update failed: {err}");
+                    Vec::new()
+                });
+                for (target, from, to) in changed.iter().filter(|(_, from, to)| from != to) {
+                    audit_admin_action(
+                        &state,
+                        Some("stripe_webhook"),
+                        "tier_change",
+                        Some(target),
+                        Some(serde_json::json!({
+                            "from": from,
+                            "to": to,
+                            "stripe_event": event_type,
+                            "subscription_status": status,
+                        })),
                     )
-                    .bind(user_id)
-                    .bind(customer_id)
-                    .bind(event_type)
-                    .bind(subscription_id)
-                    .bind(status)
-                    .bind(&price_id)
-                    .bind(current_period_end)
-                    .bind(subscription_tier(status, price_id.as_ref()))
-                    .bind(is_active)
-                    .bind(is_terminated)
-                    .execute(&state.db)
-                    .await
-                };
-                let _ = result;
+                    .await;
+                }
             }
         }
         _ => {}
@@ -4347,7 +4604,7 @@ async fn redeem_coupon(
     let user = sqlx::query_as::<_, AppUser>(
         r#"
         UPDATE app_users
-        SET tier = 'pro',
+        SET tier = CASE WHEN tier = 'max' THEN 'max' ELSE 'pro' END,
             coupon_code = $2,
             updated_at = NOW()
         WHERE user_id = $1
@@ -4641,32 +4898,37 @@ async fn admin_update_user_tier(
 ) -> Result<Json<AppUser>, StatusCode> {
     let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
 
-    let valid_tiers = ["free", "pro", "max"];
-    if !valid_tiers.contains(&body.tier.as_str()) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    // "free" / "pro" / "max" pin the plan: Stripe events keep it unless the
+    // person pays for more (see effective_plan). "auto" unpins it and goes
+    // back to what the subscription pays for.
+    let pinned = match body.tier.as_str() {
+        "free" | "pro" | "max" => Some(body.tier.clone()),
+        "auto" => None,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
 
-    // Capture the prior tier for the audit trail before mutating.
-    let prior_tier: Option<String> = sqlx::query_scalar(
-        r#"SELECT tier FROM app_users WHERE user_id = $1"#,
+    // Capture the prior plan for the audit trail before mutating.
+    let (prior_tier, status, price_id): (String, Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT tier, subscription_status, subscription_price_id FROM app_users WHERE user_id = $1"#,
     )
     .bind(&user_id)
     .fetch_optional(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let paid = subscription_tier(status.as_deref().unwrap_or(""), price_id.as_ref());
+    let tier = effective_plan(pinned.as_deref(), &paid);
 
-    let user = sqlx::query_as::<_, AppUser>(
+    let user = sqlx::query_as::<_, AppUser>(&format!(
         r#"
         UPDATE app_users
-        SET tier = $1, updated_at = NOW()
-        WHERE user_id = $2
-        RETURNING user_id, email, name, tier, coupon_code,
-                  stripe_customer_id, subscription_id, subscription_status,
-                  subscription_price_id, subscription_current_period_end,
-                  created_at, updated_at
-        "#,
-    )
-    .bind(&body.tier)
+        SET tier = $1, admin_tier = $2, updated_at = NOW()
+        WHERE user_id = $3
+        RETURNING {APP_USER_COLUMNS}
+        "#
+    ))
+    .bind(&tier)
+    .bind(&pinned)
     .bind(&user_id)
     .fetch_optional(&state.db)
     .await
@@ -4680,7 +4942,8 @@ async fn admin_update_user_tier(
         Some(&user_id),
         Some(serde_json::json!({
             "from": prior_tier,
-            "to": body.tier,
+            "to": tier,
+            "pinned": pinned.is_some(),
         })),
     )
     .await;
@@ -7090,27 +7353,14 @@ async fn desktop_auth_exchange(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let claimed = sqlx::query_as::<_, AppUser>(
+    let claimed = sqlx::query_as::<_, (String, String, String)>(
         r#"
-        WITH claimed AS (
-            UPDATE desktop_auth_codes
-            SET used_at = NOW()
-            WHERE code = $1
-              AND used_at IS NULL
-              AND expires_at > NOW()
-            RETURNING user_id, email, name
-        )
-        INSERT INTO app_users (user_id, email, name)
-        SELECT user_id, email, name FROM claimed
-        ON CONFLICT (user_id)
-        DO UPDATE SET
-            email = EXCLUDED.email,
-            name = EXCLUDED.name,
-            updated_at = NOW()
-        RETURNING user_id, email, name, tier, coupon_code,
-                  stripe_customer_id, subscription_id, subscription_status,
-                  subscription_price_id, subscription_current_period_end,
-                  created_at, updated_at
+        UPDATE desktop_auth_codes
+        SET used_at = NOW()
+        WHERE code = $1
+          AND used_at IS NULL
+          AND expires_at > NOW()
+        RETURNING user_id, email, name
         "#,
     )
     .bind(code)
@@ -7119,7 +7369,16 @@ async fn desktop_auth_exchange(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    Ok(Json(mint_desktop_access_token(&state, &claimed).await?))
+    // Same matching as every other sign-in, so a desktop sign-in lands on the
+    // person's one row.
+    let (user_id, email, name) = claimed;
+    let app_user = upsert_app_user(
+        &state,
+        &BetterAuthUser { id: user_id, email: Some(email), name: Some(name) },
+    )
+    .await?;
+
+    Ok(Json(mint_desktop_access_token(&state, &app_user).await?))
 }
 
 async fn desktop_auth_logout(
@@ -7820,12 +8079,12 @@ async fn main() {
                 .ok()
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(20),
-            pro_weekly_usd: env_f64("PRO_WEEKLY_USD", 0.92),
-            max_weekly_usd: env_f64("MAX_WEEKLY_USD", 3.83),
+            pro_weekly_usd: env_f64("PRO_WEEKLY_USD", 1.50),
+            max_weekly_usd: env_f64("MAX_WEEKLY_USD", 6.00),
             free_pool_weekly_usd: env_f64("FREE_POOL_WEEKLY_USD", 15.0),
-            free_user_weekly_min_usd: env_f64("FREE_USER_WEEKLY_MIN_USD", 0.03),
-            free_user_weekly_max_usd: env_f64("FREE_USER_WEEKLY_MAX_USD", 0.10),
-            five_hour_share: env_f64("FIVE_HOUR_SHARE", 0.35),
+            free_user_weekly_min_usd: env_f64("FREE_USER_WEEKLY_MIN_USD", 0.05),
+            free_user_weekly_max_usd: env_f64("FREE_USER_WEEKLY_MAX_USD", 0.25),
+            five_hour_share: env_f64("FIVE_HOUR_SHARE", 0.25),
             free_escalations_30d: std::env::var("FREE_ESCALATIONS_30D")
                 .ok()
                 .and_then(|v| v.parse::<i64>().ok())
@@ -7833,12 +8092,18 @@ async fn main() {
             router_ab_percent: std::env::var("ROUTER_AB_PERCENT")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(5)
+                .unwrap_or(0)
                 .min(100),
             escalate_after_calls: std::env::var("ROUTER_ESCALATE_AFTER_CALLS")
                 .ok()
                 .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(40),
+                .unwrap_or(60),
+            escalated_handback_calls: std::env::var("ROUTER_ESCALATED_HANDBACK_CALLS")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(6),
+            vision_for_images: std::env::var("ROUTER_VISION_FOR_IMAGES")
+                .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
             dev_coupon_codes: std::env::var("DEV_COUPON_CODES")
@@ -8104,6 +8369,45 @@ mod router_tests {
     use super::*;
 
     #[test]
+    fn stripe_renewal_keeps_a_hand_set_plan() {
+        // The bug: admin set Max on a Pro subscriber, the monthly renewal
+        // put them back on Pro.
+        assert_eq!(effective_plan(Some("max"), "pro"), "max");
+        // Not pinned: whatever they pay for.
+        assert_eq!(effective_plan(None, "pro"), "pro");
+        assert_eq!(effective_plan(None, "free"), "free");
+        // Pinned lower than what they pay for: they keep what they pay for.
+        assert_eq!(effective_plan(Some("free"), "pro"), "pro");
+        // A comp outlives a cancelled subscription.
+        assert_eq!(effective_plan(Some("pro"), "free"), "pro");
+    }
+
+    #[test]
+    fn one_person_signing_in_from_web_and_desktop_gets_one_row() {
+        let new = |id| match_sign_in(id, None, false, None);
+        // First sign-in anywhere: a new row.
+        assert_eq!(new("ba_123"), SignInMatch::New);
+        // The same id again: that row.
+        assert_eq!(match_sign_in("ba_123", None, true, Some("ba_123".into())), SignInMatch::Existing("ba_123".into()));
+        // The other app's id with the same email: link it, no second row.
+        assert_eq!(
+            match_sign_in("google_987", None, false, Some("ba_123".into())),
+            SignInMatch::LinkTo("ba_123".into())
+        );
+        // Once linked, that id always means the first row, whatever the email.
+        assert_eq!(
+            match_sign_in("google_987", Some("ba_123".into()), false, None),
+            SignInMatch::Existing("ba_123".into())
+        );
+        // A linked id that also has an old row of its own (left from before
+        // the merge) still goes to the linked row.
+        assert_eq!(
+            match_sign_in("google_987", Some("ba_123".into()), true, Some("google_987".into())),
+            SignInMatch::Existing("ba_123".into())
+        );
+    }
+
+    #[test]
     fn reads_generated_image_from_openrouter_response() {
         let ok = serde_json::json!({"choices":[{"message":{"images":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}}]});
         assert_eq!(first_generated_image(&ok).as_deref(), Some("data:image/png;base64,AAAA"));
@@ -8146,12 +8450,69 @@ mod router_tests {
             { "role": "user", "content": [{ "type": "text", "text": "what is this" }, { "type": "image_url", "image_url": { "url": "data:" } }] },
         ]});
         assert!(request_has_images(&openai) && request_has_tools(&openai));
-        assert_eq!(last_user_text(&openai), "what is this");
+        assert_eq!(classifier_input(&openai), "what is this");
         let anthropic = serde_json::json!({ "messages": [
             { "role": "user", "content": [{ "type": "tool_result", "content": [{ "type": "image", "source": {} }] }] },
         ]});
         assert!(request_has_images(&anthropic) && !request_has_tools(&anthropic));
         assert!(!request_has_images(&serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] })));
+    }
+
+    #[test]
+    fn only_new_images_count() {
+        let shot = serde_json::json!({ "role": "tool", "content": [{ "type": "image_url", "image_url": { "url": "data:" } }] });
+        let reply = serde_json::json!({ "role": "assistant", "content": "clicked" });
+        let text = serde_json::json!({ "role": "tool", "content": "ok" });
+        assert!(latest_has_images(&serde_json::json!({ "messages": [reply.clone(), shot.clone()] })));
+        assert!(!latest_has_images(&serde_json::json!({ "messages": [shot.clone(), reply.clone(), text.clone()] })), "old screenshot");
+        assert!(latest_has_images(&serde_json::json!({ "messages": [shot.clone()] })));
+        assert!(!latest_has_images(&serde_json::json!({ "messages": [] })));
+    }
+
+    #[test]
+    fn classifier_reads_what_the_user_typed() {
+        let prefix = "<turn-context>\n<current-time>2026-11-25 10:00:00</current-time>\n</turn-context>";
+        let work = "## Work done so far\n".to_string() + &"earlier step. ".repeat(400);
+        let plain = serde_json::json!({ "messages": [
+            { "role": "user", "content": format!("{prefix}\n\n{work}\n\nrename this file") },
+        ]});
+        let input = classifier_input(&plain);
+        assert!(input.ends_with("rename this file"));
+        assert!(!input.contains("<turn-context>"));
+        assert!(input.chars().count() <= 2000);
+
+        // With attachments the app's context is the last text block.
+        let blocks = serde_json::json!({ "messages": [
+            { "role": "user", "content": [
+                { "type": "text", "text": "summarise the attached report" },
+                { "type": "image_url", "image_url": { "url": "data:" } },
+                { "type": "text", "text": format!("{prefix}\n\n## News headlines\nx") },
+            ]},
+        ]});
+        assert_eq!(classifier_input(&blocks), "summarise the attached report");
+        assert_eq!(classifier_input(&serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] })), "hi");
+        assert_eq!(strip_turn_context("a</turn-context>b<turn-context>"), "a</turn-context>b<turn-context>");
+    }
+
+    #[test]
+    fn classifier_escalations_hand_back_once() {
+        assert!(should_hand_back(Some("classifier"), 6, false, false, 6));
+        assert!(!should_hand_back(Some("classifier"), 5, false, false, 6));
+        assert!(!should_hand_back(Some("classifier"), 9, true, false, 6), "only once");
+        assert!(!should_hand_back(Some("classifier"), 9, false, true, 6), "images stay");
+        assert!(!should_hand_back(Some("repeated_tool_call"), 20, false, false, 6), "struggling runs stay");
+        assert!(!should_hand_back(None, 20, false, false, 6));
+        assert!(!should_hand_back(Some("classifier"), 20, false, false, 0), "0 turns it off");
+    }
+
+    #[test]
+    fn background_calls_are_never_new_tasks() {
+        let mut headers = HeaderMap::new();
+        assert!(request_kind_from_headers(&headers) == RequestKind::Root);
+        headers.insert("x-zwork-trigger", "background".parse().unwrap());
+        assert!(request_kind_from_headers(&headers) == RequestKind::Continuation);
+        headers.insert("x-zwork-trigger", "chat".parse().unwrap());
+        assert!(request_kind_from_headers(&headers) == RequestKind::Root);
     }
 
     #[test]
@@ -8174,6 +8535,16 @@ mod router_tests {
         ]}]});
         assert_eq!(struggle_signals(&anthropic).recent_errors, 3);
 
+        // Look, act, look again: the same capture between actions is fine.
+        let named = |name: &str, args: &str| serde_json::json!({ "role": "assistant", "tool_calls": [{ "function": { "name": name, "arguments": args } }] });
+        let observing = serde_json::json!({ "messages": [
+            named("desktop_capture", "{}"), result("tree"), named("desktop_key", "1"), result("ok"),
+            named("desktop_capture", "{}"), result("tree"), named("desktop_key", "2"), result("ok"),
+            named("desktop_capture", "{}"), result("tree"),
+        ]});
+        assert_eq!(struggle_signals(&observing).repeated_call, 1);
+        assert_eq!(should_escalate(&struggle_signals(&observing), 10, 60), None);
+
         let healthy = serde_json::json!({ "messages": [call("a"), result("ok"), call("b"), result("done")] });
         assert_eq!(should_escalate(&struggle_signals(&healthy), 3, 40), None);
         assert_eq!(should_escalate(&struggle_signals(&healthy), 40, 40), Some("long_run"));
@@ -8183,21 +8554,25 @@ mod router_tests {
     #[test]
     fn upstream_body_gets_model_usage_and_effort() {
         let mut body = serde_json::json!({ "model": "zwork-auto", "reasoning_effort": "high" });
-        prepare_upstream_body(&mut body, MIMO_PRO);
+        prepare_upstream_body(&mut body, MIMO_PRO, "run-1");
         assert_eq!(body["model"], MIMO_PRO);
         assert_eq!(body["usage"]["include"], true);
         assert_eq!(body["reasoning"]["effort"], "high");
         assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["session_id"], "run-1");
 
         // Sol can't run with reasoning off; drop the request to disable it.
         for off in [serde_json::json!({ "effort": "none" }), serde_json::json!({ "enabled": false })] {
             let mut body = serde_json::json!({ "model": "zwork-apex", "reasoning": off });
-            prepare_upstream_body(&mut body, GPT_SOL);
+            prepare_upstream_body(&mut body, GPT_SOL, "");
             assert!(body.get("reasoning").is_none());
         }
         let mut body = serde_json::json!({ "model": "zwork-auto", "reasoning": { "effort": "none" } });
-        prepare_upstream_body(&mut body, DEEPSEEK_FLASH);
+        prepare_upstream_body(&mut body, DEEPSEEK_FLASH, "run-1");
         assert_eq!(body["reasoning"]["effort"], "none");
+        let mut body = serde_json::json!({ "session_id": "client" });
+        prepare_upstream_body(&mut body, DEEPSEEK_FLASH, "run-1");
+        assert_eq!(body["session_id"], "client");
     }
 
     #[test]

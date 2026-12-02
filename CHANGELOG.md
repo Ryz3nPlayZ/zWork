@@ -2,7 +2,7 @@
 
 All notable changes to zWork are documented in this file.
 
-## v0.7.2-beta.1
+## v0.7.3-beta.1
 
 A test build of the work below, from the `test/today-mail` branch. Not published as a release.
 
@@ -13,6 +13,19 @@ A test build of the work below, from the `test/today-mail` branch. Not published
 
 ### Fixes
 - Two tests that failed now and then on a busy machine (a hook-chain test that compared two separate timestamps, and a dropped-run test that saw a killed but not yet reaped process) no longer do.
+
+## v0.7.2
+
+### New
+- **The agent can search past chats.** "Like last time" and "what did we decide" now get looked up instead of guessed. A new search finds the earlier chats that mention it, with a few short quotes, and any one of them can be read in full.
+- **Big results from connected apps are no longer cut off.** When a connected app returns more than fits, zWork saves the whole thing to a file and tells the agent how to read on from there, instead of throwing the rest away.
+
+### Improvements
+- **The agent can fix and forget.** A saved memory that's out of date can be replaced or removed when you ask, instead of piling up contradicting notes. Scheduled tasks can do the same with their own saved notes. If the piece the agent quotes matches more than one saved note, nothing changes and it asks for a longer quote.
+
+### Fixes
+- **A long email no longer breaks a connector reply.** Very long results were cut at a fixed point, which could land in the middle of a character and crash. The cut now falls between characters.
+- **Connectors matches the rest of the app.** The Add a connector and Import dialogs use the same look as every other dialog, the three ways to add a server share one control, and the app detail pages line up with the shared title and spacing.
 
 ## v0.7.1
 

@@ -195,8 +195,37 @@ pub fn append_task(task_id: &str, content: &str) -> Result<String, String> {
     }
 }
 
-/// Replace the first entry that contains `substring` with `content`.
-#[allow(dead_code)]
+/// Bytes the entries take once joined, as counted against `char_limit`.
+fn size(entries: &[String]) -> usize {
+    entries.iter().map(|e| e.len()).sum::<usize>() + entries.len().saturating_sub(1) * ENTRY_DELIMITER.len()
+}
+
+/// Index of the one entry containing `substring`. Several matches is an error
+/// so a short substring can't change or delete the wrong fact.
+fn find_one(entries: &[String], label: &str, substring: &str) -> Result<usize, String> {
+    let substring = substring.trim();
+    if substring.is_empty() {
+        return Err("Say which saved entry to change: pass a short piece of it as old_text.".to_string());
+    }
+    let hits: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.contains(substring))
+        .map(|(i, _)| i)
+        .collect();
+    match hits[..] {
+        [i] => Ok(i),
+        [] => Err(format!("No entry in {} contains '{}'.", label, substring)),
+        _ => Err(format!(
+            "{} entries in {} contain '{}'. Use a longer piece of the one you mean.",
+            hits.len(),
+            label,
+            substring
+        )),
+    }
+}
+
+/// Replace the one entry that contains `substring` with `content`.
 pub fn replace(target: MemoryTarget, substring: &str, content: &str) -> Result<String, String> {
     let content = content.trim();
     if content.is_empty() {
@@ -205,21 +234,13 @@ pub fn replace(target: MemoryTarget, substring: &str, content: &str) -> Result<S
 
     let path = target.path();
     let mut entries = read_entries(&path);
-
-    let mut replaced = false;
-    for entry in entries.iter_mut() {
-        if entry.contains(substring) {
-            *entry = content.to_string();
-            replaced = true;
-            break;
-        }
-    }
-
-    if !replaced {
+    let i = find_one(&entries, target.label(), substring)?;
+    entries[i] = content.to_string();
+    if size(&entries) > target.char_limit() {
         return Err(format!(
-            "No entry in {} contains '{}'.",
+            "That would put {} over its size limit ({} chars). Shorten it or remove an older entry first.",
             target.label(),
-            substring
+            target.char_limit()
         ));
     }
 
@@ -230,27 +251,56 @@ pub fn replace(target: MemoryTarget, substring: &str, content: &str) -> Result<S
     }
 }
 
-/// Remove the first entry that contains `substring`.
-#[allow(dead_code)]
+/// Remove the one entry that contains `substring`.
 pub fn remove(target: MemoryTarget, substring: &str) -> Result<String, String> {
     let path = target.path();
     let mut entries = read_entries(&path);
-
-    let before = entries.len();
-    entries.retain(|e| !e.contains(substring));
-
-    if entries.len() == before {
-        return Err(format!(
-            "No entry in {} contains '{}'.",
-            target.label(),
-            substring
-        ));
-    }
+    let i = find_one(&entries, target.label(), substring)?;
+    entries.remove(i);
 
     let serialized = entries.join(ENTRY_DELIMITER);
     match fs::write(&path, serialized) {
         Ok(_) => Ok(format!("Removed from {}.", target.label())),
         Err(e) => Err(format!("Failed to write {}: {}", target.label(), e)),
+    }
+}
+
+/// Replace the one entry that contains `substring` in a scheduled task's memory file.
+pub fn replace_task(task_id: &str, substring: &str, content: &str) -> Result<String, String> {
+    let content = content.trim();
+    if content.is_empty() {
+        return Err("Replacement content is empty.".to_string());
+    }
+
+    let path = task_memory_path(task_id);
+    let mut entries = read_entries(&path);
+    let i = find_one(&entries, "this task's memory", substring)?;
+    entries[i] = content.to_string();
+    if size(&entries) > TASK_CHAR_LIMIT {
+        return Err(format!(
+            "That would put this task's memory over its size limit ({} chars). Shorten it or remove an older entry first.",
+            TASK_CHAR_LIMIT
+        ));
+    }
+
+    let serialized = entries.join(ENTRY_DELIMITER);
+    match fs::write(&path, serialized) {
+        Ok(_) => Ok("Updated task memory.".to_string()),
+        Err(e) => Err(format!("Failed to write task memory: {}", e)),
+    }
+}
+
+/// Remove the one entry that contains `substring` from a scheduled task's memory file.
+pub fn remove_task(task_id: &str, substring: &str) -> Result<String, String> {
+    let path = task_memory_path(task_id);
+    let mut entries = read_entries(&path);
+    let i = find_one(&entries, "this task's memory", substring)?;
+    entries.remove(i);
+
+    let serialized = entries.join(ENTRY_DELIMITER);
+    match fs::write(&path, serialized) {
+        Ok(_) => Ok("Removed from task memory.".to_string()),
+        Err(e) => Err(format!("Failed to write task memory: {}", e)),
     }
 }
 
@@ -303,4 +353,71 @@ pub fn build_timeline_block() -> String {
         next_week_start = date_fmt(next_monday),
         next_week_end = date_fmt(next_sunday),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Env-mutating test: holds HOME_ENV_LOCK and cleans up after itself.
+    #[test]
+    fn replace_and_remove_touch_exactly_one_entry() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-memory-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let t = MemoryTarget::Memory;
+        append(t, "Invoices go out on the 1st").unwrap();
+        append(t, "Invoices are sent from billing@ address").unwrap();
+        append(t, "Report deadline is Friday").unwrap();
+
+        // Ambiguous match changes nothing.
+        assert!(replace(t, "Invoices", "x").unwrap_err().contains("2 entries"));
+        assert!(remove(t, "Invoices").is_err());
+        assert!(remove(t, "nothing like this").is_err());
+
+        replace(t, "deadline", "Report deadline moved to Monday").unwrap();
+        remove(t, "on the 1st").unwrap();
+        assert_eq!(
+            read_entries(&t.path()),
+            vec!["Invoices are sent from billing@ address", "Report deadline moved to Monday"]
+        );
+        assert!(replace(t, "Monday", &"y".repeat(t.char_limit())).unwrap_err().contains("size limit"));
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Env-mutating test: holds HOME_ENV_LOCK and cleans up after itself.
+    #[test]
+    fn task_notes_can_be_replaced_and_removed() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-memory-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        append_task("task-1", "The vendor sent the invoice on the 3rd").unwrap();
+        append_task("task-1", "The invoice totals live in Reports/monthly.xlsx").unwrap();
+
+        // Ambiguous match changes nothing.
+        assert!(replace_task("task-1", "invoice", "x").unwrap_err().contains("entries"));
+        assert!(remove_task("task-1", "invoice").is_err());
+
+        replace_task("task-1", "on the 3rd", "The vendor sent the invoice on the 5th").unwrap();
+        remove_task("task-1", "monthly.xlsx").unwrap();
+        assert_eq!(
+            read_entries(&task_memory_path("task-1")),
+            vec!["The vendor sent the invoice on the 5th"]
+        );
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

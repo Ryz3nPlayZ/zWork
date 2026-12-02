@@ -219,6 +219,19 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             }
         }),
         json!({
+            "name": "search_chats",
+            "description": "Search the user's past chats with you, to recall what was discussed, decided or made before (\"like last time\", \"what did we decide about…\"). Returns matching chats with short excerpts. Pass a result's chat_id to read that chat in full.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words to look for. Every word must appear in the chat, so use a few distinctive ones." },
+                    "chat_id": { "type": "string", "description": "Read this past chat in full instead of searching." },
+                    "limit": { "type": "integer", "description": "Most chats to return (default 5, max 20)." }
+                },
+                "required": []
+            }
+        }),
+        json!({
             "name": "read_skill",
             "description": "Load the playbook for a domain-specific skill by slug.",
             "parameters": {
@@ -416,14 +429,16 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "save_memory",
-            "description": "Save a fact to the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task.",
+            "description": "Save, fix or forget a fact in the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task; its saved notes can be fixed and forgotten the same way. When a saved fact is out of date, replace it instead of adding a second one that contradicts it.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "content": { "type": "string", "description": "The fact to remember" },
+                    "action": { "type": "string", "enum": ["add", "replace", "remove"], "description": "add (default): save a new fact. replace: swap the saved fact containing old_text for content. remove: delete the saved fact containing old_text (when it's wrong, or the user asks you to forget it)." },
+                    "content": { "type": "string", "description": "The fact to remember (for add and replace)" },
+                    "old_text": { "type": "string", "description": "For replace and remove: a short piece of the saved fact, unique enough to match only that one." },
                     "target": { "type": "string", "description": "Which memory file to write to. Use 'memory' (default), 'user', or 'task' (scheduled tasks only)." }
                 },
-                "required": ["content"]
+                "required": []
             }
         }));
         schemas.push(json!({
@@ -872,6 +887,37 @@ pub fn execute_tool(
             "search_mail" => crate::mail::run_search_tool(&params),
             "read_mail" => crate::mail::run_read_tool(&params),
             "search_notes" | "read_note" | "save_note" => crate::notes::run_tool(&name, &params),
+            "search_chats" => {
+                let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let (query, past_id) = (arg("query"), arg("chat_id"));
+                if !past_id.is_empty() {
+                    match crate::chatstore::transcript(&past_id) {
+                        Some(text) => Ok(crate::harness::tools::truncate::truncate_or_spill("", &text, "md")),
+                        None => Ok(format!("No past chat with id '{past_id}'.")),
+                    }
+                } else if query.is_empty() {
+                    Ok("Pass a query to search past chats, or a chat_id to read one.".to_string())
+                } else {
+                    let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(5).clamp(1, 20) as usize;
+                    let hits = crate::chatstore::search(&query, &chat_id, limit);
+                    if hits.is_empty() {
+                        Ok(format!("No past chats mention all of: {query}. Try fewer or different words."))
+                    } else {
+                        let mut out = format!("{} past chat(s) match:\n", hits.len());
+                        for h in hits {
+                            let date = chrono::DateTime::from_timestamp_millis(h.updated_at as i64)
+                                .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
+                                .unwrap_or_default();
+                            let kind = if h.kind == "automation" { ", scheduled task run" } else { "" };
+                            out.push_str(&format!("\n\"{}\" ({date}{kind}) chat_id: {}\n", h.title, h.id));
+                            for e in h.excerpts {
+                                out.push_str(&format!("  {e}\n"));
+                            }
+                        }
+                        Ok(out)
+                    }
+                }
+            }
             "read_skill" => {
                 let slug = params.get("slug").and_then(|v| v.as_str()).unwrap_or("");
                 match crate::skills::read_skill(slug) {
@@ -887,15 +933,24 @@ pub fn execute_tool(
                 // resolve the owning task by matching this chat against the
                 // scheduled task's last_chat_id (set when the run starts).
                 // Interactive chats have no task context, so "task" is rejected.
+                let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("add");
                 if target_str.eq_ignore_ascii_case("task") {
                     let task = crate::schedulestore::get_all()
                         .into_iter()
                         .find(|t| t.last_chat_id.as_deref() == Some(chat_id.as_str()));
                     match task {
-                        Some(t) => match crate::memory::append_task(&t.id, content) {
-                            Ok(msg) => Ok(msg),
-                            Err(e) => Ok(format!("Could not save task memory: {}", e)),
-                        },
+                        Some(t) => {
+                            let old_text = params.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
+                            let done = match action {
+                                "replace" => crate::memory::replace_task(&t.id, old_text, content),
+                                "remove" => crate::memory::remove_task(&t.id, old_text),
+                                _ => crate::memory::append_task(&t.id, content),
+                            };
+                            match done {
+                                Ok(msg) => Ok(msg),
+                                Err(e) => Ok(format!("Could not save task memory: {}", e)),
+                            }
+                        }
                         None => Ok(
                             "Task memory is only available inside a scheduled-task run. \
                              Use `target: \"memory\"` for general memory."
@@ -906,7 +961,13 @@ pub fn execute_tool(
                     let target = target_str
                         .parse::<crate::memory::MemoryTarget>()
                         .unwrap_or(crate::memory::MemoryTarget::Memory);
-                    match crate::memory::append(target, content) {
+                    let old_text = params.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
+                    let done = match action {
+                        "replace" => crate::memory::replace(target, old_text, content),
+                        "remove" => crate::memory::remove(target, old_text),
+                        _ => crate::memory::append(target, content),
+                    };
+                    match done {
                         Ok(msg) => Ok(msg),
                         Err(e) => Ok(format!("Could not save memory: {}", e)),
                     }

@@ -552,7 +552,7 @@ function ModelsPanel({
           setOllamaPullProgress("Done");
         } else if (rec.total && rec.completed != null) {
           const pct = rec.total > 0 ? Math.round((rec.completed / rec.total) * 100) : 0;
-          setOllamaPullProgress(`${rec.status} — ${pct}%`);
+          setOllamaPullProgress(`${rec.status} ${pct}%`);
         } else {
           setOllamaPullProgress(rec.status);
         }
@@ -640,7 +640,7 @@ function ModelsPanel({
         <div>
           <h2 className="text-[17px] font-semibold tracking-tight text-ink">Models</h2>
           <p className="mt-1 text-[13px] leading-5 text-ink-muted">
-            Bring any model from 150+ providers — Anthropic, OpenAI, Gemini, OpenRouter, local Ollama and more.
+            Bring any model from 150+ providers: Anthropic, OpenAI, Gemini, OpenRouter, local Ollama and more.
           </p>
         </div>
         <Button icon={<Plus />} onClick={openNew}>
@@ -753,7 +753,7 @@ function ModelsPanel({
                   )}
                   {credStatus?.configured
                     ? "Reusing local credentials from ~/.claude/"
-                    : "Local credentials not detected — install them first"}
+                    : "Local credentials not detected. Install them first"}
                 </span>
               </div>
             ) : (
@@ -763,10 +763,10 @@ function ModelsPanel({
                   maskedKey
                     ? `Currently stored: ${maskedKey}. Leave blank to keep it.`
                     : credStatus?.source === "env"
-                      ? "Found in your environment — leave blank to use it."
+                      ? "Found in your environment. Leave blank to use it."
                       : provider?.env?.length
                         ? `Stored locally. You can also set ${provider.env[0]} in your environment.`
-                        : "Stored locally — only ever sent to this provider."
+                        : "Stored locally. Only ever sent to this provider."
                 }
               >
                 <div className="flex items-center rounded-lg border border-line bg-paper focus-within:border-line-strong">
@@ -854,7 +854,7 @@ function ModelsPanel({
                         ? "Models auto-load when Ollama is running."
                         : ollamaModels.length === 0
                           ? ollamaError || "No models found."
-                          : `${ollamaModels.length} model${ollamaModels.length === 1 ? "" : "s"} installed — click to use:`}
+                          : `${ollamaModels.length} model${ollamaModels.length === 1 ? "" : "s"} installed. Click one to use it:`}
                   </span>
                   <Button
                     icon={<RefreshCw className={cn(ollamaLoading && "animate-spin")} />}
@@ -895,7 +895,7 @@ function ModelsPanel({
                         void pullOllamaModel();
                       }
                     }}
-                    placeholder="Pull a model — e.g. llama3.2"
+                    placeholder="Pull a model, e.g. llama3.2"
                     disabled={ollamaPulling}
                     className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-paper px-2.5 font-mono text-[12px] text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none disabled:opacity-50"
                   />

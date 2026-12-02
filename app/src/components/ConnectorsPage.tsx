@@ -521,7 +521,7 @@ function AppDetail({
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-paper">
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[760px] px-6 pb-16 pt-6 animate-fade-in">
+        <div className="mx-auto w-full max-w-[760px] px-6 pb-16 pt-8 animate-fade-in">
           <button
             type="button"
             onClick={onBack}
@@ -534,7 +534,7 @@ function AppDetail({
           <header className="mt-5 flex flex-wrap items-center gap-4">
             <AppLogoTile app={app} size="xl" />
             <div className="min-w-0 flex-1">
-              <h1 className="text-[24px] font-semibold tracking-tight text-ink">{app.name}</h1>
+              <h1 className="text-[22px] font-semibold tracking-tight text-ink">{app.name}</h1>
               <p className="flex items-center gap-3 text-[13px] text-ink-muted">
                 {entry ? `By ${entry.maker}` : shelfId ? shelfTitle(shelfId) : "App"}
                 {connected && <Badge tone="success">Connected</Badge>}
