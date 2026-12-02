@@ -87,6 +87,14 @@ WHERE o.stripe_customer_id IS NOT NULL
   AND k.stripe_customer_id IS NOT NULL
   AND o.stripe_customer_id <> k.stripe_customer_id;
 
+\echo '== People with a subscription on more than one of their rows (they may be paying twice: cancel the extra one in Stripe; the kept row tracks the first listed)'
+SELECT md5(r.email_key) AS email_hash,
+       string_agg(u.subscription_id || ' (' || COALESCE(u.subscription_status, '?') || ')', ', ' ORDER BY r.rank) AS subscriptions
+FROM merge_rank r JOIN app_users u USING (user_id)
+WHERE u.subscription_id IS NOT NULL
+GROUP BY r.email_key
+HAVING count(*) > 1;
+
 -- 2. Copy onto the kept row what only the others have.
 WITH grp AS (
     SELECT m.keep_id,
