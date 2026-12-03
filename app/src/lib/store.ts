@@ -575,9 +575,13 @@ export interface Chat {
 export type View = "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
 
 export type SettingsSection =
+  | "profile"
   | "account"
   | "plan"
   | "general"
+  | "appearance"
+  | "computer"
+  | "privacy"
   | "memory"
   | "models"
   | "integrations";

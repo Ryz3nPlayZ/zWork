@@ -283,6 +283,14 @@ export interface CustomModel {
   base_url_override: string;
 }
 
+/** What the user wrote about themselves in Settings > Profile. It goes into the agent's prompt. */
+export interface SettingsProfile {
+  name: string;
+  work: string;
+  about: string;
+  reply_style: string;
+}
+
 export interface SettingsPublic {
   default_model: string;
   use_claude_code_config: boolean;
@@ -290,6 +298,9 @@ export interface SettingsPublic {
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
+  profile?: SettingsProfile;
+  /** The name zWork uses for the user: the profile name, else the onboarding name, else the computer's. */
+  display_name?: string;
 }
 
 async function j<T>(r: Response): Promise<T> {
@@ -1033,6 +1044,7 @@ export const api = {
     default_model: string;
     use_claude_code_config: boolean;
     telemetry_enabled: boolean;
+    profile: SettingsProfile;
   }>) =>
     localFetch("/api/settings", {
       method: "PUT",

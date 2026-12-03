@@ -8,24 +8,28 @@
  * scrolls to the element showing that text.
  */
 
-export type SettingsPage = "general" | "account" | "appearance" | "memory" | "models" | "integrations";
+export type SettingsPage = "profile" | "account" | "general" | "appearance" | "computer" | "privacy" | "memory" | "models";
 
 type Topic = { label: string; keywords: string; desktop?: boolean };
 
 export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
+  profile: [
+    { label: "What should zWork call you?", keywords: "name nickname change my name called first name" },
+    { label: "What do you do?", keywords: "job work role occupation student career" },
+    { label: "What else should zWork know about you?", keywords: "about me bio background personal context instructions" },
+    { label: "How should zWork reply?", keywords: "tone style language format replies answers custom instructions" },
+  ],
+  account: [{ label: "Account", keywords: "sign in sign out login google sync email" }],
   general: [
     { label: "Default model", keywords: "ai model new chats pick switch" },
-    { label: "Using your apps", keywords: "permissions computer control accessibility mac allow", desktop: true },
-    { label: "Control apps", keywords: "accessibility permission click type mouse keyboard", desktop: true },
-    { label: "See the screen", keywords: "screen recording screenshot permission", desktop: true },
-    { label: "Chrome extension", keywords: "browser chrome web extension connect", desktop: true },
-    { label: "Skip the check before risky actions", keywords: "approve approval confirm delete destructive ask", desktop: true },
-    { label: "Privacy", keywords: "analytics telemetry tracking data collected" },
-    { label: "Share anonymous usage stats", keywords: "analytics telemetry tracking opt out" },
-    { label: "Keyboard Shortcuts", keywords: "hotkey keybinding shortcut overlay chatbox summon", desktop: true },
+    { label: "Prompt templates", keywords: "templates snippets slash commands saved prompts" },
+    { label: "Show a companion on your desktop", keywords: "companion crewmate floating overlay pet", desktop: true },
+    { label: "Keyboard shortcut", keywords: "hotkey keybinding shortcut overlay chatbox summon", desktop: true },
+    { label: "Send logs", keywords: "problem bug report help error support crash logs", desktop: true },
+    { label: "Built-in tools", keywords: "python node runtime install word excel powerpoint pdf", desktop: true },
+    { label: "Welcome screen", keywords: "onboarding redo start over setup intro" },
     { label: "Version", keywords: "update about release number" },
   ],
-  account: [{ label: "Account", keywords: "sign in sign out login google sync profile email" }],
   appearance: [
     { label: "Theme", keywords: "dark mode light mode system auto preset colors palette look" },
     { label: "Colors", keywords: "accent surface text custom color picker brand" },
@@ -43,9 +47,25 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Dithering", keywords: "pixel retro bayer pattern size color levels invert image" },
     { label: "Import and export", keywords: "theme file save share copy paste backup" },
   ],
-  memory: [{ label: "Prompt templates", keywords: "templates snippets slash commands saved prompts remember" }],
-  models: [{ label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol" }],
-  integrations: [{ label: "AI apps", keywords: "claude code codex installed apps reuse rescan integrations" }],
+  computer: [
+    { label: "Using your apps", keywords: "permissions computer control accessibility mac allow cuadriver", desktop: true },
+    { label: "Control apps", keywords: "accessibility permission click type mouse keyboard", desktop: true },
+    { label: "See the screen", keywords: "screen recording screenshot permission", desktop: true },
+    { label: "Chrome extension", keywords: "browser chrome web extension connect", desktop: true },
+    { label: "Skip the check before risky actions", keywords: "approve approval confirm delete destructive ask safety", desktop: true },
+  ],
+  privacy: [
+    { label: "Share anonymous usage stats", keywords: "analytics telemetry tracking opt out data collected" },
+    { label: "Clear saved copy of chats", keywords: "cache clear reset local storage" },
+    { label: "Privacy Policy", keywords: "policy legal data" },
+    { label: "Terms of Service", keywords: "terms legal" },
+  ],
+  memory: [{ label: "Saved memories", keywords: "remember remembered forget notes about me" }],
+  models: [
+    { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol" },
+    { label: "AI apps on this computer", keywords: "claude code codex installed apps reuse rescan integrations" },
+    { label: "Use my Claude Code sign-in", keywords: "claude code login reuse credentials" },
+  ],
 };
 
 export function normalize(value: string): string {
