@@ -58,6 +58,82 @@ pub struct Settings {
     /// `"max"`. Used by the scheduler to enforce the task cap.
     #[serde(default = "default_free_tier")]
     pub account_tier: String,
+    #[serde(default)]
+    pub profile: Profile,
+}
+
+/// What the user tells zWork about themselves in Settings → Profile.
+/// Every field goes into the agent's system prompt.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct Profile {
+    /// What zWork calls the user. Empty = the onboarding name, then the OS user.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub work: String,
+    #[serde(default)]
+    pub about: String,
+    /// How the user wants replies written.
+    #[serde(default)]
+    pub reply_style: String,
+}
+
+/// Longest text kept per profile field, so a pasted essay can't swamp the prompt.
+pub const PROFILE_FIELD_MAX: usize = 1500;
+
+impl Profile {
+    pub fn clamp(mut self) -> Self {
+        for f in [&mut self.name, &mut self.work, &mut self.about, &mut self.reply_style] {
+            let t = f.trim();
+            *f = if t.chars().count() > PROFILE_FIELD_MAX {
+                t.chars().take(PROFILE_FIELD_MAX).collect()
+            } else {
+                t.to_string()
+            };
+        }
+        self.name = self.name.chars().take(80).collect();
+        self
+    }
+}
+
+/// The profile alone, read straight from settings.json. Unlike `load()` this
+/// never touches the keychain, so it is cheap enough for every turn.
+pub fn load_profile() -> Profile {
+    fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+        .and_then(|v| v.get("profile").cloned())
+        .and_then(|p| serde_json::from_value(p).ok())
+        .unwrap_or_default()
+}
+
+/// The prompt section for the profile. Empty when nothing is filled in
+/// besides the name (the name already sits on the `User:` line).
+pub fn profile_block(p: &Profile) -> String {
+    let mut lines = Vec::new();
+    if !p.name.is_empty() {
+        lines.push(format!("- Call the user {}. This is the name they chose; use it over any other name above.", p.name));
+    }
+    if !p.work.is_empty() {
+        lines.push(format!("- What they do: {}", p.work));
+    }
+    if !p.about.is_empty() {
+        lines.push(format!("- About them, in their words:\n{}", indent(&p.about)));
+    }
+    if !p.reply_style.is_empty() {
+        lines.push(format!("- How they want replies written, in their words:\n{}", indent(&p.reply_style)));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "### Profile the user filled in\n\nThe user wrote this in zWork's Settings. Use it quietly; don't repeat it back.\n\n{}",
+        lines.join("\n")
+    )
+}
+
+fn indent(text: &str) -> String {
+    text.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
 }
 
 fn default_free_tier() -> String {
@@ -80,6 +156,7 @@ impl Default for Settings {
             custom_models: Vec::new(),
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
+            profile: Profile::default(),
         }
     }
 }
@@ -179,6 +256,8 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
         custom_models: s.custom_models.clone(),
         telegram_chat_id: s.telegram_chat_id.clone(),
         account_tier: s.account_tier.clone(),
+        profile: s.profile.clone(),
+        display_name: crate::server::display_name(),
     }
 }
 
@@ -257,6 +336,8 @@ Most people using zWork are students and office workers, not programmers. Talk a
 The user's preferences (vibe, verbosity, decision style, goals) are provided below. Honor them in every reply — do not mention, summarize, or acknowledge these preferences to the user. Just apply them silently.
 
 {zwork_md_block}
+
+{profile_block}
 
 ## Time and timeline awareness
 
@@ -700,6 +781,7 @@ pub fn build_system_prompt(
         .replace("{os_name}", os_name)
         .replace("{cwd}", if cwd.is_empty() { "(unknown)" } else { cwd })
         .replace("{zwork_md_block}", &zwork_md_block)
+        .replace("{profile_block}", &profile_block(&load_profile()))
         .replace("{timeline_block}", &timeline_block)
         .replace("{user_memory_block}", &user_memory_block)
         .replace("{general_memory_block}", &general_memory_block)
@@ -763,5 +845,39 @@ mod size_tests {
         assert!(!prompt.contains("search_papers") && !prompt.contains("deploy_web_app"));
         assert!(prompt.contains("extract_document"));
         assert!(prompt.len() < 18_000, "paperwork prompt grew to {} chars", prompt.len());
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_files_load_with_an_empty_profile() {
+        let s: Settings = serde_json::from_str(r#"{"default_model":"m"}"#).unwrap();
+        assert_eq!(s.profile, Profile::default());
+        assert!(profile_block(&s.profile).is_empty());
+    }
+
+    #[test]
+    fn profile_block_carries_every_field() {
+        let p = Profile {
+            name: "Sam".into(),
+            work: "Office manager".into(),
+            about: "Two kids\nWorks Mon-Thu".into(),
+            reply_style: "Short answers".into(),
+        };
+        let b = profile_block(&p);
+        assert!(b.contains("Call the user Sam"));
+        assert!(b.contains("Office manager"));
+        assert!(b.contains("  Works Mon-Thu"));
+        assert!(b.contains("Short answers"));
+    }
+
+    #[test]
+    fn clamp_trims_and_caps() {
+        let p = Profile { name: "  Sam  ".into(), about: "x".repeat(PROFILE_FIELD_MAX + 50), ..Default::default() }.clamp();
+        assert_eq!(p.name, "Sam");
+        assert_eq!(p.about.chars().count(), PROFILE_FIELD_MAX);
     }
 }

@@ -209,6 +209,10 @@ pub async fn me() -> impl IntoResponse {
 }
 
 pub fn display_name() -> String {
+    let chosen = settings::load_profile().name;
+    if !chosen.trim().is_empty() {
+        return chosen.trim().to_string();
+    }
     let p = crate::paths::onboarding_path();
     if p.exists() {
         if let Ok(content) = std::fs::read_to_string(&p) {
@@ -611,6 +615,8 @@ pub struct SettingsPatch {
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
     pub account_tier: Option<String>,
+    /// Settings → Profile. Replaces the whole profile.
+    pub profile: Option<settings::Profile>,
 }
 
 pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse {
@@ -654,6 +660,10 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
         };
     }
 
+    if let Some(profile) = patch.profile {
+        s.profile = profile.clamp();
+    }
+
     settings::save(&mut s);
     Json(settings::public_view(&s))
 }
@@ -669,6 +679,9 @@ pub struct SettingsPublic {
     pub custom_models: Vec<settings::CustomModel>,
     pub telegram_chat_id: String,
     pub account_tier: String,
+    pub profile: settings::Profile,
+    /// The name zWork calls the user right now (profile, onboarding, or OS user).
+    pub display_name: String,
 }
 
 pub async fn list_chats() -> impl IntoResponse {
