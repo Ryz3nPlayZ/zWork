@@ -1997,7 +1997,10 @@ pub fn run_agent_turn(
         let max_turns = max_turns();
         let turn_ctx = orientation::turn_context_block(1, max_turns, &cwd);
         let mut prefix = vec![turn_ctx];
-        prefix.extend(turn_extras);
+        // Wrapped so the model knows these are zWork's own notes (crew role, attachments…), not text the user typed.
+        if !turn_extras.is_empty() {
+            prefix.push(format!("<zwork-context>\n{}\n</zwork-context>", turn_extras.join("\n\n")));
+        }
         let prefix = prefix.join("\n\n");
 
         // History = everything before the message we're about to send.
