@@ -35,8 +35,12 @@ fn resolve(raw: &str) -> Option<PathBuf> {
     } else {
         PathBuf::from(raw)
     };
-    let p = if p.is_absolute() { p } else { std::env::current_dir().ok()?.join(p) };
-    p.canonicalize().ok()
+    if p.is_absolute() {
+        return p.canonicalize().ok();
+    }
+    // The agent often names a deliverable bare ("Report.docx"); those live in outputs/.
+    std::env::current_dir().ok()?.join(&p).canonicalize().ok()
+        .or_else(|| crate::paths::workspace_outputs_dir().join(&p).canonicalize().ok())
 }
 
 fn is_runnable(p: &Path) -> bool {
@@ -149,5 +153,15 @@ mod tests {
     fn missing_files_do_not_resolve() {
         assert!(resolve("definitely/not/here.xlsx").is_none());
         assert!(resolve("").is_none());
+    }
+
+    #[test]
+    fn bare_names_find_the_outputs_folder() {
+        let name = format!("zwork-test-{}.txt", std::process::id());
+        let f = crate::paths::workspace_outputs_dir().join(&name);
+        std::fs::write(&f, "x").unwrap();
+        let (got, want) = (resolve(&name), f.canonicalize().ok());
+        let _ = std::fs::remove_file(&f);
+        assert!(want.is_some() && got == want);
     }
 }
