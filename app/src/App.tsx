@@ -60,6 +60,7 @@ function OfflineBanner() {
       busy = true;
       try {
         await api.waitForBackend(2); // 2 tries: the second asks the shell to restart a dead backend
+        api.logEvent("back online: backend answered again");
         await bootstrap();
       } catch {}
       busy = false;

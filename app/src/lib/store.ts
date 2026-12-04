@@ -1549,6 +1549,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ backendReady: true, backendOffline: false });
     } catch (e) {
       console.warn("Backend failed to start. Running in offline fallback mode.");
+      api.logEvent(`offline at startup: backend didn't answer for 60s (${e instanceof Error ? e.message : e})`);
       set({ backendReady: true, backendOffline: true });
     }
 
@@ -1640,7 +1641,10 @@ export const useApp = create<AppState>((set, get) => ({
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.
       // One slow request (a long turn, the laptop waking up) isn't "offline"; only flag it if a health check fails too.
-      if (!IS_WEB && !(await api.waitForBackend(2).then(() => true, () => false))) set({ backendOffline: true });
+      if (!IS_WEB && !(await api.waitForBackend(2).then(() => true, () => false))) {
+        api.logEvent(`offline: loading chats failed (${e instanceof Error ? e.message : e}) and so did a health check`);
+        set({ backendOffline: true });
+      }
       const cached = localStorage.getItem("zwork:cached-summaries");
       if (cached) set({ chatSummaries: JSON.parse(cached) });
     }

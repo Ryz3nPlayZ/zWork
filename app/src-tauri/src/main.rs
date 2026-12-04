@@ -341,6 +341,11 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
                                 String::from_utf8_lossy(&line)
                             ));
                         }
+                        CommandEvent::Terminated(t) => {
+                            // code None + a signal = killed (9 = force-quit/out of memory, 15 = asked to stop).
+                            append_log(&format!("Backend exited pid={pid} code={:?} signal={:?}", t.code, t.signal));
+                        }
+                        CommandEvent::Error(e) => append_log(&format!("Backend process error pid={pid}: {e}")),
                         _ => {}
                     }
                 }
@@ -546,6 +551,12 @@ fn is_http_url(url: &str) -> bool {
 /// CuaDriver a permission the driver's own grant flow can't reliably raise
 /// (Screen Recording). The pane name is validated; macOS opens it via `open`,
 /// other platforms resolve the name but do nothing.
+/// Lets the window note things in backend.log, e.g. why it decided the backend was offline.
+#[tauri::command]
+fn log_event(msg: String) {
+    append_log(&format!("[app] {}", msg.chars().take(500).collect::<String>()));
+}
+
 #[tauri::command]
 fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
     let url = match pane.as_str() {
@@ -1357,6 +1368,7 @@ fn main() {
         }).build())
         .invoke_handler(tauri::generate_handler![
             open_external,
+            log_event,
             set_app_icon,
             ensure_backend,
             restart_backend,
