@@ -932,6 +932,7 @@ pub async fn chat_stream_route(
         req.artifact_mode,
         req.web_search_enabled,
         screen_context_block(req.screen_context.as_deref()),
+        None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
     );
 
