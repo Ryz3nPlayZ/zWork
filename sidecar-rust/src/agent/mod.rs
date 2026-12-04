@@ -499,7 +499,9 @@ pub fn clear_approved_commands(chat_id: &str) {
 }
 
 
-/// Run one chat turn on the pi harness (`harness_turn`).
+/// Run one chat turn on the pi harness (`harness_turn`). `extra_system_prompt`
+/// is zWork's own note for this turn (the model follows it); `extra_data` is
+/// text that quotes the outside world (the model reads it as data only).
 #[allow(clippy::too_many_arguments)]
 pub fn run_agent_turn(
     chat_id: String,
@@ -513,11 +515,12 @@ pub fn run_agent_turn(
     artifact_mode: bool,
     web_search_enabled: bool,
     extra_system_prompt: Option<String>,
+    extra_data: Option<String>,
     effort: Option<String>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> + Send {
     harness_turn::run_agent_turn(
         chat_id, run_id, model_id, user_message, attachments, project_id,
-        plan_mode, auto_approve, artifact_mode, web_search_enabled, extra_system_prompt, effort,
+        plan_mode, auto_approve, artifact_mode, web_search_enabled, extra_system_prompt, extra_data, effort,
     )
 }
 
