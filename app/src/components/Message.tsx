@@ -4,8 +4,6 @@ import { memo, useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense
 import { parseChartSpec } from "./finance/chartSpec";
 import { THINKING_WORDS, shuffled } from "../lib/thinkingWords";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
-
-const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -36,11 +34,20 @@ import { Logo } from "./Logo";
 import { IconButton } from "./IconButton";
 import type { Message as Msg } from "../lib/store";
 import { api } from "../lib/api";
-import { FileChip, looksLikeFile, useFileCheck } from "./FileChip";
+import { FileChip, LocalFileLink, looksLikeFile, useFileCheck } from "./FileChip";
 import { ImageCard } from "./ImageCard";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { AttachmentChip } from "./AttachmentChip";
 import { Lightbox } from "./Lightbox";
+
+const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+// A Windows drive path as markdown hands it over: C:/… or C:\… (the backslash arrives as %5C).
+const DRIVE_PATH = /^[A-Za-z]:(?:[\\/]|%5C)/i;
+// A reply's link to a file on this computer, as a path (file:// and %-escapes removed, file:///C:/… made C:/…), or null for web links.
+function localPath(href: string): string | null {
+  if (/^(https?|mailto|tel|ircs?|xmpp):/i.test(href) || href.startsWith("#")) return null;
+  return safeDecode(href.replace(/^file:(\/\/(localhost)?)?/i, "")).replace(/^\/([A-Za-z]:[\\/])/, "$1");
+}
 
 // recharts is heavy; load it only when a reply actually contains a chart.
 const FinanceShow = lazy(() => import("./finance/FinanceShow").then((m) => ({ default: m.FinanceShow })));
@@ -297,7 +304,8 @@ export function AssistantMarkdown({
   return (
     <div className="sel-hug">
     <ReactMarkdown
-      urlTransform={(url) => (/^file:/i.test(url) ? url : defaultUrlTransform(url))}
+      // Links (not images) may point at a file on this computer; FileChip decides what a click does.
+      urlTransform={(url, key) => (key === "href" && (/^file:/i.test(url) || DRIVE_PATH.test(url)) ? url : defaultUrlTransform(url))}
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
       components={{
@@ -379,8 +387,11 @@ export function AssistantMarkdown({
         },
         a({ href, children }) {
           // A link to a file on this computer ([Report.docx](/Users/…/Report.docx)): a new tab can't open it, the user's own app can.
-          const local = href && !/^(https?|mailto|tel):/i.test(href) && !href.startsWith("#") ? safeDecode(href.replace(/^file:\/\//i, "")) : null;
-          if (local && looksLikeFile(local)) return <FileChip path={local} />;
+          // It becomes a chip only once the backend confirms the file exists, like a path in backticks.
+          const local = href ? localPath(href) : null;
+          if (local && looksLikeFile(local)) return <LocalFileLink path={local}>{children}</LocalFileLink>;
+          // Any other file link (a folder, a drive path) would only open a blank tab: keep its words.
+          if (href && (/^file:/i.test(href) || DRIVE_PATH.test(href))) return <>{children}</>;
           return (
             <a
               href={href}
