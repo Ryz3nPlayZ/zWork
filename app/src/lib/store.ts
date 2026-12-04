@@ -1629,11 +1629,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ chatSummaries: demoSummariesFromChats(get().chats) });
       return;
     }
-    if (get().backendOffline) {
-      const cached = localStorage.getItem("zwork:cached-summaries");
-      if (cached) set({ chatSummaries: JSON.parse(cached) });
-      return;
-    }
+    // No early return while offline: a successful list is how the app notices the backend is back.
     try {
       const { chats } = await api.listChats();
       // Filter out automation chats (scheduled-task runs) — they surface inside
@@ -1643,7 +1639,8 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) {
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.
-      if (!IS_WEB) set({ backendOffline: true });
+      // One slow request (a long turn, the laptop waking up) isn't "offline"; only flag it if a health check fails too.
+      if (!IS_WEB && !(await api.waitForBackend(2).then(() => true, () => false))) set({ backendOffline: true });
       const cached = localStorage.getItem("zwork:cached-summaries");
       if (cached) set({ chatSummaries: JSON.parse(cached) });
     }

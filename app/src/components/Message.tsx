@@ -3,7 +3,9 @@
 import { memo, useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense } from "react";
 import { parseChartSpec } from "./finance/chartSpec";
 import { THINKING_WORDS, shuffled } from "../lib/thinkingWords";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+
+const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -295,6 +297,7 @@ export function AssistantMarkdown({
   return (
     <div className="sel-hug">
     <ReactMarkdown
+      urlTransform={(url) => (/^file:/i.test(url) ? url : defaultUrlTransform(url))}
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
       components={{
@@ -375,6 +378,9 @@ export function AssistantMarkdown({
           return <td className="border border-line px-3 py-1.5"><span className="sel-text">{children}</span></td>;
         },
         a({ href, children }) {
+          // A link to a file on this computer ([Report.docx](/Users/…/Report.docx)): a new tab can't open it, the user's own app can.
+          const local = href && !/^(https?|mailto|tel):/i.test(href) && !href.startsWith("#") ? safeDecode(href.replace(/^file:\/\//i, "")) : null;
+          if (local && looksLikeFile(local)) return <FileChip path={local} />;
           return (
             <a
               href={href}
