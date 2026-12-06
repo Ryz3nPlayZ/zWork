@@ -1078,6 +1078,23 @@ function GeneralPanel({
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
   const setAutoApproveDestructive = useApp((s) => s.setAutoApproveDestructive);
+  const [pairing, setPairing] = useState<{ code: string; extension_dir: string | null } | null>(null);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState("");
+  const showPairCode = async () => {
+    setPairBusy(true);
+    setPairError("");
+    try {
+      const res = await api.extensionPairCode();
+      setPairing(res);
+      // A spent code goes away so the button can make a fresh one.
+      setTimeout(() => setPairing((p) => (p?.code === res.code ? null : p)), res.expires_in * 1000);
+    } catch (e) {
+      setPairError(e instanceof Error ? e.message : "Couldn't make a code. Try again.");
+    } finally {
+      setPairBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (IS_WEB) return;
@@ -1230,7 +1247,7 @@ function GeneralPanel({
           <div className="border-t border-line-soft" />
           </>)}
 
-          {/* Perm 3: Browser Bridge (zbctl Chrome extension) */}
+          {/* Perm 3: zWork's Chrome extension (side panel chat + browser control) */}
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-0.5">
               <div className="text-[13px] font-medium text-ink flex items-center gap-2">
@@ -1242,10 +1259,31 @@ function GeneralPanel({
                 )}
               </div>
               <p className="text-[11.5px] text-ink-muted">
-                Optional. Lets zWork work in your own Chrome, where you're already signed in. Without it, zWork uses its own browser.
+                Optional. Lets zWork work in your own Chrome, where you're already signed in, and puts a zWork chat next to any page. Without it, zWork uses its own browser.
               </p>
             </div>
+            {!extensionConnected && !pairing && (
+              <Button onClick={showPairCode} disabled={pairBusy}>Connect Chrome</Button>
+            )}
           </div>
+          {pairError && <p className="text-[11.5px] text-error">{pairError}</p>}
+          {pairing && !extensionConnected && (
+            <div className="space-y-3 rounded-xl bg-paper-sunken p-3">
+              <ol className="list-decimal space-y-2 pl-4 text-[12px] leading-relaxed text-ink-muted marker:text-ink-faint">
+                <li>
+                  In Chrome, go to chrome://extensions and turn on Developer mode (top right). Then drag the zWork extension folder onto that page.
+                  {pairing.extension_dir && (
+                    <Button className="ml-0 mt-1.5 block" onClick={() => api.openFile(pairing.extension_dir!, true).catch(() => {})}>
+                      Show the folder
+                    </Button>
+                  )}
+                </li>
+                <li>Click the zWork button in Chrome's toolbar and type this code:</li>
+              </ol>
+              <div className="pl-4 text-[22px] font-semibold tabular-nums tracking-[0.25em] text-ink">{pairing.code}</div>
+              <p className="pl-4 text-[11.5px] text-ink-faint">The code works for 10 minutes. When Chrome connects, this turns to Connected.</p>
+            </div>
+          )}
 
           <div className="border-t border-line" />
 

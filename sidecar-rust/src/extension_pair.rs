@@ -45,7 +45,20 @@ pub fn panel_route(path: &str) -> bool {
 pub async fn pair_code() -> impl IntoResponse {
     let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
     *PENDING.lock().unwrap() = Some(Pending { code: code.clone(), made: Instant::now(), tries: 0 });
-    Json(json!({ "code": code, "expires_in": CODE_TTL.as_secs() }))
+    Json(json!({ "code": code, "expires_in": CODE_TTL.as_secs(), "extension_dir": extension_dir() }))
+}
+
+/// The extension folder the app ships, so Settings can show it in Finder or
+/// Explorer for the user to drag into chrome://extensions.
+/// shortcut: until it's on the Chrome Web Store, installing means loading this folder by hand.
+fn extension_dir() -> Option<PathBuf> {
+    let exe_resources = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources")));
+    [std::env::var_os("ZWORK_RESOURCES").map(PathBuf::from), exe_resources]
+        .into_iter()
+        .flatten()
+        .map(|r| r.join("extension"))
+        .chain([crate::paths::repo_root().join("app/src-tauri/extension")])
+        .find(|d| d.join("manifest.json").exists())
 }
 
 #[derive(Deserialize)]

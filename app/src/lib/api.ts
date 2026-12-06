@@ -1272,6 +1272,11 @@ export const api = {
     localFetch("/api/browser-bridge/status").then((r) =>
       j<{ connected: boolean }>(r),
     ),
+  /** A 6-digit code the Chrome extension trades for its key, and the folder Chrome loads it from. */
+  extensionPairCode: () =>
+    localFetch("/api/extension/pair-code").then((r) =>
+      j<{ code: string; expires_in: number; extension_dir: string | null }>(r),
+    ),
 
   // ---- Skills + onboarding ----
   skills: () =>
