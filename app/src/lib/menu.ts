@@ -14,8 +14,13 @@ export type MenuPlacement = { dropDown: boolean; maxHeight: number };
 export function menuPlacement(el: Element | null): MenuPlacement {
   const r = el?.getBoundingClientRect();
   if (!r) return { dropDown: false, maxHeight: 400 };
+  // The window's top bars (chat title, title bar) sit over the page, so space above starts below them.
+  const topBar = Math.max(0, ...Array.from(document.querySelectorAll("[data-tauri-drag-region]"), (e) => e.getBoundingClientRect())
+    .filter((b) => b.top <= 1 && b.height < 120 && b.bottom <= r.top)
+    .map((b) => b.bottom));
+  const above = r.top - topBar;
   const below = window.innerHeight - r.bottom;
-  const dropDown = below > r.top;
+  const dropDown = below > above;
   // 8px gap to the trigger, 12px to the window edge.
-  return { dropDown, maxHeight: Math.max(160, (dropDown ? below : r.top) - 20) };
+  return { dropDown, maxHeight: Math.max(160, (dropDown ? below : above) - 20) };
 }
