@@ -117,7 +117,10 @@ pub async fn health() -> impl IntoResponse {
 /// Whether the zbctl Chrome extension WebSocket is currently connected. The
 /// Settings UI polls this to show live browser-bridge connection state.
 pub async fn browser_bridge_status() -> impl IntoResponse {
-    Json(json!({ "connected": crate::browser_bridge::extension_connected().await }))
+    Json(json!({
+        "connected": crate::browser_bridge::extension_connected().await,
+        "paired": crate::extension_pair::paired_key().is_some(),
+    }))
 }
 
 /// cua-driver TCC permission status (Accessibility + Screen Recording) as
@@ -952,7 +955,7 @@ fn screen_context_block(ctx: Option<&str>) -> Option<String> {
     let ctx: String = ctx?.trim().chars().take(400).collect();
     (!ctx.is_empty()).then(|| {
         format!("## What the user has open
-Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this stock\" or \"this company\", they mean this one.")
+Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this\" or \"this page\", they mean this one.")
     })
 }
 

@@ -30,23 +30,30 @@ const MAX_BODY_BYTES: usize = 100 * 1024 * 1024;
 /// the `get_sidecar_token` Tauri command). This blocks drive-by localhost RCE
 /// against endpoints like /api/run-python.
 ///
-/// `/ws` is exempt: the zbctl Chrome extension connects there
-/// (browser_bridge.rs) and has no way to learn the per-run token. The
-/// extension only receives browser_* commands over that socket — every other
-/// endpoint still requires the token.
+/// The Chrome extension can't learn the per-run token, so it pairs once
+/// (extension_pair.rs) and uses its key instead: on `/ws` and on the chat
+/// routes its side panel calls. Every other endpoint still requires the token.
 async fn require_sidecar_token(
     State(expected): State<Arc<String>>,
     req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if req.uri().path() == "/ws" {
-        return Ok(next.run(req).await);
-    }
-    let provided = req
-        .headers()
-        .get("x-zwork-token")
-        .and_then(|v| v.to_str().ok());
-    if provided == Some(expected.as_str()) {
+    // In a block so no borrow of `req` (not Sync) lives across the await below.
+    let allowed = {
+        let path = req.uri().path();
+        let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok());
+        if path == "/api/extension/pair" {
+            true
+        } else if path == "/ws" {
+            // The extension can't set headers on a WebSocket, so its key rides in the query.
+            let key = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("key=")));
+            extension_pair::key_ok(key)
+        } else {
+            header("x-zwork-token") == Some(expected.as_str())
+                || (extension_pair::panel_route(path) && extension_pair::key_ok(header("x-zwork-ext-key")))
+        }
+    };
+    if allowed {
         Ok(next.run(req).await)
     } else {
         Err(StatusCode::UNAUTHORIZED)
@@ -89,6 +96,7 @@ fn cors_layer() -> CorsLayer {
             HeaderName::from_static("x-zwork-run-id"),
             HeaderName::from_static("x-zwork-chat-id"),
             HeaderName::from_static("x-zwork-project-id"),
+            HeaderName::from_static("x-zwork-ext-key"),
         ])
         .allow_private_network(AllowPrivateNetwork::yes())
 }
@@ -117,6 +125,7 @@ mod server;
 mod cua;
 mod zbctl;
 mod browser_bridge;
+mod extension_pair;
 mod memory;
 mod telegram;
 mod connectors;
@@ -176,6 +185,8 @@ async fn run() {
 
     let app = Router::new()
         .route("/ws", get(browser_bridge::ws_handler))
+        .route("/api/extension/pair-code", get(extension_pair::pair_code))
+        .route("/api/extension/pair", post(extension_pair::pair))
         .route("/api/health", get(server::health))
         .route("/api/desktop/status", get(server::desktop_status))
         .route("/api/desktop/permissions/grant", post(server::desktop_grant))
