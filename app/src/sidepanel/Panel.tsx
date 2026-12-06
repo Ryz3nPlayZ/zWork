@@ -147,7 +147,10 @@ function Chat({ onUnpaired }: { onUnpaired: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => endRef.current?.scrollIntoView({ block: "end" }), [msgs, gate, question, status]);
+  // Braces matter: newer Chrome returns a Promise from scrollIntoView, and React would call it as the cleanup.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [msgs, gate, question, status]);
 
   const patchLast = (fn: (m: Msg) => Msg) =>
     setMsgs((all) => (all.length && all[all.length - 1].role === "assistant" ? [...all.slice(0, -1), fn(all[all.length - 1])] : all));

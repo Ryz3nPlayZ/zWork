@@ -69,11 +69,15 @@ export async function streamChat(body: unknown, onEvent: (ev: any) => void, sign
         .map((l) => l.slice(5).trimStart())
         .join("\n");
       if (!data) continue;
+      let ev;
       try {
-        onEvent(JSON.parse(data));
+        ev = JSON.parse(data);
       } catch {
-        /* a frame that isn't JSON (keep-alive) */
+        continue; // a frame that isn't JSON (keep-alive)
       }
+      onEvent(ev);
+      // The server can hold the stream open after the run ends, so the run's own end event finishes it.
+      if (ev.type === "done" || ev.type === "end") return void reader.cancel().catch(() => {});
     }
   }
 }
