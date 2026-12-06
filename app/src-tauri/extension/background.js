@@ -42,7 +42,7 @@ async function handleAction(id, action, params) {
     }
 
     case "open":
-      return { result: await chrome.tabs.create({ url: params.url }) };
+      return { result: await groupTab(await chrome.tabs.create({ url: params.url })) };
 
     case "close": {
       const tabId = params.tabId || (await getActiveTabId());
@@ -72,7 +72,7 @@ async function handleAction(id, action, params) {
 
     case "new-tab": {
       const newTab = await chrome.tabs.create(params.url ? { url: params.url } : {});
-      return { result: newTab };
+      return { result: await groupTab(newTab) };
     }
   }
 
@@ -284,6 +284,21 @@ async function getActiveTabId() {
   return tab.id;
 }
 
+// Tabs zWork opens go in one "zWork" group per window, so the user can tell
+// them from their own.
+async function groupTab(tab) {
+  try {
+    const [group] = await chrome.tabGroups.query({ title: "zWork", windowId: tab.windowId });
+    const groupId = await chrome.tabs.group({ tabIds: tab.id, ...(group ? { groupId: group.id } : {}) });
+    if (!group) await chrome.tabGroups.update(groupId, { title: "zWork", color: "grey" });
+  } catch {
+    // Grouping is a nicety: the tab is open either way.
+  }
+  return tab;
+}
+
 // ─── Start ────────────────────────────────────────────────────
 // Run on every worker startup (initial load and each wake after suspension).
 ensureOffscreen();
+// The toolbar button opens zWork's chat in the side panel.
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});

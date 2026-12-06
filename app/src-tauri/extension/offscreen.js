@@ -1,4 +1,4 @@
-// offscreen.js — persistent WebSocket transport for the zbctl bridge.
+// offscreen.js — persistent WebSocket transport between zWork and Chrome.
 //
 // WHY THIS EXISTS: Chrome MV3 terminates the background service worker after
 // ~30s of inactivity. When that happened, the socket the worker owned died and
@@ -17,6 +17,7 @@
 
 const PORT = 8787;
 const HOST = "127.0.0.1";
+const KEY = "zwork.extKey"; // shared with the side panel (same extension origin)
 
 let socket = null;
 let port = null; // private control channel to the background SW
@@ -24,9 +25,13 @@ let wsBackoffMs = 1000;
 
 // ─── Backend WebSocket ────────────────────────────────────────
 function connectWs() {
-  if (socket && socket.readyState === WebSocket.OPEN) return;
+  if (socket && socket.readyState <= WebSocket.OPEN) return;
+  // The key comes from pairing in the side panel; until then there's nothing
+  // to connect with (the storage listener below starts us once it lands).
+  const key = localStorage.getItem(KEY);
+  if (!key) return;
   try {
-    socket = new WebSocket(`ws://${HOST}:${PORT}/ws`);
+    socket = new WebSocket(`ws://${HOST}:${PORT}/ws?key=${encodeURIComponent(key)}`);
   } catch (e) {
     console.warn("[zbctl/offscreen] WebSocket ctor failed:", e && e.message);
     scheduleWs();
@@ -114,6 +119,14 @@ function connectPort() {
     setTimeout(connectPort, 250);
   });
 }
+
+// Paired, re-paired or unpaired in the side panel: reconnect with the new key.
+window.addEventListener("storage", (e) => {
+  if (e.key !== KEY) return;
+  wsBackoffMs = 1000;
+  if (socket) socket.close(); // onclose reconnects (or stops, with no key)
+  else connectWs();
+});
 
 // ─── Start ────────────────────────────────────────────────────
 connectPort();
