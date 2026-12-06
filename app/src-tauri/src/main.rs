@@ -1488,6 +1488,16 @@ fn main() {
     start_backend_watchdog(app_handle.clone());
 
     app.run(|app_handle, event| {
+        // Clicking zWork in the Dock or Finder while it runs doesn't start a second copy on macOS;
+        // the running one gets Reopen. A login launch starts hidden, so without this the click did nothing.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { has_visible_windows: false, .. } = event {
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             if let Some(backend) = app_handle.try_state::<Backend>() {
                 if let Ok(mut guard) = backend.0.lock() {
