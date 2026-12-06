@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node ../scripts/prepare-bundle.cjs && vite",
-    "build": "node ../scripts/prepare-bundle.cjs && tsc -b && vite build",
+    "build": "node ../scripts/prepare-bundle.cjs && tsc -b && vite build && vite build -c vite.sidepanel.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "postinstall": "patch-package"

@@ -905,7 +905,11 @@ pub async fn chat_stream_route(
         chat.id
     });
 
-    let model_id = req.model.unwrap_or_else(|| "deepseek-flash".to_string());
+    // The Chrome side panel sends no model: it gets the one picked in Settings.
+    let model_id = req.model.filter(|m| !m.is_empty()).unwrap_or_else(|| {
+        let saved = crate::settings::load().default_model;
+        if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+    });
     let project_id = req.project_id.unwrap_or_default();
 
     // Plan mode can be toggled by the explicit flag OR by keywords in the

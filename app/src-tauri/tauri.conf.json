@@ -87,7 +87,7 @@
     ],
     "resources": [
       "binaries/cua-driver*",
-      "extension/*",
+      "extension/**/*",
       "zWork-Skills/**/*",
       "CuaDriver.app/**/*"
     ],
