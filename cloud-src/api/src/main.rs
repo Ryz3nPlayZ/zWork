@@ -3317,7 +3317,27 @@ fn first_generated_image(body: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `POST /api/images/generate {prompt, aspect}` → `{image, model}`. The app's
+/// Which model makes a picture, and the route name logged with it.
+///
+/// - Free plan: Seedream 5.0 Flash, always ($0.018 an image).
+/// - Paid plans: Seedream 5.5 ($0.02 at up to ~1.5K), unless the agent marked
+///   the picture `exact`: words or numbers that must read correctly, a precise
+///   layout, or a photoreal brand asset. Those go to GPT Image 2.6 Flare
+///   (token-billed, roughly $0.03–0.05 an image).
+///
+/// Each model can be swapped by env var without a rebuild.
+fn image_route(plan: &str, exact: bool, env: impl Fn(&str) -> Option<String>) -> (&'static str, String) {
+    let pick = |var: &str, default: &str| env(var).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| default.to_string());
+    if plan_rank(plan) < plan_rank("pro") {
+        ("image-free", pick("ZWORK_IMAGE_MODEL_FREE", "bytedance-seed/seedream-5-0-flash"))
+    } else if exact {
+        ("image-exact", pick("ZWORK_IMAGE_MODEL_EXACT", "openai/gpt-image-2.6-flare"))
+    } else {
+        ("image", pick("ZWORK_IMAGE_MODEL", "bytedance-seed/seedream-5-5"))
+    }
+}
+
+/// `POST /api/images/generate {prompt, aspect, exact?}` → `{image, model}`. The app's
 /// `generate_image` tool calls this so the OpenRouter key stays here. Signed-in
 /// users only; spend is booked like a chat request, so it counts toward the
 /// plan's allowance (the free model books $0). A failure books nothing.
@@ -3362,11 +3382,8 @@ async fn image_generate(
     else {
         return Err((StatusCode::SERVICE_UNAVAILABLE, "hosted_gateway_not_configured".to_string()));
     };
-    // One setting to move off the free model when its promo ends.
-    let model = std::env::var("ZWORK_IMAGE_MODEL")
-        .ok()
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| "recraft/recraft-v4.1-flash-v2:free".to_string());
+    let exact = body.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    let (route, model) = image_route(&user.tier, exact, |k| std::env::var(k).ok());
     let upstream_body = serde_json::json!({
         "model": model,
         "modalities": ["image"],
@@ -3383,7 +3400,7 @@ async fn image_generate(
         request_payload: Some(upstream_body.clone()),
         stream: Some(false),
         model_tier: Some("image".to_string()),
-        route: Some("image".to_string()),
+        route: Some(route.to_string()),
         ..Default::default()
     };
     let request_id = insert_gateway_request(&state, &user.user_id, &run_id, RequestKind::Continuation, &meta)
@@ -8405,6 +8422,20 @@ mod router_tests {
             match_sign_in("google_987", Some("ba_123".into()), true, Some("google_987".into())),
             SignInMatch::Existing("ba_123".into())
         );
+    }
+
+    #[test]
+    fn image_route_picks_model_by_plan_and_need() {
+        let none = |_: &str| None;
+        assert_eq!(image_route("free", false, none), ("image-free", "bytedance-seed/seedream-5-0-flash".to_string()));
+        // The cheapest tier never reaches the dearer model.
+        assert_eq!(image_route("free", true, none).1, "bytedance-seed/seedream-5-0-flash");
+        assert_eq!(image_route("pro", false, none), ("image", "bytedance-seed/seedream-5-5".to_string()));
+        assert_eq!(image_route("max", true, none), ("image-exact", "openai/gpt-image-2.6-flare".to_string()));
+        let env = |k: &str| (k == "ZWORK_IMAGE_MODEL").then(|| "x/y".to_string());
+        assert_eq!(image_route("pro", false, env).1, "x/y");
+        let blank = |_: &str| Some("  ".to_string());
+        assert_eq!(image_route("pro", true, blank).1, "openai/gpt-image-2.6-flare");
     }
 
     #[test]

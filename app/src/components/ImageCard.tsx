@@ -56,7 +56,8 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
     };
   }, [path]);
 
-  const animate = sawRunning.current && !still;
+  // The shader reveal draws one frame, so a GIF skips it and plays as itself.
+  const animate = sawRunning.current && !still && blob?.type !== "image/gif";
   useEffect(() => {
     // Let the new image prop reach the effect before revealing it.
     if (src && animate) requestAnimationFrame(() => fxRef.current?.triggerReveal({ hold: "manual" }));

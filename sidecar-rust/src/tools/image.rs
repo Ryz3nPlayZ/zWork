@@ -10,26 +10,32 @@ use std::time::Duration;
 pub const ASPECTS: &[&str] = &["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 
 pub async fn execute(params: &Value, chat_id: &str) -> Result<String, String> {
+    let settings = crate::settings::load();
+    let token = settings.api_keys.get("zwork_router").cloned().unwrap_or_default();
+    let base = settings.provider_config.get("zwork_router").and_then(|m| m.get("base_url")).filter(|b| !b.is_empty()).cloned()
+        .unwrap_or_else(|| "https://api.tryzwork.app/api".into());
+    generate(&base, &token, params, chat_id, &crate::paths::workspace_outputs_dir()).await
+}
+
+/// The cloud picks the model (see `image_route` in the API): Seedream by
+/// default, GPT Image when `exact` is set on a paid plan.
+async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_dir: &std::path::Path) -> Result<String, String> {
     let prompt = params.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim();
     if prompt.is_empty() {
         return Err("Say what the image should show.".into());
     }
     let aspect = params.get("aspect").and_then(|v| v.as_str()).filter(|a| ASPECTS.contains(a)).unwrap_or("1:1");
-
-    let settings = crate::settings::load();
-    let token = settings.api_keys.get("zwork_router").cloned().unwrap_or_default();
+    let exact = params.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
     if token.trim().is_empty() {
         return Err("Making images needs a zWork account. Sign in from Settings, then try again.".into());
     }
-    let base = settings.provider_config.get("zwork_router").and_then(|m| m.get("base_url")).filter(|b| !b.is_empty()).cloned()
-        .unwrap_or_else(|| "https://api.tryzwork.app/api".into());
 
     let resp = reqwest::Client::new()
         .post(format!("{}/images/generate", base.trim_end_matches('/')))
         .bearer_auth(token.trim())
         .header("x-zwork-chat-id", chat_id)
         .timeout(Duration::from_secs(120))
-        .json(&json!({ "prompt": prompt, "aspect": aspect }))
+        .json(&json!({ "prompt": prompt, "aspect": aspect, "exact": exact }))
         .send()
         .await
         .map_err(|e| format!("Couldn't reach zWork to make the image: {e}"))?;
@@ -45,8 +51,8 @@ pub async fn execute(params: &Value, chat_id: &str) -> Result<String, String> {
     }
 
     let image = body.get("image").and_then(|v| v.as_str()).unwrap_or("");
-    let (bytes, ext) = decode(image).await?;
-    let path = crate::paths::workspace_outputs_dir().join(format!("{}.{ext}", file_stem(prompt)));
+    let bytes = decode(image).await?;
+    let path = out_dir.join(format!("{}.{}", file_stem(prompt), sniff_ext(&bytes)));
     std::fs::write(&path, &bytes).map_err(|e| format!("The image was made but couldn't be saved: {e}"))?;
 
     Ok(json!({
@@ -58,19 +64,28 @@ pub async fn execute(params: &Value, chat_id: &str) -> Result<String, String> {
 }
 
 /// The cloud returns a data URL, or (some models) an https link.
-async fn decode(image: &str) -> Result<(Vec<u8>, &'static str), String> {
+async fn decode(image: &str) -> Result<Vec<u8>, String> {
     if let Some(rest) = image.strip_prefix("data:image/") {
-        let (meta, data) = rest.split_once(',').ok_or("The image came back damaged. Nothing was charged.")?;
-        let ext = if meta.starts_with("jpeg") || meta.starts_with("jpg") { "jpg" } else if meta.starts_with("webp") { "webp" } else { "png" };
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|_| "The image came back damaged.".to_string())?;
-        return Ok((bytes, ext));
+        let (_, data) = rest.split_once(',').ok_or("The image came back damaged. Nothing was charged.")?;
+        return base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|_| "The image came back damaged.".to_string());
     }
     if image.starts_with("https://") {
         let bytes = reqwest::get(image).await.and_then(|r| r.error_for_status()).map_err(|e| format!("Couldn't download the image: {e}"))?
             .bytes().await.map_err(|e| format!("Couldn't download the image: {e}"))?;
-        return Ok((bytes.to_vec(), "png"));
+        return Ok(bytes.to_vec());
     }
     Err("No image came back. Nothing was charged.".into())
+}
+
+/// File extension from the bytes themselves: a link or a mislabelled data
+/// URL can't make a GIF land as `.png` (and stop animating).
+fn sniff_ext(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0xFF, 0xD8, 0xFF, ..] => "jpg",
+        [b'G', b'I', b'F', b'8', ..] => "gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+        _ => "png",
+    }
 }
 
 /// "A watercolour fox in snow" → "a-watercolour-fox-in-snow-3f9a1c"
@@ -93,10 +108,50 @@ mod tests {
     #[tokio::test]
     async fn decodes_data_url_and_names_file() {
         let png = base64::engine::general_purpose::STANDARD.encode([0x89, b'P', b'N', b'G']);
-        let (bytes, ext) = decode(&format!("data:image/png;base64,{png}")).await.unwrap();
-        assert_eq!((bytes.len(), ext), (4, "png"));
+        let bytes = decode(&format!("data:image/png;base64,{png}")).await.unwrap();
+        assert_eq!((bytes.len(), sniff_ext(&bytes)), (4, "png"));
+        assert_eq!(sniff_ext(b"GIF89a..."), "gif");
+        assert_eq!(sniff_ext(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpg");
+        assert_eq!(sniff_ext(b"RIFF\0\0\0\0WEBPVP8 "), "webp");
         assert!(decode("javascript:alert(1)").await.is_err());
         assert!(file_stem("A watercolour fox, in snow!").starts_with("a-watercolour-fox-in-snow-"));
         assert!(file_stem("…").starts_with("image-"));
+    }
+
+    /// Stubbed cloud: the tool forwards `exact`, and a GIF reply (even one
+    /// labelled as PNG) is saved as `.gif`.
+    #[tokio::test]
+    async fn saves_stubbed_gif_and_forwards_exact() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<Option<Value>>> = Arc::default();
+        let seen2 = seen.clone();
+        let gif = base64::engine::general_purpose::STANDARD.encode(b"GIF89a\x01\0\x01\0");
+        let app = Router::new().route(
+            "/api/images/generate",
+            post(move |Json(body): Json<Value>| {
+                *seen2.lock().unwrap() = Some(body);
+                let gif = gif.clone();
+                async move { Json(json!({ "image": format!("data:image/png;base64,{gif}"), "model": "stub" })) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = std::env::temp_dir().join(format!("zwork-img-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = generate(&format!("http://{addr}/api"), "tok", &json!({ "prompt": "Sign saying OPEN", "exact": true }), "c1", &dir)
+            .await
+            .unwrap();
+        let path = serde_json::from_str::<Value>(&out).unwrap()["path"].as_str().unwrap().to_string();
+        assert!(path.ends_with(".gif"), "{path}");
+        assert!(std::fs::read(&path).unwrap().starts_with(b"GIF89a"));
+        let sent = seen.lock().unwrap().clone().unwrap();
+        assert_eq!((sent["exact"].as_bool(), sent["aspect"].as_str()), (Some(true), Some("1:1")));
+
+        // No sign-in: nothing is sent.
+        assert!(generate(&format!("http://{addr}/api"), " ", &json!({ "prompt": "x" }), "c1", &dir).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
