@@ -1,7 +1,10 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
-/** Opens zWork fresh (browser dev mode: no sign-in, no onboarding) and waits for the composer. */
-export async function openApp(page: Page, opts: { dark?: boolean } = {}) {
+/**
+ * Opens zWork fresh (browser dev mode: no sign-in, no onboarding) and waits for
+ * the composer and, unless `waitForModel` is false, the model list.
+ */
+export async function openApp(page: Page, opts: { dark?: boolean; waitForModel?: boolean } = {}) {
   await page.addInitScript((dark) => {
     // Only on the first load of a test, so a reload keeps what the test changed.
     if (sessionStorage.getItem("e2e-init")) return;
@@ -11,9 +14,10 @@ export async function openApp(page: Page, opts: { dark?: boolean } = {}) {
   }, !!opts.dark);
   await page.goto("/");
   await expect(composer(page)).toBeVisible({ timeout: 30_000 });
-  // The composer shows up before the model list has loaded. A message sent in
-  // that gap goes out with no model and comes back as "Open Settings", so wait
-  // until the model picker shows the test model, the way a person would see it.
+  // The composer shows up before the model list has loaded. Most tests use the
+  // model picker, so wait until it shows the test model. Sending in that gap
+  // is covered by its own test ("right after launch" in app.e2e.ts).
+  if (opts.waitForModel === false) return;
   await expect(page.getByRole("button", { name: /E2E model/ }).first()).toBeVisible({ timeout: 30_000 });
 }
 
@@ -32,7 +36,8 @@ export async function send(page: Page, text: string) {
 /**
  * Waits until the reply has finished streaming (the Send button is back) and
  * the start screen has finished fading out. While it fades (about 0.3 s) its
- * own composer is still on the page, so there are two Send buttons.
+ * own composer is still on the page (inert, so it can't be clicked), so there
+ * are two Send buttons.
  */
 export async function waitForTurnEnd(page: Page) {
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 30_000 });

@@ -3,7 +3,7 @@
 // on screen, attaching a file once.
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
-import { composer, expectInsideViewport, openApp, send, shot, waitForTurnEnd } from "./helpers";
+import { composer, expectInsideViewport, openApp, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
 
 test("opens Settings and switches to the dark theme", async ({ page }, testInfo) => {
   await openApp(page);
@@ -19,8 +19,64 @@ test("opens Settings and switches to the dark theme", async ({ page }, testInfo)
   await expect(page.locator("html")).toHaveClass(/\bdark\b/);
 });
 
+test("a message sent right after launch uses the selected model", async ({ page }, testInfo) => {
+  // Hold the model list back, so the message goes out before the app knows
+  // which models there are. It used to go out with no model and come back as
+  // "Open Settings".
+  await page.route(
+    (url) => url.pathname === "/api/providers",
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await route.continue().catch(() => {});
+    },
+  );
+  await openApp(page, { waitForModel: false });
+  await expect(page.getByRole("button", { name: /E2E model/ }), "the model list should still be loading").toHaveCount(0);
+  await send(page, "Hi, are you there?");
+  await expect(page.getByText(REPLIES.hello)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Open Settings" })).toHaveCount(0);
+  await waitForTurnEnd(page);
+  await shot(page, testInfo, "early-send");
+});
+
+test("a click right after sending lands in the chat, not on the fading start page", async ({ page }, testInfo) => {
+  await openApp(page);
+  // The usual case: a second chat from the start page. The chat screen is
+  // loaded by then, so it shows at once while the start page fades out on top.
+  await seedHistory(page);
+  // Every frame from Send until the start page is gone: would a click on the
+  // chat's composer reach it, and can the fading start page still take focus?
+  await page.evaluate(() => {
+    const w = window as unknown as { fadeFrames: Array<{ clickReachesChat: boolean; startPageInert: boolean }> };
+    w.fadeFrames = [];
+    const end = performance.now() + 10_000;
+    const sample = () => {
+      const boxes = [...document.querySelectorAll("textarea")];
+      const start = boxes.find((t) => t.placeholder === "What paperwork can I take off your plate?");
+      const chat = boxes.find((t) => t !== start && t.offsetParent !== null);
+      if (start && chat) {
+        const r = chat.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        w.fadeFrames.push({ clickReachesChat: hit === chat, startPageInert: !!start.closest("[inert]") });
+      }
+      if (performance.now() < end) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await send(page, "One more thing");
+  await expect(page.getByText(REPLIES.hello).last()).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  const frames: Array<{ clickReachesChat: boolean; startPageInert: boolean }> = await page.evaluate(
+    () => (window as unknown as { fadeFrames: Array<{ clickReachesChat: boolean; startPageInert: boolean }> }).fadeFrames,
+  );
+  console.log(`start page fade: ${frames.length} frames with both screens on the page`);
+  expect(frames.length, "the chat should show while the start page is still fading").toBeGreaterThan(0);
+  expect(frames.filter((f) => !f.clickReachesChat).length, "frames where a click on the chat's composer hit the start page").toBe(0);
+  expect(frames.filter((f) => !f.startPageInert).length, "frames where the fading start page could still take focus").toBe(0);
+  await shot(page, testInfo, "second-chat");
+});
+
 test("tells you when the engine is unreachable, then recovers by itself", async ({ page }, testInfo) => {
-  test.setTimeout(75_000); // the app retries before it gives up, on purpose
   await openApp(page);
   // Cut the UI off from its engine, the way a crashed or blocked backend looks.
   const engine = (url: URL) => url.pathname.startsWith("/api/");
@@ -28,7 +84,8 @@ test("tells you when the engine is unreachable, then recovers by itself", async 
   let t = Date.now();
   await send(page, "Are you there?");
   const banner = page.getByText("Running Offline:");
-  await expect(banner).toBeVisible({ timeout: 30_000 });
+  // It used to wait for every retry first (about 16 s). A person should know within a few seconds.
+  await expect(banner).toBeVisible({ timeout: 5_000 });
   await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
   // How long a person stares at a dead app before it says so. Shows in the CI log.
   console.log(`offline: banner after ${((Date.now() - t) / 1000).toFixed(1)}s`);

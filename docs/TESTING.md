@@ -34,13 +34,17 @@ chats, or the app running on 8787.
 What the tests cover:
 
 - Send a message, see the streamed reply, composer ready again.
+- A message sent right after launch, before the model list has loaded, still
+  goes to the selected model.
+- Right after a send from the start page, a click on the chat's composer
+  reaches it, and the fading start page can't take clicks or focus.
 - A tool call (bash) runs, its result goes back to the model, the final answer
   shows, and the step list opens.
 - A file the agent writes shows as a file chip.
 - A long answer (heading, list, table, code) renders without sideways scroll.
 - Settings → Appearance → Dark applies and survives a reload.
-- The engine becomes unreachable: the offline banner shows, then clears by
-  itself when the engine is back. The CI log prints how long each takes
+- The engine becomes unreachable: the offline banner shows within 5 seconds,
+  then clears by itself when the engine is back. The CI log prints how long each takes
   (`offline: banner after …`), since that is what a person waits through.
 - The model menu stays fully on screen, on the start page and in a chat, in a
   normal and a short window.
