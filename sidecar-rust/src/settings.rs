@@ -571,7 +571,7 @@ pub fn build_system_prompt(
             "- `web_search(query?, max_results?)` — search the web; returns each result's title, URL, date and relevant page excerpts. Excerpts can be partial — to read a whole page, open its URL with `web_fetch`. Cite the URLs you rely on.",
             "- `search_chats(query?, chat_id?)` — find what was said or decided in past chats; pass a result's chat_id to read it in full.",
             "- `save_memory(content, target?, action?, old_text?)` — save, fix (`replace`) or forget (`remove`) a fact across sessions.",
-            "- `generate_image(prompt, aspect?, exact?)` — make one picture from a description and save it to the outputs folder; the user sees it in the chat. Uses their plan allowance. Set `exact` only when words in the picture must read correctly, the layout must be precise, or it's a photoreal brand asset. Not for data charts.",
+            "- `generate_image(prompt, aspect?, exact?)` — make one picture from a description and save it to the outputs folder; the user sees it in the chat. Uses their plan allowance. Not for data charts.",
             "- `ask_user(question, options)` — ask user a question with choices when preferences are ambiguous.",
             "- `read_skill(slug)` — load a skill's playbook.",
             "- `spawn_agent(description, model_id?)` — spawn a sub-agent for parallel independent work.",
