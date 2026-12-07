@@ -11,6 +11,10 @@ export async function openApp(page: Page, opts: { dark?: boolean } = {}) {
   }, !!opts.dark);
   await page.goto("/");
   await expect(composer(page)).toBeVisible({ timeout: 30_000 });
+  // The composer shows up before the model list has loaded. A message sent in
+  // that gap goes out with no model and comes back as "Open Settings", so wait
+  // until the model picker shows the test model, the way a person would see it.
+  await expect(page.getByRole("button", { name: /E2E model/ }).first()).toBeVisible({ timeout: 30_000 });
 }
 
 export function composer(page: Page): Locator {
@@ -25,9 +29,14 @@ export async function send(page: Page, text: string) {
   await page.getByRole("button", { name: "Send", exact: true }).click();
 }
 
-/** Waits until the reply has finished streaming (the Send button is back). */
+/**
+ * Waits until the reply has finished streaming (the Send button is back) and
+ * the start screen has finished fading out. While it fades (about 0.3 s) its
+ * own composer is still on the page, so there are two Send buttons.
+ */
 export async function waitForTurnEnd(page: Page) {
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(1);
 }
 
 /** Saves a screenshot into the report, so a reviewer can look at the UI without running it. */

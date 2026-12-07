@@ -3,7 +3,8 @@
 //
 // Ratchet: what the scan found when this landed is in a11y-baseline.json,
 // as a count per rule per screen. A new rule failing, or more elements
-// failing a rule, fails the test. Fewer is fine: when you fix some, refresh
+// failing a rule, fails the test. Repeated rows (chat list, menu items) count
+// once per kind, so the number doesn't change with how many chats exist. Fewer is fine: when you fix some, refresh
 // the baseline so it can't creep back:
 //   UPDATE_BASELINE=1 npx playwright test a11y
 import { readFileSync, writeFileSync } from "node:fs";
@@ -52,8 +53,12 @@ for (const screen of screens) {
     const results = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();
+    // One count per kind of element: list rows differ only by :nth-child.
+    const kinds = (v: (typeof results.violations)[number]) =>
+      [...new Set(v.nodes.map((n) => n.target.join(" ").replace(/:nth-child\(\d+\)/g, "")))];
     const found: Counts = {};
-    for (const v of results.violations) found[v.id] = v.nodes.length;
+    for (const v of results.violations) found[v.id] = kinds(v).length;
+    console.log(`a11y ${screen.name}: ${JSON.stringify(found)}`);
     await testInfo.attach("axe-violations.json", {
       body: JSON.stringify(results.violations.map((v) => ({ id: v.id, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), null, 2),
       contentType: "application/json",
@@ -71,7 +76,7 @@ for (const screen of screens) {
       .filter(([id, n]) => n > (known[id] ?? 0))
       .map(([id, n]) => {
         const v = results.violations.find((x) => x.id === id)!;
-        return `${id}: ${n} element(s), baseline ${known[id] ?? 0}. ${v.help}. First: ${v.nodes[0]?.target.join(" ")}`;
+        return `${id}: ${n} kind(s) of element, baseline ${known[id] ?? 0}. ${v.help}. First: ${v.nodes[0]?.target.join(" ")}`;
       });
     expect(worse, `New accessibility problems on ${screen.name}. Found: ${JSON.stringify(found)}`).toEqual([]);
   });

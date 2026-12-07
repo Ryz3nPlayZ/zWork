@@ -3,6 +3,10 @@
     "color-contrast": 14,
     "label-content-name-mismatch": 2
   },
+  "chat/light": {
+    "color-contrast": 22,
+    "label-content-name-mismatch": 2
+  },
   "settings/light": {
     "color-contrast": 35,
     "label-content-name-mismatch": 1,
@@ -10,6 +14,10 @@
   },
   "start/dark": {
     "color-contrast": 4,
+    "label-content-name-mismatch": 2
+  },
+  "chat/dark": {
+    "color-contrast": 8,
     "label-content-name-mismatch": 2
   },
   "settings/dark": {
