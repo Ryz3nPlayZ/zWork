@@ -290,14 +290,6 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
         );
     }
 
-    // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
-    if lower.contains("504") || lower.contains("gateway timeout") {
-        return format!(
-            "The model provider timed out responding{}. Please try again.",
-            if retries_exhausted { " after multiple retries" } else { "" }
-        );
-    }
-
     // zWork's own allowance (the router's 429). Same words as the app's.
     if lower.contains("root_request_quota_exceeded") || raw_lower.contains("root_request_quota_exceeded") {
         return "You've used this period's allowance. It refills over the next few hours; upgrading raises it.".to_string();
@@ -308,10 +300,40 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     if crate::harness::retry::is_provider_limit_error(message)
         || raw.is_some_and(crate::harness::retry::is_provider_limit_error)
     {
-        return "The model provider says your account has no credit left for this model \
-                (or it isn't in your plan). Add credit or a plan with the provider, or pick \
-                another model in Settings."
-            .to_string();
+        let all = match raw {
+            Some(r) => format!("{message} {r}"),
+            None => message.to_string(),
+        };
+        let ids = ProviderErrorIds::find(&all);
+        // z.ai 1113: since October 2026 a GLM Coding Plan only covers keys
+        // made on its Coding Plan page. A standard key bills the account
+        // balance, so it fails here even while the plan is active (#188).
+        if ids.code.as_deref() == Some("1113") && all.to_ascii_lowercase().contains("resource package") {
+            return format!(
+                "z.ai says this API key has no GLM Coding Plan quota and no balance to bill. \
+                 A Coding Plan only covers keys made under API Keys > Personal Coding Plan \
+                 (or Team Coding Plan > My Plan) on z.ai. A standard API key bills your account \
+                 balance instead. Make a Coding Plan key there and paste it in Settings > Models, \
+                 or add balance on z.ai.{}",
+                ids.suffix("z.ai error")
+            );
+        }
+        return format!(
+            "The model provider says your account has no credit left for this model \
+             (or it isn't in your plan). Add credit or a plan with the provider, or pick \
+             another model in Settings.{}",
+            ids.suffix("Provider error")
+        );
+    }
+
+    // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
+    // After the billing check: a request id in a billing body can contain
+    // "504" by chance.
+    if lower.contains("504") || lower.contains("gateway timeout") {
+        return format!(
+            "The model provider timed out responding{}. Please try again.",
+            if retries_exhausted { " after multiple retries" } else { "" }
+        );
     }
 
     // 429 rate limit — surfaced as permanent after retries are exhausted.
@@ -342,6 +364,53 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
             format!("{message} — {}", body.trim())
         }
         _ => message.to_string(),
+    }
+}
+
+/// The provider's own error code and request id, when its error body carries
+/// them. They are what the provider's support asks for, so a billing error
+/// shows them instead of only the friendly sentence. z.ai answers
+/// `{"error":{"code":"1113","message":"[1113][...][<request id>]"},"request_id":"<id>"}`
+/// on its Anthropic endpoint and `{"error":{"code":"1113",...}}` on its
+/// OpenAI-compatible one.
+#[derive(Debug, Default, PartialEq)]
+struct ProviderErrorIds {
+    code: Option<String>,
+    request_id: Option<String>,
+}
+
+impl ProviderErrorIds {
+    fn find(text: &str) -> Self {
+        use std::sync::LazyLock;
+        use regex::Regex;
+        static CODE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#""code"\s*:\s*"?([A-Za-z0-9_.-]{1,64})"?"#).unwrap());
+        static REQUEST_ID: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r#""request_id"\s*:\s*"([A-Za-z0-9_.-]{1,128})""#).unwrap());
+        // z.ai also folds both into its message: `[1113][text][<request id>]`.
+        static BRACKETED: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\[(\d{3,6})\]\[[^\]]*\]\[([A-Za-z0-9_-]{8,128})\]").unwrap());
+        let bracketed = BRACKETED.captures(text);
+        Self {
+            code: CODE
+                .captures(text)
+                .map(|c| c[1].to_string())
+                .or_else(|| bracketed.as_ref().map(|c| c[1].to_string())),
+            request_id: REQUEST_ID
+                .captures(text)
+                .map(|c| c[1].to_string())
+                .or_else(|| bracketed.as_ref().map(|c| c[2].to_string())),
+        }
+    }
+
+    /// ` (z.ai error 1113, request id abc)`, or empty when neither is known.
+    fn suffix(&self, label: &str) -> String {
+        match (&self.code, &self.request_id) {
+            (Some(code), Some(id)) => format!(" ({label} {code}, request id {id})"),
+            (Some(code), None) => format!(" ({label} {code})"),
+            (None, Some(id)) => format!(" (request id {id})"),
+            (None, None) => String::new(),
+        }
     }
 }
 
@@ -660,9 +729,48 @@ mod tests {
             None,
             true,
         );
-        assert!(msg.contains("no credit"), "got: {msg}");
+        assert!(msg.contains("no GLM Coding Plan quota"), "got: {msg}");
+        assert!(msg.contains("Personal Coding Plan"), "got: {msg}");
+        assert!(msg.ends_with("(z.ai error 1113)"), "got: {msg}");
+        assert!(!msg.contains("rate limit"), "got: {msg}");
         let throttle = friendly_upstream_error("429 Too Many Requests: slow down", None, true);
         assert!(throttle.contains("rate limit"), "got: {throttle}");
+    }
+
+    #[test]
+    fn zai_1113_names_the_request_id() {
+        // The Anthropic-endpoint body from #188 (request id made up).
+        let msg = friendly_upstream_error(
+            r#"429 Too Many Requests: {"type":"error","error":{"type":"rate_limit_error","code":"1113","message":"[1113][Insufficient balance or no resource package. Please recharge.][2026113000000000abcdef]"},"request_id":"2026113000000000abcdef"}"#,
+            None,
+            true,
+        );
+        assert!(msg.ends_with("(z.ai error 1113, request id 2026113000000000abcdef)"), "got: {msg}");
+        // A "504" inside the request id is not a gateway timeout.
+        let msg = friendly_upstream_error(
+            r#"429 Too Many Requests: {"error":{"code":"1113","message":"[1113][Insufficient balance or no resource package. Please recharge.][20261130150412aa]"},"request_id":"20261130150412aa"}"#,
+            None,
+            true,
+        );
+        assert!(msg.contains("no GLM Coding Plan quota"), "got: {msg}");
+        // Only the bracketed form in the message still yields both.
+        let ids = ProviderErrorIds::find("[1113][Insufficient balance or no resource package.][2026113000000000abcdef]");
+        assert_eq!(ids.code.as_deref(), Some("1113"));
+        assert_eq!(ids.request_id.as_deref(), Some("2026113000000000abcdef"));
+    }
+
+    #[test]
+    fn other_billing_errors_keep_the_generic_text_with_the_code() {
+        let msg = friendly_upstream_error(
+            r#"402 Payment Required: {"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+            None,
+            true,
+        );
+        assert!(msg.contains("no credit left"), "got: {msg}");
+        assert!(msg.ends_with("(Provider error insufficient_quota)"), "got: {msg}");
+        // Nothing to quote: no trailing parentheses.
+        let bare = friendly_upstream_error("429 Monthly usage limit reached", None, true);
+        assert!(bare.ends_with("another model in Settings."), "got: {bare}");
     }
     use serde_json::json;
 
