@@ -43,6 +43,7 @@ import {
 import { IconButton } from "./IconButton";
 import { api, IS_WEB, type CatalogModel, type CatalogProvider, type Integration, type RuntimeStatus } from "../lib/api";
 import { KeybindRecorder } from "./KeybindRecorder";
+import { ChatGptPlan } from "./ChatGptPlan";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
@@ -648,8 +649,10 @@ function ModelsPanel({
         </Button>
       </div>
 
-      {/* Synthesized models */}
-      {models.filter((m) => m.synthesized).map((m) => (
+      <ChatGptPlan />
+
+      {/* Synthesized models (ChatGPT plan ones are covered by the card above) */}
+      {models.filter((m) => m.synthesized && m.credential !== "chatgpt_plan").map((m) => (
         <div key={m.id} className="rounded-2xl border border-line bg-paper-raised p-4">
           <div className="flex items-start justify-between">
             <div>

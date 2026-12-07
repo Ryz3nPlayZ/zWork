@@ -189,6 +189,15 @@ export interface CredentialStatus {
   api?: string;
 }
 
+export interface ChatGptPlanStatus {
+  /** False while the feature is switched off; nothing else is sent then. */
+  available: boolean;
+  state?: "signed_out" | "signing_in" | "plan_off" | "connected";
+  email?: string;
+  error?: string | null;
+  models?: number;
+}
+
 export interface ModelEntry {
   id: string;
   name: string;
@@ -1025,6 +1034,15 @@ export const api = {
 
   providers: () =>
     localFetch("/api/providers").then((r) => j<ProvidersResponse>(r)),
+
+  chatGptPlan: () =>
+    localFetch("/api/chatgpt").then((r) => j<ChatGptPlanStatus>(r)),
+
+  chatGptSignIn: () =>
+    localFetch("/api/chatgpt/sign-in", { method: "POST" }).then((r) => j<{ url: string }>(r)),
+
+  chatGptSignOut: () =>
+    localFetch("/api/chatgpt/sign-out", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
 
   getSettings: () =>
     localFetch("/api/settings").then((r) => j<SettingsPublic>(r)),
