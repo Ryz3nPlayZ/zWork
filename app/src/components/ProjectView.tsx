@@ -34,7 +34,6 @@ import {
   SearchField,
   SectionHeading,
   inputClass,
-  useConfirm,
 } from "./page/Page";
 
 /** The Projects page: the list, or one project when one is open. */
@@ -72,7 +71,6 @@ function ProjectListPage() {
   const projects = useApp((s) => s.projects);
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
-  const [confirmDialog, confirm] = useConfirm();
 
   const q = query.trim().toLowerCase();
   const { starred, rest } = useMemo(() => {
@@ -88,7 +86,7 @@ function ProjectListPage() {
   const grid = (list: Project[]) => (
     <CardGrid>
       {list.map((p) => (
-        <ProjectCard key={p.id} project={p} confirm={confirm} />
+        <ProjectCard key={p.id} project={p} />
       ))}
     </CardGrid>
   );
@@ -135,9 +133,20 @@ function ProjectListPage() {
       )}
 
       {creating && <CreateProjectDialog onClose={() => setCreating(false)} />}
-      {confirmDialog}
     </PageShell>
   );
+}
+
+/** A path without the home folder in front: "Documents/zWork/Taxes". */
+export function friendlyPath(path: string): string {
+  const trimmed = path.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)[\\/]/, "");
+  return trimmed || path;
+}
+
+/** What the sidecar names a new project's folder, roughly, for the preview. */
+function defaultFolderName(name: string): string {
+  const clean = name.replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "");
+  return clean || "New project";
 }
 
 function CreateProjectDialog({ onClose }: { onClose: () => void }) {
@@ -145,24 +154,57 @@ function CreateProjectDialog({ onClose }: { onClose: () => void }) {
   const setActiveProject = useApp((s) => s.setActiveProject);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [folderChoice, setFolderChoice] = useState<"new" | "existing">("new");
+  const [existingFolder, setExistingFolder] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const pickFolder = async () => {
+    setError(null);
+    const picked = await api.chooseFolder(existingFolder ?? undefined).catch(() => null);
+    if (picked) {
+      setExistingFolder(picked);
+      setFolderChoice("existing");
+    } else if (!existingFolder) {
+      setFolderChoice("new");
+    }
+  };
+
+  const ready = !!name.trim() && (folderChoice === "new" || !!existingFolder);
+
   const create = async () => {
     const n = name.trim();
-    if (!n || busy) return;
+    if (!ready || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const id = await createProject(n, description.trim() || undefined);
+      const folder = folderChoice === "existing" ? existingFolder ?? undefined : undefined;
+      const id = await createProject(n, description.trim() || undefined, undefined, folder);
       if (id) setActiveProject(id);
       onClose();
-    } catch {
-      setError("The project wasn't created. Try again.");
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "";
+      // The sidecar's reasons ("That's a system folder…") are written for people; anything else isn't.
+      setError(message && !/^\d{3} /.test(message) ? message : "The project wasn't created. Try again.");
     } finally {
       setBusy(false);
     }
   };
+
+  const folderOptions = [
+    {
+      value: "new" as const,
+      label: "Make a new folder",
+      body: `Documents/zWork/${defaultFolderName(name)}`,
+      onSelect: () => setFolderChoice("new"),
+    },
+    {
+      value: "existing" as const,
+      label: existingFolder ? "Use this folder" : "Use a folder I already have…",
+      body: existingFolder ? friendlyPath(existingFolder) : "zWork can see what's in it and saves its work there.",
+      onSelect: () => void pickFolder(),
+    },
+  ];
 
   return (
     <Dialog
@@ -172,7 +214,7 @@ function CreateProjectDialog({ onClose }: { onClose: () => void }) {
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={busy || !name.trim()} onClick={() => void create()}>
+          <Button variant="primary" disabled={busy || !ready} onClick={() => void create()}>
             {busy ? "Creating…" : "Create project"}
           </Button>
         </>
@@ -199,6 +241,40 @@ function CreateProjectDialog({ onClose }: { onClose: () => void }) {
           className={cn(inputClass, "resize-none leading-relaxed")}
         />
       </Field>
+      <Field
+        label="Folder"
+        hint="Chats in this project work in this folder and save what they make there."
+      >
+        <div className="grid gap-2" role="radiogroup" aria-label="Folder">
+          {folderOptions.map((o) => (
+            <button
+              key={o.value}
+              type="button"
+              role="radio"
+              aria-checked={folderChoice === o.value}
+              onClick={o.onSelect}
+              className={cn(
+                "press ring-focus rounded-xl border px-3.5 py-2.5 text-left transition-colors",
+                folderChoice === o.value ? "border-ink/40 bg-state-selected" : "border-line hover:bg-state-hover",
+              )}
+            >
+              <span className="block text-[13px] font-medium text-ink">{o.label}</span>
+              <span className="mt-0.5 block truncate text-[12px] text-ink-muted" title={o.body}>
+                {o.body}
+              </span>
+            </button>
+          ))}
+          {existingFolder && folderChoice === "existing" && (
+            <button
+              type="button"
+              onClick={() => void pickFolder()}
+              className="ring-focus -mt-0.5 justify-self-start rounded-md px-1 text-[12px] text-ink-muted underline-offset-2 hover:text-ink hover:underline"
+            >
+              Choose a different folder…
+            </button>
+          )}
+        </div>
+      </Field>
       {error && (
         <p role="alert" className="text-[12.5px] text-error">
           {error}
@@ -208,62 +284,138 @@ function CreateProjectDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function ProjectCard({
+/** Asks before removing a project. Its chats move to the main list unless the user ticks the box; the folder is never touched. */
+export function DeleteProjectDialog({
   project,
-  confirm,
+  onClose,
+  onDeleted,
 }: {
   project: Project;
-  confirm: (o: { title: string; body?: string; confirmLabel: string }) => Promise<boolean>;
+  onClose: () => void;
+  onDeleted?: () => void;
 }) {
-  const setActiveProject = useApp((s) => s.setActiveProject);
   const deleteProject = useApp((s) => s.deleteProject);
-  const updateProject = useApp((s) => s.updateProject);
-  const chats = project.chat_ids?.length ?? 0;
+  const chatCount = useApp((s) => s.chatSummaries.filter((c) => c.project_id === project.id).length);
+  const [deleteChats, setDeleteChats] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteProject(project.id, { deleteChats });
+      onDeleted?.();
+      onClose();
+    } catch {
+      setError("The project wasn't deleted. Try again.");
+      setBusy(false);
+    }
+  };
+
+  const folder = project.folder ? friendlyPath(project.folder) : null;
 
   return (
-    <Card
-      icon={
-        <IconTile size="lg">
-          <FolderOpen />
-        </IconTile>
-      }
-      title={project.name}
-      description={project.description || undefined}
-      onClick={() => setActiveProject(project.id)}
+    <Dialog
+      title={`Delete "${project.name}"?`}
+      onClose={onClose}
+      width={440}
       footer={
         <>
-          <span>{chats === 0 ? "No chats yet" : `${chats} chat${chats === 1 ? "" : "s"}`}</span>
-          <span>Updated {timeAgo(project.updated_at)}</span>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+            {busy ? "Deleting…" : "Delete project"}
+          </Button>
         </>
       }
-      corner={
-        project.starred ? <Star aria-label="Starred" className="h-3.5 w-3.5 fill-warning text-warning" /> : undefined
-      }
-      menu={
-        <OverflowMenu
-          items={[
-            {
-              label: project.starred ? "Unstar" : "Star",
-              icon: <Star />,
-              onSelect: () => void updateProject(project.id, { starred: !project.starred }),
-            },
-            {
-              label: "Delete",
-              icon: <Trash2 />,
-              danger: true,
-              onSelect: async () => {
-                const ok = await confirm({
-                  title: `Delete "${project.name}"?`,
-                  body: "Its instructions and files are removed. Its chats stay in your history.",
-                  confirmLabel: "Delete project",
-                });
-                if (ok) void deleteProject(project.id);
+    >
+      <p className="text-[13px] leading-relaxed text-ink-muted">
+        Its instructions are removed.{" "}
+        {chatCount > 0 && !deleteChats ? "Its chats move to your chat list. " : ""}
+        {folder ? (
+          <>
+            The folder <span className="font-medium text-ink">{folder}</span> and everything in it stay on your computer.
+          </>
+        ) : (
+          "Files on your computer aren't touched."
+        )}
+      </p>
+      {chatCount > 0 && (
+        <label className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] text-ink hover:bg-state-hover">
+          <input
+            type="checkbox"
+            checked={deleteChats}
+            onChange={(e) => setDeleteChats(e.target.checked)}
+            className="h-4 w-4 accent-current"
+          />
+          Also delete its {chatCount === 1 ? "chat" : `${chatCount} chats`}
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="text-[12.5px] text-error">
+          {error}
+        </p>
+      )}
+    </Dialog>
+  );
+}
+
+function ProjectCard({ project }: { project: Project }) {
+  const setActiveProject = useApp((s) => s.setActiveProject);
+  const updateProject = useApp((s) => s.updateProject);
+  const chats = useApp((s) => s.chatSummaries.filter((c) => c.project_id === project.id).length);
+  const [deleting, setDeleting] = useState(false);
+
+  return (
+    <>
+      <Card
+        icon={
+          <IconTile size="lg">
+            <FolderOpen />
+          </IconTile>
+        }
+        title={project.name}
+        description={project.description || undefined}
+        onClick={() => setActiveProject(project.id)}
+        footer={
+          <>
+            <span>{chats === 0 ? "No chats yet" : `${chats} chat${chats === 1 ? "" : "s"}`}</span>
+            <span>Updated {timeAgo(project.updated_at)}</span>
+          </>
+        }
+        corner={
+          project.starred ? <Star aria-label="Starred" className="h-3.5 w-3.5 fill-warning text-warning" /> : undefined
+        }
+        menu={
+          <OverflowMenu
+            items={[
+              {
+                label: project.starred ? "Unstar" : "Star",
+                icon: <Star />,
+                onSelect: () => void updateProject(project.id, { starred: !project.starred }),
               },
-            },
-          ]}
-        />
-      }
-    />
+              ...(project.folder && !project.folder_missing
+                ? [
+                    {
+                      label: "Show folder",
+                      icon: <FolderOpen />,
+                      onSelect: () => void api.openFile(project.folder!, true).catch(() => {}),
+                    },
+                  ]
+                : []),
+              {
+                label: "Delete",
+                icon: <Trash2 />,
+                danger: true,
+                onSelect: () => setDeleting(true),
+              },
+            ]}
+          />
+        }
+      />
+      {deleting && <DeleteProjectDialog project={project} onClose={() => setDeleting(false)} />}
+    </>
   );
 }
 
@@ -305,9 +457,9 @@ function ProjectDetailBody({ project }: { project: Project }) {
   const chatSummaries = useApp((s) => s.chatSummaries);
   const setActiveProject = useApp((s) => s.setActiveProject);
   const updateProject = useApp((s) => s.updateProject);
-  const deleteProject = useApp((s) => s.deleteProject);
   const openChat = useApp((s) => s.openChat);
-  const [confirmDialog, confirm] = useConfirm();
+  const [deleting, setDeleting] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<"name" | "description" | null>(null);
   const [nameDraft, setNameDraft] = useState(project.name);
@@ -402,29 +554,17 @@ function ProjectDetailBody({ project }: { project: Project }) {
     }
   };
 
-  const removeFile = async (f: ProjectFile) => {
-    const ok = await confirm({
-      title: `Remove "${f.display_name ?? f.name}"?`,
-      body: "zWork won't use it in this project anymore. The copy on your computer isn't touched.",
-      confirmLabel: "Remove file",
-    });
-    if (!ok) return;
+  /** Points the project at the folder after it was moved or renamed. */
+  const locateFolder = async () => {
+    setFolderError(null);
+    const picked = await api.chooseFolder().catch(() => null);
+    if (!picked) return;
     try {
-      await api.deleteProjectFile(project.id, f.name);
-    } finally {
+      await updateProject(project.id, { folder: picked });
       void loadFiles();
+    } catch (e) {
+      setFolderError(e instanceof Error && !/^\d{3} /.test(e.message) ? e.message : "That folder can't be used. Try another.");
     }
-  };
-
-  const removeProject = async () => {
-    const ok = await confirm({
-      title: `Delete "${project.name}"?`,
-      body: "Its instructions and files are removed. Its chats stay in your history.",
-      confirmLabel: "Delete project",
-    });
-    if (!ok) return;
-    await deleteProject(project.id);
-    setActiveProject(null);
   };
 
   return (
@@ -530,7 +670,7 @@ function ProjectDetailBody({ project }: { project: Project }) {
                         label: "Delete project",
                         icon: <Trash2 />,
                         danger: true,
-                        onSelect: () => void removeProject(),
+                        onSelect: () => setDeleting(true),
                       },
                     ]}
                   />
@@ -609,15 +749,51 @@ function ProjectDetailBody({ project }: { project: Project }) {
                 }}
               >
                 <SidePanel
-                  title="Files"
+                  title="Folder"
                   count={files?.length || undefined}
                   highlighted={dragging}
                   action={
-                    <RowIconButton label="Add files" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
-                      {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
-                    </RowIconButton>
+                    project.folder_missing ? undefined : (
+                      <div className="flex items-center gap-0.5">
+                        {project.folder && (
+                          <RowIconButton
+                            label="Show folder"
+                            onClick={() => void api.openFile(project.folder!, true).catch(() => {})}
+                          >
+                            <FolderOpen />
+                          </RowIconButton>
+                        )}
+                        <RowIconButton label="Add files" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+                          {uploading ? <Loader2 className="animate-spin" /> : <Plus />}
+                        </RowIconButton>
+                      </div>
+                    )
                   }
                 >
+                  {project.folder && (
+                    <p
+                      className="-mt-1 mb-2 truncate text-[11.5px] text-ink-faint"
+                      title={project.folder}
+                    >
+                      {friendlyPath(project.folder)}
+                    </p>
+                  )}
+                  {project.folder_missing && (
+                    <div className="rounded-xl border border-line bg-paper-raised px-3 py-2.5">
+                      <p className="text-[12.5px] leading-relaxed text-ink-muted">
+                        zWork can't find this folder. It may have been moved, renamed or be on a drive that isn't
+                        connected. Until it's back, chats here save their work in zWork's own folder.
+                      </p>
+                      <Button className="mt-2.5" icon={<FolderOpen />} onClick={() => void locateFolder()}>
+                        Locate…
+                      </Button>
+                      {folderError && (
+                        <p role="alert" className="mt-2 text-[12px] text-error">
+                          {folderError}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -628,7 +804,7 @@ function ProjectDetailBody({ project }: { project: Project }) {
                       e.target.value = "";
                     }}
                   />
-                  {files === null ? (
+                  {project.folder_missing ? null : files === null ? (
                     <div className="flex justify-center py-3">
                       <Loader2 className="h-4 w-4 animate-spin text-ink-faint" />
                     </div>
@@ -640,7 +816,7 @@ function ProjectDetailBody({ project }: { project: Project }) {
                     >
                       <Upload className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-faint" />
                       <span className="text-[12.5px] leading-relaxed text-ink-muted">
-                        <span className="font-medium text-ink">Add files</span> zWork should use here, like PDFs, spreadsheets or documents. You can also drop them here.
+                        This folder is empty. <span className="font-medium text-ink">Add files</span> zWork should use, like PDFs, spreadsheets or documents, or drop them here. They're copied into the folder.
                       </span>
                     </button>
                   ) : (
@@ -662,16 +838,7 @@ function ProjectDetailBody({ project }: { project: Project }) {
                             >
                               {label}
                             </button>
-                            <span className="shrink-0 text-[11px] text-ink-faint group-hover:hidden">
-                              {fileSize(f.size)}
-                            </span>
-                            <RowIconButton
-                              label={`Remove ${label}`}
-                              onClick={() => void removeFile(f)}
-                              className="hidden h-6 w-6 group-hover:inline-flex focus-visible:inline-flex"
-                            >
-                              <Trash2 />
-                            </RowIconButton>
+                            <span className="shrink-0 text-[11px] text-ink-faint">{fileSize(f.size)}</span>
                           </div>
                         );
                       })}
@@ -711,7 +878,9 @@ function ProjectDetailBody({ project }: { project: Project }) {
           onClose={() => setEditingInstructions(false)}
         />
       )}
-      {confirmDialog}
+      {deleting && (
+        <DeleteProjectDialog project={project} onClose={() => setDeleting(false)} onDeleted={() => setActiveProject(null)} />
+      )}
     </div>
   );
 }

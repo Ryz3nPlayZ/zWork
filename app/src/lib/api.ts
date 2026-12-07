@@ -526,6 +526,10 @@ export interface Project {
   chat_ids: string[];
   starred?: boolean;
   icon?: string;
+  /** The folder on the computer this project works in. */
+  folder?: string;
+  /** True when that folder can't be found (moved, renamed or on a drive that's not plugged in). */
+  folder_missing?: boolean;
 }
 
 export interface UploadedFile {
@@ -911,6 +915,9 @@ export const api = {
   getLaunchAtLogin: () => (IS_TAURI ? invoke<boolean>("get_launch_at_login") : Promise.resolve(false)),
   setLaunchAtLogin: (enabled: boolean) =>
     IS_TAURI ? invoke("set_launch_at_login", { enabled }) : Promise.resolve(),
+  /** Opens the computer's own "choose a folder" window. Null when the user cancels or outside the desktop app. */
+  chooseFolder: (startIn?: string) =>
+    IS_TAURI ? invoke<string | null>("choose_folder", { startIn: startIn ?? null }) : Promise.resolve(null),
   listSchedules: () =>
     localFetch("/api/schedules").then((r) => j<{ tasks: ScheduledTask[] }>(r)),
 
@@ -1366,22 +1373,31 @@ export const api = {
   listProjects: () =>
     localFetch("/api/projects").then((r) => j<{ projects: Project[] }>(r)),
 
-  createProject: (name: string, description?: string, icon?: string) =>
+  createProject: (name: string, description?: string, icon?: string, folder?: string) =>
     localFetch("/api/projects", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, description: description || "", ...(icon ? { icon } : {}) }),
-    }).then((r) => j<{ project: Project }>(r)),
+      body: JSON.stringify({
+        name,
+        description: description || "",
+        ...(icon ? { icon } : {}),
+        ...(folder ? { folder } : {}),
+      }),
+    }).then((r) => j<{ project?: Project; error?: string }>(r)),
 
-  updateProject: (id: string, data: { name?: string; description?: string; starred?: boolean; icon?: string }) =>
+  updateProject: (
+    id: string,
+    data: { name?: string; description?: string; starred?: boolean; icon?: string; folder?: string },
+  ) =>
     localFetch(`/api/projects/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(data),
-    }).then((r) => j<{ project: Project }>(r)),
+    }).then((r) => j<{ project?: Project; error?: string }>(r)),
 
-  deleteProject: (id: string) =>
-    localFetch(`/api/projects/${id}`, { method: "DELETE" }).then((r) =>
+  /** Removes the project. Its chats move to the main list unless deleteChats is set. The folder is never touched. */
+  deleteProject: (id: string, opts?: { deleteChats?: boolean }) =>
+    localFetch(`/api/projects/${id}${opts?.deleteChats ? "?delete_chats=true" : ""}`, { method: "DELETE" }).then((r) =>
       j<{ ok: boolean }>(r),
     ),
 

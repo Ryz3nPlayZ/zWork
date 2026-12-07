@@ -751,9 +751,14 @@ interface AppState {
   setActiveProject: (id: string | null) => void;
   refreshProjects: () => Promise<void>;
   /** Creates the project and resolves to its id. */
-  createProject: (name: string, description?: string, icon?: string) => Promise<string | undefined>;
-  updateProject: (id: string, data: { name?: string; description?: string; starred?: boolean; icon?: string }) => Promise<void>;
-  deleteProject: (id: string) => Promise<void>;
+  /** Throws with a message the user can read when the folder can't be used. */
+  createProject: (name: string, description?: string, icon?: string, folder?: string) => Promise<string | undefined>;
+  updateProject: (
+    id: string,
+    data: { name?: string; description?: string; starred?: boolean; icon?: string; folder?: string },
+  ) => Promise<void>;
+  /** Its chats move to the main list unless deleteChats is set. */
+  deleteProject: (id: string, opts?: { deleteChats?: boolean }) => Promise<void>;
 
   // Memory / user-md content (cached for settings editor)
   memoryContent: string;
@@ -1247,22 +1252,28 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) { console.warn("refreshProjects failed:", e) }
   },
 
-  createProject: async (name, description, icon) => {
-    const res = await api.createProject(name, description, icon);
+  createProject: async (name, description, icon, folder) => {
+    const res = await api.createProject(name, description, icon, folder);
+    if (res.error) throw new Error(res.error);
     await get().refreshProjects();
     return res.project?.id;
   },
 
 
   updateProject: async (id, data) => {
-    await api.updateProject(id, data);
+    const res = await api.updateProject(id, data);
     await get().refreshProjects();
+    if (res.error) throw new Error(res.error);
   },
 
 
-  deleteProject: async (id) => {
-    await api.deleteProject(id);
-    set((s) => ({ projects: s.projects.filter((p) => p.id !== id) }));
+  deleteProject: async (id, opts) => {
+    await api.deleteProject(id, opts);
+    set((s) => ({
+      projects: s.projects.filter((p) => p.id !== id),
+      activeProjectId: s.activeProjectId === id ? null : s.activeProjectId,
+    }));
+    await get().refreshChats();
   },
 
   refreshMemory: async () => {
