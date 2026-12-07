@@ -989,6 +989,17 @@ fn compaction_reason(reason: &crate::harness::runtime::events::StructuralReason)
     }
 }
 
+/// Where a turn works: the chat's project folder when it has one that exists,
+/// otherwise the sidecar's own working folder (as before projects had folders).
+fn turn_cwd(project_id: &str) -> String {
+    if !project_id.is_empty() {
+        if let Some(folder) = crate::server::project_folder(project_id) {
+            return folder.to_string_lossy().to_string();
+        }
+    }
+    std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| ".".to_string())
+}
+
 /// One durable attempt: a fresh per-run session (crash-resumable artifact
 /// under `~/.zwork/sessions/`), the harness facade over it, the doom-loop
 /// guard on the hook registry, the event mapper, and the prompt driven to
@@ -1026,7 +1037,8 @@ async fn run_durable_once(
     // api key itself is never persisted). App namespace, not pi.*.
     {
         use crate::harness::session::values::value;
-        let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        let project_id = crate::chatstore::get(&shared.chat_id).map(|c| c.project_id).unwrap_or_default();
+        let cwd = turn_cwd(&project_id);
         let writes = [
             ("turn.chat_id", json!(shared.chat_id)),
             ("turn.run_id", json!(shared.run_id)),
@@ -1885,7 +1897,7 @@ pub fn run_agent_turn(
         // ── System prompt (unchanged from the legacy loop) ──────────────
         let user_name = crate::server::display_name();
         let os_name = std::env::consts::OS.to_string();
-        let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| ".".to_string());
+        let cwd = turn_cwd(&project_id);
         let include_academic = crate::tools::wants_specialist_tools(&user_message);
         let skills_list = crate::skills::format_for_system_prompt(include_academic);
         let skills = crate::skills::list_skills();
@@ -1920,20 +1932,40 @@ pub fn run_agent_turn(
                 ctx.push_str("\n\n### Notes from earlier work in this project\n\n");
                 ctx.push_str(memory.trim());
             }
-            // The Projects page tells the user their files are used in every chat here,
-            // so the model has to know they exist and where.
-            let files = crate::server::project_files(&project_id);
-            if !files.is_empty() {
-                ctx.push_str(
-                    "\n\n### Files in this project\n\nThe user added these files to the project. \
-                     Read the ones that matter for the request (use extract_document for PDFs and Office files):\n",
-                );
-                for (_, shown, path, _) in files.iter().take(50) {
-                    ctx.push_str(&format!("- {} ({})\n", shown, path.display()));
+            // The project's folder is where this chat works: relative paths start
+            // there, files it makes are saved there, and it sees what's in it.
+            match crate::server::project_folder_setting(&project_id) {
+                Some(folder) if folder.is_dir() => {
+                    let (lines, total) = crate::server::project_folder_listing(&folder, 200);
+                    ctx.push_str(&format!(
+                        "\n\n### Project folder\n\nThis project lives in `{f}`. It is your working folder: relative paths start there, \
+                         and when the user mentions a file they usually mean one in it. Save the files you make for this project in \
+                         this folder (not in the outputs folder) and write each file's full path. Read a file only when the request \
+                         needs it (use extract_document for PDFs and Office files). Never delete, move or overwrite the user's own files \
+                         here unless they ask.\n",
+                        f = folder.display()
+                    ));
+                    if lines.is_empty() {
+                        ctx.push_str("\nThe folder is empty.\n");
+                    } else {
+                        ctx.push_str("\nWhat's in it now, newest first:\n");
+                        for line in &lines {
+                            ctx.push_str(&format!("- {line}\n"));
+                        }
+                        if total > lines.len() {
+                            ctx.push_str(&format!("- …and {} more\n", total - lines.len()));
+                        }
+                    }
                 }
-                if files.len() > 50 {
-                    ctx.push_str(&format!("- …and {} more in {}\n", files.len() - 50, dir.join("files").display()));
+                Some(folder) => {
+                    ctx.push_str(&format!(
+                        "\n\n### Project folder\n\nThis project's folder `{}` can't be found right now (moved, renamed or on a drive \
+                         that isn't connected). Save files to the outputs folder as usual, and tell the user once that the project's \
+                         folder is missing; they can point zWork at it again from the project page.\n",
+                        folder.display()
+                    ));
                 }
+                None => {}
             }
             (name, ctx)
         } else {
