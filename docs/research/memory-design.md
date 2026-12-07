@@ -171,8 +171,8 @@ All preprints, 2026, read from the abstract only. The findings are the authors' 
 | Memory raised flattering agreement by up to 40% | [MIST](https://arxiv.org/abs/2606.10949) | Store rules and facts, not the user's opinions |
 | Users preferred controls at the moment of saving over logs to audit later | [user study](https://arxiv.org/abs/2609.33623) | Ask or show in the chat, not only in Settings |
 | No tested system passed more than 1.5% of "forget this" requests end to end | [forgetting](https://arxiv.org/abs/2610.18052) | Forgetting is deletion in code, and chats still hold the words |
-| One round of refining a saved procedure gained 3.7 to 6.7 points on office-style tasks | [AFTER](https://arxiv.org/abs/2606.23127) | Per-job know-how pays |
-| Plain keyword search matched or beat vector search in two studies | [grep](https://arxiv.org/abs/2605.15184), [BM25](https://arxiv.org/abs/2607.26497) | No embeddings needed |
+| One round of refining a saved procedure gained 3.7 to 6.7 points on workplace tasks | [AFTER](https://arxiv.org/abs/2606.23127) | Per-job know-how pays |
+| Plain keyword search beat vector search in two studies (one on chat history, one on document collections) | [grep](https://arxiv.org/abs/2605.15184), [BM25](https://arxiv.org/abs/2607.26497) | No embeddings needed |
 
 ## 3. What zWork should build
 
@@ -182,7 +182,7 @@ zWork's users come back for the same jobs: this week's expense report, this mont
 
 Keep what works: small lists that are always in the prompt, plus search over past chats. No vector database, knowledge graph or background model calls.
 
-**The main choice.** ChatGPT, Claude and Gemini save on their own (section 2). This note recommends that zWork **offers** and the user accepts, except for a scheduled job's own notes. Silent saving needs extra model work, repeats flattery and stale facts ([MIST](https://arxiv.org/abs/2606.10949), [STALE](https://arxiv.org/abs/2605.06527)), and gives planted text more chances to stick ([study](https://arxiv.org/abs/2606.04329)). The cost is that zWork will remember less than those apps. It is the owner's call.
+**The main choice.** ChatGPT, Claude and Gemini save on their own (section 2). This note recommends that zWork **offers** and the user accepts, except for a scheduled job's own notes. Saving without asking, often done by extra background model calls, repeats flattery and stale facts ([MIST](https://arxiv.org/abs/2606.10949), [STALE](https://arxiv.org/abs/2605.06527)), and gives planted text more chances to stick ([study](https://arxiv.org/abs/2606.04329)). The cost is that zWork will remember less than those apps. It is the owner's call.
 
 ### What to save, and when
 
