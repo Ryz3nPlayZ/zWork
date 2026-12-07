@@ -1,0 +1,87 @@
+// Accessibility scan (axe-core, WCAG 2.2 AA rules: contrast, names, roles,
+// focus) on the screens people see most, in light and dark.
+//
+// Ratchet: what the scan found when this landed is in a11y-baseline.json,
+// as a count per rule per screen. A new rule failing, or more elements
+// failing a rule, fails the test. Repeated rows (chat list, menu items) count
+// once per kind, so the number doesn't change with how many chats exist. Fewer is fine: when you fix some, refresh
+// the baseline so it can't creep back:
+//   UPDATE_BASELINE=1 npx playwright test a11y
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import AxeBuilder from "@axe-core/playwright";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./test";
+import { REPLIES } from "./fake-model.mjs";
+import { openApp, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
+
+type Counts = Record<string, number>;
+const baselinePath = fileURLToPath(new URL("./a11y-baseline.json", import.meta.url));
+const baseline: Record<string, Counts> = JSON.parse(readFileSync(baselinePath, "utf8"));
+
+const screens: Array<{ name: string; dark: boolean; go: (page: Page) => Promise<void> }> = [];
+for (const dark of [false, true]) {
+  const theme = dark ? "dark" : "light";
+  screens.push(
+    { name: `start/${theme}`, dark, go: async () => {} },
+    {
+      name: `chat/${theme}`,
+      dark,
+      go: async (page) => {
+        await send(page, "[e2e:long] Give me the plan.");
+        await expect(page.getByText("That is the end of the long answer.")).toBeVisible({ timeout: 30_000 });
+        await waitForTurnEnd(page);
+      },
+    },
+    {
+      name: `settings/${theme}`,
+      dark,
+      go: async (page) => {
+        await page.getByRole("button", { name: /^Settings/ }).click();
+        await page.getByRole("button", { name: /^Appearance/ }).click();
+      },
+    },
+  );
+}
+
+for (const screen of screens) {
+  test(`a11y: ${screen.name}`, async ({ page }, testInfo) => {
+    await openApp(page, { dark: screen.dark });
+    await seedHistory(page);
+    await screen.go(page);
+    await shot(page, testInfo, screen.name.replace("/", "-"));
+
+    const results = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .analyze();
+    // One count per kind of element: list rows differ only by :nth-child.
+    const kinds = (v: (typeof results.violations)[number]) =>
+      [...new Set(v.nodes.map((n) => n.target.join(" ").replace(/:nth-child\(\d+\)/g, "")))];
+    const found: Counts = {};
+    for (const v of results.violations) found[v.id] = kinds(v).length;
+    console.log(`a11y ${screen.name}: ${JSON.stringify(found)}`);
+    await testInfo.attach("axe-violations.json", {
+      body: JSON.stringify(results.violations.map((v) => ({ id: v.id, help: v.help, nodes: v.nodes.map((n) => n.target.join(" ")) })), null, 2),
+      contentType: "application/json",
+    });
+
+    if (process.env.UPDATE_BASELINE) {
+      const all = JSON.parse(readFileSync(baselinePath, "utf8"));
+      all[screen.name] = found;
+      writeFileSync(baselinePath, JSON.stringify(all, null, 2) + "\n");
+      return;
+    }
+
+    const known = baseline[screen.name] ?? {};
+    const worse = Object.entries(found)
+      .filter(([id, n]) => n > (known[id] ?? 0))
+      .map(([id, n]) => {
+        const v = results.violations.find((x) => x.id === id)!;
+        return `${id}: ${n} kind(s) of element, baseline ${known[id] ?? 0}. ${v.help}. First: ${v.nodes[0]?.target.join(" ")}`;
+      });
+    expect(worse, `New accessibility problems on ${screen.name}. Found: ${JSON.stringify(found)}`).toEqual([]);
+  });
+}
+
+// Keeps the reply text in the import graph so a renamed reply fails loudly here too.
+void REPLIES;
