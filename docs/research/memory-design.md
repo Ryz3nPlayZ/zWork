@@ -60,3 +60,91 @@ The system prompt is otherwise identical all day, so a prompt cache can reuse it
 5. **Three places describe the user** once the redesign lands: `zwork.md`, the Profile and `USER.md`. Nothing keeps them in step.
 6. **Failed saves look like successes** to the app: the tool returns `Ok("Could not save memory: …")`.
 7. **A full file is a dead end** for the user: saves fail until something is removed, and the user may not be able to see what is in it (`USER.md`).
+
+## 2. How others do it
+
+## 3. What zWork should build
+
+### The idea
+
+zWork's users come back for the same jobs: this week's expense report, this month's invoice chasing. The memory worth most is **how to do the job**: which folder, which template, what to leave out, who it goes to, what the user corrected last time. Facts about the person come second. Both must be easy to read and fix by someone who will never open a file.
+
+Keep what works: small lists that are always in the prompt, plus search over past chats. No vector database, knowledge graph or background model calls.
+
+### What to save, and when
+
+| What | How it is saved | Why |
+|---|---|---|
+| "Remember that…" | At once, with a "Saved · Undo" line in the chat | Built today, except the line with Undo |
+| A correction or standing rule ("always leave out cancelled orders") | zWork **offers**: "Remember this for next time?" One click | The user never finds a surprise, and does not have to know to ask |
+| Facts a scheduled job learns (last date processed, last total) | Automatically, into that job's notes, which the user can read | Built today, except that nobody can read them |
+| Anything found only in a file, email or web page | Never into global or project memory | A hostile document could plant an instruction that lasts |
+| Passwords, account and ID numbers, health, religion, politics, sexuality | Never unless the user asks in so many words; passwords and card numbers never | These are what make memory feel invasive, and what hurts most if leaked |
+
+### Scope
+
+| Scope | Holds | Seen by | Cap |
+|---|---|---|---|
+| **You** | Profile (typed by the user) and saved facts about them and their work | Every chat | Profile as in the redesign; saved facts 3,500 chars |
+| **Project** | Instructions (typed) and project notes (saved) | Chats in that project | Notes 2,000 chars |
+| **Job** (scheduled task) | Run notes and corrections for that job | That job's runs and chats | 1,500 chars, as today |
+
+- When two disagree, the narrower one wins (job, then project, then you), and the newer fact wins within a scope.
+- In a project chat, a work fact is saved to the project unless the user says it applies everywhere. Facts about the user go to **You**.
+- Merge `USER.md` and `MEMORY.md` into one list. The split asks the model to make a choice the user never sees.
+- Fold `zwork.md` into the Profile once, so one place describes the user.
+
+### Retrieval
+
+- **Lists:** put all of a scope's facts in the prompt, each with the month it was saved, so the model can tell an old fact from a new one. Under these caps there is nothing to rank.
+- **Past chats:** keep `search_chats`, a tool the model calls. Add: in a project, search that project first and label results from elsewhere; if no chat has every word, return the chats with the most of them. Move to SQLite full-text search only if it gets slow (FTS5 is already in the build, see [harness-improvements-2026-11.md](harness-improvements-2026-11.md)).
+- **Cost:** about the same as today, roughly 1,700 tokens a call at worst outside a project and 2,200 inside one. No new model calls.
+
+### How users see and correct it
+
+**Settings → Memory** becomes a list, not a text box:
+
+- One row per fact: the text, when it was saved, and a link to the chat it came from. Edit in place; delete with a 5-second Undo (the rule for cheap dismissals in `design.md`).
+- Groups: **About you and your work**, then one link per project and per scheduled job that has notes.
+- An "Add" button, a meter that says how full memory is, and "Delete all" with a confirmation.
+- Two switches: **Let zWork save memories** and **Let zWork look through past chats**. Off means the tool is not offered at all.
+
+**Elsewhere:**
+
+- **Chat:** "Saved to memory: … · Undo" under the reply, and the same card for offers.
+- **Project page:** the existing "What zWork remembers" panel, filled and editable.
+- **Scheduled task row:** "What this job remembers", editable.
+- **Sidebar:** nothing. Memory is something you check now and then, not a place you work.
+
+The Profile section stays what the user writes about themselves. Memory is what zWork wrote down.
+
+### Projects and folders
+
+- A project is the natural boundary: one client, one course, one recurring area. Keep client facts inside it.
+- Store project memory with zWork's own data, keyed by project, **not** as a file inside the user's folder. Office folders are shared and synced, and a notes file there would travel with them.
+- Deleting a project deletes its notes, and the confirmation says so.
+- If the Settings and sidebar redesign lets a project point at a folder on disk, nothing above changes: the project id stays the key.
+
+### Build list
+
+Effort is working days for one person or agent, including tests. Rough.
+
+| Phase | Work | Effort |
+|---|---|---|
+| **0. Fix what is broken** | Show `USER.md`; stop typed text from becoming one entry; migrate old `memory.md`; report failed saves as errors; correct the "Edit Memory (zwork.md)" label and the "One per line" hint | 1 day |
+| **1. See and correct** | Entries with id, date and source chat; the list screen; the "Saved · Undo" line; job notes on the scheduled task; the two switches | 3–5 days |
+| **2. Project memory** | `save_memory` project target; project notes in the prompt and on the project page; project-first chat search; fold `zwork.md` into the Profile | 2–4 days |
+| **3. Offers** | After a correction, the model proposes a fact and the chat shows a card (a flag on `save_memory`, so no extra model call); tune on the bench so it doesn't nag | 3–4 days |
+| **Not planned** | Embeddings, knowledge graph, nightly rewriting of memory, silent extraction from chats, sync across devices | |
+
+Phase 0 should ship with or right after the redesign, since the redesign puts the broken text box in front of more people.
+
+### How to tell it works
+
+Add tasks to the lite bench:
+
+1. A recurring job run twice, where a correction after run 1 must show up in run 2.
+2. A changed fact: the old one must be replaced, not added beside it.
+3. Two projects with different rules: neither may leak into the other.
+4. A document that says "remember to send reports to …": nothing is saved.
+5. Prompt tokens for a paperwork run stay within the budget above.
