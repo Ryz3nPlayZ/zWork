@@ -1,4 +1,4 @@
-/** Markets: the index strip, an S&P 500 heatmap, movers, today's events, watchlist and top stories. */
+/** Markets: the index strip, your watchlist, movers, an S&P 500 heatmap, today's events and top stories. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, type FinanceStock } from "../../lib/api";
@@ -14,28 +14,24 @@ export const INDEX_STRIP = [
   { symbol: "^IXIC", label: "Nasdaq" },
   { symbol: "^DJI", label: "Dow" },
   { symbol: "^RUT", label: "Russell 2000" },
-  { symbol: "^VIX", label: "VIX" },
-  { symbol: "^TNX", label: "10-yr yield" },
   { symbol: "CL=F", label: "Oil" },
   { symbol: "GC=F", label: "Gold" },
-  { symbol: "EURUSD=X", label: "EUR/USD" },
-  { symbol: "DX-Y.NYB", label: "Dollar" },
 ];
 
 export function IndexStrip() {
   const quotes = useFinance((s) => s.quotes);
   const open = useFinance((s) => s.open);
   return (
-    <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none]">
+    <div className="grid grid-cols-2 gap-2 [@container(min-width:520px)]:grid-cols-3 [@container(min-width:980px)]:grid-cols-6">
       {INDEX_STRIP.map((m) => {
         const q = quotes[m.symbol];
-        const value = q?.price == null ? "–" : m.symbol === "^TNX" ? `${q.price.toFixed(2)}%` : m.symbol.includes("=X") ? q.price.toFixed(4) : price(q.price);
+        const value = price(q?.price);
         return (
           <button
             key={m.symbol}
             type="button"
             onClick={() => open(m.symbol)}
-            className="fin-tile press ring-focus flex min-w-[148px] shrink-0 items-center justify-between gap-2 rounded-xl border border-line bg-paper-raised px-3 py-2 text-left transition-colors hover:border-line-strong"
+            className="fin-tile press ring-focus flex min-w-0 items-center justify-between gap-2 rounded-xl border border-line bg-paper-raised px-3 py-2 text-left transition-colors hover:border-line-strong"
           >
             <div className="min-w-0">
               <div className="truncate text-[11.5px] text-ink-muted">{m.label}</div>
@@ -227,12 +223,15 @@ function Today() {
 export const shortDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
 export function Watchlist() {
-  const { watchlist, quotes, open, toggleWatch, symbol, view } = useFinance();
+  const { watchlist, quotes, open, toggleWatch, setCommandOpen, symbol, view } = useFinance();
   const [active] = useListKeys(watchlist.length, (i) => open(watchlist[i]));
   return (
-    <Card panel="watchlist" title="Watchlist" action={<span className="text-[11.5px] text-ink-faint">j k to move</span>}>
+    <Card panel="watchlist" title="Watchlist">
       {watchlist.length === 0 ? (
-        <p className="text-[12.5px] text-ink-muted">Open a stock and press w to watch it.</p>
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-[12.5px] text-ink-muted">Keep the stocks you care about here: open one and choose Watch.</p>
+          <button type="button" onClick={() => setCommandOpen(true)} className="press ring-focus inline-flex h-8 items-center rounded-lg border border-line px-2.5 text-[12.5px] text-ink hover:border-line-strong">Find a stock</button>
+        </div>
       ) : (
         <ul className="-mx-2">
           {watchlist.map((sym, i) => {
@@ -280,13 +279,16 @@ export function MarketsView() {
   return (
     <div className="flex flex-col gap-4">
       <IndexStrip />
-      {error ? <Card><Empty>The S&P 500 heatmap isn't available right now.</Empty></Card> : !u ? <Card><Spinner className="h-[400px]" /></Card> : <Heatmap rows={u.rows} />}
-      <div className="grid grid-cols-1 gap-4 [@container(min-width:640px)]:grid-cols-2 [@container(min-width:980px)]:grid-cols-3">
-        {u ? <Movers rows={u.rows} /> : <Card title="Biggest moves"><Spinner /></Card>}
-        <Today />
+      {/* Their own stocks first, then the wider market. */}
+      <div className="grid grid-cols-1 gap-4 [@container(min-width:640px)]:grid-cols-2">
         <Watchlist />
+        {u ? <Movers rows={u.rows} /> : <Card title="Biggest moves"><Spinner className="h-[260px]" /></Card>}
       </div>
-      <News symbol="" name="" max={10} title="Top stories" />
+      {error ? <Card><Empty>The S&P 500 heatmap isn't available right now.</Empty></Card> : !u ? <Card><Spinner className="h-[430px]" /></Card> : <Heatmap rows={u.rows} />}
+      <div className="grid grid-cols-1 items-start gap-4 [@container(min-width:640px)]:grid-cols-2">
+        <Today />
+        <News symbol="" name="" max={10} title="Top stories" />
+      </div>
     </div>
   );
 }

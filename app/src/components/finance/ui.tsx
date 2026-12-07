@@ -1,5 +1,5 @@
 /** Small pieces shared by the Finance views. */
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import type { FinanceQuote } from "../../lib/api";
 import { cn } from "../../lib/cn";
@@ -137,6 +137,16 @@ export function useLoad<T>(key: string, fn: () => Promise<T>): [T | null, string
   }, [key]);
   return state.key === key ? [state.data, state.error] : [null, ""];
 }
+
+/** The last answer that loaded, so a new range or edited holdings can dim what's there instead of blanking it. */
+export function useKept<T>(data: T | null): T | null {
+  const last = useRef<T | null>(null);
+  if (data) last.current = data;
+  return data ?? last.current;
+}
+
+/** Wraps content being reloaded. The delay means a quick (cached) answer never flickers. */
+export const staleClass = (stale: boolean) => cn("transition-opacity duration-200 motion-reduce:transition-none", stale && "opacity-40 delay-150");
 
 /** Market status in New York. shortcut: ignores exchange holidays and half days; add a holiday list if people notice. */
 export function marketStatus(now = new Date()): { label: string; open: boolean } {
