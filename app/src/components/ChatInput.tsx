@@ -834,9 +834,7 @@ export function ChatInput({
       (a): a is ComposerAttachment & { uploadedPath: string } => !!a.uploadedPath,
     );
     setValue("");
-    for (const a of attachments) {
-      if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-    }
+    // The sent message keeps showing these previews, so their URLs stay alive.
     setAttachments([]);
     setSlashState(null);
     onSend?.(text);
