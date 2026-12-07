@@ -290,6 +290,18 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
         );
     }
 
+    // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
+    if (lower.contains("504") && !crate::harness::retry::is_provider_limit_error(message))
+        || lower.contains("gateway timeout")
+    {
+        // A billing body's request id can contain "504" by chance; the
+        // billing check below handles that case.
+        return format!(
+            "The model provider timed out responding{}. Please try again.",
+            if retries_exhausted { " after multiple retries" } else { "" }
+        );
+    }
+
     // zWork's own allowance (the router's 429). Same words as the app's.
     if lower.contains("root_request_quota_exceeded") || raw_lower.contains("root_request_quota_exceeded") {
         return "You've used this period's allowance. It refills over the next few hours; upgrading raises it.".to_string();
@@ -323,16 +335,6 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
              (or it isn't in your plan). Add credit or a plan with the provider, or pick \
              another model in Settings.{}",
             ids.suffix("Provider error")
-        );
-    }
-
-    // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
-    // After the billing check: a request id in a billing body can contain
-    // "504" by chance.
-    if lower.contains("504") || lower.contains("gateway timeout") {
-        return format!(
-            "The model provider timed out responding{}. Please try again.",
-            if retries_exhausted { " after multiple retries" } else { "" }
         );
     }
 
