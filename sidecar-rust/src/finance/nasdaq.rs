@@ -20,6 +20,10 @@ async fn nq(path: String, ttl_secs: u64) -> Result<Value, String> {
             .send()
             .await
             .map_err(|e| format!("Couldn't reach Nasdaq: {e}"))?;
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            super::back_off(&url);
+            return Err("Nasdaq asked zWork to slow down. Try again in a minute.".into());
+        }
         let v: Value = resp.json().await.map_err(|e| format!("Nasdaq sent something unreadable: {e}"))?;
         if v["data"].is_null() {
             return Err("Nasdaq has no data for that.".into());

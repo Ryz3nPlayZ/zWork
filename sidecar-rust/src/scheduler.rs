@@ -61,8 +61,11 @@ pub async fn scheduler_loop() {
         startup_backfill();
         // Don't hold a lock across runs; snapshot the task list.
         let tasks = schedulestore::get_all();
+        // A run only moves next_run_at when it ends, so a task still running
+        // looks overdue every tick; skip it or the inbox gets a "ran late" a minute.
+        let busy = running_ids().await;
         for task in tasks {
-            if !task.enabled {
+            if !task.enabled || busy.contains(&task.id) {
                 continue;
             }
             let Some(next) = task.next_run_at else { continue };
@@ -89,10 +92,18 @@ fn note_missed_run(task: &ScheduledTask, due_ms: u64) {
     let due = chrono::DateTime::from_timestamp_millis(due_ms as i64)
         .map(|d| d.with_timezone(&Local).format("%A at %-I:%M %p").to_string())
         .unwrap_or_else(|| "its scheduled time".to_string());
+    let title = format!("“{}” ran late", task.title);
+    // One unread late notice per task is enough.
+    if crate::inboxstore::get_all(true)
+        .iter()
+        .any(|i| i.task_id.as_deref() == Some(task.id.as_str()) && i.title == title)
+    {
+        return;
+    }
     crate::inboxstore::create(crate::inboxstore::CreateParams {
         task_id: Some(task.id.clone()),
         kind: Some("flag".to_string()),
-        title: format!("“{}” ran late", task.title),
+        title,
         body: Some(format!(
             "It was due {due}, but your computer was asleep or zWork was closed, so it ran as soon as zWork was back."
         )),

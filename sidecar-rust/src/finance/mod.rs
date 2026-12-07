@@ -11,7 +11,7 @@ use axum::{extract::Query, http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -27,20 +27,35 @@ fn http(ua: &str) -> reqwest::Client {
 
 /// Responses are kept for `ttl` so switching tickers is instant and we stay under the
 /// free services' rate limits. A failed refresh serves the stale copy if there is one.
+/// Callers asking for the same key at once share one fetch, and calls to each host are
+/// spaced out (see `throttle`).
 pub async fn cached<F, Fut>(key: &str, ttl: Duration, fetch: F) -> Result<Value, String>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Value, String>>,
 {
     static C: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
+    static INFLIGHT: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let c = C.get_or_init(|| Mutex::new(HashMap::new()));
+    let fresh = |hit: &Option<(Instant, Value)>| hit.as_ref().filter(|(at, _)| at.elapsed() < ttl).map(|(_, v)| v.clone());
     let hit = c.lock().unwrap().get(key).cloned();
-    if let Some((at, v)) = &hit {
-        if at.elapsed() < ttl {
-            return Ok(v.clone());
-        }
+    if let Some(v) = fresh(&hit) {
+        return Ok(v);
     }
-    match fetch().await {
+    let inflight = INFLIGHT.get_or_init(|| Mutex::new(HashMap::new()));
+    let gate = inflight.lock().unwrap().entry(key.to_string()).or_default().clone();
+    let _turn = gate.lock().await;
+    // Whoever held the gate before us may have just filled the cache.
+    let hit = c.lock().unwrap().get(key).cloned();
+    if let Some(v) = fresh(&hit) {
+        return Ok(v);
+    }
+    let result = match throttle(key).await {
+        Ok(()) => fetch().await,
+        Err(e) => Err(e),
+    };
+    inflight.lock().unwrap().remove(key);
+    match result {
         Ok(v) => {
             let mut map = c.lock().unwrap();
             // shortcut: crude cap; drops everything older than 10 min once it grows. Fine for one user.
@@ -54,8 +69,47 @@ where
     }
 }
 
+fn host_of(url: &str) -> Option<String> {
+    reqwest::Url::parse(url).ok()?.host_str().map(str::to_string)
+}
+
+/// When each host may next be called. A 429 pushes it a minute out.
+fn next_slot() -> &'static Mutex<HashMap<String, Instant>> {
+    static N: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    N.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Space calls to one host so a busy screen (a 500-ticker heatmap) can't burst past a
+/// free service's limit. The SEC allows 10 a second; the others publish none.
+async fn throttle(url: &str) -> Result<(), String> {
+    let Some(host) = host_of(url) else { return Ok(()) };
+    let gap = Duration::from_millis(if host.ends_with("sec.gov") { 120 } else { 250 });
+    let wait = {
+        let mut m = next_slot().lock().unwrap();
+        let now = Instant::now();
+        let slot = m.get(&host).copied().filter(|t| *t > now).unwrap_or(now);
+        if slot - now > Duration::from_secs(20) {
+            return Err("The market data service asked zWork to slow down. Try again in a minute.".into());
+        }
+        m.insert(host, slot + gap);
+        slot - now
+    };
+    tokio::time::sleep(wait).await;
+    Ok(())
+}
+
+/// The host answered 429: leave it alone for a minute (cached copies are served meanwhile).
+pub fn back_off(url: &str) {
+    if let Some(host) = host_of(url) {
+        next_slot().lock().unwrap().insert(host, Instant::now() + Duration::from_secs(60));
+    }
+}
+
 pub async fn get_json(url: &str, ua: &str) -> Result<Value, String> {
     let resp = http(ua).get(url).send().await.map_err(|e| format!("Couldn't reach the market data service: {e}"))?;
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        back_off(url);
+    }
     if !resp.status().is_success() {
         return Err(format!("The market data service answered {}", resp.status()));
     }
@@ -580,6 +634,27 @@ pub async fn put_watchlist(Json(b): Json<WatchlistBody>) -> axum::response::Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn same_key_at_once_fetches_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let get = || cached("test:coalesce", Duration::from_secs(60), || async {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(json!(1))
+        });
+        let (a, b, c) = tokio::join!(get(), get(), get());
+        assert_eq!((a.unwrap(), b.unwrap(), c.unwrap()), (json!(1), json!(1), json!(1)));
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_429_pauses_the_host() {
+        back_off("https://example-429.test/x");
+        assert!(throttle("https://example-429.test/y").await.is_err());
+        assert!(throttle("https://other.test/y").await.is_ok());
+    }
 
     #[test]
     fn symbols_are_cleaned() {
