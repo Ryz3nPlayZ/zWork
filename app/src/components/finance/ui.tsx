@@ -26,18 +26,23 @@ export function big(n: number | null | undefined, prefix = "") {
   return `${sign}${prefix}${a.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+/** Signed percent with a true minus sign (−), so gains and losses line up and read the same everywhere. */
 export function pct(n: number | null | undefined, signed = true, digits = 2) {
   if (n == null || !Number.isFinite(n)) return "–";
-  return `${signed && n >= 0 ? "+" : ""}${n.toFixed(digits)}%`;
+  const v = Math.abs(n).toFixed(digits);
+  return `${n < 0 ? "−" : signed ? "+" : ""}${v}%`;
 }
 
 export function Change({ q, className }: { q: Pick<FinanceQuote, "change" | "changePct">; className?: string }) {
   if (q.changePct == null) return <span className={cn("text-ink-faint", className)}>–</span>;
   const pos = q.changePct >= 0;
+  // An arrow as well as the colour, so the direction reads for colour-blind people too.
   return (
-    <span className={cn("tabular-nums", className)} style={{ color: pos ? up : down }}>
-      {q.change != null && `${pos ? "+" : ""}${price(q.change)} `}
-      {q.change != null ? `(${pct(q.changePct)})` : pct(q.changePct)}
+    <span className={cn("whitespace-nowrap tabular-nums", className)} style={{ color: pos ? up : down }}>
+      <span aria-hidden="true" className="mr-0.5 inline-block text-[0.8em]">{pos ? "▲" : "▼"}</span>
+      <span className="sr-only">{pos ? "Up " : "Down "}</span>
+      {q.change != null && `${price(Math.abs(q.change))} `}
+      {q.change != null ? `(${pct(Math.abs(q.changePct), false)})` : pct(Math.abs(q.changePct), false)}
     </span>
   );
 }
