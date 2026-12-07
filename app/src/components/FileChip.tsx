@@ -6,7 +6,8 @@ import { File, FileImage, FileSpreadsheet, FileText, FolderOpen, Presentation } 
 import { api } from "../lib/api";
 
 // A path-looking inline code span: optional dirs, a name, a short extension.
-const FILE_LIKE = /^(?:~\/|\/|\.{1,2}\/)?(?:[^\s`*?<>|"/]+\/)*[^\s`*?<>|"/]+\.[A-Za-z][A-Za-z0-9]{0,4}$/;
+// Spaces are allowed ("Q3 Budget.xlsx"): a false match only costs one existence check, never a chip.
+const FILE_LIKE = /^(?:~\/|\/|\.{1,2}\/)?(?:[^\t\n\r`*?<>|"/]+\/)*[^\t\n\r`*?<>|"/]+\.[A-Za-z][A-Za-z0-9]{0,4}$/;
 
 export function looksLikeFile(s: string) {
   // Never a network path (\\server\share, //server/share): even checking one makes Windows contact that server.

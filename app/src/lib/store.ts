@@ -23,6 +23,7 @@ import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogl
 import { isDemoMode } from "./preview";
 import { isMacOS } from "./platform";
 import { invoke } from "@tauri-apps/api/core";
+import { answerCard, attachCard, parseCard, type ActionCardData, type CardAnswer } from "./cards";
 import { setTelemetryEnabled, trackError, recordTelemetry } from "./telemetry";
 import {
   emitChatListChanged,
@@ -228,6 +229,8 @@ export type MessagePart =
       /** Set while a destructive-tool permission gate is awaiting the user's
        *  Allow/Deny decision. Carries the gate_id the backend is waiting on. */
       pendingGate?: { gateId: string; reason: string };
+      /** The action card this call put under the reply (`show_card`). */
+      card?: ActionCardData;
     }
   | {
       /** A user-facing recovery hint surfaced when automation failed due to a
@@ -359,6 +362,7 @@ export function normalizeToParts(msg: {
       input: a.input,
       result: a.result,
       ok: a.ok,
+      card: parseCard(a.card),
     });
   }
   return parts;
@@ -461,6 +465,8 @@ export interface Activity {
   input?: unknown;
   result?: string;
   ok?: boolean;
+  /** An action card (`show_card`), with the person's answer once they press it. */
+  card?: unknown;
 }
 
 /**
@@ -580,7 +586,8 @@ export type SettingsSection =
   | "general"
   | "memory"
   | "models"
-  | "integrations";
+  | "integrations"
+  | "appearance";
 
 export type ChatBucket = "Today" | "This week" | "Earlier";
 
@@ -834,8 +841,12 @@ interface AppState {
       attachments?: SendAttachment[];
       /** Re-attach to the chat's run that is still going (after a reload); `text` is ignored. */
       resume?: boolean;
+      /** The press on an action card this message follows (a finished connect). */
+      cardAnswer?: { cardId: string; value: CardAnswer };
     },
   ) => Promise<void>;
+  /** Show a press on an action card in the reply (the card component saves it). */
+  markCardAnswer: (chatId: string, cardId: string, answer: CardAnswer) => void;
   retry: () => Promise<void>;
   regenerateMessage: (messageId: string) => Promise<void>;
   flagBadResponse: (messageId: string) => void;
@@ -1630,13 +1641,13 @@ export const useApp = create<AppState>((set, get) => ({
       set({ chatSummaries: demoSummariesFromChats(get().chats) });
       return;
     }
-    // No early return while offline: a successful list is how the app notices the backend is back.
+    // Don't clear backendOffline here: only the banner's retry may, since it also re-runs bootstrap (providers, settings).
     try {
       const { chats } = await api.listChats();
       // Filter out automation chats (scheduled-task runs) — they surface inside
       // the scheduled task's run history, not in the main chat list.
       const visible = chats.filter((c) => c.kind !== "automation");
-      set({ chatSummaries: visible, backendOffline: false });
+      set({ chatSummaries: visible });
     } catch (e) {
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.
@@ -1885,6 +1896,17 @@ export const useApp = create<AppState>((set, get) => ({
     });
     await get().refreshChats();
     void emitChatListChanged();
+  },
+
+  markCardAnswer: (chatId, cardId, answer) => {
+    set((s) => {
+      const c = s.chats[chatId];
+      if (!c) return s;
+      const msgs = c.messages.map((m) =>
+        m.parts.some((p) => p.kind === "tool" && p.card?.id === cardId) ? withParts(m, answerCard(m.parts, cardId, answer)) : m,
+      );
+      return { chats: { ...s.chats, [chatId]: { ...c, messages: msgs } } };
+    });
   },
 
   answerQuestion: async (chatId, answer) => {
@@ -2254,7 +2276,6 @@ export const useApp = create<AppState>((set, get) => ({
     // Clear any previous subagent state
     set({ subagents: [] });
 
-    const model = pickAvailableModel(get().providers, get().model);
     const planMode = options?.planMode ?? get().planMode;
     const autoApproveDestructive = options?.autoApproveDestructive ?? get().autoApproveDestructive;
     const activeProjectId = get().activeProjectId;
@@ -2397,6 +2418,12 @@ export const useApp = create<AppState>((set, get) => ({
     };
     armWatchdog();
 
+    // Right after launch the model list may not have loaded yet, and `model`
+    // is still "". A message sent then went out with no model and came back
+    // as "Open Settings". The message already shows, so wait for the list here.
+    if (!get().providers) await get().refreshProviders();
+    const model = pickAvailableModel(get().providers, get().model);
+
     try {
       await streamChat(
         {
@@ -2414,6 +2441,9 @@ export const useApp = create<AppState>((set, get) => ({
           history: priorHistory,
           resume,
           screen_context: get().view === "finance" ? get().financeFocus || undefined : undefined,
+          card_answer: options?.cardAnswer
+            ? { card_id: options.cardAnswer.cardId, value: options.cardAnswer.value }
+            : undefined,
         },
         (evt) => {
           // Any event means the stream is alive — push the silence watchdog
@@ -2458,6 +2488,16 @@ export const useApp = create<AppState>((set, get) => ({
                 };
               });
               void emitChatListChanged();
+            }
+          } else if (evt.type === "connection_lost") {
+            // The engine didn't answer and the send is retrying. If a quick
+            // health check fails too, show the offline banner now rather than
+            // after every retry (about 15 s). It clears itself once the engine is back.
+            if (!IS_WEB && !get().backendOffline) {
+              void api.waitForBackend(1).catch(() => {
+                api.logEvent("offline: a send couldn't reach the engine and neither could a health check");
+                set({ backendOffline: true });
+              });
             }
           } else if (evt.type === "status") {
             set((s) => {
@@ -2555,7 +2595,9 @@ export const useApp = create<AppState>((set, get) => ({
                   done: false,
                 };
                 // Text streamed before this tool call is narration, not the
-                // answer — demote it into the process panel.
+                // answer — demote it into the process panel. A card is the
+                // exception: the sentence before it says why to press it.
+                if (evt.name === "show_card") return withParts(m, [...m.parts, toolPart]);
                 return withParts(m, [...demoteTrailingTextToNarration(m.parts), toolPart]);
               });
               return {
@@ -2624,6 +2666,18 @@ export const useApp = create<AppState>((set, get) => ({
                   },
                 },
               };
+            });
+          } else if (evt.type === "card") {
+            // The agent put an action card under its reply: attach it to the
+            // tool part that made it, so it renders under the answer.
+            const card = parseCard(evt.card);
+            if (card) set((s) => {
+              const c = s.chats[localId];
+              if (!c) return s;
+              const msgs = c.messages.map((m) =>
+                m.id === activeAsstId ? withParts(m, attachCard(m.parts, evt.tool_use_id, card)) : m,
+              );
+              return { chats: { ...s.chats, [localId]: { ...c, messages: msgs } } };
             });
           } else if (evt.type === "permission_recovery") {
             // A desktop_* tool failed with a CuaDriver permission-shaped error.
