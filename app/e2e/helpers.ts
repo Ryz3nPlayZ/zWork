@@ -39,6 +39,20 @@ export async function waitForTurnEnd(page: Page) {
   await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(1);
 }
 
+/**
+ * Gives the app one earlier chat and goes back to the start page, so screens
+ * look the way they do for someone with history (and the chat list isn't
+ * empty or full depending on which tests ran first).
+ */
+export async function seedHistory(page: Page) {
+  await send(page, "hello");
+  await expect(page.getByText("Hello from the test model. Everything is working.").last()).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await page.getByRole("button", { name: /^New chat/ }).first().click();
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(1);
+  await expect(composer(page)).toBeVisible();
+}
+
 /** Saves a screenshot into the report, so a reviewer can look at the UI without running it. */
 export async function shot(page: Page, testInfo: TestInfo, name: string) {
   await testInfo.attach(name, { body: await page.screenshot({ fullPage: false }), contentType: "image/png" });

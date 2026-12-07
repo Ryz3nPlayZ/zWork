@@ -20,18 +20,24 @@ test("opens Settings and switches to the dark theme", async ({ page }, testInfo)
 });
 
 test("tells you when the engine is unreachable, then recovers by itself", async ({ page }, testInfo) => {
+  test.setTimeout(75_000); // the app retries before it gives up, on purpose
   await openApp(page);
   // Cut the UI off from its engine, the way a crashed or blocked backend looks.
   const engine = (url: URL) => url.pathname.startsWith("/api/");
   await page.route(engine, (route) => route.abort("connectionrefused"));
+  let t = Date.now();
   await send(page, "Are you there?");
   const banner = page.getByText("Running Offline:");
   await expect(banner).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  // How long a person stares at a dead app before it says so. Shows in the CI log.
+  console.log(`offline: banner after ${((Date.now() - t) / 1000).toFixed(1)}s`);
   await shot(page, testInfo, "offline-banner");
   // The engine comes back; nobody presses anything.
   await page.unroute(engine);
+  t = Date.now();
   await expect(banner).toBeHidden({ timeout: 30_000 });
+  console.log(`offline: recovered by itself after ${((Date.now() - t) / 1000).toFixed(1)}s`);
 });
 
 for (const size of [

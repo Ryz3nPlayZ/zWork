@@ -13,7 +13,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
-import { openApp, send, shot, waitForTurnEnd } from "./helpers";
+import { openApp, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
 
 type Counts = Record<string, number>;
 const baselinePath = fileURLToPath(new URL("./a11y-baseline.json", import.meta.url));
@@ -47,6 +47,7 @@ for (const dark of [false, true]) {
 for (const screen of screens) {
   test(`a11y: ${screen.name}`, async ({ page }, testInfo) => {
     await openApp(page, { dark: screen.dark });
+    await seedHistory(page);
     await screen.go(page);
     await shot(page, testInfo, screen.name.replace("/", "-"));
 
