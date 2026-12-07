@@ -1,15 +1,16 @@
 /** One stock (or index): header with price and actions, then tabs. */
 import { useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Bell, ExternalLink, GitCompare, Sparkles, Star } from "lucide-react";
-import { api, type FinanceChart, type FinanceProfile, type FinanceStatements } from "../../lib/api";
+import { Bell, ExternalLink, GitCompare, SlidersHorizontal, Sparkles, Star } from "lucide-react";
+import { create } from "zustand";
+import { api, type FinanceCandle, type FinanceChart, type FinanceProfile, type FinanceQuote, type FinanceStatements } from "../../lib/api";
 import { useApp } from "../../lib/store";
 import { cn } from "../../lib/cn";
 import { Segmented } from "../page/Page";
 import { axisProps, compact, tooltipStyle } from "./ChartBlock";
 import { CandleChart, INDICATORS, type Indicator } from "./CandleChart";
 import { isIndex, RANGES, useFinance, type Range, type StockTab } from "./financeStore";
-import { big, Card, Change, Empty, pct, price, Spinner, Stat, timeAgo, tone, useLoad } from "./ui";
+import { big, Card, Change, Empty, pct, price, Spinner, Stat, staleClass, timeAgo, tone, useKept, useLoad } from "./ui";
 
 const TABS: { value: StockTab; label: string; company?: boolean }[] = [
   { value: "overview", label: "Overview" },
@@ -23,15 +24,52 @@ const TABS: { value: StockTab; label: string; company?: boolean }[] = [
 
 const ask = (text: string) => void useApp.getState().send(text);
 
-/** Loads the chart for the open symbol and range; shared by the header and the chart tabs. */
+/**
+ * The chart for the open symbol and range, shared by the header and the chart tabs.
+ * While a new range loads it keeps returning this symbol's last chart, marked stale.
+ */
 function useChart(symbol: string, range: Range) {
-  return useLoad<FinanceChart>(`${symbol}|${range}`, () => api.financeChart(symbol, range));
+  const [data, error] = useLoad<FinanceChart>(`${symbol}|${range}`, () => api.financeChart(symbol, range));
+  // Tagged with the symbol asked for; the source may spell it differently.
+  const kept = useKept(data && { symbol, data });
+  const chart = !error && kept?.symbol === symbol ? kept.data : null;
+  return { chart, error, stale: !!chart && !data };
+}
+type Loaded = ReturnType<typeof useChart>;
+
+/** The point under the cursor on the price chart. Its own store, so scrubbing only re-renders the header. */
+const useScrub = create<{ point: FinanceCandle | null }>(() => ({ point: null }));
+const scrub = (point: FinanceCandle | null) => useScrub.setState({ point });
+
+const PERIOD: Record<Range, string> = { "1d": "today", "5d": "past 5 days", "1mo": "past month", "6mo": "past 6 months", ytd: "this year", "1y": "past year", "5y": "past 5 years", max: "all time" };
+
+/**
+ * The big price and its move over the range on screen, so the number agrees with the line under it.
+ * Pointing at the chart shows that moment instead.
+ */
+function PriceLine({ q, chart }: { q: FinanceQuote | FinanceChart | null; chart: FinanceChart | null }) {
+  const point = useScrub((s) => s.point);
+  const last = point?.c ?? q?.price ?? null;
+  const base = chart ? chart.previousClose ?? chart.points[0]?.c : null;
+  const move = base && last != null ? { change: last - base, changePct: ((last - base) / base) * 100 } : q;
+  const when = point
+    ? new Date(point.t * 1000).toLocaleString(undefined, chart?.range === "1d" || chart?.range === "5d" ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { dateStyle: "medium" })
+    : chart ? PERIOD[chart.range as Range] : "today";
+  return (
+    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
+      <span className="text-[28px] font-semibold tracking-tight tabular-nums text-ink">{price(last)}</span>
+      <span className="text-[12px] text-ink-faint">{q?.currency}</span>
+      {move && <Change q={move} className="text-[13.5px]" />}
+      {move && <span className="text-[12.5px] text-ink-faint">{when}</span>}
+    </div>
+  );
 }
 
 export function StockView() {
   const { symbol, tab, setTab, range, setRange, watchlist, toggleWatch, setCompare, go } = useFinance();
   const quote = useFinance((s) => s.quotes[symbol]);
-  const [chart, chartError] = useChart(symbol, range);
+  const loaded = useChart(symbol, range);
+  const { chart } = loaded;
   const q = quote ?? chart;
   const company = !isIndex(symbol) && (q?.type ?? "EQUITY") === "EQUITY";
   const tabs = TABS.filter((t) => company || !t.company);
@@ -51,11 +89,8 @@ export function StockView() {
             <h1 className="truncate text-[20px] font-semibold tracking-tight text-ink">{q?.name || symbol}</h1>
             <span className="shrink-0 text-[13px] text-ink-faint">{symbol}{q?.exchange ? ` · ${q.exchange}` : ""}</span>
           </div>
-          <div className="mt-0.5 flex items-baseline gap-2">
-            <span className="text-[28px] font-semibold tracking-tight tabular-nums text-ink">{price(q?.price)}</span>
-            <span className="text-[12px] text-ink-faint">{q?.currency}</span>
-            {q && <Change q={q} className="text-[13.5px]" />}
-          </div>
+          {/* Tabs without a price chart show today's move. */}
+          <PriceLine q={q} chart={shown === "overview" || shown === "chart" ? chart : null} />
         </div>
         <div className="flex items-center gap-1.5">
           {!isIndex(symbol) && (
@@ -87,8 +122,8 @@ export function StockView() {
         ))}
       </nav>
 
-      {shown === "overview" && <Overview symbol={symbol} company={company} chart={chart} chartError={chartError} range={range} setRange={setRange} />}
-      {shown === "chart" && <ChartTab chart={chart} chartError={chartError} range={range} setRange={setRange} />}
+      {shown === "overview" && <Overview symbol={symbol} company={company} loaded={loaded} range={range} setRange={setRange} />}
+      {shown === "chart" && <ChartTab loaded={loaded} range={range} setRange={setRange} />}
       {shown === "financials" && <Financials symbol={symbol} />}
       {shown === "earnings" && <Earnings symbol={symbol} />}
       {shown === "filings" && <Filings symbol={symbol} />}
@@ -102,8 +137,9 @@ function RangePicker({ range, setRange }: { range: Range; setRange: (r: Range) =
   return <Segmented label="Time range" options={RANGES.map((r) => ({ value: r.value, label: r.label }))} value={range} onChange={setRange} />;
 }
 
-function Overview({ symbol, company, chart, chartError, range, setRange }: { symbol: string; company: boolean; chart: FinanceChart | null; chartError: string; range: Range; setRange: (r: Range) => void }) {
-  const q = useFinance((s) => s.quotes[symbol]) ?? chart;
+function Overview({ symbol, company, loaded: { chart, error, stale }, range, setRange }: { symbol: string; company: boolean; loaded: Loaded; range: Range; setRange: (r: Range) => void }) {
+  const quote = useFinance((s) => s.quotes[symbol]);
+  const q = quote ?? chart;
   const [profile] = useLoad(company ? `p|${symbol}` : "", () => (company ? api.financeProfile(symbol) : Promise.resolve(null)));
   // The profile source often lacks market cap; the S&P 500 list (cached, shared with the heatmap) has it.
   const [u] = useLoad("universe", () => api.financeUniverse());
@@ -112,19 +148,25 @@ function Overview({ symbol, company, chart, chartError, range, setRange }: { sym
     <div className="grid grid-cols-1 gap-4 [@container(min-width:820px)]:grid-cols-[1fr_300px]">
       <div className="flex min-w-0 flex-col gap-4">
         <Card panel="chart" action={<RangePicker range={range} setRange={setRange} />} title="Price">
-          {chartError ? <Empty>Prices for this symbol aren't available right now.</Empty> : chart ? <CandleChart chart={chart} kind="line" height={260} /> : <Spinner className="h-[285px]" />}
+          {error ? (
+            <Empty>Prices for this symbol aren't available right now.</Empty>
+          ) : chart ? (
+            <div className={staleClass(stale)} aria-busy={stale}><CandleChart chart={chart} kind="line" height={260} onHover={scrub} /></div>
+          ) : (
+            <Spinner className="h-[260px]" />
+          )}
           {q && (
             <div className="mt-3 grid grid-cols-2 gap-3 border-t border-line pt-3 [@container(min-width:560px)]:grid-cols-4">
-              <Stat label="Previous close" value={price(q.previousClose)} />
+              <Stat label="Previous close" value={price(quote ? quote.previousClose : chart?.range === "1d" ? chart.previousClose : null)} />
               <Stat label="Day range" value={q.dayLow != null ? `${price(q.dayLow)} – ${price(q.dayHigh)}` : "–"} />
               <Stat label="52-week range" value={q.yearLow != null ? `${price(q.yearLow)} – ${price(q.yearHigh)}` : "–"} />
               <Stat label="Volume" value={q.volume ? big(q.volume) : "–"} />
-              {profile && (
+              {company && (
                 <>
                   <Stat label="Market cap" value={big(cap, "$")} />
-                  <Stat label="Dividend yield" value={profile.yield != null ? pct(profile.yield, false) : "None"} />
-                  <Stat label="Sector" value={profile.sector || "–"} title={profile.industry} />
-                  <Stat label="Ex-dividend" value={profile.exDividend || "–"} />
+                  <Stat label="Dividend yield" value={profile ? (profile.yield != null ? pct(profile.yield, false) : "None") : "–"} />
+                  <Stat label="Sector" value={profile?.sector || "–"} title={profile?.industry} />
+                  <Stat label="Ex-dividend" value={profile?.exDividend || "–"} />
                 </>
               )}
             </div>
@@ -143,8 +185,6 @@ function Overview({ symbol, company, chart, chartError, range, setRange }: { sym
         <News symbol={symbol} name={q?.name || symbol} max={6} />
       </div>
       <div className="flex min-w-0 flex-col gap-4">
-        {company && profile && <Analysts a={profile.analysts} last={q?.price ?? null} />}
-        {company && <Peers symbol={symbol} sector={profile?.sector} />}
         <Card title="Ask about it">
           <ul className="-mx-2 flex flex-col">
             {(company
@@ -159,6 +199,8 @@ function Overview({ symbol, company, chart, chartError, range, setRange }: { sym
             ))}
           </ul>
         </Card>
+        {company && profile && <Analysts a={profile.analysts} last={q?.price ?? null} />}
+        {company && <Peers symbol={symbol} sector={profile?.sector} />}
       </div>
     </div>
   );
@@ -221,7 +263,7 @@ function Peers({ symbol, sector }: { symbol: string; sector?: string }) {
   );
 }
 
-function ChartTab({ chart, chartError, range, setRange }: { chart: FinanceChart | null; chartError: string; range: Range; setRange: (r: Range) => void }) {
+function ChartTab({ loaded: { chart, error, stale }, range, setRange }: { loaded: Loaded; range: Range; setRange: (r: Range) => void }) {
   const [kind, setKind] = useState<"candle" | "line">("candle");
   const [ind, setInd] = useState<Indicator[]>(() => {
     try {
@@ -239,12 +281,21 @@ function ChartTab({ chart, chartError, range, setRange }: { chart: FinanceChart 
       /* not remembered */
     }
   };
+  const [picking, setPicking] = useState(false);
   const intraday = range === "1d" || range === "5d";
   return (
     <Card panel="chart">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Segmented label="Chart type" options={[{ value: "candle", label: "Candles" }, { value: "line", label: "Line" }]} value={intraday ? "line" : kind} onChange={(v) => setKind(v as "candle" | "line")} />
+          <button type="button" aria-expanded={picking} onClick={() => setPicking(!picking)} className={cn("press ring-focus inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px]", picking ? "border-line-strong text-ink" : "border-line text-ink-muted hover:text-ink")}>
+            <SlidersHorizontal className="h-3.5 w-3.5" /> Indicators{ind.length > 0 && ` (${ind.length})`}
+          </button>
+        </div>
+        <RangePicker range={range} setRange={setRange} />
+      </div>
+      {picking && (
+        <div className="mb-3">
           <div className="flex flex-wrap gap-1" role="group" aria-label="Indicators">
             {INDICATORS.map((i) => (
               <button
@@ -258,11 +309,16 @@ function ChartTab({ chart, chartError, range, setRange }: { chart: FinanceChart 
               </button>
             ))}
           </div>
+          <p className="mt-1.5 text-[11.5px] text-ink-faint">Indicators use the closes in this range, so long averages need a long range.</p>
         </div>
-        <RangePicker range={range} setRange={setRange} />
-      </div>
-      {chartError ? <Empty>Prices for this symbol aren't available right now.</Empty> : chart ? <CandleChart chart={chart} kind={kind} indicators={ind} height={420} /> : <Spinner className="h-[445px]" />}
-      <p className="mt-2 text-[11.5px] text-ink-faint">Keys 1–7 change the range. Indicators use the closes in this range, so long averages need a long range.</p>
+      )}
+      {error ? (
+        <Empty>Prices for this symbol aren't available right now.</Empty>
+      ) : chart ? (
+        <div className={staleClass(stale)} aria-busy={stale}><CandleChart chart={chart} kind={kind} indicators={ind} height={420} onHover={scrub} /></div>
+      ) : (
+        <Spinner className="h-[420px]" />
+      )}
     </Card>
   );
 }
