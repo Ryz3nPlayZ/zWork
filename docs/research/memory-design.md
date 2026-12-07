@@ -63,6 +63,69 @@ The system prompt is otherwise identical all day, so a prompt cache can reuse it
 
 ## 2. How others do it
 
+Checked 2026-12-06. Web pages were read through a fetch tool that summarises them, so check exact wording before quoting. "(snippet)" means only a search result was seen.
+
+### At a glance
+
+| Product | Written | Retrieved | Project scope | User control |
+|---|---|---|---|---|
+| ChatGPT | On request and automatically | Model picks; mechanism not documented | Optional project-only memory | Summary to correct; "memory sources" under replies |
+| Claude apps | On its own and on request | Memory in new chats; past chats by a visible search tool | Memory per project | Topic files to edit or delete; pause, reset |
+| Claude Code | Model-written notes plus human-written `CLAUDE.md` | Capped index always; topic files on demand | Per repository | Plain files |
+| Gemini | Automatically while on | Not documented | Account-wide | Summary changed by prompting; change log |
+| Microsoft 365 Copilot | Inferred or explicit; asks before some saves | Not checked | Not checked | "Memory updated" notice |
+
+### ChatGPT
+
+- **Stored:** a list of saved memories and a continuously updated summary drawn from past chats; it can also draw on custom instructions, files and connected apps, by plan and region ([Memory FAQ](https://help.openai.com/en/articles/8590148-memory-faq)).
+- **Written:** on "remember…" or automatically. Since June 2026 a background process synthesises memory across chats and revises it over time; OpenAI's stated reason is that saved memories went stale or conflicted ([Dreaming](https://openai.com/index/chatgpt-memory-dreaming/)).
+- **Retrieved:** the model decides per reply; whether it is always in the prompt or searched is not documented ([FAQ](https://help.openai.com/en/articles/8590148-memory-faq)).
+- **See and delete:** "memory sources" under a reply show what personalised it. Deleting a chat does not delete a saved memory ([FAQ](https://help.openai.com/en/articles/8590148-memory-faq)).
+- **Scope:** default projects use saved memories; project-only memory shares nothing in or out ([Projects](https://help.openai.com/en/articles/10169521-projects-in-chatgpt)).
+- **Privacy:** temporary chats never write memory ([FAQ](https://help.openai.com/en/articles/8914046-temporary-chat-faq)). Memories may train models if the improve-the-model setting is on (personal accounts) ([FAQ](https://help.openai.com/en/articles/8590148-memory-faq)).
+- **Failure:** in 2024 a web page or document could write lasting instructions that leaked later chats; the leak was fixed, the writing from untrusted content was not, at the time of the report ([Rehberger](https://embracethered.com/blog/posts/2024/chatgpt-macos-app-persistent-data-exfiltration/)).
+
+### Claude apps and the API memory tool
+
+- **Stored:** short topic files; these replaced a daily summary in 2026 ([help](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context), [post](https://claude.com/resources/articles/claudes-memory-works-everywhere-and-you-decide-whats-in-it)).
+- **Written:** during the chat, on its own or on request; paid personal plans get a background tidy-up that merges and moves outdated lines under "History" ([help](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)).
+- **Retrieved:** past-chat search is a separate, visible tool with its own switch ([help](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)).
+- **See and delete:** read, edit or delete any topic; removed lines are kept up to 30 days; deleting a chat does not delete its memory ([help](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)).
+- **Scope:** each project has its own memory and never sees another project's; "Use account memory" off isolates a project ([help](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)).
+- **Privacy:** on by default for personal plans ([post](https://claude.com/resources/articles/claudes-memory-works-everywhere-and-you-decide-whats-in-it)). Sensitive topics are excluded unless opted in; government IDs and financial account numbers are never saved ([help](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)). Incognito chats neither read nor write memory ([help](https://support.claude.com/en/articles/12260368-use-incognito-chats)).
+- **API memory tool:** the model asks for file operations under `/memories` and the app stores the files; the developer handles size caps, expiry and sensitive data ([docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool)).
+- **Failure:** a researcher got Opus 4.7 to write fake memories from an image in 5 of 10 runs ([Rehberger](https://embracethered.com/blog/posts/2026/breaking-opus-4.7-with-chatgpt/)).
+
+### Claude Code
+
+All from the [memory docs](https://code.claude.com/docs/en/memory).
+
+- **Stored and written:** `CLAUDE.md` is what the person writes; auto memory is what the model writes (user, feedback, project, reference), one markdown file each with a modified time, plus a `MEMORY.md` index. On by default locally.
+- **Retrieved:** the first 200 lines or 25 KB of the index load every session; other files are read when needed.
+- **Scope:** per repository, machine-local; `CLAUDE.md` also has organisation, user and local levels.
+- **Control:** plain files, `/memory` to open and switch off; the interface says when memories were saved or recalled.
+- **Failure:** instructions are context, not enforcement; contradictions may be resolved arbitrarily; long files are followed less well.
+
+### Gemini
+
+- **Stored:** memory learned from chats, user-written instructions, and "task memory" for agent tasks (workflows, preferences, people) on higher plans ([release notes](https://gemini.google/release-notes/), [task memory](https://support.google.com/gemini/answer/18920874?hl=en&co=GENIE.Platform%3DDesktop)).
+- **Written:** automatically while on ([help](https://support.google.com/gemini/answer/16598469?hl=en&co=GENIE.Platform%3DDesktop)).
+- **See and delete:** a summary you change by prompting, with a change history ([help](https://support.google.com/gemini/answer/18617127?hl=en&co=GENIE.Platform%3DDesktop)). Removing a remembered thing can require deleting every chat that contains it ([help](https://support.google.com/gemini/answer/16598469?hl=en&co=GENIE.Platform%3DDesktop)).
+- **Privacy:** temporary chats are not remembered; task memory is unavailable in the EEA, UK and several other countries ([Privacy Hub](https://support.google.com/gemini/answer/13594961?hl=en), [task memory](https://support.google.com/gemini/answer/18920874?hl=en&co=GENIE.Platform%3DDesktop)).
+- **Failure:** Google names "over-personalization" and missing changes in people's lives ([post](https://blog.google/innovation-and-ai/products/gemini-app/personal-intelligence/)). A document could get a memory saved on the user's next "yes" ([Rehberger](https://embracethered.com/blog/posts/2025/gemini-memory-persistence-prompt-injection/)).
+
+### Microsoft Copilot
+
+- Microsoft 365 Copilot saves by default, asks before saving some things, shows "Memory updated" and merges entries over time ([help](https://support.microsoft.com/en-US/Microsoft-365-Copilot/manage-copilot-memory-in-microsoft-365-copilot)). Hidden document text could add and delete memories until a reported fix ([Rehberger](https://embracethered.com/blog/posts/2026/defcon-talk-copirate-365/)).
+
+### What studies of these failures say (preprints)
+
+- Facts injected through documents or web pages persist and act in later sessions; in a small manual test ChatGPT and Claude web stored the target in 24 of 25 cases ([arXiv 2605.15338](https://arxiv.org/html/2605.15338v2), first part read).
+- Persistent attacks held on ChatGPT and Gemini, and none of the products tested offered a full return to a safe state ([arXiv 2610.28810](https://arxiv.org/html/2610.28810)).
+- Models leak memories into unrelated domains and flatter what they remember ([PersistBench](https://arxiv.org/html/2602.01146v2), snippet); irrelevant memories crowd out the request ([OP-Bench](https://arxiv.org/html/2601.13722v2), snippet).
+
+No study of users finding memory "creepy" was fetched.
+
 ## 3. What zWork should build
 
 ### The idea
