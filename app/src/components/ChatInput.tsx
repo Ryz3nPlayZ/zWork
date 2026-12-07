@@ -53,6 +53,7 @@ import {
 } from "../lib/templates";
 import { IconButton } from "./IconButton";
 import { AttachmentChip } from "./AttachmentChip";
+import { pastedFiles } from "../lib/pastedFiles";
 import { dragRegionAttrs } from "../lib/drag";
 import { ModelPicker } from "./ModelPicker";
 import { SlashMenu } from "./SlashMenu";
@@ -878,14 +879,7 @@ export function ChatInput({
   };
 
   const onPaste = async (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData.items || []);
-    const files = [
-      ...Array.from(e.clipboardData.files || []),
-      ...items
-        .filter((item) => item.kind === "file")
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => !!file),
-    ];
+    const files = pastedFiles(e.clipboardData);
     if (files.length === 0) return;
     const hasBinary = files.some((f) => f.type.startsWith("image/") || f.type);
     if (!hasBinary) return;
