@@ -127,7 +127,7 @@ export function FinancePage() {
       <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto [container-type:inline-size]">
         <div className="fin-page mx-auto flex w-full max-w-[1180px] flex-col gap-4 px-6 pb-16 pt-2">
           <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <nav aria-label="Finance sections" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+            <nav aria-label="Finance sections" className="flex min-w-0 flex-wrap items-center gap-0.5">
               <h1 className="mr-3 shrink-0 text-[18px] font-semibold tracking-tight text-ink">Finance</h1>
               {NAV.map((n) => (
                 <button
