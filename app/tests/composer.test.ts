@@ -1,5 +1,5 @@
-// Run with: node --test tests/  (from app/)
-import { test } from "node:test";
+// Run with: npm test  (from app/)
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { pastedFiles } from "../src/lib/pastedFiles.ts";
 import { placeMenu } from "../src/lib/menu.ts";

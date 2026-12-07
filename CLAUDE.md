@@ -1,0 +1,81 @@
+# zWork: notes for coding agents
+
+zWork is "AI for everyone": the interface of a chat app with the abilities of a
+coding agent (tools, files, documents, browser control) for people who are not
+developers. Never frame it as a developer tool in UI copy.
+
+The owner reviews outcomes, not transcripts. Your job is to hand back work that
+is already checked: tested in the real UI, consistent with the design system,
+and honest about what you didn't verify.
+
+## Map
+
+| Path | What |
+| --- | --- |
+| `app/` | Desktop app: Tauri v2 + React 18 + Vite + Tailwind 3. UI in `app/src/components`, state in `app/src/lib/store.ts`, backend calls in `app/src/lib/api.ts` |
+| `app/src/index.css`, `app/tailwind.config.js` | Design tokens (source of truth) and the house easing curves |
+| `app/src/lib/themes/` | Color schemes (Parchment is the default) |
+| `sidecar-rust/` | Local backend `rwork-backend`: agent loop, tools, SSE chat on `/api/chat/stream` |
+| `cloud-src/`, `admin-web/` | Cloud API and admin dashboard |
+| `design.md` | The locked design system. Read it before any UI change |
+| `docs/` | Architecture, codemaps, QA checklist (`docs/QA-CHECKLIST.md`), testing (`docs/TESTING.md`) |
+
+## Before UI work
+
+1. Read `design.md` (and `docs/DESIGN.md` for history).
+2. Load the `zwork-taste` skill (`.claude/skills/zwork-taste`). It holds the
+   taste rules the owner keeps correcting by hand: easing curves, nested
+   corner radii, contrast, hue spacing, tokens. For a wider pass, also load
+   `web-interface-guidelines`.
+3. Reuse what exists: `components/page/Page.tsx` (PageShell, Button, ListRow,
+   Card, EmptyState), `IconButton`, `useConfirm()`, `GlideGroup`.
+
+## Hard rules (taste lint and review enforce these)
+
+- Colors come from tokens (`paper`, `ink`, `line`, `accent`, `success`...).
+  No raw hex/rgb in classNames, no `text-white`/`bg-black`. On `bg-ink` use
+  `text-paper`.
+- Motion uses the house curves: `ease-smooth` (reveals, layout, panels) or
+  `ease-snap` (menus, popovers). Never `linear` for UI movement, never
+  `ease-in` for something appearing, never `transition-all`.
+- Nested rounded corners: inner radius = outer radius − the gap between them.
+- Text meets WCAG AA (4.5:1, 3:1 for large text and UI parts) in light and
+  dark. Status colors stay at least 30° apart on the OKLCH hue wheel.
+- Menus and popovers stay fully on screen at any window size and position.
+- Destructive actions use `useConfirm()`, never `window.confirm`.
+
+## Verify before you say done
+
+Run from `app/`:
+
+```bash
+npx tsc --noEmit          # types
+npm test                  # unit tests (theme contrast and hues)
+npm run taste-lint        # taste rules on the lines you changed
+npm run test:e2e          # real UI flows + accessibility (needs the backend built, see docs/TESTING.md)
+```
+
+- A user-facing change gets an e2e test in `app/e2e/` for the flow it touches,
+  including the awkward real-world case (short window, long text, offline,
+  second click, dark theme). The `zwork-verify` skill has the checklist.
+- UI changes: look at the screenshots the e2e run saves
+  (`npx playwright show-report`) before you call it done.
+- Don't ask the owner to test something you can test.
+
+## Working rules (from the owner)
+
+- Commit and push after each meaningful step. `git add` specific paths only;
+  never `git add -A`.
+- Leave other people's uncommitted files alone. Never commit `.claude/launch.json`.
+- No merge, tag, force-push, deploy or production-data write without an
+  explicit yes. Run `scripts/check-version-sync.py` before tagging.
+- Test against a backend on port 8788 (or the e2e default 8799), never 8787:
+  that's the owner's running app.
+- Never commit, write or log secrets (API keys, the logo.dev key, tokens).
+- Use a separate git worktree for PR work when another session may be active.
+- Don't start the CuaDriver daemon unless the task needs it.
+
+## Reporting back
+
+Lead with the outcome. End with three short lines: what you didn't do, what
+you couldn't verify, and the risks.

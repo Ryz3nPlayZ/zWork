@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "postinstall": "patch-package",
-    "test": "node --test tests/"
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "taste-lint": "node ../scripts/taste-lint.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -45,6 +47,8 @@
     "zustand": "^4.5.5"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@tauri-apps/cli": "^2.1.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
@@ -56,6 +60,7 @@
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.14",
     "typescript": "^5.6.3",
-    "vite": "^5.4.10"
+    "vite": "^5.4.10",
+    "vitest": "^2.1.9"
   }
 }
