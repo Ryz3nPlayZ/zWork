@@ -71,6 +71,19 @@ pub struct ChatStreamRequest {
     /// What the user has open next to the chat (the Finance tab's selected stock).
     #[serde(default)]
     pub screen_context: Option<String>,
+    /// The press on an action card this message follows (a finished connect).
+    /// Recorded on the card, and the next turn gets a trusted note about it.
+    #[serde(default)]
+    pub card_answer: Option<CardAnswer>,
+    /// From the Chrome side panel: its tab and the tabs the user added.
+    #[serde(default)]
+    pub browser_scope: Option<crate::browser_scope::ScopeRequest>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct CardAnswer {
+    pub card_id: String,
+    pub value: String,
 }
 
 fn default_true() -> bool {
@@ -117,7 +130,10 @@ pub async fn health() -> impl IntoResponse {
 /// Whether the zbctl Chrome extension WebSocket is currently connected. The
 /// Settings UI polls this to show live browser-bridge connection state.
 pub async fn browser_bridge_status() -> impl IntoResponse {
-    Json(json!({ "connected": crate::browser_bridge::extension_connected().await }))
+    Json(json!({
+        "connected": crate::browser_bridge::extension_connected().await,
+        "paired": crate::extension_pair::paired_key().is_some(),
+    }))
 }
 
 /// cua-driver TCC permission status (Accessibility + Screen Recording) as
@@ -218,7 +234,8 @@ pub fn display_name() -> String {
         if let Ok(content) = std::fs::read_to_string(&p) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
                 if let Some(name) = val.get("display_name").and_then(|v| v.as_str()) {
-                    if !name.trim().is_empty() {
+                    // "rWork User" is what older builds saved for a blank name.
+                    if !name.trim().is_empty() && name != "rWork User" {
                         return name.to_string();
                     }
                 }
@@ -226,7 +243,7 @@ pub fn display_name() -> String {
         }
     }
     
-    if let Ok(user) = std::env::var("USER") {
+    if let Ok(user) = std::env::var("USER").or_else(|_| std::env::var("USERNAME")) {
         if !user.trim().is_empty() {
             return user.trim().to_string();
         }
@@ -313,7 +330,12 @@ fn resolve_claude_code(settings: &settings::Settings, override_base_url: &str) -
         return None;
     }
     let env = read_claude_code_env();
-    let tok = env.get("ANTHROPIC_AUTH_TOKEN").or_else(|| env.get("ANTHROPIC_API_KEY")).filter(|t| !t.trim().is_empty())?;
+    // `sk-ant-oat…` is a Claude Pro/Max sign-in token, which Anthropic only
+    // allows in its own apps (docs/research/subscription-signin-terms.md).
+    let tok = env
+        .get("ANTHROPIC_AUTH_TOKEN")
+        .or_else(|| env.get("ANTHROPIC_API_KEY"))
+        .filter(|t| !t.trim().is_empty() && !t.trim().starts_with("sk-ant-oat"))?;
     let (base, custom) = match (override_base_url.is_empty(), env.get("ANTHROPIC_BASE_URL")) {
         (false, _) => (override_base_url.to_string(), true),
         (true, Some(b)) if !b.is_empty() => (b.clone(), true),
@@ -536,6 +558,18 @@ pub async fn get_providers() -> impl IntoResponse {
     if let Some(cc_entry) = synthesized_cc {
         models.push(cc_entry);
     }
+    for m in crate::chatgpt::models() {
+        models.push(serde_json::json!({
+            "id": format!("{}{}", crate::chatgpt::MODEL_PREFIX, m.slug),
+            "name": m.name,
+            "subtitle": "Your ChatGPT plan",
+            "shape": "openai",
+            "credential": crate::chatgpt::PROVIDER,
+            "model_id": m.slug,
+            "configured": true,
+            "synthesized": true,
+        }));
+    }
 
     // Prefer: 1) saved default_model if valid, 2) first configured model, 3) first model overall
     let default_model = if !s.default_model.is_empty() && models.iter().any(|m| m.get("id").and_then(|v| v.as_str()) == Some(&s.default_model)) {
@@ -682,6 +716,8 @@ pub struct SettingsPublic {
     pub profile: settings::Profile,
     /// The name zWork calls the user right now (profile, onboarding, or OS user).
     pub display_name: String,
+    /// `memory::ENABLED`: the UI hides its memory screens when false.
+    pub memory_enabled: bool,
 }
 
 pub async fn list_chats() -> impl IntoResponse {
@@ -915,8 +951,25 @@ pub async fn chat_stream_route(
         chat.id
     });
 
-    let model_id = req.model.unwrap_or_else(|| "deepseek-flash".to_string());
+    // The Chrome side panel sends no model: it gets the one picked in Settings.
+    let model_id = req.model.filter(|m| !m.is_empty()).unwrap_or_else(|| {
+        let saved = crate::settings::load().default_model;
+        if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+    });
     let project_id = req.project_id.unwrap_or_default();
+
+    // A press on an action card: record it, and tell this turn's model in the
+    // trusted context block (never as message text, which anyone could type).
+    let card_note = req
+        .card_answer
+        .as_ref()
+        .and_then(|a| crate::cards::set_answer(&chat_id, &a.card_id, &a.value).ok())
+        .and_then(|card| crate::cards::answer_note(&card));
+    let extra = [screen_context_block(req.screen_context.as_deref()), card_note]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
 
     // Plan mode can be toggled by the explicit flag OR by keywords in the
     // message ("plan a feature", "create a plan", …). Mirrors the Python
@@ -933,6 +986,16 @@ pub async fn chat_stream_route(
         }
     }
 
+    let mut context = (!extra.is_empty()).then_some(extra);
+    if let Some(scope) = &req.browser_scope {
+        crate::browser_scope::set(&chat_id, scope);
+        let note = crate::browser_scope::describe(scope);
+        context = Some(match context {
+            Some(c) => format!("{c}\n\n{note}"),
+            None => note,
+        });
+    }
+
     let stream = run_agent_turn(
         chat_id,
         req.run_id,
@@ -944,7 +1007,7 @@ pub async fn chat_stream_route(
         req.auto_approve_destructive,
         req.artifact_mode,
         req.web_search_enabled,
-        screen_context_block(req.screen_context.as_deref()),
+        context,
         None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
     );
@@ -965,7 +1028,7 @@ fn screen_context_block(ctx: Option<&str>) -> Option<String> {
     let ctx: String = ctx?.trim().chars().take(400).collect();
     (!ctx.is_empty()).then(|| {
         format!("## What the user has open
-Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this stock\" or \"this company\", they mean this one.")
+Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this\" or \"this page\", they mean this one.")
     })
 }
 
@@ -1077,17 +1140,13 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
     }
 
     // 2. Build zwork.md personalization instructions
-    let mut preferred_name = String::new();
+    let mut preferred_name = String::new(); // empty when left blank
     for ans in &body.answers {
         if ans.key == "name" || ans.key == "preferred_name" {
             preferred_name = ans.answer.trim().to_string();
             break;
         }
     }
-    if preferred_name.is_empty() {
-        preferred_name = "rWork User".to_string();
-    }
-
     // Map answers by key
     let mut by_key = std::collections::HashMap::new();
     let mut qna_lines = Vec::new();
@@ -1125,12 +1184,12 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
          - Match the **{}** tone — no filler, no over-explaining.\n\
          - Default reply length: **{}**.\n\
          - For multi-step work: {}.\n\
-         - Address me by my first name occasionally, never overdone.\n\
-         - Prioritize action and shipping over meta-discussion.\n\n\
+         {}\
+         - Get on with the task, and keep talk about how you will do it short.\n\n\
          ---\n\n\
          ## Raw onboarding answers (for reference)\n\n\
          {}\n",
-        preferred_name,
+        if preferred_name.is_empty() { "(not specified)" } else { &preferred_name },
         if profession.is_empty() { "(not specified)" } else { &profession },
         if goal.is_empty() { "(not specified)" } else { &goal },
         vibe,
@@ -1139,6 +1198,7 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
         vibe,
         verbosity,
         decision_behavior,
+        if preferred_name.is_empty() { "" } else { "- Address me by my first name occasionally, never overdone.\n" },
         qna_lines.join("\n")
     );
 
@@ -1703,6 +1763,32 @@ pub async fn answer_question(
     Json(json!({ "success": ok }))
 }
 
+// ─── Action cards ────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct AnswerCardBody {
+    pub value: String,
+}
+
+/// A press on an action card under a reply (`crate::cards`): "connected" or
+/// "dismissed" for a connect card, "opened" for a Settings card. Saved on the
+/// card so it shows the same after a reload. A finished connect continues
+/// through the chat stream (`card_answer`) so the agent hears about it.
+pub async fn answer_card(
+    Path((chat_id, card_id)): Path<(String, String)>,
+    Json(body): Json<AnswerCardBody>,
+) -> impl IntoResponse {
+    // A run still going rewrites its reply's activities as it works, which
+    // would drop the answer; the app waits for the run to end first.
+    if crate::agent::run_state::live_run(&chat_id).is_some() {
+        return Json(json!({ "success": false, "error": "busy" }));
+    }
+    match crate::cards::set_answer(&chat_id, &card_id, &body.value) {
+        Ok(card) => Json(json!({ "success": true, "card": card })),
+        Err(e) => Json(json!({ "success": false, "error": e })),
+    }
+}
+
 // ─── Chat truncate ───────────────────────────────────────────────────────────
 
 pub async fn truncate_message(
@@ -1812,7 +1898,8 @@ pub async fn activity_logs() -> impl IntoResponse {
 pub async fn get_project_memory(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("project_memory.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    // Empty content hides the project page's "What zWork remembers" panel.
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -1829,7 +1916,7 @@ pub async fn put_project_memory(
 pub async fn get_project_timeline(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("timeline.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -2469,7 +2556,7 @@ pdf.output({})
 
 pub async fn screenshot() -> impl IntoResponse {
     // Use zbctl to capture the browser screenshot
-    match crate::zbctl::screenshot().await {
+    match crate::zbctl::screenshot(None).await {
         Ok(result) => {
             // zbctl returns a JSON object with dataUrl field
             if let Ok(val) = serde_json::from_str::<Value>(&result) {

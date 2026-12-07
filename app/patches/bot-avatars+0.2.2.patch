@@ -1,5 +1,5 @@
 diff --git a/node_modules/bot-avatars/dist/index.es.js b/node_modules/bot-avatars/dist/index.es.js
-index 301ff9a..33e5467 100644
+index 301ff9a..72dcf96 100644
 --- a/node_modules/bot-avatars/dist/index.es.js
 +++ b/node_modules/bot-avatars/dist/index.es.js
 @@ -3035,6 +3035,7 @@ function ii(t, n, o) {
@@ -10,3 +10,53 @@ index 301ff9a..33e5467 100644
    Uo = 0;
    const n = K0 ? Math.min(0.1, (t - K0) / 1e3) : 0;
    K0 = t, Gs.forEach((o) => o(n)), Gs.size && (Uo = requestAnimationFrame(Br));
+@@ -3064,6 +3065,16 @@ function ar(t) {
+   for (let o = 0; o < t.length; o++) n = Math.imul(n ^ t.charCodeAt(o), 16777619);
+   return (n >>> 0) % 1e3 / 1e3;
+ }
++// Has pose b moved at least a quarter of a device pixel from the drawn pose a? k = device px per body unit.
++function mv(a, b, k) {
++  const d = (f) => Math.abs(a[f] - b[f]), r = 50;
++  return a.whirl > 0 || b.whirl > 0 || k * Math.max(
++    d("x"), d("y"), d("lookX"), d("lookY"), d("breath"),
++    r * d("yaw"), r * d("pitch"), r * d("roll"), r * d("sx"), 2 * r * d("sy"),
++    6 * d("eyeOpen"), 6 * d("blinkL"), 6 * d("blinkR"), 12 * d("laugh"),
++    20 * Math.abs(a.w[0] - b.w[0]), 20 * Math.abs(a.w[1] - b.w[1]), 20 * Math.abs(a.w[2] - b.w[2])
++  ) > 0.25;
++}
+ const uo = (t, n, o) => Math.min(o, Math.max(n, Number.isFinite(t) ? t : 1)), rr = /* @__PURE__ */ new Map();
+ function fi(t) {
+   let n = rr.get(t);
+@@ -3205,17 +3216,21 @@ const Ee = () => typeof matchMedia == "function" && matchMedia("(prefers-reduced
+       if (_t.classList.contains("light")) return "light";
+     }
+     return typeof matchMedia == "function" && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+-  }, tn = () => {
++  }, tn = (lazy) => {
+     const kt = Jt.current, _t = tt.current;
+     if (!kt || !_t || !_t.path) return;
+     const Nt = kt.clientWidth / ts || pt.current || (typeof e == "number" ? e : 64);
+     if (!Nt) return;
+     const Fn = Math.min(2, typeof devicePixelRatio == "number" && devicePixelRatio || 1), so = Math.round(Nt * ts * Fn);
+-    (kt.width !== so || kt.height !== so) && (kt.width = so, kt.height = so), pt.current = Nt;
++    (kt.width !== so || kt.height !== so) && (kt.width = so, kt.height = so, kt.__drawn = null), pt.current = Nt;
+     const yo = kt.getContext("2d");
+     if (!yo) return;
+     yo.setTransform(Fn, 0, 0, Fn, 0, 0), _t.dpr = Fn;
+     const fo = lt.current, So = ua(en), zn = fo ? { ...So, yaw: fo.yaw ?? 0, pitch: fo.pitch ?? So.pitch, roll: fo.roll ?? So.roll } : U.current ? U.current.pose : So;
++    // the animation tick skips frames nobody could see; the 500ms floor repaints after anything the pose doesn't cover
++    const dr_ = kt.__drawn, now = performance.now();
++    if (lazy === !0 && dr_ && now - dr_.at < 500 && !mv(dr_, zn, Nt * Fn / 100)) return;
++    kt.__drawn = { ...zn, w: [...zn.w], at: now };
+     Ja(yo, Nt, zn, _t);
+   }, an = to(null), In = to(null), cn = () => {
+     In.current && In.current(), In.current = null;
+@@ -3306,7 +3321,7 @@ const Ee = () => typeof matchMedia == "function" && matchMedia("(prefers-reduced
+           const Io = kt.getBoundingClientRect(), _s = Io.width / ts || 1, Us = (os.x - (Io.left + Io.width / 2)) / _s, cs = (os.y - (Io.top + Io.height / 2 + X0 * _s)) / _s, is = Math.hypot(Us, cs), ks = is < 1 ? 1 : is > Fn ? 0 : 1 - (is - 1) / (Fn - 1);
+           Ro.setPointer(Us / Math.max(1, is), cs / Math.max(1, is), ks);
+         } else Ro.setPointer(0, 0, 0);
+-        Ro.update(zn * nn.current), ln.current && !ko.current && tn();
++        Ro.update(zn * nn.current), ln.current && !ko.current && tn(!0);
+       }
+     }, yo = () => {
+       Nt || (Nt = hi(so));

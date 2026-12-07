@@ -100,9 +100,11 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Privacy Policy", keywords: "policy legal data" },
     { label: "Terms of Service", keywords: "terms legal" },
   ],
-  memory: [{ label: "Saved memories", keywords: "remember remembered forget notes about me" }],
+  // Memory is switched off until it is rebuilt (sidecar `memory::ENABLED`), so nothing points there.
+  memory: [],
   models: [
     { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol" },
+    { label: "Use your ChatGPT subscription", keywords: "chatgpt subscription plan sign in codex openai account" },
     { label: "AI apps on this computer", keywords: "claude code codex installed apps reuse rescan integrations" },
     { label: "Use my Claude Code sign-in", keywords: "claude code login reuse credentials" },
   ],

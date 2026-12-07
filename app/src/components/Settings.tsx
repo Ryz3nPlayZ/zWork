@@ -52,6 +52,7 @@ import {
 import { IconButton } from "./IconButton";
 import { api, IS_WEB, type CatalogModel, type CatalogProvider, type Integration, type RuntimeStatus, type SettingsProfile } from "../lib/api";
 import { KeybindRecorder } from "./KeybindRecorder";
+import { ChatGptPlan } from "./ChatGptPlan";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
@@ -159,17 +160,21 @@ export function SettingsPage() {
     if (!hasModels && !IS_WEB) setSection("models");
   }, [hasModels]);
 
+  // Memory is switched off for now; its page shows only when the backend says so.
+  const memoryOn = !!settings?.memory_enabled;
+  const sections = useMemo(() => VISIBLE_SECTIONS.filter((id) => id !== "memory" || memoryOn), [memoryOn]);
+
   // A link from elsewhere (account menu, search, an old page name) can ask for
   // a section while Settings is already open, so this runs on every request.
   const requestedSection = useApp((s) => s.settingsSection);
   useEffect(() => {
     if (!requestedSection) return;
     const pending = toSection(consumeSettingsSection());
-    if (pending) {
+    if (pending && sections.includes(pending)) {
       setSection(pending);
       setQuery("");
     }
-  }, [requestedSection, consumeSettingsSection]);
+  }, [requestedSection, consumeSettingsSection, sections]);
 
   const upsertCustomModel = useApp((s) => s.upsertCustomModel);
   const deleteCustomModel = useApp((s) => s.deleteCustomModel);
@@ -177,8 +182,8 @@ export function SettingsPage() {
   const [focusLabel, setFocusLabel] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const hits = useMemo(
-    () => searchSettings(query, VISIBLE_SECTIONS.map((id) => ({ id, label: SECTION_META[id].title })), !IS_WEB),
-    [query],
+    () => searchSettings(query, sections.map((id) => ({ id, label: SECTION_META[id].title })), !IS_WEB),
+    [query, sections],
   );
   const openHit = (hit: { page: Section; detail?: string }) => {
     setSection(hit.page);
@@ -263,7 +268,7 @@ export function SettingsPage() {
                       {group.label && (
                         <div className="hidden h-6 items-center px-2 text-[11.5px] font-medium text-ink-faint lg:flex">{group.label}</div>
                       )}
-                      {group.sections.map((key) => (
+                      {group.sections.filter((key) => sections.includes(key)).map((key) => (
                         <NavItem key={key} section={key} active={section === key} onClick={() => openHit({ page: key })} />
                       ))}
                     </div>
@@ -274,7 +279,7 @@ export function SettingsPage() {
           {/* Content area — only this scrolls */}
           <div ref={contentRef} className="min-w-0 flex-1 w-full px-5 lg:px-0 py-5 overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
             <div className="mx-auto flex max-w-[720px] flex-col gap-7 pb-10 lg:mx-0">
-              {section === "profile" && <ProfilePanel onOpenMemory={() => setSection("memory")} />}
+              {section === "profile" && <ProfilePanel onOpenMemory={memoryOn ? () => setSection("memory") : undefined} />}
               {section === "account" && <AccountPanel />}
               {section === "usage" && (
                 <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, and when you've worked with zWork." }}>
@@ -299,7 +304,7 @@ export function SettingsPage() {
               {section === "help" && <HelpPanel />}
               {section === "computer" && <ComputerPanel />}
               {section === "privacy" && <PrivacyPanel settings={settings} onSave={saveSettings} />}
-              {section === "memory" && <MemoryPanel onOpenProfile={() => setSection("profile")} />}
+              {section === "memory" && memoryOn && <MemoryPanel onOpenProfile={() => setSection("profile")} />}
               {section === "models" && (
                 <>
                   <ModelsPanel
@@ -356,7 +361,7 @@ function NavItem({ section, detail, active, onClick }: { section: Section; detai
 
 const EMPTY_PROFILE: SettingsProfile = { name: "", work: "", about: "", reply_style: "" };
 
-function ProfilePanel({ onOpenMemory }: { onOpenMemory: () => void }) {
+function ProfilePanel({ onOpenMemory }: { onOpenMemory?: () => void }) {
   const settings = useApp((s) => s.settings);
   const saveSettings = useApp((s) => s.saveSettings);
   const saved = settings?.profile ?? EMPTY_PROFILE;
@@ -463,12 +468,14 @@ function ProfilePanel({ onOpenMemory }: { onOpenMemory: () => void }) {
         </div>
       </section>
 
-      <p className="text-[12px] leading-relaxed text-ink-muted">
-        zWork also keeps notes it picks up while you work together.{" "}
-        <button type="button" onClick={onOpenMemory} className="font-medium text-ink underline-offset-2 hover:underline">
-          See what it remembers
-        </button>
-      </p>
+      {onOpenMemory && (
+        <p className="text-[12px] leading-relaxed text-ink-muted">
+          zWork also keeps notes it picks up while you work together.{" "}
+          <button type="button" onClick={onOpenMemory} className="font-medium text-ink underline-offset-2 hover:underline">
+            See what it remembers
+          </button>
+        </p>
+      )}
     </>
   );
 }
@@ -846,8 +853,10 @@ function ModelsPanel({
         </Button>
       </div>
 
-      {/* Synthesized models */}
-      {models.filter((m) => m.synthesized).map((m) => (
+      <ChatGptPlan />
+
+      {/* Synthesized models (ChatGPT plan ones are covered by the card above) */}
+      {models.filter((m) => m.synthesized && m.credential !== "chatgpt_plan").map((m) => (
         <div key={m.id} className="rounded-2xl bg-paper hairline-ring p-4">
           <div className="flex items-start justify-between">
             <div>
@@ -1651,6 +1660,23 @@ function ComputerPanel() {
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
   const setAutoApproveDestructive = useApp((s) => s.setAutoApproveDestructive);
+  const [pairing, setPairing] = useState<{ code: string; extension_dir: string | null } | null>(null);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState("");
+  const showPairCode = async () => {
+    setPairBusy(true);
+    setPairError("");
+    try {
+      const res = await api.extensionPairCode();
+      setPairing(res);
+      // A spent code goes away so the button can make a fresh one.
+      setTimeout(() => setPairing((p) => (p?.code === res.code ? null : p)), res.expires_in * 1000);
+    } catch (e) {
+      setPairError(e instanceof Error ? e.message : "Couldn't make a code. Try again.");
+    } finally {
+      setPairBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (IS_WEB) return;
@@ -1749,8 +1775,38 @@ function ComputerPanel() {
               </Badge>
             )
           }
-          hint="Optional. Lets zWork work in your own Chrome, where you're already signed in. Without it, zWork uses its own browser."
-        />
+          hint="Optional. Lets zWork work in your own Chrome, where you're already signed in, and puts a zWork chat next to any page. Without it, zWork uses its own browser."
+        >
+          {!extensionConnected && !pairing && (
+            <Button onClick={showPairCode} disabled={pairBusy}>
+              Connect Chrome
+            </Button>
+          )}
+        </Row>
+        {pairError && <p className="py-3 text-[11.5px] text-error">{pairError}</p>}
+        {pairing && !extensionConnected && (
+          <div className="space-y-3 py-3.5">
+            <ol className="list-decimal space-y-2 pl-4 text-[12px] leading-relaxed text-ink-muted marker:text-ink-faint">
+              <li>
+                In Chrome, go to chrome://extensions and turn on Developer mode (top right). Then drag the zWork
+                extension folder onto that page.
+                {pairing.extension_dir && (
+                  <Button
+                    className="ml-0 mt-1.5 block"
+                    onClick={() => api.openFile(pairing.extension_dir!, true).catch(() => {})}
+                  >
+                    Show the folder
+                  </Button>
+                )}
+              </li>
+              <li>Click the zWork button in Chrome's toolbar and type this code:</li>
+            </ol>
+            <div className="pl-4 text-[22px] font-semibold tabular-nums tracking-[0.25em] text-ink">{pairing.code}</div>
+            <p className="pl-4 text-[11.5px] text-ink-muted">
+              The code works for 10 minutes. When Chrome connects, this turns to Connected.
+            </p>
+          </div>
+        )}
       </Group>
 
       <Group title="Safety">

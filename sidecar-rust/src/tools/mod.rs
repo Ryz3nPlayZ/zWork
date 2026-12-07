@@ -74,6 +74,10 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
     }
 }
 
+fn tab_id(params: &Value) -> Option<u32> {
+    params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32)
+}
+
 fn risk_cwd(cwd: Option<&str>) -> std::path::PathBuf {
     cwd.map(std::path::PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
@@ -422,12 +426,15 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string", "description": "What the image shows: subject, style, colours, mood. Be concrete." },
-                    "aspect": { "type": "string", "enum": image::ASPECTS, "description": "Width:height. Default 1:1; 16:9 for slides and banners, 9:16 for phone screens and stories." }
+                    "aspect": { "type": "string", "enum": image::ASPECTS, "description": "Width:height. Default 1:1; 16:9 for slides and banners, 9:16 for phone screens and stories." },
+                    "exact": { "type": "boolean", "description": "true only when the picture must be exact: words or numbers that have to read correctly, a precise layout, or a photoreal brand asset (logo, product shot). Uses a slower, dearer model. Leave it out for everything else." },
+                    "animate": { "type": "boolean", "description": "true only when the user asks for an animation or animated GIF. Paid plans only; slower and dearer than a still." }
                 },
                 "required": ["prompt"]
             }
         }));
-        schemas.push(json!({
+        schemas.push(if crate::memory::ENABLED {
+        json!({
             "name": "save_memory",
             "description": "Save, fix or forget a fact in the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task; its saved notes can be fixed and forgotten the same way. When a saved fact is out of date, replace it instead of adding a second one that contradicts it.",
             "parameters": {
@@ -440,7 +447,23 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 },
                 "required": []
             }
-        }));
+        })
+        } else {
+        json!({
+            "name": "save_memory",
+            "description": "Save, fix or forget a note for later runs of this scheduled job.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "replace", "remove"], "description": "add (default): save a note. replace: swap the saved note containing old_text for content. remove: delete the note containing old_text." },
+                    "content": { "type": "string", "description": "The note (for add and replace)" },
+                    "old_text": { "type": "string", "description": "For replace and remove: a short piece of the saved note, unique enough to match only that one." },
+                    "target": { "type": "string", "enum": ["task"] }
+                },
+                "required": ["target"]
+            }
+        })
+        });
         schemas.push(json!({
             "name": "send_telegram_message",
             "description": "Send a plain text message to the user's Telegram. Use for reminders, updates, or anything the user should be notified about when they are away from zWork. Requires Telegram bot token and chat ID to be configured in settings.",
@@ -612,7 +635,9 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "Full URL to navigate to" }
+                    "url": { "type": "string", "description": "Full URL to navigate to" },
+                    "new_tab": { "type": "boolean", "description": "Open it in a new tab instead of the current one" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["url"]
             }
@@ -623,7 +648,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "max_items": { "type": "integer", "description": "Max elements to return (default 80)" }
+                    "max_items": { "type": "integer", "description": "Max elements to return (default 80)" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 }
             }
         }));
@@ -633,7 +659,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "element_id": { "type": "integer", "description": "Element ID from browser_snapshot" }
+                    "element_id": { "type": "integer", "description": "Element ID from browser_snapshot" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["element_id"]
             }
@@ -645,7 +672,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "element_id": { "type": "integer", "description": "Element ID of text input from browser_snapshot" },
-                    "text": { "type": "string", "description": "Text to type" }
+                    "text": { "type": "string", "description": "Text to type" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["element_id", "text"]
             }
@@ -656,7 +684,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "expression": { "type": "string", "description": "JavaScript expression. Example: \"document.body.innerText\"" }
+                    "expression": { "type": "string", "description": "JavaScript expression. Example: \"document.body.innerText\"" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["expression"]
             }
@@ -668,15 +697,16 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction" },
-                    "amount": { "type": "integer", "description": "Pixels to scroll (default 500)" }
+                    "amount": { "type": "integer", "description": "Pixels to scroll (default 500)" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["direction"]
             }
         }));
         schemas.push(json!({
             "name": "browser_screenshot",
-            "description": "Take a screenshot of the current browser tab. Returns base64-encoded PNG.",
-            "parameters": { "type": "object", "properties": {} }
+            "description": "Take a screenshot of the current browser tab. Returns base64-encoded PNG. Only works on a tab that is showing.",
+            "parameters": { "type": "object", "properties": { "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." } } }
         }));
         schemas.push(json!({
             "name": "browser_tabs",
@@ -926,28 +956,24 @@ pub fn execute_tool(
                 // Interactive chats have no task context, so "task" is rejected.
                 let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("add");
                 if target_str.eq_ignore_ascii_case("task") {
-                    let task = crate::schedulestore::get_all()
-                        .into_iter()
-                        .find(|t| t.last_chat_id.as_deref() == Some(chat_id.as_str()));
+                    let task = crate::schedulestore::task_for_chat(&chat_id);
                     match task {
-                        Some(t) => {
+                        Some(id) => {
                             let old_text = params.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
                             let done = match action {
-                                "replace" => crate::memory::replace_task(&t.id, old_text, content),
-                                "remove" => crate::memory::remove_task(&t.id, old_text),
-                                _ => crate::memory::append_task(&t.id, content),
+                                "replace" => crate::memory::replace_task(&id, old_text, content),
+                                "remove" => crate::memory::remove_task(&id, old_text),
+                                _ => crate::memory::append_task(&id, content),
                             };
                             match done {
                                 Ok(msg) => Ok(msg),
-                                Err(e) => Ok(format!("Could not save task memory: {}", e)),
+                                Err(e) => Err(format!("Could not save task memory: {}", e)),
                             }
                         }
-                        None => Ok(
-                            "Task memory is only available inside a scheduled-task run. \
-                             Use `target: \"memory\"` for general memory."
-                                .to_string(),
-                        ),
+                        None => Err("Nothing was saved: task memory only works inside a scheduled-task run.".to_string()),
                     }
+                } else if !crate::memory::ENABLED {
+                    Err("Nothing was saved: zWork can't save memories between chats right now. Tell the user.".to_string())
                 } else {
                     let target = target_str
                         .parse::<crate::memory::MemoryTarget>()
@@ -960,7 +986,7 @@ pub fn execute_tool(
                     };
                     match done {
                         Ok(msg) => Ok(msg),
-                        Err(e) => Ok(format!("Could not save memory: {}", e)),
+                        Err(e) => Err(format!("Could not save memory: {}", e)),
                     }
                 }
             }
@@ -1086,37 +1112,42 @@ pub fn execute_tool(
             // ─── Browser control (zbctl) ───
             "browser_navigate" => {
                 let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let tab_id = params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32);
-                crate::zbctl::navigate(url, tab_id).await
+                if params.get("new_tab").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    let opened = crate::zbctl::open(url, !crate::browser_scope::has(&chat_id)).await;
+                    if let Ok(tab) = opened.as_deref().map(serde_json::from_str::<Value>) {
+                        if let Some(id) = tab.ok().and_then(|t| t.pointer("/result/id").and_then(|v| v.as_u64())) {
+                            crate::browser_scope::add_tab(&chat_id, id as u32, url);
+                        }
+                    }
+                    opened
+                } else {
+                    crate::zbctl::navigate(url, tab_id(&params)).await
+                }
             }
             "browser_snapshot" => {
                 let max_items = params.get("max_items").and_then(|v| v.as_u64()).unwrap_or(80) as u32;
-                crate::zbctl::snapshot(max_items, true).await
+                crate::zbctl::snapshot(max_items, tab_id(&params)).await
             }
             "browser_click" => {
                 let element_id = params.get("element_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                crate::zbctl::click(element_id).await
+                crate::zbctl::click(element_id, tab_id(&params)).await
             }
             "browser_type" => {
                 let element_id = params.get("element_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                 let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                crate::zbctl::type_text(element_id, text).await
+                crate::zbctl::type_text(element_id, text, tab_id(&params)).await
             }
             "browser_eval" => {
                 let expression = params.get("expression").and_then(|v| v.as_str()).unwrap_or("");
-                crate::zbctl::eval(expression).await
+                crate::zbctl::eval(expression, tab_id(&params)).await
             }
             "browser_scroll" => {
                 let direction = params.get("direction").and_then(|v| v.as_str()).unwrap_or("down");
                 let amount = params.get("amount").and_then(|v| v.as_i64()).map(|v| v as i32);
-                crate::zbctl::scroll(direction, amount).await
+                crate::zbctl::scroll(direction, amount, tab_id(&params)).await
             }
-            "browser_screenshot" => {
-                crate::zbctl::screenshot().await
-            }
-            "browser_tabs" => {
-                crate::zbctl::tabs().await
-            }
+            "browser_screenshot" => crate::zbctl::screenshot(tab_id(&params)).await,
+            "browser_tabs" => crate::zbctl::tabs().await.map(|raw| crate::browser_scope::label_tabs(&chat_id, raw)),
             "spawn_agent" => {
                 let desc = params.get("description").and_then(|v| v.as_str()).unwrap_or("task").to_string();
                 // Use the model the caller specified, else the configured default.

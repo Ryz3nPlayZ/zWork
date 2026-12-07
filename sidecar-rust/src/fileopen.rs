@@ -148,6 +148,7 @@ pub async fn output_image(Json(body): Json<OpenFileBody>) -> axum::response::Res
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
         _ => None,
     });
     match (found, mime) {
