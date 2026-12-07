@@ -102,12 +102,12 @@ export function PermissionPrompt() {
         {/* Header */}
         <div className="px-5 pt-5 pb-4">
           <h2 className="text-[16px] font-semibold text-ink leading-tight">
-            {driverOk === false ? "Install CuaDriver" : "Grant permissions to CuaDriver"}
+            {driverOk === false ? "Finish setting up desktop control" : "Turn on CuaDriver"}
           </h2>
           <p className="text-[12px] text-ink-muted mt-1 leading-relaxed">
             {driverOk === false
-              ? "Desktop control runs through CuaDriver.app. Install it, then relaunch zWork to grant permissions."
-              : "Desktop automation runs through CuaDriver.app — grant these macOS permissions to CuaDriver, not zWork. (zWork's own grant is separate and only covers its hotkey.)"}
+              ? "zWork uses a helper app called CuaDriver to work in your other apps. Quit and reopen zWork to install it."
+              : "zWork uses a helper app called CuaDriver to work in your other apps. macOS lists it on its own, so switch on CuaDriver, not zWork, for both settings below."}
           </p>
         </div>
 
@@ -117,11 +117,11 @@ export function PermissionPrompt() {
           <div className="px-5 pb-2">
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-3">
               <p className="text-[12px] text-ink leading-relaxed">
-                Download CuaDriver from{" "}
+                Still missing after reopening? Download CuaDriver from{" "}
                 <span className="font-mono text-[11px] text-ink-muted">
                   github.com/trycua/cua
                 </span>
-                , run the installer, then relaunch zWork.
+                , open it once, then reopen zWork.
               </p>
             </div>
           </div>
@@ -142,7 +142,7 @@ export function PermissionPrompt() {
               <PermissionRow
                 icon={<Keyboard className="h-4 w-4" />}
                 name="Accessibility"
-                hint="Read & control app windows · grant to CuaDriver"
+                hint="Click and type in your apps · switch on CuaDriver"
                 status={a11y}
                 busy={busy === "a11y"}
                 onGrant={() => grant("a11y")}
@@ -150,7 +150,7 @@ export function PermissionPrompt() {
               <PermissionRow
                 icon={<Camera className="h-4 w-4" />}
                 name="Screen Recording"
-                hint="See on-screen content · grant to CuaDriver"
+                hint="See what is on screen · switch on CuaDriver"
                 status={screen}
                 busy={busy === "screen"}
                 onGrant={() => grant("screen")}

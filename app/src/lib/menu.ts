@@ -10,17 +10,36 @@ export const MENU_PANEL =
 
 export type MenuPlacement = { dropDown: boolean; maxHeight: number };
 
-/** Open toward the side of `el` with more room, and no taller than that room. */
-export function menuPlacement(el: Element | null): MenuPlacement {
-  const r = el?.getBoundingClientRect();
-  if (!r) return { dropDown: false, maxHeight: 400 };
-  // The window's top bars (chat title, title bar) sit over the page, so space above starts below them.
-  const topBar = Math.max(0, ...Array.from(document.querySelectorAll("[data-tauri-drag-region]"), (e) => e.getBoundingClientRect())
-    .filter((b) => b.top <= 1 && b.height < 120 && b.bottom <= r.top)
-    .map((b) => b.bottom));
-  const above = r.top - topBar;
-  const below = window.innerHeight - r.bottom;
+type Span = { top: number; bottom: number };
+
+/**
+ * Where a menu opened from a trigger at `r` goes: toward the side with more
+ * room, and no taller than that room. The room is the part of the window
+ * every clipping ancestor (`clips`) still shows, minus any top bar (`bars`,
+ * e.g. the chat title) laid over the top of that box.
+ */
+export function placeMenu(r: Span, clips: Span[], bars: (Span & { height: number })[], windowHeight: number): MenuPlacement {
+  let top = Math.max(0, ...clips.map((c) => c.top));
+  const bottom = Math.min(windowHeight, ...clips.map((c) => c.bottom));
+  for (const b of bars) {
+    if (b.height < 120 && b.top <= top + 1 && b.bottom <= r.top) top = Math.max(top, b.bottom);
+  }
+  const above = r.top - top;
+  const below = bottom - r.bottom;
   const dropDown = below > above;
-  // 8px gap to the trigger, 12px to the window edge.
-  return { dropDown, maxHeight: Math.max(160, (dropDown ? below : above) - 20) };
+  // 8px gap to the trigger, 12px to the edge.
+  return { dropDown, maxHeight: Math.max(0, (dropDown ? below : above) - 20) };
+}
+
+/** `placeMenu` for a trigger element, measured from the page. */
+export function menuPlacement(el: Element | null): MenuPlacement {
+  if (!el) return { dropDown: false, maxHeight: 400 };
+  // The menu is cut off by the boxes that clip it (the page under the window's
+  // drag band, the chat pane), not just by the window.
+  const clips: DOMRect[] = [];
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    if (getComputedStyle(a).overflowY !== "visible") clips.push(a.getBoundingClientRect());
+  }
+  const bars = Array.from(document.querySelectorAll("[data-tauri-drag-region]"), (e) => e.getBoundingClientRect());
+  return placeMenu(el.getBoundingClientRect(), clips, bars, window.innerHeight);
 }

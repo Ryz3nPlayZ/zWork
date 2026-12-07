@@ -13,3 +13,8 @@ src-tauri/gen
 
 # Built by vite.sidepanel.config.ts
 src-tauri/extension/panel
+
+# Test output (npm run test:e2e)
+test-results
+playwright-report
+blob-report

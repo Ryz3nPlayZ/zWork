@@ -1565,7 +1565,9 @@ export type StreamEvent =
   | { type: "user_message"; text: string; assistant_id?: string }
   | { type: "queued"; entry_id: string }
   | { type: "message_ids"; user?: string | null; assistant?: string }
-  | { type: "run_state"; live: boolean; run_id?: string; cursor?: number; started_at?: number };
+  | { type: "run_state"; live: boolean; run_id?: string; cursor?: number; started_at?: number }
+  /** Client-side only: an attempt to reach the local engine failed and streamChat is about to retry. */
+  | { type: "connection_lost" };
 
 /** The web app's only context: who it is and the current date and time. */
 function webSystemPrompt(): string {
@@ -2207,6 +2209,9 @@ export async function streamChat(
       if (sawTerminal || sawServerError) {
         return;
       }
+      // Let the app check right away whether the engine is down, so the
+      // offline banner doesn't wait for every retry below (about 15 s).
+      onEvent({ type: "connection_lost" });
       if (IS_TAURI && !sawEvent && !attemptedRecovery) {
         attemptedRecovery = true;
         onEvent({ type: "status", text: "Restarting local backend" });
