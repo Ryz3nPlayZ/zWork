@@ -170,9 +170,10 @@ export function searchSettings<P extends SettingsPage>(
       for (const t of SETTINGS_TOPICS[p.id]) {
         if (t.desktop && !desktop) continue;
         const v = score(q, t.label, `${p.label} ${t.keywords}`);
-        if (v > best && t.label !== p.label) {
+        if (v > best) {
           best = v;
-          detail = t.label;
+          // A topic named like its page still counts through its keywords; it just adds no second line.
+          detail = t.label !== p.label ? t.label : undefined;
         }
       }
       return { page: p.id, detail, score: best };

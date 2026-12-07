@@ -338,7 +338,14 @@ function PaneTrack() {
   }, [reduceMotion, settle, setSidebarProject, x]);
 
   return (
-    <div ref={viewportRef} className="relative min-h-0 flex-1 overflow-hidden">
+    <div
+      ref={viewportRef}
+      className="relative min-h-0 flex-1 overflow-hidden"
+      // Focus moving into a menu can scroll a clipped box sideways; the track does the moving here.
+      onScroll={(e) => {
+        if (e.currentTarget.scrollLeft) e.currentTarget.scrollLeft = 0;
+      }}
+    >
       <motion.div className="flex h-full w-[496px]" style={{ x, opacity }}>
         <div
           ref={homeRef}

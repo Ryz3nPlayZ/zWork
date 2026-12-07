@@ -236,7 +236,7 @@ export function SettingsPage() {
         <div className="mx-auto flex w-full max-w-[1040px] gap-0 lg:gap-10 px-0 lg:px-8 py-0 lg:py-6 flex-1 min-h-0">
           {/* Section tabs — horizontal on narrow windows, vertical sticky on wide.
               Search first: type what you want to change instead of hunting for it. */}
-          <nav className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[208px] border-b border-line lg:border-b-0 lg:pt-1 overflow-x-auto lg:overflow-visible lg:sticky lg:top-0">
+          <nav className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[216px] border-b border-line lg:border-b-0 lg:pt-1 lg:pb-2 lg:-mx-1 lg:px-1 overflow-x-auto lg:overflow-y-auto lg:min-h-0">
             <div className="relative shrink-0 px-3 py-2 lg:px-0 lg:pt-0 lg:pb-2">
               <Search className="pointer-events-none absolute left-5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint lg:left-2.5 lg:top-[calc(50%-4px)]" />
               <input
@@ -1605,7 +1605,7 @@ function HelpSection() {
   }, []);
 
   return (
-    <Group title="Help and about">
+    <Group title="Help">
       {!IS_WEB && <LogsRow />}
       {!IS_WEB && <RuntimeRow />}
       <Row
