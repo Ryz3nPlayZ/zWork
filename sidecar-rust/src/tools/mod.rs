@@ -1098,7 +1098,7 @@ pub fn execute_tool(
             "browser_navigate" => {
                 let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 if params.get("new_tab").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    let opened = crate::zbctl::open(url).await;
+                    let opened = crate::zbctl::open(url, !crate::browser_scope::has(&chat_id)).await;
                     if let Ok(tab) = opened.as_deref().map(serde_json::from_str::<Value>) {
                         if let Some(id) = tab.ok().and_then(|t| t.pointer("/result/id").and_then(|v| v.as_u64())) {
                             crate::browser_scope::add_tab(&chat_id, id as u32, url);

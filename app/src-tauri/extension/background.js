@@ -42,7 +42,7 @@ async function handleAction(id, action, params) {
     }
 
     case "open":
-      return { result: await groupTab(await chrome.tabs.create({ url: params.url })) };
+      return { result: await groupTab(await chrome.tabs.create({ url: params.url, active: params.active !== false })) };
 
     case "close": {
       const tabId = params.tabId || (await getActiveTabId());

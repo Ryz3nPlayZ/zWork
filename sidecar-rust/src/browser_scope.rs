@@ -163,6 +163,11 @@ pub fn grant(chat_id: &str, tool: &str, params: &Value) {
     })
 }
 
+/// Whether this chat came from the Chrome side panel.
+pub fn has(chat_id: &str) -> bool {
+    with(chat_id, |s| s.is_some())
+}
+
 /// A tab zWork opened itself is one it may keep using.
 pub fn add_tab(chat_id: &str, id: u32, title: &str) {
     with(chat_id, |s| {

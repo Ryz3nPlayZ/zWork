@@ -10,8 +10,9 @@ pub async fn navigate(url: &str, tab_id: Option<u32>) -> Result<String, String> 
 }
 
 /// Open a URL in a new tab (in zWork's tab group). Returns the new tab.
-pub async fn open(url: &str) -> Result<String, String> {
-    crate::browser_bridge::send_command("open", json!({"url": url})).await
+/// `active: false` opens it behind the current tab, so a side panel chat stays in view.
+pub async fn open(url: &str, active: bool) -> Result<String, String> {
+    crate::browser_bridge::send_command("open", json!({"url": url, "active": active})).await
 }
 
 /// Aim an action at one tab; without one the extension uses the active tab.
