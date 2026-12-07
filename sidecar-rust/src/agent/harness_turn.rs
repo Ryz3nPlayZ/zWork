@@ -308,8 +308,17 @@ impl NativeTool {
         let turn = shared.turn();
         llm_trace(&shared.chat_id, turn, "tool_dispatch", json!({ "id": tc_id, "name": self.name, "input": params }));
 
-        if !shared.permission_gate(&self.name, evaluate_tool_risk(&self.name, &params), tc_id, &params).await {
+        // A chat from the Chrome side panel may use its own tab freely; other
+        // tabs, new tabs and web searches ask first (browser_scope.rs).
+        let mut params = params;
+        let scope_risk = crate::browser_scope::check(&shared.chat_id, &self.name, &mut params);
+        let scope_asks = matches!(scope_risk, Some(Risk::Destructive { .. }));
+        let risk = if scope_asks { scope_risk.unwrap() } else { evaluate_tool_risk(&self.name, &params) };
+        if !shared.permission_gate(&self.name, risk, tc_id, &params).await {
             return Err(shared.denied(&self.name, tc_id).await);
+        }
+        if scope_asks {
+            crate::browser_scope::grant(&shared.chat_id, &self.name, &params);
         }
 
         let (running, finished) = step_labels(&self.name, &params);

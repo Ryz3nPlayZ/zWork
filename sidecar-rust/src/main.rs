@@ -125,6 +125,7 @@ mod server;
 mod cua;
 mod zbctl;
 mod browser_bridge;
+mod browser_scope;
 mod extension_pair;
 mod memory;
 mod telegram;

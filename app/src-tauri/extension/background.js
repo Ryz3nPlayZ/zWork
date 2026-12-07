@@ -51,7 +51,14 @@ async function handleAction(id, action, params) {
     }
 
     case "screenshot": {
-      const dataUrl = await chrome.tabs.captureVisibleTab(null, {
+      // Chrome can only take a picture of the tab that's showing.
+      let windowId = null;
+      if (params.tabId) {
+        const tab = await chrome.tabs.get(params.tabId);
+        if (!tab.active) throw new Error("That tab isn't showing, so zWork can't take a picture of it. Read it with browser_snapshot instead.");
+        windowId = tab.windowId;
+      }
+      const dataUrl = await chrome.tabs.captureVisibleTab(windowId, {
         format: "png",
       });
       return { result: { dataUrl } };
@@ -297,8 +304,35 @@ async function groupTab(tab) {
   return tab;
 }
 
+// ─── Side panel: one per tab, or one that follows you ─────────
+// "stay" (the default): the toolbar button opens a panel that belongs to the
+// tab it was opened on; other tabs don't show it, and coming back finds it as
+// it was. "follow": one panel for the whole window, across tabs.
+const PANEL = "panel/sidepanel.html";
+
+async function panelMode() {
+  const { panelMode } = await chrome.storage.local.get("panelMode");
+  return panelMode === "follow" ? "follow" : "stay";
+}
+
+async function applyPanelMode() {
+  const follow = (await panelMode()) === "follow";
+  await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: follow }).catch(() => {});
+  await chrome.sidePanel.setOptions({ path: PANEL, enabled: follow }).catch(() => {});
+}
+
+// Fires only in "stay" mode (in "follow" Chrome opens the panel itself).
+// Nothing is awaited before open(): it has to run inside the click.
+chrome.action.onClicked.addListener((tab) => {
+  chrome.sidePanel.setOptions({ tabId: tab.id, path: `${PANEL}?tab=${tab.id}`, enabled: true });
+  chrome.sidePanel.open({ tabId: tab.id }).catch((e) => console.warn("[zWork] open panel:", e && e.message));
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.panelMode) applyPanelMode();
+});
+
 // ─── Start ────────────────────────────────────────────────────
 // Run on every worker startup (initial load and each wake after suspension).
 ensureOffscreen();
-// The toolbar button opens zWork's chat in the side panel.
-chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+applyPanelMode();
