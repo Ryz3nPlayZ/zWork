@@ -28,9 +28,11 @@ Backend changes: `cargo test` in `sidecar-rust/`.
 ## 2. Add or extend an e2e test for what you changed
 
 Tests live in `app/e2e/*.e2e.ts` and read like what a person does:
-`openApp`, `send`, `waitForTurnEnd`, `shot`, `expectInsideViewport` from
-`e2e/helpers.ts`. Prefer roles and labels (`getByRole("button", { name })`)
-over CSS classes.
+`openApp`, `send`, `waitForTurnEnd`, `seedHistory`, `shot`,
+`expectInsideViewport` from `e2e/helpers.ts`. Prefer roles and labels
+(`getByRole("button", { name })`) over CSS classes. Wait for what a person
+would see, never a fixed sleep: the app has real timing gaps (the model list
+loads after the composer, the start page fades out over 0.3 s).
 
 The fake model (`e2e/fake-model.mjs`) answers by marker: `[e2e:tool]` runs the
 bash tool, `[e2e:file]` writes a file, `[e2e:long]` returns long markdown.

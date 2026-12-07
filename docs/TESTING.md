@@ -11,11 +11,13 @@ Agents: the short version is in [CLAUDE.md](../CLAUDE.md) and the
 | Types | Frontend Lint | `tsc --noEmit` | ~20 s |
 | Unit tests | Frontend Lint | Every color scheme: text contrast (WCAG AA) and status hues at least 30° apart on the OKLCH wheel | ~1 s |
 | Taste lint | Frontend Lint | Lines the PR adds in `app/src`: raw colors, `text-white`/`bg-black`, `transition-all`, linear or ease-in motion, `window.confirm`, huge z-index | ~1 s |
-| User flows | User flows (e2e + accessibility) | Real UI in Chromium against the real backend and a fake model (below) | ~3-4 min cold, less with cache |
+| User flows | User flows (e2e + accessibility) | Real UI in Chromium against the real backend and a fake model (below) | ~2.5 min with the Rust cache, ~3.5 min cold. The 15 tests themselves take about 1 min |
 | Claude review | Claude review | Inline review comments, CLAUDE.md and taste rules included. Off until the `CLAUDE_CODE_OAUTH_TOKEN` secret exists | ~2-5 min |
 
 The user-flow job runs in parallel with the existing jobs, and the Windows
 jobs already take longer, so a PR doesn't wait noticeably longer overall.
+CI retries a failed user-flow test once and reports it as flaky if the retry
+passes. A flaky test is a bug to fix, not to ignore.
 
 ## User flows (end-to-end)
 
@@ -38,7 +40,8 @@ What the tests cover:
 - A long answer (heading, list, table, code) renders without sideways scroll.
 - Settings → Appearance → Dark applies and survives a reload.
 - The engine becomes unreachable: the offline banner shows, then clears by
-  itself when the engine is back.
+  itself when the engine is back. The CI log prints how long each takes
+  (`offline: banner after …`), since that is what a person waits through.
 - The model menu stays fully on screen, on the start page and in a chat, in a
   normal and a short window.
 - Attaching one image shows exactly one attachment.
@@ -66,8 +69,13 @@ npx playwright test --ui         # watch it run
 ### Add a test
 
 - Write it the way a person uses the app, with the helpers in
-  `app/e2e/helpers.ts` (`openApp`, `send`, `waitForTurnEnd`, `shot`,
-  `expectInsideViewport`) and role or label locators.
+  `app/e2e/helpers.ts` (`openApp`, `send`, `waitForTurnEnd`, `seedHistory`,
+  `shot`, `expectInsideViewport`) and role or label locators.
+- Wait for what a person would see, never a fixed sleep. `openApp` waits
+  until the model picker shows the test model; `waitForTurnEnd` waits until
+  the reply is done and the start page has faded out.
+- When a test fails in CI, the log shows the page's text and console errors
+  at the moment it failed, so you rarely need the artifact.
 - Need the model to do something new (another tool, an error)? Add a marker to
   `fake-model.mjs`. Answers stay fixed so runs are repeatable.
 - Cover the awkward case, not only the happy path: short window, long text,
@@ -81,8 +89,11 @@ Two checks started with known problems recorded, so they could land green:
   that already failed. A new failing pair fails CI. When you fix one, CI
   fails until you shrink the file:
   `UPDATE_BASELINE=1 npx vitest run src/lib/themes/contrast.test.ts`.
-- `app/e2e/a11y-baseline.json`: axe violations per screen, counted per rule.
-  More than the baseline fails. Refresh after fixes with
+- `app/e2e/a11y-baseline.json`: axe violations per screen, counted per rule
+  and per kind of element (repeated rows like the chat list count once).
+  Each scan starts with one earlier chat, so the numbers don't depend on
+  test order. The CI log prints the counts for every screen. More than the
+  baseline fails. Refresh after fixes with
   `UPDATE_BASELINE=1 npx playwright test a11y`.
 
 Never grow a baseline to make a PR pass without saying why in the PR.
