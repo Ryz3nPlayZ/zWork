@@ -10,7 +10,7 @@
     "128": "icons/128.png"
   },
   "action": {
-    "default_title": "Open zWork",
+    "default_title": "zWork",
     "default_icon": {
       "16": "icons/16.png",
       "32": "icons/32.png"
@@ -43,5 +43,13 @@
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+Z"
+      },
+      "description": "Open zWork"
+    }
+  }
 }

@@ -1,7 +1,8 @@
 // Talks to the zWork app running on this computer. The side panel can only
 // reach the chat routes, with the key it got by pairing (see extension_pair.rs).
 
-const BASE = "http://127.0.0.1:8787";
+// zwork.port lets a test copy of zWork run beside the real one.
+const BASE = `http://127.0.0.1:${localStorage.getItem("zwork.port") || 8787}`;
 const KEY = "zwork.extKey";
 
 export const NOT_RUNNING = "zWork isn't open. Open the zWork app on this computer, then try again.";
