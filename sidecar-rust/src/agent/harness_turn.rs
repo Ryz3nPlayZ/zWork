@@ -520,6 +520,66 @@ impl AgentTool for UseAppTool {
 }
 
 // ---------------------------------------------------------------------------
+// show_card: a button under the reply (connect an app, open Settings)
+// ---------------------------------------------------------------------------
+
+/// Puts an action card under the reply (see `crate::cards`). It changes
+/// nothing by itself, so it runs without the permission gate; the card is
+/// saved on the reply's activities so it comes back when the chat reopens.
+struct ShowCardTool {
+    /// Apps the user has connected (all of them, not only a crew's), so a
+    /// card never offers one they already have.
+    connected: Vec<String>,
+    shared: Arc<TurnShared>,
+}
+
+impl ShowCardTool {
+    async fn run(&self, tc_id: &str, params: Value) -> Result<AgentToolResult, String> {
+        let shared = &self.shared;
+        llm_trace(&shared.chat_id, shared.turn(), "tool_dispatch", json!({ "id": tc_id, "name": crate::cards::TOOL_NAME, "input": params }));
+        let outcome = crate::cards::build(&params, &self.connected);
+        let (ok, message) = match &outcome {
+            Ok(card) => {
+                shared.upsert_activity(crate::cards::activity(card));
+                shared.persist().await;
+                shared.send(json!({ "type": "card", "tool_use_id": tc_id, "card": card })).await;
+                (true, crate::cards::tool_reply(card))
+            }
+            Err(e) => (false, e.clone()),
+        };
+        shared
+            .send(json!({ "type": "tool_result", "tool": crate::cards::TOOL_NAME, "ok": ok, "message": message, "tool_use_id": tc_id }))
+            .await;
+        if ok {
+            Ok(AgentToolResult::text(message))
+        } else {
+            Err(message)
+        }
+    }
+}
+
+impl AgentTool for ShowCardTool {
+    fn name(&self) -> &str {
+        crate::cards::TOOL_NAME
+    }
+    fn description(&self) -> &str {
+        crate::cards::DESCRIPTION
+    }
+    fn parameters(&self) -> Value {
+        crate::cards::parameters()
+    }
+    fn execute<'a>(
+        &'a self,
+        tool_call_id: &'a str,
+        params: Value,
+        _signal: Option<&'a AbortSignal>,
+        _on_update: AgentToolUpdateCallback,
+    ) -> ToolFuture<'a> {
+        Box::pin(self.run(tool_call_id, params))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // pi core tools (read/bash/edit/write/grep/find/ls) with zWork gating
 // ---------------------------------------------------------------------------
 
@@ -1367,9 +1427,21 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
             // reloaded chat shows only the final answer (the text after
             // the last tool call); the frontend mirrors this by demoting
             // the same text into its process panel.
+            // A card is the exception: the sentence before it says why the
+            // user should press it, so it stays in the answer, above the card.
             let had_narration = {
                 let mut text = shared.accumulated_text.lock_unpoisoned();
-                if text.is_empty() { false } else { text.clear(); true }
+                if text.is_empty() {
+                    false
+                } else if tool_call.name == crate::cards::TOOL_NAME {
+                    if !text.ends_with("\n\n") {
+                        text.push_str("\n\n");
+                    }
+                    false
+                } else {
+                    text.clear();
+                    true
+                }
             };
             if had_narration {
                 shared.persist().await;
@@ -1930,6 +2002,7 @@ pub fn run_agent_turn(
         let crew_member = crate::crewstore::get(&chat.crew_id);
         let mut composio_schemas = crate::connectors::composio::all_tool_schemas().await;
         let mut composio_apps = crate::connectors::composio::connected_apps().await;
+        let all_connected_apps = composio_apps.clone();
         if let Some(member) = &crew_member {
             composio_schemas.retain(|schema| {
                 let name = schema["name"].as_str().unwrap_or("");
@@ -2106,6 +2179,7 @@ pub fn run_agent_turn(
             .map(|t| Arc::new(t) as DynTool)
             .collect();
         tools.extend(use_app.map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
+        tools.push(Arc::new(ShowCardTool { connected: all_connected_apps, shared: shared.clone() }) as DynTool);
         // pi core tools. Plan mode keeps only the read-only ones.
         let supports_images: crate::harness::tools::SupportsImagesFn = {
             let has_image = model.input.contains(&InputType::Image);
@@ -2834,6 +2908,8 @@ async fn resume_one_interrupted(
         .map(|t| Arc::new(t) as DynTool)
         .collect();
     tools.extend(use_app.map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
+    let connected = crate::connectors::composio::connected_apps().await;
+    tools.push(Arc::new(ShowCardTool { connected, shared: shared.clone() }) as DynTool);
     let supports_images: crate::harness::tools::SupportsImagesFn = {
         let has_image = model.input.contains(&InputType::Image);
         Arc::new(move || has_image)

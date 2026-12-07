@@ -36,6 +36,8 @@ import type { Message as Msg } from "../lib/store";
 import { api } from "../lib/api";
 import { FileChip, LocalFileLink, looksLikeFile, useFileCheck } from "./FileChip";
 import { ImageCard } from "./ImageCard";
+import { ActionCard } from "./ActionCard";
+import { cardsIn, isCardPart } from "../lib/cards";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { AttachmentChip } from "./AttachmentChip";
 import { Lightbox } from "./Lightbox";
@@ -552,7 +554,7 @@ function ProcessPanel({
     parts.forEach((part, i) => {
       if (part.kind === "thinking") entries.push({ kind: "thinking", part, i });
       else if (part.kind === "narration") entries.push({ kind: "narration", part, i });
-      else if (part.kind === "tool") entries.push({ kind: "tool", part, i });
+      else if (part.kind === "tool" && !isCardPart(part)) entries.push({ kind: "tool", part, i });
     });
     return entries;
   }, [parts]);
@@ -830,7 +832,7 @@ function MessageView({
   // text parts — the final answer.
   const lastPartIdx = parts.length - 1;
   const trailingIsText = parts.length > 0 && parts[lastPartIdx].kind === "text";
-  const hasProcess = parts.some((p) => p.kind === "thinking" || p.kind === "narration" || p.kind === "tool");
+  const hasProcess = parts.some((p) => p.kind === "thinking" || p.kind === "narration" || (p.kind === "tool" && !isCardPart(p)));
 
   return (
     <div className="group flex w-full gap-3 justify-start">
@@ -870,6 +872,11 @@ function MessageView({
           {parts.map((p) =>
             p.kind === "tool" && p.tool === "generate_image" ? <ImageCard key={`img-${p.id}`} part={p} /> : null,
           )}
+          {/* Buttons the agent offers for a step only the person can take. */}
+          {chatId &&
+            cardsIn(parts).map((p) => (
+              <ActionCard key={`card-${p.card.id}`} card={p.card} chatId={chatId} />
+            ))}
           {recoveryEntries.map((r) => (
             <PermissionRecoveryCard key={r.id} message={r.message} />
           ))}
