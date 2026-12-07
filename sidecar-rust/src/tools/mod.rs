@@ -74,6 +74,10 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
     }
 }
 
+fn tab_id(params: &Value) -> Option<u32> {
+    params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32)
+}
+
 fn risk_cwd(cwd: Option<&str>) -> std::path::PathBuf {
     cwd.map(std::path::PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
@@ -612,7 +616,9 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "Full URL to navigate to" }
+                    "url": { "type": "string", "description": "Full URL to navigate to" },
+                    "new_tab": { "type": "boolean", "description": "Open it in a new tab instead of the current one" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["url"]
             }
@@ -623,7 +629,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "max_items": { "type": "integer", "description": "Max elements to return (default 80)" }
+                    "max_items": { "type": "integer", "description": "Max elements to return (default 80)" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 }
             }
         }));
@@ -633,7 +640,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "element_id": { "type": "integer", "description": "Element ID from browser_snapshot" }
+                    "element_id": { "type": "integer", "description": "Element ID from browser_snapshot" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["element_id"]
             }
@@ -645,7 +653,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "element_id": { "type": "integer", "description": "Element ID of text input from browser_snapshot" },
-                    "text": { "type": "string", "description": "Text to type" }
+                    "text": { "type": "string", "description": "Text to type" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["element_id", "text"]
             }
@@ -656,7 +665,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "expression": { "type": "string", "description": "JavaScript expression. Example: \"document.body.innerText\"" }
+                    "expression": { "type": "string", "description": "JavaScript expression. Example: \"document.body.innerText\"" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["expression"]
             }
@@ -668,15 +678,16 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "description": "Scroll direction" },
-                    "amount": { "type": "integer", "description": "Pixels to scroll (default 500)" }
+                    "amount": { "type": "integer", "description": "Pixels to scroll (default 500)" },
+                    "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." }
                 },
                 "required": ["direction"]
             }
         }));
         schemas.push(json!({
             "name": "browser_screenshot",
-            "description": "Take a screenshot of the current browser tab. Returns base64-encoded PNG.",
-            "parameters": { "type": "object", "properties": {} }
+            "description": "Take a screenshot of the current browser tab. Returns base64-encoded PNG. Only works on a tab that is showing.",
+            "parameters": { "type": "object", "properties": { "tab_id": { "type": "integer", "description": "Which tab (from browser_tabs). Leave out for the page next to the chat." } } }
         }));
         schemas.push(json!({
             "name": "browser_tabs",
@@ -1086,37 +1097,42 @@ pub fn execute_tool(
             // ─── Browser control (zbctl) ───
             "browser_navigate" => {
                 let url = params.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let tab_id = params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32);
-                crate::zbctl::navigate(url, tab_id).await
+                if params.get("new_tab").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    let opened = crate::zbctl::open(url, !crate::browser_scope::has(&chat_id)).await;
+                    if let Ok(tab) = opened.as_deref().map(serde_json::from_str::<Value>) {
+                        if let Some(id) = tab.ok().and_then(|t| t.pointer("/result/id").and_then(|v| v.as_u64())) {
+                            crate::browser_scope::add_tab(&chat_id, id as u32, url);
+                        }
+                    }
+                    opened
+                } else {
+                    crate::zbctl::navigate(url, tab_id(&params)).await
+                }
             }
             "browser_snapshot" => {
                 let max_items = params.get("max_items").and_then(|v| v.as_u64()).unwrap_or(80) as u32;
-                crate::zbctl::snapshot(max_items, true).await
+                crate::zbctl::snapshot(max_items, tab_id(&params)).await
             }
             "browser_click" => {
                 let element_id = params.get("element_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                crate::zbctl::click(element_id).await
+                crate::zbctl::click(element_id, tab_id(&params)).await
             }
             "browser_type" => {
                 let element_id = params.get("element_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                 let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                crate::zbctl::type_text(element_id, text).await
+                crate::zbctl::type_text(element_id, text, tab_id(&params)).await
             }
             "browser_eval" => {
                 let expression = params.get("expression").and_then(|v| v.as_str()).unwrap_or("");
-                crate::zbctl::eval(expression).await
+                crate::zbctl::eval(expression, tab_id(&params)).await
             }
             "browser_scroll" => {
                 let direction = params.get("direction").and_then(|v| v.as_str()).unwrap_or("down");
                 let amount = params.get("amount").and_then(|v| v.as_i64()).map(|v| v as i32);
-                crate::zbctl::scroll(direction, amount).await
+                crate::zbctl::scroll(direction, amount, tab_id(&params)).await
             }
-            "browser_screenshot" => {
-                crate::zbctl::screenshot().await
-            }
-            "browser_tabs" => {
-                crate::zbctl::tabs().await
-            }
+            "browser_screenshot" => crate::zbctl::screenshot(tab_id(&params)).await,
+            "browser_tabs" => crate::zbctl::tabs().await.map(|raw| crate::browser_scope::label_tabs(&chat_id, raw)),
             "spawn_agent" => {
                 let desc = params.get("description").and_then(|v| v.as_str()).unwrap_or("task").to_string();
                 // Use the model the caller specified, else the configured default.

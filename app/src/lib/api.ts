@@ -24,6 +24,8 @@ const IS_TAURI =
 export const IS_WEB =
   typeof window !== "undefined" &&
   !IS_TAURI &&
+  // The Chrome side panel is part of the desktop app, reached through it.
+  window.location.protocol !== "chrome-extension:" &&
   !["localhost", "127.0.0.1"].includes(window.location.hostname);
 
 const APP_VERSION = packageJson.version ?? "unknown";

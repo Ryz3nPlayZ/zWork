@@ -39,7 +39,7 @@ pub fn key_ok(provided: Option<&str>) -> bool {
 
 /// Whether a request path is one the side panel may call with its key.
 pub fn panel_route(path: &str) -> bool {
-    path == "/api/chat/stream" || path.starts_with("/api/chats/")
+    path == "/api/chat/stream" || path == "/api/providers" || path.starts_with("/api/chats/")
 }
 
 pub async fn pair_code() -> impl IntoResponse {
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn panel_routes_are_chat_only() {
-        assert!(panel_route("/api/chat/stream") && panel_route("/api/chats/abc/stop"));
-        assert!(!panel_route("/api/chats") && !panel_route("/api/run-python") && !panel_route("/api/settings"));
+        assert!(panel_route("/api/chat/stream") && panel_route("/api/chats/abc/stop") && panel_route("/api/providers"));
+        assert!(!panel_route("/api/chats") && !panel_route("/api/run-python") && !panel_route("/api/settings") && !panel_route("/api/providers/catalog"));
     }
 }

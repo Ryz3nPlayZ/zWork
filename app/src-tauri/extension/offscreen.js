@@ -15,7 +15,7 @@
 // suspended it, so the agent's command always reaches an executor. The
 // worker's response is relayed back over the socket.
 
-const PORT = 8787;
+const PORT = localStorage.getItem("zwork.port") || 8787; // test copies of zWork use another port
 const HOST = "127.0.0.1";
 const KEY = "zwork.extKey"; // shared with the side panel (same extension origin)
 

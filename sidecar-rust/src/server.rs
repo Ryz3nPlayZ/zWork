@@ -71,6 +71,9 @@ pub struct ChatStreamRequest {
     /// What the user has open next to the chat (the Finance tab's selected stock).
     #[serde(default)]
     pub screen_context: Option<String>,
+    /// From the Chrome side panel: its tab and the tabs the user added.
+    #[serde(default)]
+    pub browser_scope: Option<crate::browser_scope::ScopeRequest>,
 }
 
 fn default_true() -> bool {
@@ -927,6 +930,16 @@ pub async fn chat_stream_route(
         }
     }
 
+    let mut context = screen_context_block(req.screen_context.as_deref());
+    if let Some(scope) = &req.browser_scope {
+        crate::browser_scope::set(&chat_id, scope);
+        let note = crate::browser_scope::describe(scope);
+        context = Some(match context {
+            Some(c) => format!("{c}\n\n{note}"),
+            None => note,
+        });
+    }
+
     let stream = run_agent_turn(
         chat_id,
         req.run_id,
@@ -938,7 +951,7 @@ pub async fn chat_stream_route(
         req.auto_approve_destructive,
         req.artifact_mode,
         req.web_search_enabled,
-        screen_context_block(req.screen_context.as_deref()),
+        context,
         None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
     );
@@ -2282,7 +2295,7 @@ pdf.output({})
 
 pub async fn screenshot() -> impl IntoResponse {
     // Use zbctl to capture the browser screenshot
-    match crate::zbctl::screenshot().await {
+    match crate::zbctl::screenshot(None).await {
         Ok(result) => {
             // zbctl returns a JSON object with dataUrl field
             if let Ok(val) = serde_json::from_str::<Value>(&result) {
