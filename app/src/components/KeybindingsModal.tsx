@@ -4,26 +4,10 @@ import { useApp } from "../lib/store";
 import { cn } from "../lib/cn";
 import { isMacOS } from "../lib/platform";
 
-export function KeybindingsModal() {
-  const open = useApp((s) => s.keybindingsOpen);
-  const setOpen = useApp((s) => s.setKeybindingsOpen);
-  const modalRef = useRef<HTMLDivElement>(null);
-  const isMac = isMacOS();
+export type ShortcutCategory = { title: string; shortcuts: { keys: string[]; desc: string; note?: string }[] };
 
-  useEffect(() => {
-    if (!open) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setOpen(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, setOpen]);
-
-  if (!open) return null;
-
+/** Every shortcut zWork has, grouped. Shared by this window and Settings › Keyboard shortcuts. */
+export function shortcutCategories(isMac: boolean): ShortcutCategory[] {
   const cmdKey = isMac ? "⌘" : "Ctrl";
 
   // Show the user's actually-configured overlay shortcut rather than a hardcoded
@@ -45,7 +29,7 @@ export function KeybindingsModal() {
       return k;
     });
 
-  const categories = [
+  return [
     {
       title: "Global Navigation",
       shortcuts: [
@@ -76,6 +60,29 @@ export function KeybindingsModal() {
       ],
     },
   ];
+}
+
+export function KeybindingsModal() {
+  const open = useApp((s) => s.keybindingsOpen);
+  const setOpen = useApp((s) => s.setKeybindingsOpen);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const isMac = isMacOS();
+
+  useEffect(() => {
+    if (!open) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, setOpen]);
+
+  if (!open) return null;
+
+  const categories = shortcutCategories(isMac);
 
   return (
     <div
@@ -138,23 +145,7 @@ export function KeybindingsModal() {
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 shrink-0 select-none">
-                      {shortcut.keys.map((key, kIdx) => (
-                        <span key={kIdx} className="flex items-center">
-                          {kIdx > 0 && <span className="text-[10px] text-ink-faint mx-0.5 font-medium">+</span>}
-                          <kbd className={cn(
-                            "inline-flex min-w-[20px] h-6 items-center justify-center rounded-md border border-line bg-paper-raised px-1.5 font-mono text-[11px] font-semibold text-ink-muted shadow-xs",
-                            key === "Enter" || key === "Space" || key === "Shift" ? "px-2" : ""
-                          )}>
-                            {key === "Command" || key === "⌘" ? (
-                              <Command className="h-3 w-3" />
-                            ) : (
-                              key
-                            )}
-                          </kbd>
-                        </span>
-                      ))}
-                    </div>
+                    <KeyCombo keys={shortcut.keys} />
                   </div>
                 ))}
               </div>
@@ -167,6 +158,25 @@ export function KeybindingsModal() {
           Press <kbd className="rounded border border-line bg-paper px-1 py-[0.5px] font-mono text-[10.5px]">Esc</kbd> to close this dashboard.
         </div>
       </div>
+    </div>
+  );
+}
+
+/** A shortcut's keys as small key caps. */
+export function KeyCombo({ keys }: { keys: string[] }) {
+  return (
+    <div className="flex items-center gap-1 shrink-0 select-none">
+      {keys.map((key, kIdx) => (
+        <span key={kIdx} className="flex items-center">
+          {kIdx > 0 && <span className="text-[10px] text-ink-faint mx-0.5 font-medium">+</span>}
+          <kbd className={cn(
+            "inline-flex min-w-[20px] h-6 items-center justify-center rounded-md border border-line bg-paper-raised px-1.5 font-mono text-[11px] font-semibold text-ink-muted shadow-xs",
+            key === "Enter" || key === "Space" || key === "Shift" ? "px-2" : ""
+          )}>
+            {key === "Command" || key === "⌘" ? <Command className="h-3 w-3" /> : key}
+          </kbd>
+        </span>
+      ))}
     </div>
   );
 }

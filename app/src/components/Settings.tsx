@@ -27,6 +27,12 @@ import {
   Search,
   Lock,
   Monitor,
+  BarChart3,
+  Bell,
+  Keyboard,
+  Mic,
+  BookOpen,
+  LifeBuoy,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { useApp, type SettingsSection } from "../lib/store";
@@ -34,7 +40,7 @@ import { IS_TAURI, isMacOS } from "../lib/platform";
 import { isWebAuthClient, startWebGoogleSignIn } from "../lib/cloud";
 import { dragRegionAttrs, onDragMouseDown } from "../lib/drag";
 import { searchSettings } from "../lib/settingsSearch";
-import { AppearanceSettings } from "./AppearanceSettings";
+import { AppearanceSettings, VoiceGlowSelect } from "./AppearanceSettings";
 import { fallbackAppVersion, resolveAppVersion } from "../lib/appVersion";
 import {
   loadTemplates,
@@ -49,30 +55,68 @@ import { KeybindRecorder } from "./KeybindRecorder";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
-import { Badge, Button, EmptyState, Switch, useConfirm } from "./page/Page";
+import { Badge, Button, EmbeddedPage, EmptyState, Switch, useConfirm } from "./page/Page";
+import { AnalyticsPage } from "./AnalyticsPage";
+import { ConnectorsPage } from "./ConnectorsPage";
+import { SkillsPage } from "./SkillsPage";
+import { KeyCombo, shortcutCategories } from "./KeybindingsModal";
+import { DICTATION_LANG_KEY, dictationSupported } from "../lib/dictation";
+import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
+import { detectUpdate, installUpdate, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
 
-type Section = "profile" | "account" | "general" | "appearance" | "computer" | "privacy" | "memory" | "models";
+type Section =
+  | "profile"
+  | "account"
+  | "usage"
+  | "general"
+  | "appearance"
+  | "notifications"
+  | "shortcuts"
+  | "voice"
+  | "models"
+  | "memory"
+  | "computer"
+  | "connectors"
+  | "skills"
+  | "privacy"
+  | "help";
 
 const SECTION_META: Record<Section, { title: string; icon: React.ReactNode }> = {
   profile: { title: "Profile", icon: <UserRound className="h-4 w-4" /> },
   account: { title: "Account", icon: <CircleUser className="h-4 w-4" /> },
+  usage: { title: "Usage & plan", icon: <BarChart3 className="h-4 w-4" /> },
   general: { title: "General", icon: <Sliders className="h-4 w-4" /> },
   appearance: { title: "Appearance", icon: <Palette className="h-4 w-4" /> },
-  computer: { title: "Computer access", icon: <Monitor className="h-4 w-4" /> },
-  privacy: { title: "Privacy", icon: <Lock className="h-4 w-4" /> },
-  memory: { title: "Memory", icon: <Brain className="h-4 w-4" /> },
+  notifications: { title: "Notifications", icon: <Bell className="h-4 w-4" /> },
+  shortcuts: { title: "Keyboard shortcuts", icon: <Keyboard className="h-4 w-4" /> },
+  voice: { title: "Voice", icon: <Mic className="h-4 w-4" /> },
   models: { title: "Models", icon: <Cpu className="h-4 w-4" /> },
+  memory: { title: "Memory", icon: <Brain className="h-4 w-4" /> },
+  computer: { title: "Computer access", icon: <Monitor className="h-4 w-4" /> },
+  connectors: { title: "Connected apps", icon: <Plug className="h-4 w-4" /> },
+  skills: { title: "Skills", icon: <BookOpen className="h-4 w-4" /> },
+  privacy: { title: "Privacy", icon: <Lock className="h-4 w-4" /> },
+  help: { title: "Help & about", icon: <LifeBuoy className="h-4 w-4" /> },
 };
 
-/** The web app is a plain chat: only appearance and the account apply there. */
-const VISIBLE_SECTIONS: Section[] = IS_WEB
-  ? ["appearance", "account"]
-  : ["profile", "account", "general", "appearance", "computer", "privacy", "memory", "models"];
+/** The nav, in groups. The web app is a plain chat: only appearance and the account apply there. */
+const NAV_GROUPS: { label?: string; sections: Section[] }[] = IS_WEB
+  ? [{ sections: ["appearance", "account"] }]
+  : [
+      { label: "You", sections: ["profile", "account", "usage"] },
+      { label: "App", sections: ["general", "appearance", "notifications", "shortcuts", "voice"] },
+      { label: "AI", sections: ["models", "memory"] },
+      { label: "What zWork can use", sections: ["computer", "connectors", "skills"] },
+      { label: "Data", sections: ["privacy"] },
+      { sections: ["help"] },
+    ];
+
+const VISIBLE_SECTIONS: Section[] = NAV_GROUPS.flatMap((g) => g.sections);
 
 /** Where a link from elsewhere in the app lands. AI apps live on the Models page now. */
 function toSection(pending: SettingsSection | null): Section | null {
-  const s = pending === "integrations" ? "models" : pending;
+  const s = pending === "integrations" ? "models" : pending === "plan" ? "usage" : pending;
   return s && VISIBLE_SECTIONS.includes(s as Section) ? (s as Section) : null;
 }
 
@@ -90,6 +134,7 @@ export function SettingsPage() {
   const hasModels = (providers?.models ?? []).length > 0;
   const consumeSettingsSection = useApp((s) => s.consumeSettingsSection);
   const [section, setSection] = useState<Section>(IS_WEB ? "appearance" : "profile");
+  const [query, setQuery] = useState("");
 
   const refreshSettingsPage = useCallback(async () => {
     // The health poll only matters on desktop (local sidecar readiness). On
@@ -114,15 +159,21 @@ export function SettingsPage() {
     if (!hasModels && !IS_WEB) setSection("models");
   }, [hasModels]);
 
+  // A link from elsewhere (account menu, search, an old page name) can ask for
+  // a section while Settings is already open, so this runs on every request.
+  const requestedSection = useApp((s) => s.settingsSection);
   useEffect(() => {
+    if (!requestedSection) return;
     const pending = toSection(consumeSettingsSection());
-    if (pending) setSection(pending);
-  }, [consumeSettingsSection]);
+    if (pending) {
+      setSection(pending);
+      setQuery("");
+    }
+  }, [requestedSection, consumeSettingsSection]);
 
   const upsertCustomModel = useApp((s) => s.upsertCustomModel);
   const deleteCustomModel = useApp((s) => s.deleteCustomModel);
 
-  const [query, setQuery] = useState("");
   const [focusLabel, setFocusLabel] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const hits = useMemo(
@@ -205,34 +256,18 @@ export function SettingsPage() {
               <p className="px-4 py-3 text-[12px] text-ink-muted lg:px-3 lg:py-2">Nothing matches “{query.trim()}”.</p>
             )}
             <GlideGroup className="flex flex-row lg:flex-col lg:gap-0.5" highlightClassName="rounded-md">
-            {hits.map((hit) => {
-              const key = hit.page;
-              const meta = SECTION_META[key];
-              const isActive = !query && section === key;
-              return (
-                <button
-                  key={key}
-                  data-glide=""
-                  type="button"
-                  onClick={() => openHit(hit)}
-                  className={cn(
-                    // Same row as the main sidebar: one sliding hover fill, selected = state-selected.
-                    "press group flex items-center gap-2.5 whitespace-nowrap px-4 py-3 text-left text-[13px] transition-colors lg:rounded-md lg:px-2 lg:py-1.5",
-                    isActive
-                      ? "font-semibold text-ink border-b-2 border-ink lg:border-b-0 lg:bg-state-selected"
-                      : "text-ink-muted border-b-2 border-transparent hover:text-ink lg:border-b-0",
-                  )}
-                >
-                  <span className={cn("flex h-5 w-5 shrink-0 items-center justify-center", isActive ? "text-ink" : "text-ink-muted group-hover:text-ink")}>
-                    {meta.icon}
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block">{meta.title}</span>
-                    {hit.detail && <span className="block truncate text-[11.5px] font-normal text-ink-muted">{hit.detail}</span>}
-                  </span>
-                </button>
-              );
-            })}
+              {query
+                ? hits.map((hit) => <NavItem key={hit.page} section={hit.page} detail={hit.detail} active={false} onClick={() => openHit(hit)} />)
+                : NAV_GROUPS.map((group, gi) => (
+                    <div key={gi} className="contents lg:flex lg:flex-col lg:gap-0.5 lg:[&:not(:first-child)]:mt-3">
+                      {group.label && (
+                        <div className="hidden h-6 items-center px-2 text-[11.5px] font-medium text-ink-faint lg:flex">{group.label}</div>
+                      )}
+                      {group.sections.map((key) => (
+                        <NavItem key={key} section={key} active={section === key} onClick={() => openHit({ page: key })} />
+                      ))}
+                    </div>
+                  ))}
             </GlideGroup>
           </nav>
 
@@ -241,8 +276,27 @@ export function SettingsPage() {
             <div className="mx-auto flex max-w-[720px] flex-col gap-7 pb-10 lg:mx-0">
               {section === "profile" && <ProfilePanel onOpenMemory={() => setSection("memory")} />}
               {section === "account" && <AccountPanel />}
+              {section === "usage" && (
+                <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, and when you've worked with zWork." }}>
+                  <AnalyticsPage />
+                </EmbeddedPage.Provider>
+              )}
               {section === "general" && <GeneralPanel settings={settings} onSave={saveSettings} />}
               {section === "appearance" && <AppearanceSettings />}
+              {section === "notifications" && <NotificationsPanel />}
+              {section === "shortcuts" && <ShortcutsPanel />}
+              {section === "voice" && <VoicePanel />}
+              {section === "connectors" && (
+                <EmbeddedPage.Provider value={{ title: "Connected apps" }}>
+                  <ConnectorsPage />
+                </EmbeddedPage.Provider>
+              )}
+              {section === "skills" && (
+                <EmbeddedPage.Provider value={{}}>
+                  <SkillsPage />
+                </EmbeddedPage.Provider>
+              )}
+              {section === "help" && <HelpPanel />}
               {section === "computer" && <ComputerPanel />}
               {section === "privacy" && <PrivacyPanel settings={settings} onSave={saveSettings} />}
               {section === "memory" && <MemoryPanel onOpenProfile={() => setSection("profile")} />}
@@ -268,6 +322,33 @@ export function SettingsPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** One row of the Settings nav: same row as the main sidebar, one sliding hover fill. */
+function NavItem({ section, detail, active, onClick }: { section: Section; detail?: string; active: boolean; onClick: () => void }) {
+  const meta = SECTION_META[section];
+  return (
+    <button
+      data-glide=""
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "press group flex items-center gap-2.5 whitespace-nowrap px-4 py-3 text-left text-[13px] transition-colors lg:rounded-md lg:px-2 lg:py-1.5",
+        active
+          ? "font-semibold text-ink border-b-2 border-ink lg:border-b-0 lg:bg-state-selected"
+          : "text-ink-muted border-b-2 border-transparent hover:text-ink lg:border-b-0",
+      )}
+    >
+      <span className={cn("flex h-5 w-5 shrink-0 items-center justify-center", active ? "text-ink" : "text-ink-muted group-hover:text-ink")}>
+        {meta.icon}
+      </span>
+      <span className="min-w-0">
+        <span className="block">{meta.title}</span>
+        {detail && <span className="block truncate text-[11.5px] font-normal text-ink-muted">{detail}</span>}
+      </span>
+    </button>
   );
 }
 
@@ -1216,7 +1297,7 @@ function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
 
   return (
     <>
-      <PanelHeader title="General" description="How new chats start, shortcuts, and help when something goes wrong." />
+      <PanelHeader title="General" description="How zWork starts, how new chats start, and what the sidebar shows." />
 
       <Group title="Chats">
         <Row label="Default model" hint="The AI model new chats start with. You can switch in any chat.">
@@ -1237,6 +1318,10 @@ function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
         </Row>
       </Group>
 
+      {IS_TAURI && <StartupGroup />}
+
+      <SidebarGroup />
+
       <TemplatesSection />
 
       {COMPANION_ENABLED && IS_TAURI && !IS_WEB && (
@@ -1245,8 +1330,255 @@ function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
           <GlobalShortcutRow />
         </Group>
       )}
+    </>
+  );
+}
 
+function StartupGroup() {
+  const [atLogin, setAtLogin] = useState<boolean | null>(null);
+  useEffect(() => {
+    void api.getLaunchAtLogin().then(setAtLogin).catch(() => setAtLogin(false));
+  }, []);
+  return (
+    <Group title="Start up">
+      <Row label="Open zWork when you log in" hint="It starts in the background, so scheduled tasks run on time.">
+        <Switch
+          checked={!!atLogin}
+          disabled={atLogin === null}
+          label="Open zWork when you log in"
+          onChange={() => {
+            const next = !atLogin;
+            setAtLogin(next);
+            void api.setLaunchAtLogin(next).catch(() => setAtLogin(!next));
+          }}
+        />
+      </Row>
+    </Group>
+  );
+}
+
+function SidebarGroup() {
+  const pref = useApp((s) => s.showFinance);
+  const setShowFinance = useApp((s) => s.setShowFinance);
+  const hasFinanceChats = useApp((s) => s.chatSummaries.some((c) => c.crew_id === "finance"));
+  const shown = pref ?? hasFinanceChats;
+  return (
+    <Group title="Sidebar">
+      <Row label="Show Finance" hint="Your money crew: budgets, bills and receipts. Off until you use it.">
+        <Switch checked={shown} label="Show Finance" onChange={() => setShowFinance(!shown)} />
+      </Row>
+    </Group>
+  );
+}
+
+function HelpPanel() {
+  return (
+    <>
+      <PanelHeader title="Help & about" description="Updates, the version you have, and help when something goes wrong." />
+      {IS_TAURI && <UpdatesGroup />}
       <HelpSection />
+    </>
+  );
+}
+
+function UpdatesGroup() {
+  type State =
+    | { phase: "idle" | "checking" | "latest" }
+    | { phase: "available"; card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>> }
+    | { phase: "installing"; card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>> }
+    | { phase: "error"; message: string };
+  const [state, setState] = useState<State>({ phase: "idle" });
+
+  const check = async () => {
+    setState({ phase: "checking" });
+    try {
+      const card = await detectUpdate(await resolveAppVersion());
+      setState(card ? { phase: "available", card } : { phase: "latest" });
+    } catch {
+      setState({ phase: "error", message: "Couldn't check. Check your internet connection and try again." });
+    }
+  };
+
+  const install = async (card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>>) => {
+    setState({ phase: "installing", card });
+    const result = await installUpdate(card).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
+    if (result.ok) return; // zWork restarts, or the download page is open.
+    if (card.source === "github") {
+      await openReleaseUrl(card.releaseUrl).catch(() => {});
+      setState({ phase: "available", card });
+    } else {
+      setState({ phase: "error", message: result.message });
+    }
+  };
+
+  const hint =
+    state.phase === "checking"
+      ? "Checking…"
+      : state.phase === "latest"
+        ? "You have the latest version."
+        : state.phase === "available"
+          ? `Version ${state.card.latestVersion} is ready.`
+          : state.phase === "installing"
+            ? `Installing ${state.card.latestVersion}. zWork restarts when it's done.`
+            : state.phase === "error"
+              ? <span className="text-error">{state.message}</span>
+              : "zWork also checks by itself every few hours.";
+
+  return (
+    <Group title="Updates">
+      <Row label="zWork updates" hint={hint}>
+        {state.phase === "available" ? (
+          <>
+            <Button onClick={() => void openReleaseUrl(state.card.releaseUrl)}>What's new</Button>
+            <Button variant="primary" onClick={() => void install(state.card)}>Install</Button>
+          </>
+        ) : (
+          <Button disabled={state.phase === "checking" || state.phase === "installing"} onClick={() => void check()}>
+            Check for updates
+          </Button>
+        )}
+      </Row>
+    </Group>
+  );
+}
+
+function NotificationsPanel() {
+  const prefs = useNotifyPrefs();
+  const [tested, setTested] = useState<"sent" | "failed" | null>(null);
+  const rows: { key: "done" | "needsYou" | "scheduled"; label: string; hint: string }[] = [
+    { key: "done", label: "When a task finishes", hint: "So you can switch to something else while zWork works." },
+    { key: "needsYou", label: "When zWork needs your OK", hint: "A question for you, or an action it won't take without asking." },
+    { key: "scheduled", label: "Scheduled task results", hint: "Something new in your Inbox from a task that ran on its own." },
+  ];
+  return (
+    <>
+      <PanelHeader
+        title="Notifications"
+        description="zWork lets you know only while you're in another app. When you're looking at it, the chat and the Inbox already tell you."
+      />
+      {!notificationsSupported ? (
+        <EmptyState compact icon={<Bell />} title="Notifications are part of the desktop app" />
+      ) : (
+        <>
+          <Group title="Let me know">
+            {rows.map((r) => (
+              <Row key={r.key} label={r.label} hint={r.hint}>
+                <Switch checked={prefs[r.key]} label={r.label} onChange={() => saveNotifyPrefs({ [r.key]: !prefs[r.key] })} />
+              </Row>
+            ))}
+          </Group>
+          <Group title="How">
+            <Row label="Play a sound" hint="Uses your computer's notification sound.">
+              <Switch checked={prefs.sound} label="Play a sound" onChange={() => saveNotifyPrefs({ sound: !prefs.sound })} />
+            </Row>
+            <Row
+              label="Send a test"
+              hint={
+                tested === "sent"
+                  ? isMacOS()
+                    ? "Sent. Nothing showed up? Allow zWork in System Settings › Notifications."
+                    : "Sent. Nothing showed up? Allow zWork in your computer's notification settings."
+                  : tested === "failed"
+                    ? <span className="text-error">That didn't work. Allow zWork in your computer's notification settings.</span>
+                    : "Check that notifications reach you."
+              }
+            >
+              <Button
+                onClick={() =>
+                  void sendNotification("zWork", "Notifications are on. This is what they look like.")
+                    .then(() => setTested("sent"))
+                    .catch(() => setTested("failed"))
+                }
+              >
+                Test
+              </Button>
+            </Row>
+          </Group>
+        </>
+      )}
+    </>
+  );
+}
+
+function ShortcutsPanel() {
+  const categories = shortcutCategories(isMacOS());
+  return (
+    <>
+      <PanelHeader title="Keyboard shortcuts" description="Ways to get around zWork without the mouse." />
+      {COMPANION_ENABLED && IS_TAURI && !IS_WEB && (
+        <Group title="From any app">
+          <GlobalShortcutRow />
+        </Group>
+      )}
+      {categories.map((cat) => (
+        <Group key={cat.title} title={cat.title}>
+          {cat.shortcuts.map((sc) => (
+            <Row key={sc.desc} label={sc.desc} hint={sc.note}>
+              <KeyCombo keys={sc.keys} />
+            </Row>
+          ))}
+        </Group>
+      ))}
+    </>
+  );
+}
+
+const SPOKEN_LANGUAGES: { value: string; label: string }[] = [
+  { value: "", label: "Same as this computer" },
+  { value: "en-US", label: "English (US)" },
+  { value: "en-GB", label: "English (UK)" },
+  { value: "es-ES", label: "Spanish" },
+  { value: "fr-FR", label: "French" },
+  { value: "de-DE", label: "German" },
+  { value: "it-IT", label: "Italian" },
+  { value: "pt-BR", label: "Portuguese (Brazil)" },
+  { value: "nl-NL", label: "Dutch" },
+  { value: "zh-CN", label: "Chinese (Mandarin)" },
+  { value: "ja-JP", label: "Japanese" },
+  { value: "ko-KR", label: "Korean" },
+  { value: "hi-IN", label: "Hindi" },
+];
+
+function VoicePanel() {
+  const [lang, setLang] = useState(() => {
+    try {
+      return window.localStorage.getItem(DICTATION_LANG_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  return (
+    <>
+      <PanelHeader title="Voice" description="Talk instead of typing: press the microphone in the message box and speak. Nothing is sent until you press Send." />
+      {!dictationSupported && (
+        <Notice icon={<Mic className="h-4 w-4" />} title="Dictation isn't available on this computer">
+          Typing works as usual. The microphone button stays hidden.
+        </Notice>
+      )}
+      <Group title="Dictation">
+        <Row label="Spoken language" hint="The language you speak when dictating.">
+          <Select
+            label="Spoken language"
+            value={lang}
+            onChange={(v) => {
+              setLang(v);
+              try {
+                if (v) window.localStorage.setItem(DICTATION_LANG_KEY, v);
+                else window.localStorage.removeItem(DICTATION_LANG_KEY);
+              } catch {}
+            }}
+          >
+            {SPOKEN_LANGUAGES.map((l) => (
+              <option key={l.value} value={l.value} className="bg-paper text-ink">
+                {l.label}
+              </option>
+            ))}
+          </Select>
+        </Row>
+        <Row label="Voice glow" hint="The light around the message box while you dictate. Match theme is rainbow on plain themes and the accent on colored ones.">
+          <VoiceGlowSelect />
+        </Row>
+      </Group>
     </>
   );
 }

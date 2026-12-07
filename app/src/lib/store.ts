@@ -22,6 +22,7 @@ import {
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
 import { isMacOS } from "./platform";
+import { notifyInBackground } from "./notify";
 import { invoke } from "@tauri-apps/api/core";
 import { setTelemetryEnabled, trackError, recordTelemetry } from "./telemetry";
 import {
@@ -585,6 +586,12 @@ function loadFinancePref(): boolean | null {
 
 export type View = "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
 
+const SETTINGS_PAGES: Partial<Record<View, SettingsSection>> = {
+  analytics: "usage",
+  connectors: "connectors",
+  skills: "skills",
+};
+
 export type SettingsSection =
   | "profile"
   | "account"
@@ -1022,7 +1029,13 @@ export const useApp = create<AppState>((set, get) => ({
     set({ sidebarOpen: v });
   },
   view: "chat",
-  setView: (v) => set({ view: v }),
+  // On the desktop app Usage, Connected apps and Skills are Settings sections;
+  // the old page names still lead there.
+  setView: (v) => {
+    const section = IS_WEB ? undefined : SETTINGS_PAGES[v];
+    if (section) set({ view: "settings", settingsSection: section });
+    else set({ view: v });
+  },
   settingsSection: null,
   openSettings: (section) =>
     set({ view: "settings", settingsSection: section ?? null }),
@@ -2684,6 +2697,7 @@ export const useApp = create<AppState>((set, get) => ({
               };
             });
           } else if (evt.type === "ask_question") {
+            notifyInBackground("needsYou", get().chats[localId]?.title || "zWork", evt.question || "zWork has a question for you.");
             set((s) => {
               const c = s.chats[localId];
               if (!c) return s;
@@ -2800,6 +2814,9 @@ export const useApp = create<AppState>((set, get) => ({
               };
             });
           } else if (evt.type === "permission") {
+            if (evt.blocked && evt.gate_id) {
+              notifyInBackground("needsYou", get().chats[localId]?.title || "zWork", "Waiting for your OK before it goes on.");
+            }
             // Permission gate event. When `blocked && gate_id` are present the
             // backend has paused the tool and is waiting for the user's Allow /
             // Deny decision on the gate — surface an inline prompt on the tool
@@ -3101,6 +3118,7 @@ export const useApp = create<AppState>((set, get) => ({
             return;
           } else if (evt.type === "done" || evt.type === "end") {
             void get().fetchSchedules(); // the run may have saved a schedule
+            notifyInBackground("done", get().chats[localId]?.title || "zWork", "Finished. Open zWork to see what it did.");
             set((s) => {
               const c = s.chats[localId];
               if (!c) return s;

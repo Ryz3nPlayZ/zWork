@@ -8,7 +8,22 @@
  * scrolls to the element showing that text.
  */
 
-export type SettingsPage = "profile" | "account" | "general" | "appearance" | "computer" | "privacy" | "memory" | "models";
+export type SettingsPage =
+  | "profile"
+  | "account"
+  | "usage"
+  | "general"
+  | "appearance"
+  | "notifications"
+  | "shortcuts"
+  | "voice"
+  | "models"
+  | "memory"
+  | "computer"
+  | "connectors"
+  | "skills"
+  | "privacy"
+  | "help";
 
 type Topic = { label: string; keywords: string; desktop?: boolean };
 
@@ -20,11 +35,36 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "How should zWork reply?", keywords: "tone style language format replies answers custom instructions" },
   ],
   account: [{ label: "Account", keywords: "sign in sign out login google sync email" }],
+  usage: [
+    { label: "Usage & plan", keywords: "usage analytics allowance limit quota plan billing upgrade pro max subscription messages" },
+  ],
   general: [
     { label: "Default model", keywords: "ai model new chats pick switch" },
+    { label: "Open zWork when you log in", keywords: "launch at login startup start automatically boot background", desktop: true },
+    { label: "Show Finance", keywords: "sidebar finance money budget crew hide" },
     { label: "Prompt templates", keywords: "templates snippets slash commands saved prompts" },
     { label: "Show a companion on your desktop", keywords: "companion crewmate floating overlay pet", desktop: true },
+  ],
+  notifications: [
+    { label: "When a task finishes", keywords: "notify notification alert done finished banner", desktop: true },
+    { label: "When zWork needs your OK", keywords: "notify approval question permission waiting", desktop: true },
+    { label: "Scheduled task results", keywords: "notify scheduled inbox results", desktop: true },
+    { label: "Play a sound", keywords: "sound chime audio notification", desktop: true },
+  ],
+  shortcuts: [
+    { label: "Keyboard shortcuts", keywords: "hotkeys keybindings keys cheatsheet" },
     { label: "Keyboard shortcut", keywords: "hotkey keybinding shortcut overlay chatbox summon", desktop: true },
+  ],
+  voice: [
+    { label: "Spoken language", keywords: "dictation voice speech talk microphone mic language" },
+    { label: "Voice glow", keywords: "dictation glow light rainbow microphone" },
+  ],
+  connectors: [
+    { label: "Connected apps", keywords: "connectors integrations gmail google drive slack notion calendar apps connect mcp" },
+  ],
+  skills: [{ label: "Skills", keywords: "skills teach how to task playbook" }],
+  help: [
+    { label: "zWork updates", keywords: "update check new version upgrade install", desktop: true },
     { label: "Send logs", keywords: "problem bug report help error support crash logs", desktop: true },
     { label: "Built-in tools", keywords: "python node runtime install word excel powerpoint pdf", desktop: true },
     { label: "Welcome screen", keywords: "onboarding redo start over setup intro" },

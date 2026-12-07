@@ -10,6 +10,7 @@ import { dragRegionAttrs, onDragMouseDown } from "./lib/drag";
 import { hasTrafficLights, IS_TAURI, modShortcut, usesIntegratedTitleBar } from "./lib/platform";
 import { IS_WEB } from "./lib/api";
 import { COMPANION_ENABLED, startCompanionBridge } from "./lib/companionBus";
+import { watchInbox } from "./lib/notify";
 import { loadZoom, applyZoom, zoomIn, zoomOut, zoomReset } from "./lib/zoom";
 import { useTranslucencyPref, nativeVibrancySupported } from "./lib/translucency";
 import { recordTelemetry, setTelemetryEnabled, startTelemetrySession, stopTelemetrySession } from "./lib/telemetry";
@@ -263,6 +264,12 @@ export default function App() {
 
   // Tell the desktop companion when chats here start and finish.
   useEffect(() => (COMPANION_ENABLED && IS_TAURI && !IS_WEB ? startCompanionBridge() : undefined), []);
+
+  // Keep the Inbox badge current and notify when a scheduled task leaves something new.
+  useEffect(
+    () => (IS_TAURI && !IS_WEB && !previewMode ? watchInbox((n) => useApp.setState({ inboxUnreadCount: n })) : undefined),
+    [previewMode],
+  );
 
   // Re-register the saved overlay shortcut on every main-window launch.
   // Rust can't read webview localStorage, so the Tauri boot path hardcodes the
