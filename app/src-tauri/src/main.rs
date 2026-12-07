@@ -1239,10 +1239,15 @@ fn ensure_cuadriver_installed(_app: &tauri::AppHandle) {}
 /// the in-app-idle case; this covers "user closed zWork".
 #[cfg(target_os = "macos")]
 fn stop_cua_driver_on_quit(_app: &tauri::AppHandle) {
-    for bin in [
-        "/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
-        "cua-driver",
-    ] {
+    const REL: &str = "CuaDriver.app/Contents/MacOS/cua-driver";
+    // /Applications for a manual install, ~/Applications for the copy zWork
+    // installs on first run (the common case on a clean machine).
+    let mut bins = vec![std::path::Path::new("/Applications").join(REL)];
+    if let Some(home) = std::env::var_os("HOME") {
+        bins.push(std::path::Path::new(&home).join("Applications").join(REL));
+    }
+    bins.push("cua-driver".into());
+    for bin in bins.iter().filter(|b| !b.is_absolute() || b.exists()) {
         let ok = Command::new(bin)
             .arg("stop")
             .stdin(Stdio::null())
