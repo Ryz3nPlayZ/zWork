@@ -3,6 +3,12 @@ use std::path::PathBuf;
 
 use crate::paths::{memories_dir, memory_md_path, user_md_path, memory_path, task_memory_path};
 
+/// The one switch for zWork's own memory (USER.md, MEMORY.md, project notes and the
+/// Settings page for them). Off until an open-source memory replaces it, because it
+/// was only half built. Files on disk are left alone, and scheduled jobs still keep
+/// their own notes.
+pub const ENABLED: bool = false;
+
 const ENTRY_DELIMITER: &str = "\n§\n";
 const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;
@@ -75,6 +81,9 @@ fn read_entries(path: &PathBuf) -> Vec<String> {
 ///   - `~/.zwork/memories/MEMORY.md` — general agent observations
 /// Entries are separated by `§` (section sign) on its own line.
 pub fn load_snapshot() -> (String, String) {
+    if !ENABLED {
+        return (String::new(), String::new());
+    }
     let _ = memories_dir();
 
     let user_entries = read_entries(&user_md_path());

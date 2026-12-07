@@ -427,7 +427,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "required": ["prompt"]
             }
         }));
-        schemas.push(json!({
+        schemas.push(if crate::memory::ENABLED {
+        json!({
             "name": "save_memory",
             "description": "Save, fix or forget a fact in the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task; its saved notes can be fixed and forgotten the same way. When a saved fact is out of date, replace it instead of adding a second one that contradicts it.",
             "parameters": {
@@ -440,7 +441,23 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 },
                 "required": []
             }
-        }));
+        })
+        } else {
+        json!({
+            "name": "save_memory",
+            "description": "Save, fix or forget a note for later runs of this scheduled job.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "replace", "remove"], "description": "add (default): save a note. replace: swap the saved note containing old_text for content. remove: delete the note containing old_text." },
+                    "content": { "type": "string", "description": "The note (for add and replace)" },
+                    "old_text": { "type": "string", "description": "For replace and remove: a short piece of the saved note, unique enough to match only that one." },
+                    "target": { "type": "string", "enum": ["task"] }
+                },
+                "required": ["target"]
+            }
+        })
+        });
         schemas.push(json!({
             "name": "send_telegram_message",
             "description": "Send a plain text message to the user's Telegram. Use for reminders, updates, or anything the user should be notified about when they are away from zWork. Requires Telegram bot token and chat ID to be configured in settings.",
@@ -926,28 +943,24 @@ pub fn execute_tool(
                 // Interactive chats have no task context, so "task" is rejected.
                 let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("add");
                 if target_str.eq_ignore_ascii_case("task") {
-                    let task = crate::schedulestore::get_all()
-                        .into_iter()
-                        .find(|t| t.last_chat_id.as_deref() == Some(chat_id.as_str()));
+                    let task = crate::schedulestore::task_for_chat(&chat_id);
                     match task {
-                        Some(t) => {
+                        Some(id) => {
                             let old_text = params.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
                             let done = match action {
-                                "replace" => crate::memory::replace_task(&t.id, old_text, content),
-                                "remove" => crate::memory::remove_task(&t.id, old_text),
-                                _ => crate::memory::append_task(&t.id, content),
+                                "replace" => crate::memory::replace_task(&id, old_text, content),
+                                "remove" => crate::memory::remove_task(&id, old_text),
+                                _ => crate::memory::append_task(&id, content),
                             };
                             match done {
                                 Ok(msg) => Ok(msg),
-                                Err(e) => Ok(format!("Could not save task memory: {}", e)),
+                                Err(e) => Err(format!("Could not save task memory: {}", e)),
                             }
                         }
-                        None => Ok(
-                            "Task memory is only available inside a scheduled-task run. \
-                             Use `target: \"memory\"` for general memory."
-                                .to_string(),
-                        ),
+                        None => Err("Nothing was saved: task memory only works inside a scheduled-task run.".to_string()),
                     }
+                } else if !crate::memory::ENABLED {
+                    Err("Nothing was saved: zWork can't save memories between chats right now. Tell the user.".to_string())
                 } else {
                     let target = target_str
                         .parse::<crate::memory::MemoryTarget>()
@@ -960,7 +973,7 @@ pub fn execute_tool(
                     };
                     match done {
                         Ok(msg) => Ok(msg),
-                        Err(e) => Ok(format!("Could not save memory: {}", e)),
+                        Err(e) => Err(format!("Could not save memory: {}", e)),
                     }
                 }
             }

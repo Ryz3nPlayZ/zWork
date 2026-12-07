@@ -290,6 +290,8 @@ export interface SettingsPublic {
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
+  /** False while zWork's memory is switched off (sidecar `memory::ENABLED`). */
+  memory_enabled?: boolean;
 }
 
 async function j<T>(r: Response): Promise<T> {

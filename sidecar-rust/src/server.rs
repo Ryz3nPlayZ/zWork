@@ -669,6 +669,8 @@ pub struct SettingsPublic {
     pub custom_models: Vec<settings::CustomModel>,
     pub telegram_chat_id: String,
     pub account_tier: String,
+    /// `memory::ENABLED`: the UI hides its memory screens when false.
+    pub memory_enabled: bool,
 }
 
 pub async fn list_chats() -> impl IntoResponse {
@@ -1738,7 +1740,8 @@ pub async fn activity_logs() -> impl IntoResponse {
 pub async fn get_project_memory(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("project_memory.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    // Empty content hides the project page's "What zWork remembers" panel.
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -1755,7 +1758,7 @@ pub async fn put_project_memory(
 pub async fn get_project_timeline(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("timeline.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 

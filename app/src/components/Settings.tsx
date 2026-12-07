@@ -126,10 +126,13 @@ export function SettingsPage() {
     if (!hasModels && !IS_WEB) setSection("models");
   }, [hasModels]);
 
+  const memoryOn = !!settings?.memory_enabled;
+  const sections = useMemo(() => VISIBLE_SECTIONS.filter((id) => id !== "memory" || memoryOn), [memoryOn]);
+
   useEffect(() => {
     const pending = consumeSettingsSection();
-    if (pending && VISIBLE_SECTIONS.includes(pending as Section)) setSection(pending as Section);
-  }, [consumeSettingsSection]);
+    if (pending && sections.includes(pending as Section)) setSection(pending as Section);
+  }, [consumeSettingsSection, sections]);
 
   const upsertCustomModel = useApp((s) => s.upsertCustomModel);
   const deleteCustomModel = useApp((s) => s.deleteCustomModel);
@@ -138,8 +141,8 @@ export function SettingsPage() {
   const [focusLabel, setFocusLabel] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const hits = useMemo(
-    () => searchSettings(query, VISIBLE_SECTIONS.map((id) => ({ id, label: SECTION_META[id].title })), !IS_WEB),
-    [query],
+    () => searchSettings(query, sections.map((id) => ({ id, label: SECTION_META[id].title })), !IS_WEB),
+    [query, sections],
   );
   const openHit = (hit: { page: Section; detail?: string }) => {
     setSection(hit.page);
