@@ -1,7 +1,7 @@
 // Real-world cases that broke before or that people hit every day: settings,
 // switching theme, losing the engine and getting it back, menus that must stay
 // on screen, attaching a file once.
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
 import { composer, expectInsideViewport, openApp, send, shot, waitForTurnEnd } from "./helpers";
 

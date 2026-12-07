@@ -9,7 +9,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
 import { openApp, send, shot, waitForTurnEnd } from "./helpers";
 

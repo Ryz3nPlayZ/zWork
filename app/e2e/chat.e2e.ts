@@ -1,6 +1,6 @@
 // The core loop a person relies on: ask, see the answer stream in, let zWork
 // use a tool, get a file back. Real UI + real backend, fake model.
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
 import { openApp, send, shot, waitForTurnEnd } from "./helpers";
 
@@ -10,7 +10,8 @@ test.beforeEach(async ({ page }) => {
 
 test("sends a message and shows the streamed reply", async ({ page }, testInfo) => {
   await send(page, "Hi there, are you working?");
-  await expect(page.getByText("Hi there, are you working?")).toBeVisible();
+  // .last(): the text also shows as the chat's title in the sidebar and header.
+  await expect(page.getByText("Hi there, are you working?").last()).toBeVisible();
   await expect(page.getByText(REPLIES.hello)).toBeVisible();
   await waitForTurnEnd(page);
   // The composer is ready for the next message.

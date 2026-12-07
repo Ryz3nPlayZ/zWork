@@ -44,6 +44,13 @@ writeFileSync(
     default_model: "e2e",
     custom_models: [
       { id: "e2e", name: "E2E model", shape: "openai", credential: "ollama", model_id: "e2e-model", base_url_override: modelUrl },
+      // The hosted lineup, as the app expects it. Without these the app
+      // "migrates" settings on start and switches to the cloud router
+      // (store.ts needsManagedRouterMigration). If that lineup changes, update it here.
+      ...[
+        ["zwork-auto", "zWork"],
+        ["zwork-apex", "Apex"],
+      ].map(([id, name]) => ({ id, name, shape: "openai", credential: "zwork_router", model_id: id, base_url_override: modelUrl })),
     ],
     provider_config: { zwork_router: { base_url: modelUrl } },
     use_claude_code_config: false,
