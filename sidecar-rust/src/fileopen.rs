@@ -76,6 +76,17 @@ fn opens_directly(p: &Path) -> bool {
             .is_some_and(|e| OPENABLE.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// canonicalize() gives Windows' long `\\?\C:\…` form, which Explorer doesn't open; turn it back into a normal path.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn plain_windows_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    }
+}
+
 pub(crate) fn launch(p: &Path, reveal: bool) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -88,11 +99,14 @@ pub(crate) fn launch(p: &Path, reveal: bool) -> std::io::Result<()> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let p = plain_windows_path(p);
         let mut c = Command::new("explorer");
         if reveal {
-            c.arg(format!("/select,{}", p.display()));
+            // Explorer wants `/select,"C:\a b\x.png"`; .arg() would quote the whole thing and it would miss.
+            c.raw_arg(format!("/select,\"{p}\""));
         } else {
-            c.arg(p);
+            c.arg(&p);
         }
         c
     };
@@ -134,6 +148,7 @@ pub async fn output_image(Json(body): Json<OpenFileBody>) -> axum::response::Res
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
         _ => None,
     });
     match (found, mime) {
@@ -164,6 +179,13 @@ pub async fn stat_files(Json(body): Json<StatBody>) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_long_paths_become_plain() {
+        assert_eq!(plain_windows_path(Path::new(r"\\?\C:\Users\a b\x.png")), r"C:\Users\a b\x.png");
+        assert_eq!(plain_windows_path(Path::new(r"\\?\UNC\server\share\x.png")), r"\\server\share\x.png");
+        assert_eq!(plain_windows_path(Path::new(r"C:\x.png")), r"C:\x.png");
+    }
 
     #[test]
     fn only_documents_and_media_open_directly() {

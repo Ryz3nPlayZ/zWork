@@ -1641,13 +1641,13 @@ export const useApp = create<AppState>((set, get) => ({
       set({ chatSummaries: demoSummariesFromChats(get().chats) });
       return;
     }
-    // No early return while offline: a successful list is how the app notices the backend is back.
+    // Don't clear backendOffline here: only the banner's retry may, since it also re-runs bootstrap (providers, settings).
     try {
       const { chats } = await api.listChats();
       // Filter out automation chats (scheduled-task runs) — they surface inside
       // the scheduled task's run history, not in the main chat list.
       const visible = chats.filter((c) => c.kind !== "automation");
-      set({ chatSummaries: visible, backendOffline: false });
+      set({ chatSummaries: visible });
     } catch (e) {
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.
@@ -2276,7 +2276,6 @@ export const useApp = create<AppState>((set, get) => ({
     // Clear any previous subagent state
     set({ subagents: [] });
 
-    const model = pickAvailableModel(get().providers, get().model);
     const planMode = options?.planMode ?? get().planMode;
     const autoApproveDestructive = options?.autoApproveDestructive ?? get().autoApproveDestructive;
     const activeProjectId = get().activeProjectId;
@@ -2419,6 +2418,12 @@ export const useApp = create<AppState>((set, get) => ({
     };
     armWatchdog();
 
+    // Right after launch the model list may not have loaded yet, and `model`
+    // is still "". A message sent then went out with no model and came back
+    // as "Open Settings". The message already shows, so wait for the list here.
+    if (!get().providers) await get().refreshProviders();
+    const model = pickAvailableModel(get().providers, get().model);
+
     try {
       await streamChat(
         {
@@ -2483,6 +2488,16 @@ export const useApp = create<AppState>((set, get) => ({
                 };
               });
               void emitChatListChanged();
+            }
+          } else if (evt.type === "connection_lost") {
+            // The engine didn't answer and the send is retrying. If a quick
+            // health check fails too, show the offline banner now rather than
+            // after every retry (about 15 s). It clears itself once the engine is back.
+            if (!IS_WEB && !get().backendOffline) {
+              void api.waitForBackend(1).catch(() => {
+                api.logEvent("offline: a send couldn't reach the engine and neither could a health check");
+                set({ backendOffline: true });
+              });
             }
           } else if (evt.type === "status") {
             set((s) => {

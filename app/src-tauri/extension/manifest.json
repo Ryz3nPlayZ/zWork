@@ -1,18 +1,56 @@
 {
   "manifest_version": 3,
-  "name": "zbctl Bridge",
-  "version": "0.2.6",
-  "description": "Chrome Extension Bridge for zbctl / zWork Desktop Agent",
-  "permissions": ["activeTab", "tabs", "scripting", "offscreen"],
-  "host_permissions": ["<all_urls>"],
+  "name": "zWork",
+  "version": "0.4.0",
+  "description": "Chat with zWork next to any web page. It reads the page and does the clicking and typing for you, through the zWork app on your computer.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "zWork",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "panel/sidepanel.html"
+  },
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "scripting",
+    "offscreen",
+    "sidePanel",
+    "tabGroups",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+Z"
+      },
+      "description": "Show zWork next to this page"
+    }
+  }
 }

@@ -854,6 +854,11 @@ struct BetterAuthUser {
     id: String,
     email: Option<String>,
     name: Option<String>,
+    /// Whether the sign-in provider confirmed this person owns `email`
+    /// (Better Auth's `emailVerified`, Google's `email_verified`). `None`
+    /// when the source doesn't say.
+    #[serde(default, rename = "emailVerified")]
+    email_verified: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -915,6 +920,8 @@ struct GoogleUserInfo {
     sub: String,
     email: String,
     name: Option<String>,
+    #[serde(default)]
+    email_verified: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -2062,6 +2069,11 @@ enum SignInMatch {
     LinkTo(String),
     /// Someone new.
     New,
+    /// A new id whose provider says the email isn't verified. Linking it
+    /// would hand over whoever's account has that email, and a new row would
+    /// claim the email for the next person who signs in with it, so neither
+    /// happens.
+    Unverified,
 }
 
 fn match_sign_in(
@@ -2069,12 +2081,16 @@ fn match_sign_in(
     linked_to: Option<String>,
     id_has_row: bool,
     row_with_email: Option<String>,
+    email_verified: Option<bool>,
 ) -> SignInMatch {
     if let Some(user_id) = linked_to {
         return SignInMatch::Existing(user_id);
     }
     if id_has_row {
         return SignInMatch::Existing(login_id.to_string());
+    }
+    if email_verified == Some(false) {
+        return SignInMatch::Unverified;
     }
     match row_with_email {
         Some(user_id) => SignInMatch::LinkTo(user_id),
@@ -2085,8 +2101,10 @@ fn match_sign_in(
 /// The row for a signed-in person, created on first sign-in. The web app and
 /// the desktop app give one person two different ids (Better Auth's and
 /// Google's), so both are matched to one row by email; before this, each app
-/// made its own row and a plan set on one didn't show in the other. Both
-/// emails are verified: Google's, and Better Auth's (requireEmailVerification).
+/// made its own row and a plan set on one didn't show in the other. A new id
+/// is matched by email only when its provider doesn't say the email is
+/// unverified (Better Auth's email sign-up already requires verification);
+/// otherwise the sign-in is refused with 403.
 async fn upsert_app_user(
     state: &AppState,
     auth_user: &BetterAuthUser,
@@ -2118,8 +2136,12 @@ async fn upsert_app_user(
             .await
             .map_err(db_err)?;
 
-        let user_id = match match_sign_in(&auth_user.id, linked_to, id_has_row, row_with_email) {
+        let user_id = match match_sign_in(&auth_user.id, linked_to, id_has_row, row_with_email, auth_user.email_verified) {
             SignInMatch::Existing(user_id) => user_id,
+            SignInMatch::Unverified => {
+                warn!("sign-in refused: new id with an unverified email");
+                return Err(StatusCode::FORBIDDEN);
+            }
             SignInMatch::LinkTo(user_id) => {
                 sqlx::query(
                     "INSERT INTO app_user_aliases (alias_id, user_id) VALUES ($1, $2) \
@@ -2613,7 +2635,10 @@ fn redact_image_data(value: &Value) -> Value {
         Value::Array(arr) => Value::Array(arr.iter().map(redact_image_data).collect()),
         Value::Object(obj) => Value::Object(
             obj.iter()
-                .map(|(k, v)| (k.clone(), redact_image_data(v)))
+                .map(|(k, v)| {
+                    let v = if k == "b64_json" { Value::String("[image data redacted]".to_string()) } else { redact_image_data(v) };
+                    (k.clone(), v)
+                })
                 .collect(),
         ),
         other => other.clone(),
@@ -3311,13 +3336,46 @@ const IMAGE_ASPECTS: &[&str] = &["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4"
 /// Pull the first generated image (a data URL) out of an OpenRouter chat
 /// completion made with `modalities: ["image"]`.
 fn first_generated_image(body: &Value) -> Option<String> {
+    // `/images` (animated GIFs) answers with bare base64 under `data`.
+    if let Some(b64) = body.pointer("/data/0/b64_json").and_then(|v| v.as_str()) {
+        let mime = body.pointer("/data/0/media_type").and_then(|v| v.as_str()).unwrap_or("image/gif");
+        return mime.starts_with("image/").then(|| format!("data:{mime};base64,{b64}"));
+    }
     body.pointer("/choices/0/message/images/0/image_url/url")
         .and_then(|v| v.as_str())
         .filter(|u| u.starts_with("data:image/") || u.starts_with("https://"))
         .map(str::to_string)
 }
 
-/// `POST /api/images/generate {prompt, aspect}` → `{image, model}`. The app's
+/// Which model makes a picture, and the route name logged with it.
+///
+/// - Free plan: Seedream 5.0 Flash, always ($0.018 an image).
+/// - Paid plans: Seedream 5.5 ($0.02 at up to ~1.5K), unless the agent marked
+///   the picture `exact`: words or numbers that must read correctly, a precise
+///   layout, or a photoreal brand asset. Those go to GPT Image 2.6 Flare
+///   (token-billed, roughly $0.03–0.05 an image).
+/// - Animated GIF (`animate`): paid plans only, GPT Image 2.6 Flare. `None`
+///   on Free, so a still picture is never passed off as an animation.
+///
+/// Each model can be swapped by env var without a rebuild.
+fn image_route(plan: &str, exact: bool, animate: bool, env: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
+    let pick = |var: &str, default: &str| env(var).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| default.to_string());
+    let free = plan_rank(plan) < plan_rank("pro");
+    if animate && free {
+        return None;
+    }
+    Some(if free {
+        ("image-free", pick("ZWORK_IMAGE_MODEL_FREE", "bytedance-seed/seedream-5-0-flash"))
+    } else if animate {
+        ("image-gif", pick("ZWORK_IMAGE_MODEL_GIF", "openai/gpt-image-2.6-flare"))
+    } else if exact {
+        ("image-exact", pick("ZWORK_IMAGE_MODEL_EXACT", "openai/gpt-image-2.6-flare"))
+    } else {
+        ("image", pick("ZWORK_IMAGE_MODEL", "bytedance-seed/seedream-5-5"))
+    })
+}
+
+/// `POST /api/images/generate {prompt, aspect, exact?, animate?}` → `{image, model}`. The app's
 /// `generate_image` tool calls this so the OpenRouter key stays here. Signed-in
 /// users only; spend is booked like a chat request, so it counts toward the
 /// plan's allowance (the free model books $0). A failure books nothing.
@@ -3362,17 +3420,22 @@ async fn image_generate(
     else {
         return Err((StatusCode::SERVICE_UNAVAILABLE, "hosted_gateway_not_configured".to_string()));
     };
-    // One setting to move off the free model when its promo ends.
-    let model = std::env::var("ZWORK_IMAGE_MODEL")
-        .ok()
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| "recraft/recraft-v4.1-flash-v2:free".to_string());
-    let upstream_body = serde_json::json!({
-        "model": model,
-        "modalities": ["image"],
-        "messages": [{ "role": "user", "content": prompt }],
-        "image_config": { "aspect_ratio": aspect },
-    });
+    let exact = body.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    let animate = body.get("animate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let Some((route, model)) = image_route(&user.tier, exact, animate, |k| std::env::var(k).ok()) else {
+        return Err((StatusCode::FORBIDDEN, "animated_images_need_a_paid_plan".to_string()));
+    };
+    // Animation only exists on OpenRouter's Images API; stills stay on chat completions.
+    let (path, upstream_body) = if animate {
+        ("images", serde_json::json!({ "model": model, "prompt": prompt, "aspect_ratio": aspect, "output_format": "gif" }))
+    } else {
+        ("chat/completions", serde_json::json!({
+            "model": model,
+            "modalities": ["image"],
+            "messages": [{ "role": "user", "content": prompt }],
+            "image_config": { "aspect_ratio": aspect },
+        }))
+    };
 
     let run_id = run_id_from_headers(&headers);
     let meta = GatewayRequestMeta {
@@ -3383,14 +3446,14 @@ async fn image_generate(
         request_payload: Some(upstream_body.clone()),
         stream: Some(false),
         model_tier: Some("image".to_string()),
-        route: Some("image".to_string()),
+        route: Some(route.to_string()),
         ..Default::default()
     };
     let request_id = insert_gateway_request(&state, &user.user_id, &run_id, RequestKind::Continuation, &meta)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "gateway_request_log_failed".to_string()))?;
 
-    let endpoint = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
+    let endpoint = format!("{}/{path}", provider.base_url.trim_end_matches('/'));
     let result = state
         .http_client
         .post(endpoint)
@@ -4109,6 +4172,32 @@ fn effective_plan(admin_tier: Option<&str>, paid_tier: &str) -> String {
     }
 }
 
+/// Whether a Stripe subscription event may change an account. An account
+/// tracks one subscription. While that one is live, events for any other
+/// subscription leave the account alone, unless the other one is live and
+/// pays for a higher plan (an upgrade bought through a second checkout).
+/// Before this, someone paying twice (say a web row and a desktop row merged
+/// into one) dropped to Free when they cancelled either subscription.
+/// The Stripe webhook's SQL is what runs; this spells its rule out for the tests.
+#[cfg(test)]
+fn subscription_event_applies(
+    tracked_subscription: Option<&str>,
+    tracked_status: Option<&str>,
+    account_tier: &str,
+    event_subscription: &str,
+    event_active: bool,
+    event_tier: &str,
+) -> bool {
+    let Some(tracked) = tracked_subscription.filter(|s| !s.is_empty()) else { return true };
+    if event_subscription.is_empty() || event_subscription == tracked {
+        return true;
+    }
+    if !matches!(tracked_status, Some("active" | "trialing")) {
+        return true;
+    }
+    event_active && plan_rank(event_tier) > plan_rank(account_tier)
+}
+
 fn stripe_timestamp_to_datetime(value: Option<i64>) -> Option<DateTime<Utc>> {
     value.and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
 }
@@ -4413,7 +4502,8 @@ async fn stripe_webhook(
                     || status == "canceled";
                 // Find the row by user id (or an id linked to it), else by
                 // Stripe customer. `prev` holds the plan from before the
-                // update, for the audit log.
+                // update, for the audit log. Events for a second subscription
+                // are skipped as `subscription_event_applies` says.
                 let stripe_tier = subscription_tier(status, price_id.as_ref());
                 let changed: Vec<(String, String, String)> = sqlx::query_as(
                     r#"
@@ -4442,6 +4532,14 @@ async fn stripe_webhook(
                         updated_at = NOW()
                     FROM prev
                     WHERE u.user_id = prev.user_id
+                      AND (
+                        u.subscription_id IS NULL OR u.subscription_id = ''
+                        OR NULLIF($4, '') IS NULL
+                        OR u.subscription_id = $4
+                        OR COALESCE(u.subscription_status, '') NOT IN ('active', 'trialing')
+                        OR ($9 AND (CASE $8 WHEN 'max' THEN 3 WHEN 'pro' THEN 2 ELSE 1 END)
+                                 > (CASE u.tier WHEN 'max' THEN 3 WHEN 'pro' THEN 2 ELSE 1 END))
+                      )
                     RETURNING u.user_id, prev.tier, u.tier
                     "#,
                 )
@@ -7321,8 +7419,15 @@ async fn desktop_google_callback(
         id: google_user.sub,
         email: Some(google_user.email),
         name: google_user.name,
+        email_verified: google_user.email_verified,
     };
-    let app_user = upsert_app_user(&state, &auth_user).await?;
+    let app_user = match upsert_app_user(&state, &auth_user).await {
+        Ok(user) => user,
+        Err(StatusCode::FORBIDDEN) => {
+            return Ok(localhost_auth_redirect(port, "error", "google_email_not_verified", nonce).into_response());
+        }
+        Err(status) => return Err(status),
+    };
     let desktop_code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let expires_at = Utc::now() + Duration::minutes(5);
 
@@ -7374,7 +7479,8 @@ async fn desktop_auth_exchange(
     let (user_id, email, name) = claimed;
     let app_user = upsert_app_user(
         &state,
-        &BetterAuthUser { id: user_id, email: Some(email), name: Some(name) },
+        // The Google callback already matched this id to its row.
+        &BetterAuthUser { id: user_id, email: Some(email), name: Some(name), email_verified: None },
     )
     .await?;
 
@@ -8383,28 +8489,73 @@ mod router_tests {
     }
 
     #[test]
+    fn a_second_subscription_cannot_drop_the_plan() {
+        let live = Some("active");
+        // Cancelling the extra subscription of someone paying twice: ignored.
+        assert!(!subscription_event_applies(Some("sub_a"), live, "pro", "sub_b", false, "free"));
+        // Its renewals at the same plan: ignored too.
+        assert!(!subscription_event_applies(Some("sub_a"), live, "pro", "sub_b", true, "pro"));
+        // A second checkout for a higher plan is an upgrade: it takes over.
+        assert!(subscription_event_applies(Some("sub_a"), live, "pro", "sub_b", true, "max"));
+        // The tracked subscription's own events always count, cancellation included.
+        assert!(subscription_event_applies(Some("sub_a"), live, "pro", "sub_a", false, "free"));
+        // No subscription yet, or the tracked one already ended: the new one counts.
+        assert!(subscription_event_applies(None, None, "free", "sub_b", true, "pro"));
+        assert!(subscription_event_applies(Some("sub_a"), Some("canceled"), "free", "sub_b", true, "pro"));
+    }
+
+    #[test]
     fn one_person_signing_in_from_web_and_desktop_gets_one_row() {
-        let new = |id| match_sign_in(id, None, false, None);
+        let new = |id| match_sign_in(id, None, false, None, Some(true));
         // First sign-in anywhere: a new row.
         assert_eq!(new("ba_123"), SignInMatch::New);
         // The same id again: that row.
-        assert_eq!(match_sign_in("ba_123", None, true, Some("ba_123".into())), SignInMatch::Existing("ba_123".into()));
+        assert_eq!(match_sign_in("ba_123", None, true, Some("ba_123".into()), Some(true)), SignInMatch::Existing("ba_123".into()));
         // The other app's id with the same email: link it, no second row.
         assert_eq!(
-            match_sign_in("google_987", None, false, Some("ba_123".into())),
+            match_sign_in("google_987", None, false, Some("ba_123".into()), Some(true)),
             SignInMatch::LinkTo("ba_123".into())
+        );
+        // A provider that doesn't say links as before.
+        assert_eq!(
+            match_sign_in("google_987", None, false, Some("ba_123".into()), None),
+            SignInMatch::LinkTo("ba_123".into())
+        );
+        // An unverified email never joins someone's account or claims the email.
+        assert_eq!(match_sign_in("google_987", None, false, Some("ba_123".into()), Some(false)), SignInMatch::Unverified);
+        assert_eq!(match_sign_in("google_987", None, false, None, Some(false)), SignInMatch::Unverified);
+        // Someone already signed in before keeps working.
+        assert_eq!(
+            match_sign_in("google_987", None, true, Some("google_987".into()), Some(false)),
+            SignInMatch::Existing("google_987".into())
         );
         // Once linked, that id always means the first row, whatever the email.
         assert_eq!(
-            match_sign_in("google_987", Some("ba_123".into()), false, None),
+            match_sign_in("google_987", Some("ba_123".into()), false, None, Some(true)),
             SignInMatch::Existing("ba_123".into())
         );
         // A linked id that also has an old row of its own (left from before
         // the merge) still goes to the linked row.
         assert_eq!(
-            match_sign_in("google_987", Some("ba_123".into()), true, Some("google_987".into())),
+            match_sign_in("google_987", Some("ba_123".into()), true, Some("google_987".into()), Some(true)),
             SignInMatch::Existing("ba_123".into())
         );
+    }
+
+    #[test]
+    fn image_route_picks_model_by_plan_and_need() {
+        let none = |_: &str| None;
+        assert_eq!(image_route("free", false, false, none).unwrap(), ("image-free", "bytedance-seed/seedream-5-0-flash".to_string()));
+        // The cheapest tier never reaches the dearer model.
+        assert_eq!(image_route("free", true, false, none).unwrap().1, "bytedance-seed/seedream-5-0-flash");
+        assert_eq!(image_route("pro", false, false, none).unwrap(), ("image", "bytedance-seed/seedream-5-5".to_string()));
+        assert_eq!(image_route("max", true, false, none).unwrap(), ("image-exact", "openai/gpt-image-2.6-flare".to_string()));
+        let env = |k: &str| (k == "ZWORK_IMAGE_MODEL").then(|| "x/y".to_string());
+        assert_eq!(image_route("pro", false, false, env).unwrap().1, "x/y");
+        let blank = |_: &str| Some("  ".to_string());
+        assert_eq!(image_route("pro", true, false, blank).unwrap().1, "openai/gpt-image-2.6-flare");
+        assert_eq!(image_route("pro", false, true, none).unwrap(), ("image-gif", "openai/gpt-image-2.6-flare".to_string()));
+        assert_eq!(image_route("free", false, true, none), None);
     }
 
     #[test]
@@ -8415,6 +8566,10 @@ mod router_tests {
         assert_eq!(first_generated_image(&text_only), None);
         let bad_scheme = serde_json::json!({"choices":[{"message":{"images":[{"image_url":{"url":"file:///etc/passwd"}}]}}]});
         assert_eq!(first_generated_image(&bad_scheme), None);
+        let gif = serde_json::json!({"data":[{"b64_json":"R0lG","media_type":"image/gif"}],"usage":{"cost":0.04}});
+        assert_eq!(first_generated_image(&gif).as_deref(), Some("data:image/gif;base64,R0lG"));
+        assert_eq!(usage_cost(&gif), Some(0.04));
+        assert_eq!(redact_image_data(&gif)["data"][0]["b64_json"], "[image data redacted]");
     }
 
     #[test]

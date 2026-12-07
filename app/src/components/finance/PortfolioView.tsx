@@ -7,12 +7,12 @@ import { Bell, Pencil, Plus, Sparkles, Sunrise, Trash2, Upload, X } from "lucide
 import { api, type FinanceAlert, type FinanceChart, type FinanceHolding, type FinanceOrder, type FinancePractice, type ScheduledTask } from "../../lib/api";
 import { useApp } from "../../lib/store";
 import { cn } from "../../lib/cn";
-import { Segmented } from "../page/Page";
+import { Segmented, useConfirm } from "../page/Page";
 import { CandleChart } from "./CandleChart";
 import { parseBrokerCsv } from "./csv";
 import { useFinance } from "./financeStore";
 import { FINANCE } from "./FinanceChat";
-import { Card, Empty, pct, price, Spinner, Stat, timeAgo, tone, useLoad } from "./ui";
+import { Card, Empty, pct, price, Spinner, Stat, staleClass, timeAgo, tone, useKept, useLoad } from "./ui";
 
 const BRIEF_TITLE = "Morning market brief";
 const BRIEF_PROMPT =
@@ -182,6 +182,8 @@ function RealPortfolio() {
   const [charts] = useLoad(`hold|${syms}`, () => Promise.all([...holdings.map((h) => api.financeChart(h.symbol, "1y").catch(() => null)), api.financeChart("^GSPC", "1y").catch(() => null)]));
   const mine = useMemo(() => (charts && holdings.length ? holdingsChart(holdings, charts.slice(0, -1)) : null), [charts, holdings]);
   const spx = charts?.[charts.length - 1] ?? null;
+  // Editing holdings keeps the old line up, dimmed, until the new history arrives.
+  const history = useKept(mine && spx ? { mine, spx } : null);
 
   const save = async () => {
     if (!draft) return;
@@ -189,7 +191,7 @@ function RealPortfolio() {
       const r = await api.setPortfolio(draft);
       setSaved(r.holdings);
       setDraft(null);
-      setNote("Saved.");
+      setNote("");
     } catch (e) {
       setError(String((e as Error)?.message || e));
     }
@@ -220,7 +222,13 @@ function RealPortfolio() {
         <Card panel="portfolio">
           <Summary value={t.value} dayChange={t.day} cost={t.cost} />
           <div className="mt-4">
-            {!charts ? <Spinner className="h-[260px]" /> : mine && spx ? <CandleChart chart={mine} compare={[spx]} height={240} /> : <Empty>The history chart needs a year of prices for every holding.</Empty>}
+            {charts && !(mine && spx) ? (
+              <Empty>The history chart needs a year of prices for every holding.</Empty>
+            ) : history ? (
+              <div className={staleClass(!charts)} aria-busy={!charts}><CandleChart chart={history.mine} compare={[{ ...history.spx, symbol: "S&P 500" }]} height={240} /></div>
+            ) : (
+              <Spinner className="h-[240px]" />
+            )}
             <p className="mt-1 text-[11.5px] text-ink-faint">Today's holdings over the past year, compared with the S&P 500. Buys and sells along the way aren't counted.</p>
           </div>
         </Card>
@@ -284,6 +292,7 @@ function Practice() {
     if (symbol) setOrder((o) => (o.symbol ? o : { ...o, symbol }));
   }, [symbol]);
   const quotes = useQuotes([...(p?.positions ?? []).map((h) => h.symbol), ...(order.symbol ? [order.symbol.toUpperCase()] : [])]);
+  const [confirmNode, confirm] = useConfirm();
   if (error) return <Card><Empty>The practice account couldn't be loaded: {error}</Empty></Card>;
   if (!p) return <Spinner className="h-64" />;
   const t = totals(p.positions, quotes, p.orders);
@@ -353,8 +362,9 @@ function Practice() {
         </Card>
       )}
       <div>
-        <button type="button" onClick={() => { if (window.confirm("Start over with $100,000 in practice money? Your practice positions and orders will be cleared.")) void api.practiceReset().then(setP); }} className={cn(btn, "text-ink-muted hover:bg-state-hover hover:text-ink")}>Start over with $100,000</button>
+        <button type="button" onClick={() => void confirm({ title: "Start over with $100,000?", body: "Your practice positions and orders will be cleared.", confirmLabel: "Start over" }).then((ok) => { if (ok) void api.practiceReset().then(setP); })} className={cn(btn, "text-ink-muted hover:bg-state-hover hover:text-ink")}>Start over with $100,000</button>
       </div>
+      {confirmNode}
     </div>
   );
 }
