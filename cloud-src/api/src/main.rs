@@ -3331,7 +3331,7 @@ fn first_generated_image(body: &Value) -> Option<String> {
 /// - Paid plans: Seedream 5.5 ($0.02 at up to ~1.5K), unless the agent marked
 ///   the picture `exact`: words or numbers that must read correctly, a precise
 ///   layout, or a photoreal brand asset. Those go to GPT Image 2.6 Flare
-///   (token-billed, roughly $0.03–0.05 an image).
+///   (token-billed; one still cost $0.087 when measured, 2026-12-07).
 /// - Animated GIF (`animate`): paid plans only, GPT Image 2.6 Flare. `None`
 ///   on Free, so a still picture is never passed off as an animation. One
 ///   9-frame GIF cost $0.17 when measured (2026-12-07).
