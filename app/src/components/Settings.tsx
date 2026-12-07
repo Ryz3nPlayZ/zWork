@@ -16,7 +16,8 @@ import {
   Plug,
   Sliders,
   Brain,
-  User,
+  CircleUser,
+  UserRound,
   LogOut,
   ShieldAlert,
   AlertTriangle,
@@ -24,14 +25,22 @@ import {
   Palette,
   Download,
   Search,
+  Lock,
+  Monitor,
+  BarChart3,
+  Bell,
+  Keyboard,
+  Mic,
+  BookOpen,
+  LifeBuoy,
 } from "lucide-react";
 import { cn } from "../lib/cn";
-import { useApp } from "../lib/store";
+import { useApp, type SettingsSection } from "../lib/store";
 import { IS_TAURI, isMacOS } from "../lib/platform";
 import { isWebAuthClient, startWebGoogleSignIn } from "../lib/cloud";
 import { dragRegionAttrs, onDragMouseDown } from "../lib/drag";
 import { searchSettings } from "../lib/settingsSearch";
-import { AppearanceSettings } from "./AppearanceSettings";
+import { AppearanceSettings, VoiceGlowSelect } from "./AppearanceSettings";
 import { fallbackAppVersion, resolveAppVersion } from "../lib/appVersion";
 import {
   loadTemplates,
@@ -41,53 +50,76 @@ import {
   type PromptTemplate,
 } from "../lib/templates";
 import { IconButton } from "./IconButton";
-import { api, IS_WEB, type CatalogModel, type CatalogProvider, type Integration, type RuntimeStatus } from "../lib/api";
+import { api, IS_WEB, type CatalogModel, type CatalogProvider, type Integration, type RuntimeStatus, type SettingsProfile } from "../lib/api";
 import { KeybindRecorder } from "./KeybindRecorder";
 import { ChatGptPlan } from "./ChatGptPlan";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
-import { Badge, Button, EmptyState, Switch, useConfirm } from "./page/Page";
+import { Badge, Button, EmbeddedPage, EmptyState, Switch, useConfirm } from "./page/Page";
+import { AnalyticsPage } from "./AnalyticsPage";
+import { ConnectorsPage } from "./ConnectorsPage";
+import { SkillsPage } from "./SkillsPage";
+import { KeyCombo, shortcutCategories } from "./KeybindingsModal";
+import { DICTATION_LANG_KEY, dictationSupported } from "../lib/dictation";
+import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
+import { detectUpdate, installUpdate, openReleaseUrl } from "../lib/update";
+import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
 
-type Section = "account" | "appearance" | "general" | "memory" | "models" | "integrations";
+type Section =
+  | "profile"
+  | "account"
+  | "usage"
+  | "general"
+  | "appearance"
+  | "notifications"
+  | "shortcuts"
+  | "voice"
+  | "models"
+  | "memory"
+  | "computer"
+  | "connectors"
+  | "skills"
+  | "privacy"
+  | "help";
 
-const SECTION_META: Record<Section, { title: string; description: string; icon: React.ReactNode }> = {
-  general: {
-    title: "General",
-    description: "Defaults, permissions, and preferences.",
-    icon: <Sliders className="h-4 w-4" />,
-  },
-  account: {
-    title: "Account",
-    description: "Sign in with Google to sync your data.",
-    icon: <User className="h-4 w-4" />,
-  },
-  appearance: {
-    title: "Appearance",
-    description: "Theme, size, wallpaper, and panels.",
-    icon: <Palette className="h-4 w-4" />,
-  },
-  memory: {
-    title: "Memory",
-    description: "What zWork remembers about you.",
-    icon: <Brain className="h-4 w-4" />,
-  },
-  models: {
-    title: "Models",
-    description: "The AI models zWork can use.",
-    icon: <Cpu className="h-4 w-4" />,
-  },
-  integrations: {
-    title: "AI apps",
-    description: "AI apps on this computer zWork can reuse.",
-    icon: <Plug className="h-4 w-4" />,
-  },
+const SECTION_META: Record<Section, { title: string; icon: React.ReactNode }> = {
+  profile: { title: "Profile", icon: <UserRound className="h-4 w-4" /> },
+  account: { title: "Account", icon: <CircleUser className="h-4 w-4" /> },
+  usage: { title: "Usage & plan", icon: <BarChart3 className="h-4 w-4" /> },
+  general: { title: "General", icon: <Sliders className="h-4 w-4" /> },
+  appearance: { title: "Appearance", icon: <Palette className="h-4 w-4" /> },
+  notifications: { title: "Notifications", icon: <Bell className="h-4 w-4" /> },
+  shortcuts: { title: "Keyboard shortcuts", icon: <Keyboard className="h-4 w-4" /> },
+  voice: { title: "Voice", icon: <Mic className="h-4 w-4" /> },
+  models: { title: "Models", icon: <Cpu className="h-4 w-4" /> },
+  memory: { title: "Memory", icon: <Brain className="h-4 w-4" /> },
+  computer: { title: "Computer access", icon: <Monitor className="h-4 w-4" /> },
+  connectors: { title: "Connected apps", icon: <Plug className="h-4 w-4" /> },
+  skills: { title: "Skills", icon: <BookOpen className="h-4 w-4" /> },
+  privacy: { title: "Privacy", icon: <Lock className="h-4 w-4" /> },
+  help: { title: "Help & about", icon: <LifeBuoy className="h-4 w-4" /> },
 };
 
-/** The web app is a plain chat: only appearance and the account apply there. */
-const VISIBLE_SECTIONS: Section[] = IS_WEB
-  ? ["appearance", "account"]
-  : (Object.keys(SECTION_META) as Section[]);
+/** The nav, in groups. The web app is a plain chat: only appearance and the account apply there. */
+const NAV_GROUPS: { label?: string; sections: Section[] }[] = IS_WEB
+  ? [{ sections: ["appearance", "account"] }]
+  : [
+      { label: "You", sections: ["profile", "account", "usage"] },
+      { label: "App", sections: ["general", "appearance", "notifications", "shortcuts", "voice"] },
+      { label: "AI", sections: ["models", "memory"] },
+      { label: "What zWork can use", sections: ["computer", "connectors", "skills"] },
+      { label: "Data", sections: ["privacy"] },
+      { sections: ["help"] },
+    ];
+
+const VISIBLE_SECTIONS: Section[] = NAV_GROUPS.flatMap((g) => g.sections);
+
+/** Where a link from elsewhere in the app lands. AI apps live on the Models page now. */
+function toSection(pending: SettingsSection | null): Section | null {
+  const s = pending === "integrations" ? "models" : pending === "plan" ? "usage" : pending;
+  return s && VISIBLE_SECTIONS.includes(s as Section) ? (s as Section) : null;
+}
 
 export function SettingsPage() {
   const settings = useApp((s) => s.settings);
@@ -102,7 +134,8 @@ export function SettingsPage() {
 
   const hasModels = (providers?.models ?? []).length > 0;
   const consumeSettingsSection = useApp((s) => s.consumeSettingsSection);
-  const [section, setSection] = useState<Section>(IS_WEB ? "appearance" : "general");
+  const [section, setSection] = useState<Section>(IS_WEB ? "appearance" : "profile");
+  const [query, setQuery] = useState("");
 
   const refreshSettingsPage = useCallback(async () => {
     // The health poll only matters on desktop (local sidecar readiness). On
@@ -127,18 +160,25 @@ export function SettingsPage() {
     if (!hasModels && !IS_WEB) setSection("models");
   }, [hasModels]);
 
+  // Memory is switched off for now; its page shows only when the backend says so.
   const memoryOn = !!settings?.memory_enabled;
   const sections = useMemo(() => VISIBLE_SECTIONS.filter((id) => id !== "memory" || memoryOn), [memoryOn]);
 
+  // A link from elsewhere (account menu, search, an old page name) can ask for
+  // a section while Settings is already open, so this runs on every request.
+  const requestedSection = useApp((s) => s.settingsSection);
   useEffect(() => {
-    const pending = consumeSettingsSection();
-    if (pending && sections.includes(pending as Section)) setSection(pending as Section);
-  }, [consumeSettingsSection, sections]);
+    if (!requestedSection) return;
+    const pending = toSection(consumeSettingsSection());
+    if (pending && sections.includes(pending)) {
+      setSection(pending);
+      setQuery("");
+    }
+  }, [requestedSection, consumeSettingsSection, sections]);
 
   const upsertCustomModel = useApp((s) => s.upsertCustomModel);
   const deleteCustomModel = useApp((s) => s.deleteCustomModel);
 
-  const [query, setQuery] = useState("");
   const [focusLabel, setFocusLabel] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const hits = useMemo(
@@ -198,10 +238,10 @@ export function SettingsPage() {
 
       {/* Body — nav is sticky, only content scrolls */}
       <div className="min-h-0 flex-1 flex flex-col lg:flex-row overflow-hidden">
-        <div className="mx-auto flex w-full max-w-[1080px] gap-0 lg:gap-8 px-0 lg:px-8 py-0 lg:py-6 flex-1 min-h-0">
+        <div className="mx-auto flex w-full max-w-[1040px] gap-0 lg:gap-10 px-0 lg:px-8 py-0 lg:py-6 flex-1 min-h-0">
           {/* Section tabs — horizontal on narrow windows, vertical sticky on wide.
               Search first: type what you want to change instead of hunting for it. */}
-          <nav className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[220px] border-b border-line lg:border-b-0 lg:pt-1 overflow-x-auto lg:overflow-visible lg:sticky lg:top-0">
+          <nav className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[216px] border-b border-line lg:border-b-0 lg:pt-1 lg:pb-2 lg:-mx-1 lg:px-1 overflow-x-auto lg:overflow-y-auto lg:min-h-0">
             <div className="relative shrink-0 px-3 py-2 lg:px-0 lg:pt-0 lg:pb-2">
               <Search className="pointer-events-none absolute left-5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint lg:left-2.5 lg:top-[calc(50%-4px)]" />
               <input
@@ -221,61 +261,222 @@ export function SettingsPage() {
               <p className="px-4 py-3 text-[12px] text-ink-muted lg:px-3 lg:py-2">Nothing matches “{query.trim()}”.</p>
             )}
             <GlideGroup className="flex flex-row lg:flex-col lg:gap-0.5" highlightClassName="rounded-md">
-            {hits.map((hit) => {
-              const key = hit.page;
-              const meta = SECTION_META[key];
-              const isActive = !query && section === key;
-              return (
-                <button
-                  key={key}
-                  data-glide=""
-                  type="button"
-                  onClick={() => openHit(hit)}
-                  className={cn(
-                    // Same row as the main sidebar: one sliding hover fill, selected = state-selected.
-                    "press group flex items-center gap-2.5 whitespace-nowrap px-4 py-3 text-left text-[13px] transition-colors lg:rounded-md lg:px-2 lg:py-1.5",
-                    isActive
-                      ? "font-semibold text-ink border-b-2 border-ink lg:border-b-0 lg:bg-state-selected"
-                      : "text-ink-muted border-b-2 border-transparent hover:text-ink lg:border-b-0",
-                  )}
-                >
-                  <span className={cn("flex h-5 w-5 shrink-0 items-center justify-center", isActive ? "text-ink" : "text-ink-muted group-hover:text-ink")}>
-                    {meta.icon}
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block">{meta.title}</span>
-                    {hit.detail && <span className="block truncate text-[11.5px] font-normal text-ink-muted">{hit.detail}</span>}
-                  </span>
-                </button>
-              );
-            })}
+              {query
+                ? hits.map((hit) => <NavItem key={hit.page} section={hit.page} detail={hit.detail} active={false} onClick={() => openHit(hit)} />)
+                : NAV_GROUPS.map((group, gi) => (
+                    <div key={gi} className="contents lg:flex lg:flex-col lg:gap-0.5 lg:[&:not(:first-child)]:mt-3">
+                      {group.label && (
+                        <div className="hidden h-6 items-center px-2 text-[11.5px] font-medium text-ink-faint lg:flex">{group.label}</div>
+                      )}
+                      {group.sections.filter((key) => sections.includes(key)).map((key) => (
+                        <NavItem key={key} section={key} active={section === key} onClick={() => openHit({ page: key })} />
+                      ))}
+                    </div>
+                  ))}
             </GlideGroup>
           </nav>
 
           {/* Content area — only this scrolls */}
-          <div ref={contentRef} className="min-w-0 flex-1 w-full px-5 lg:px-0 py-5 space-y-5 overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
-            {section === "account" && <AccountPanel />}
-            {section === "models" && (
-              <ModelsPanel
-                providers={providers}
-                settings={settings}
-                onUpsert={upsertCustomModel}
-                onDelete={deleteCustomModel}
-                onSaveSettings={saveSettings}
-              />
-            )}
-            {section === "integrations" && (
-              <IntegrationsPanel integrations={integrations} onRefresh={refreshSettingsPage} />
-            )}
-            {section === "appearance" && <AppearanceSettings />}
-            {section === "general" && (
-              <GeneralPanel settings={settings} onSave={saveSettings} />
-            )}
-            {section === "memory" && <MemoryPanel />}
+          <div ref={contentRef} className="min-w-0 flex-1 w-full px-5 lg:px-0 py-5 overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
+            <div className="mx-auto flex max-w-[720px] flex-col gap-7 pb-10 lg:mx-0">
+              {section === "profile" && <ProfilePanel onOpenMemory={memoryOn ? () => setSection("memory") : undefined} />}
+              {section === "account" && <AccountPanel />}
+              {section === "usage" && (
+                <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, and when you've worked with zWork." }}>
+                  <AnalyticsPage />
+                </EmbeddedPage.Provider>
+              )}
+              {section === "general" && <GeneralPanel settings={settings} onSave={saveSettings} />}
+              {section === "appearance" && <AppearanceSettings />}
+              {section === "notifications" && <NotificationsPanel />}
+              {section === "shortcuts" && <ShortcutsPanel />}
+              {section === "voice" && <VoicePanel />}
+              {section === "connectors" && (
+                <EmbeddedPage.Provider value={{ title: "Connected apps" }}>
+                  <ConnectorsPage />
+                </EmbeddedPage.Provider>
+              )}
+              {section === "skills" && (
+                <EmbeddedPage.Provider value={{}}>
+                  <SkillsPage />
+                </EmbeddedPage.Provider>
+              )}
+              {section === "help" && <HelpPanel />}
+              {section === "computer" && <ComputerPanel />}
+              {section === "privacy" && <PrivacyPanel settings={settings} onSave={saveSettings} />}
+              {section === "memory" && memoryOn && <MemoryPanel onOpenProfile={() => setSection("profile")} />}
+              {section === "models" && (
+                <>
+                  <ModelsPanel
+                    providers={providers}
+                    settings={settings}
+                    onUpsert={upsertCustomModel}
+                    onDelete={deleteCustomModel}
+                    onSaveSettings={saveSettings}
+                  />
+                  <AiAppsSection
+                    integrations={integrations}
+                    onRefresh={refreshSettingsPage}
+                    settings={settings}
+                    onSave={saveSettings}
+                  />
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+/** One row of the Settings nav: same row as the main sidebar, one sliding hover fill. */
+function NavItem({ section, detail, active, onClick }: { section: Section; detail?: string; active: boolean; onClick: () => void }) {
+  const meta = SECTION_META[section];
+  return (
+    <button
+      data-glide=""
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "press group flex items-center gap-2.5 whitespace-nowrap px-4 py-3 text-left text-[13px] transition-colors lg:rounded-md lg:px-2 lg:py-1.5",
+        active
+          ? "font-semibold text-ink border-b-2 border-ink lg:border-b-0 lg:bg-state-selected"
+          : "text-ink-muted border-b-2 border-transparent hover:text-ink lg:border-b-0",
+      )}
+    >
+      <span className={cn("flex h-5 w-5 shrink-0 items-center justify-center", active ? "text-ink" : "text-ink-muted group-hover:text-ink")}>
+        {meta.icon}
+      </span>
+      <span className="min-w-0">
+        <span className="block">{meta.title}</span>
+        {detail && <span className="block truncate text-[11.5px] font-normal text-ink-muted">{detail}</span>}
+      </span>
+    </button>
+  );
+}
+
+// ---------------- Profile ----------------
+
+const EMPTY_PROFILE: SettingsProfile = { name: "", work: "", about: "", reply_style: "" };
+
+function ProfilePanel({ onOpenMemory }: { onOpenMemory?: () => void }) {
+  const settings = useApp((s) => s.settings);
+  const saveSettings = useApp((s) => s.saveSettings);
+  const saved = settings?.profile ?? EMPTY_PROFILE;
+  const [draft, setDraft] = useState<SettingsProfile>(saved);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // A fresh copy from the sidecar replaces the draft only when nothing is being typed.
+  const savedKey = JSON.stringify(saved);
+  const [baseKey, setBaseKey] = useState(savedKey);
+  if (savedKey !== baseKey) {
+    setBaseKey(savedKey);
+    setDraft(saved);
+  }
+
+  const dirty = (Object.keys(EMPTY_PROFILE) as (keyof SettingsProfile)[]).some(
+    (k) => draft[k].trim() !== (saved[k] ?? "").trim(),
+  );
+  const set = (k: keyof SettingsProfile) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setDraft((d) => ({ ...d, [k]: e.target.value }));
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await saveSettings({ profile: draft });
+    } catch {
+      setError("Couldn't save your profile. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const currentName = settings?.display_name?.trim();
+  const field = "ring-focus block w-full rounded-lg border border-line bg-paper px-3 py-2 text-[13px] text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none";
+
+  return (
+    <>
+      <PanelHeader
+        title="Profile"
+        description="Tell zWork about yourself. It reads this at the start of every chat, so you don't have to explain it each time."
+      />
+
+      <section className={cn(settingsCard, "space-y-5 p-5")}>
+        <label className="block">
+          <span className="mb-1.5 block text-[12.5px] font-medium text-ink">What should zWork call you?</span>
+          <input
+            value={draft.name}
+            onChange={set("name")}
+            maxLength={80}
+            placeholder={currentName && currentName !== "friend" ? currentName : "Your name"}
+            className={field}
+          />
+          {!saved.name.trim() && currentName && (
+            <span className="mt-1.5 block text-[11.5px] text-ink-muted">Right now zWork calls you {currentName}.</span>
+          )}
+        </label>
+
+        <label className="block">
+          <span className="mb-1.5 block text-[12.5px] font-medium text-ink">What do you do?</span>
+          <input
+            value={draft.work}
+            onChange={set("work")}
+            maxLength={1500}
+            placeholder="For example: nursing student, office manager at a dental clinic"
+            className={field}
+          />
+        </label>
+
+        <label className="block">
+          <span className="mb-1.5 block text-[12.5px] font-medium text-ink">What else should zWork know about you?</span>
+          <textarea
+            value={draft.about}
+            onChange={set("about")}
+            maxLength={1500}
+            rows={4}
+            placeholder="Where you work or study, the people and tools you deal with, what you're working toward."
+            className={cn(field, "resize-y leading-5")}
+          />
+        </label>
+
+        <label className="block">
+          <span className="mb-1.5 block text-[12.5px] font-medium text-ink">How should zWork reply?</span>
+          <textarea
+            value={draft.reply_style}
+            onChange={set("reply_style")}
+            maxLength={1500}
+            rows={3}
+            placeholder="For example: keep it short, use bullet points, write in British English."
+            className={cn(field, "resize-y leading-5")}
+          />
+        </label>
+
+        <div className="flex items-center justify-between gap-3 border-t border-line-soft pt-4">
+          <p className={cn("text-[11.5px]", error ? "text-error" : "text-ink-faint")}>
+            {error ?? (dirty ? "Unsaved changes" : "Only you and the AI model you use see this.")}
+          </p>
+          <div className="flex items-center gap-2">
+            {dirty && <Button onClick={() => setDraft(saved)}>Discard</Button>}
+            <Button variant="primary" disabled={!dirty || saving} onClick={() => void save()}>
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      {onOpenMemory && (
+        <p className="text-[12px] leading-relaxed text-ink-muted">
+          zWork also keeps notes it picks up while you work together.{" "}
+          <button type="button" onClick={onOpenMemory} className="font-medium text-ink underline-offset-2 hover:underline">
+            See what it remembers
+          </button>
+        </p>
+      )}
+    </>
   );
 }
 
@@ -656,7 +857,7 @@ function ModelsPanel({
 
       {/* Synthesized models (ChatGPT plan ones are covered by the card above) */}
       {models.filter((m) => m.synthesized && m.credential !== "chatgpt_plan").map((m) => (
-        <div key={m.id} className="rounded-2xl border border-line bg-paper-raised p-4">
+        <div key={m.id} className="rounded-2xl bg-paper hairline-ring p-4">
           <div className="flex items-start justify-between">
             <div>
               <div className="flex items-center gap-2">
@@ -674,7 +875,7 @@ function ModelsPanel({
       {customModels.map((m) => {
         const live = models.find((lm) => lm.id === m.id);
         return (
-          <div key={m.id} className="rounded-2xl border border-line bg-paper-raised p-4">
+          <div key={m.id} className="rounded-2xl bg-paper hairline-ring p-4">
             <div className="flex items-start justify-between">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -716,7 +917,7 @@ function ModelsPanel({
 
       {/* Add / Edit form */}
       {showForm && (
-        <section className="rounded-2xl border border-line bg-paper-raised p-4">
+        <section className="rounded-2xl bg-paper hairline-ring p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-[13.5px] font-semibold text-ink">{editId ? "Edit model" : "Add model"}</h3>
             <IconButton icon={<X />} label="Cancel" size="sm" onClick={() => setShowForm(false)} />
@@ -994,84 +1195,459 @@ function ModelsPanel({
   );
 }
 
-// ---------------- Integrations ----------------
+// ---------------- AI apps (on the Models page) ----------------
 
-function IntegrationsPanel({
+type SaveSettings = (patch: {
+  default_model?: string;
+  use_claude_code_config?: boolean;
+  telemetry_enabled?: boolean;
+}) => Promise<void>;
+
+type SettingsValue = ReturnType<typeof useApp.getState>["settings"];
+
+function AiAppsSection({
   integrations,
   onRefresh,
+  settings,
+  onSave,
 }: {
   integrations: Integration[];
   onRefresh: () => Promise<void>;
+  settings: SettingsValue;
+  onSave: SaveSettings;
 }) {
-  const items = useMemo(() => integrations, [integrations]);
+  const [useClaude, setUseClaude] = useState(!!settings?.use_claude_code_config);
+  useEffect(() => setUseClaude(!!settings?.use_claude_code_config), [settings?.use_claude_code_config]);
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="text-[17px] font-semibold tracking-tight text-ink">AI apps</h2>
-          <p className="mt-1 text-[13px] leading-5 text-ink-muted">
-            AI apps already on this computer. zWork can use their accounts so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connectors in the sidebar.
-          </p>
-        </div>
+    <Group
+      title="AI apps on this computer"
+      hint="zWork can use the accounts of AI apps you already have, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connectors in the sidebar."
+      action={
         <Button icon={<RefreshCw />} onClick={() => void onRefresh()}>
           Check again
         </Button>
-      </div>
-
-      <div className="flex flex-col gap-3">
-        {items.map((i) => (
-          <div
-            key={i.id}
-            className="flex items-start justify-between gap-3 rounded-2xl border border-line bg-paper-raised p-4"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h3 className="text-[13.5px] font-semibold text-ink">{i.name}</h3>
-                {i.can_reuse_credentials ? (
-                  <Badge tone="success">Connected</Badge>
-                ) : (
-                  <Badge>{i.detected ? "Found" : "Not installed"}</Badge>
-                )}
-              </div>
-              <p className="mt-1 text-[12px] text-ink-muted">{i.detail || "Not detected on this machine."}</p>
-              {i.path && (
-                <p className="mt-0.5 font-mono text-[11px] text-ink-faint">{i.path}</p>
-              )}
-            </div>
-            {i.id === "claude_code" && i.detected && (
-              <a
-                href="https://docs.anthropic.com/en/docs/claude-code"
-                target="_blank"
-                rel="noreferrer"
-                className="press ring-focus inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-paper px-3 text-[12.5px] font-medium text-ink transition-colors hover:bg-state-hover"
-              >
-                Docs <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-        ))}
-        {items.length === 0 && (
+      }
+    >
+      <Row
+        label="Use my Claude Code sign-in"
+        hint="If you use Claude Code on this computer and haven't added a key here, zWork can use the same account."
+      >
+        <Switch
+          checked={useClaude}
+          onChange={() => {
+            const next = !useClaude;
+            setUseClaude(next);
+            void onSave({ use_claude_code_config: next });
+          }}
+          label="Use my Claude Code sign-in"
+        />
+      </Row>
+      {integrations.map((i) => (
+        <Row
+          key={i.id}
+          label={i.name}
+          badge={
+            i.can_reuse_credentials ? (
+              <Badge tone="success">Connected</Badge>
+            ) : (
+              <Badge>{i.detected ? "Found" : "Not installed"}</Badge>
+            )
+          }
+          hint={
+            <>
+              {i.detail || "Not found on this computer."}
+              {i.path && <span className="mt-0.5 block font-mono text-[11px] text-ink-faint">{i.path}</span>}
+            </>
+          }
+        >
+          {i.id === "claude_code" && i.detected && (
+            <a
+              href="https://docs.anthropic.com/en/docs/claude-code"
+              target="_blank"
+              rel="noreferrer"
+              className="press ring-focus inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-paper px-3 text-[12.5px] font-medium text-ink transition-colors hover:bg-state-hover"
+            >
+              Docs <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
+        </Row>
+      ))}
+      {integrations.length === 0 && (
+        <div className="py-2">
           <EmptyState compact icon={<Plug />} title="No AI apps found on this computer" />
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </Group>
   );
 }
 
 // ---------------- General ----------------
 
-function GeneralPanel({
-  settings,
-  onSave,
-}: {
-  settings: ReturnType<typeof useApp.getState>["settings"];
-  onSave: (patch: { default_model?: string; use_claude_code_config?: boolean; telemetry_enabled?: boolean }) => Promise<void>;
-}) {
+const selectClass =
+  "ring-focus w-full cursor-pointer appearance-none rounded-lg border border-line bg-paper px-3 py-1.5 pr-9 text-[12.5px] text-ink transition-colors hover:border-line-strong focus:border-line-strong focus:outline-none";
+
+function Select({ value, onChange, children, label }: { value: string; onChange: (v: string) => void; children: React.ReactNode; label: string }) {
+  return (
+    <div className="relative w-56 max-w-full">
+      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className={selectClass}>
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+    </div>
+  );
+}
+
+function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: SaveSettings }) {
+  const providers = useApp((s) => s.providers);
+  const models = providers?.models ?? [];
+  const [defaultModel, setDefaultModel] = useState(settings?.default_model ?? "");
+  useEffect(() => setDefaultModel(settings?.default_model ?? ""), [settings?.default_model]);
+
+  return (
+    <>
+      <PanelHeader title="General" description="How zWork starts, how new chats start, and what the sidebar shows." />
+
+      <Group title="Chats">
+        <Row label="Default model" hint="The AI model new chats start with. You can switch in any chat.">
+          <Select
+            label="Default model"
+            value={defaultModel}
+            onChange={(v) => {
+              setDefaultModel(v);
+              void onSave({ default_model: v });
+            }}
+          >
+            {models.map((m) => (
+              <option key={m.id} value={m.id} className="bg-paper text-ink">
+                {m.name}
+              </option>
+            ))}
+          </Select>
+        </Row>
+      </Group>
+
+      {IS_TAURI && <StartupGroup />}
+
+      <SidebarGroup />
+
+      <TemplatesSection />
+
+      {COMPANION_ENABLED && IS_TAURI && !IS_WEB && (
+        <Group title="Desktop companion">
+          <CompanionRows />
+          <GlobalShortcutRow />
+        </Group>
+      )}
+    </>
+  );
+}
+
+function StartupGroup() {
+  const [atLogin, setAtLogin] = useState<boolean | null>(null);
+  useEffect(() => {
+    void api.getLaunchAtLogin().then(setAtLogin).catch(() => setAtLogin(false));
+  }, []);
+  return (
+    <Group title="Start up">
+      <Row label="Open zWork when you log in" hint="It starts in the background, so scheduled tasks run on time.">
+        <Switch
+          checked={!!atLogin}
+          disabled={atLogin === null}
+          label="Open zWork when you log in"
+          onChange={() => {
+            const next = !atLogin;
+            setAtLogin(next);
+            void api.setLaunchAtLogin(next).catch(() => setAtLogin(!next));
+          }}
+        />
+      </Row>
+    </Group>
+  );
+}
+
+function SidebarGroup() {
+  const pref = useApp((s) => s.showFinance);
+  const setShowFinance = useApp((s) => s.setShowFinance);
+  const hasFinanceChats = useApp((s) => s.chatSummaries.some((c) => c.crew_id === "finance"));
+  const shown = pref ?? hasFinanceChats;
+  return (
+    <Group title="Sidebar">
+      <Row label="Show Finance" hint="Your money crew: budgets, bills and receipts. Off until you use it.">
+        <Switch checked={shown} label="Show Finance" onChange={() => setShowFinance(!shown)} />
+      </Row>
+    </Group>
+  );
+}
+
+function HelpPanel() {
+  return (
+    <>
+      <PanelHeader title="Help & about" description="Updates, the version you have, and help when something goes wrong." />
+      {IS_TAURI && <UpdatesGroup />}
+      <HelpSection />
+    </>
+  );
+}
+
+function UpdatesGroup() {
+  type State =
+    | { phase: "idle" | "checking" | "latest" }
+    | { phase: "available"; card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>> }
+    | { phase: "installing"; card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>> }
+    | { phase: "error"; message: string };
+  const [state, setState] = useState<State>({ phase: "idle" });
+
+  const check = async () => {
+    setState({ phase: "checking" });
+    try {
+      const card = await detectUpdate(await resolveAppVersion());
+      setState(card ? { phase: "available", card } : { phase: "latest" });
+    } catch {
+      setState({ phase: "error", message: "Couldn't check. Check your internet connection and try again." });
+    }
+  };
+
+  const install = async (card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>>) => {
+    setState({ phase: "installing", card });
+    const result = await installUpdate(card).catch((e: unknown) => ({ ok: false as const, message: String(e) }));
+    if (result.ok) return; // zWork restarts, or the download page is open.
+    if (card.source === "github") {
+      await openReleaseUrl(card.releaseUrl).catch(() => {});
+      setState({ phase: "available", card });
+    } else {
+      setState({ phase: "error", message: result.message });
+    }
+  };
+
+  const hint =
+    state.phase === "checking"
+      ? "Checking…"
+      : state.phase === "latest"
+        ? "You have the latest version."
+        : state.phase === "available"
+          ? `Version ${state.card.latestVersion} is ready.`
+          : state.phase === "installing"
+            ? `Installing ${state.card.latestVersion}. zWork restarts when it's done.`
+            : state.phase === "error"
+              ? <span className="text-error">{state.message}</span>
+              : "zWork also checks by itself every few hours.";
+
+  return (
+    <Group title="Updates">
+      <Row label="zWork updates" hint={hint}>
+        {state.phase === "available" ? (
+          <>
+            <Button onClick={() => void openReleaseUrl(state.card.releaseUrl)}>What's new</Button>
+            <Button variant="primary" onClick={() => void install(state.card)}>Install</Button>
+          </>
+        ) : (
+          <Button disabled={state.phase === "checking" || state.phase === "installing"} onClick={() => void check()}>
+            Check for updates
+          </Button>
+        )}
+      </Row>
+    </Group>
+  );
+}
+
+function NotificationsPanel() {
+  const prefs = useNotifyPrefs();
+  const [tested, setTested] = useState<"sent" | "failed" | null>(null);
+  const rows: { key: "done" | "needsYou" | "scheduled"; label: string; hint: string }[] = [
+    { key: "done", label: "When a task finishes", hint: "So you can switch to something else while zWork works." },
+    { key: "needsYou", label: "When zWork needs your OK", hint: "A question for you, or an action it won't take without asking." },
+    { key: "scheduled", label: "Scheduled task results", hint: "Something new in your Inbox from a task that ran on its own." },
+  ];
+  return (
+    <>
+      <PanelHeader
+        title="Notifications"
+        description="zWork lets you know only while you're in another app. When you're looking at it, the chat and the Inbox already tell you."
+      />
+      {!notificationsSupported ? (
+        <EmptyState compact icon={<Bell />} title="Notifications are part of the desktop app" />
+      ) : (
+        <>
+          <Group title="Let me know">
+            {rows.map((r) => (
+              <Row key={r.key} label={r.label} hint={r.hint}>
+                <Switch checked={prefs[r.key]} label={r.label} onChange={() => saveNotifyPrefs({ [r.key]: !prefs[r.key] })} />
+              </Row>
+            ))}
+          </Group>
+          <Group title="How">
+            <Row label="Play a sound" hint="Uses your computer's notification sound.">
+              <Switch checked={prefs.sound} label="Play a sound" onChange={() => saveNotifyPrefs({ sound: !prefs.sound })} />
+            </Row>
+            <Row
+              label="Send a test"
+              hint={
+                tested === "sent"
+                  ? isMacOS()
+                    ? "Sent. Nothing showed up? Allow zWork in System Settings › Notifications."
+                    : "Sent. Nothing showed up? Allow zWork in your computer's notification settings."
+                  : tested === "failed"
+                    ? <span className="text-error">That didn't work. Allow zWork in your computer's notification settings.</span>
+                    : "Check that notifications reach you."
+              }
+            >
+              <Button
+                onClick={() =>
+                  void sendNotification("zWork", "Notifications are on. This is what they look like.")
+                    .then(() => setTested("sent"))
+                    .catch(() => setTested("failed"))
+                }
+              >
+                Test
+              </Button>
+            </Row>
+          </Group>
+        </>
+      )}
+    </>
+  );
+}
+
+function ShortcutsPanel() {
+  const categories = shortcutCategories(isMacOS());
+  return (
+    <>
+      <PanelHeader title="Keyboard shortcuts" description="Ways to get around zWork without the mouse." />
+      {COMPANION_ENABLED && IS_TAURI && !IS_WEB && (
+        <Group title="From any app">
+          <GlobalShortcutRow />
+        </Group>
+      )}
+      {categories.map((cat) => (
+        <Group key={cat.title} title={cat.title}>
+          {cat.shortcuts.map((sc) => (
+            <Row key={sc.desc} label={sc.desc} hint={sc.note}>
+              <KeyCombo keys={sc.keys} />
+            </Row>
+          ))}
+        </Group>
+      ))}
+    </>
+  );
+}
+
+const SPOKEN_LANGUAGES: { value: string; label: string }[] = [
+  { value: "", label: "Same as this computer" },
+  { value: "en-US", label: "English (US)" },
+  { value: "en-GB", label: "English (UK)" },
+  { value: "es-ES", label: "Spanish" },
+  { value: "fr-FR", label: "French" },
+  { value: "de-DE", label: "German" },
+  { value: "it-IT", label: "Italian" },
+  { value: "pt-BR", label: "Portuguese (Brazil)" },
+  { value: "nl-NL", label: "Dutch" },
+  { value: "zh-CN", label: "Chinese (Mandarin)" },
+  { value: "ja-JP", label: "Japanese" },
+  { value: "ko-KR", label: "Korean" },
+  { value: "hi-IN", label: "Hindi" },
+];
+
+function VoicePanel() {
+  const [lang, setLang] = useState(() => {
+    try {
+      return window.localStorage.getItem(DICTATION_LANG_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  return (
+    <>
+      <PanelHeader title="Voice" description="Talk instead of typing: press the microphone in the message box and speak. Nothing is sent until you press Send." />
+      {!dictationSupported && (
+        <Notice icon={<Mic className="h-4 w-4" />} title="Dictation isn't available on this computer">
+          Typing works as usual. The microphone button stays hidden.
+        </Notice>
+      )}
+      <Group title="Dictation">
+        <Row label="Spoken language" hint="The language you speak when dictating.">
+          <Select
+            label="Spoken language"
+            value={lang}
+            onChange={(v) => {
+              setLang(v);
+              try {
+                if (v) window.localStorage.setItem(DICTATION_LANG_KEY, v);
+                else window.localStorage.removeItem(DICTATION_LANG_KEY);
+              } catch {}
+            }}
+          >
+            {SPOKEN_LANGUAGES.map((l) => (
+              <option key={l.value} value={l.value} className="bg-paper text-ink">
+                {l.label}
+              </option>
+            ))}
+          </Select>
+        </Row>
+        <Row label="Voice glow" hint="The light around the message box while you dictate. Match theme is rainbow on plain themes and the accent on colored ones.">
+          <VoiceGlowSelect />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+function HelpSection() {
+  const setOnboardingDone = useApp((s) => s.setOnboardingDone);
   const [appVersion, setAppVersion] = useState(fallbackAppVersion());
   const [backendVersion, setBackendVersion] = useState<string | null>(null);
-  const providers = useApp((s) => s.providers);
-  const setOnboardingDone = useApp((s) => s.setOnboardingDone);
 
+  useEffect(() => {
+    let cancelled = false;
+    void resolveAppVersion().then((version) => {
+      if (!cancelled) setAppVersion(version);
+    });
+    void api
+      .health()
+      .then((h) => {
+        if (!cancelled && h?.version) setBackendVersion(h.version);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <Group title="Help">
+      {!IS_WEB && <LogsRow />}
+      {!IS_WEB && <RuntimeRow />}
+      <Row
+        label="Welcome screen"
+        hint="Pick a first job and a look again. Your chats, models and settings stay as they are."
+      >
+        <Button
+          onClick={() => {
+            window.sessionStorage.setItem(REDO_ONBOARDING_KEY, "1");
+            setOnboardingDone(false);
+          }}
+        >
+          Redo onboarding
+        </Button>
+      </Row>
+      <Row
+        label="Version"
+        hint="If these two numbers differ after an update, quit zWork completely (Cmd+Q) and open it again."
+      >
+        <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
+          <span className="font-mono">{appVersion}</span>
+          <span className="text-ink-faint">·</span>
+          <span>engine</span>
+          <span className="font-mono">{backendVersion ?? "…"}</span>
+        </span>
+      </Row>
+    </Group>
+  );
+}
+
+// ---------------- Computer access ----------------
+
+function ComputerPanel() {
   const accessibilityPermissionGranted = useApp((s) => s.accessibilityPermissionGranted);
   const screenRecordingPermissionGranted = useApp((s) => s.screenRecordingPermissionGranted);
   const driverOk = useApp((s) => s.driverOk);
@@ -1123,391 +1699,229 @@ function GeneralPanel({
     };
   }, [checkMacOSPermissions, checkBrowserBridge]);
 
-  const models = providers?.models ?? [];
-  const [defaultModel, setDefaultModel] = useState(settings?.default_model ?? "");
-  const [useClaude, setUseClaude] = useState(!!settings?.use_claude_code_config);
-  const [telemetryEnabled, setTelemetryEnabled] = useState(!!settings?.telemetry_enabled);
-  useEffect(() => {
-    setDefaultModel(settings?.default_model ?? "");
-    setUseClaude(!!settings?.use_claude_code_config);
-    setTelemetryEnabled(!!settings?.telemetry_enabled);
-  }, [settings]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void resolveAppVersion().then((version) => {
-      if (!cancelled) setAppVersion(version);
-    });
-    void api
-      .health()
-      .then((h) => {
-        if (!cancelled && h?.version) setBackendVersion(h.version);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // The grant looks mis-attributed (given to zWork, not CuaDriver): the most
+  // common cause of "permission granted but automation still dead".
+  const wrongIdentity =
+    driverOk !== false &&
+    driverOk !== null &&
+    (wrongIdentityHint ||
+      (zworkSelfTrusted === true &&
+        (accessibilityPermissionGranted === false || screenRecordingPermissionGranted === false)));
 
   return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <h2 className="text-[17px] font-semibold tracking-tight text-ink">General</h2>
-        <p className="mt-1 text-[13px] leading-5 text-ink-muted">Preferences for zWork.</p>
-      </div>
+    <>
+      <PanelHeader
+        title="Computer access"
+        description="What zWork may do on this computer, and when it stops to ask you first."
+      />
 
-      {/* System Permissions Section */}
-      {!IS_WEB && (
-        <section className="rounded-2xl border border-line bg-paper-raised p-4 space-y-4 select-none">
-          {/* CuaDriver needs macOS privacy grants; Windows and Linux ask for none. */}
-          {isMacOS() && (<>
-          <div>
-            <h3 className="text-[14px] font-semibold text-ink flex items-center gap-1.5">
-              <ShieldAlert className="h-4 w-4 text-accent" />
-              Using your apps
-            </h3>
-            <p className="text-[12px] text-ink-muted mt-1 leading-relaxed">
-              To work in other apps for you, zWork uses a small helper called <span className="font-medium text-ink">CuaDriver</span>. macOS asks you once to allow it. Turn it on for CuaDriver, not zWork.
-            </p>
-          </div>
-
-          {/* Wrong-identity banner — the core fix. Shown when the TCC grant
-              looks mis-attributed (granted to zWork, not CuaDriver). The most
-              common cause of "permission granted but automation still dead". */}
-          {driverOk !== false &&
-            driverOk !== null &&
-            (wrongIdentityHint ||
-              (zworkSelfTrusted === true &&
-                (accessibilityPermissionGranted === false ||
-                  screenRecordingPermissionGranted === false))) && (
-              <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-warning mt-0.5" />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[12px] font-medium text-ink">
-                    Allowed for zWork, but it's CuaDriver that needs it
-                  </div>
-                  <p className="text-[11.5px] text-ink-muted leading-relaxed mt-0.5">
-                    {wrongIdentityHint ??
-                      "In System Settings → Privacy & Security → Accessibility, switch on CuaDriver (not zWork), then try again."}
-                  </p>
-                </div>
-              </div>
-            )}
-
-          {/* Driver not reachable — the prerequisite to everything below.
-              Permissions rows are pointless if CuaDriver.app isn't installed,
-              so surface that distinctly instead of silently showing "Required". */}
+      {/* CuaDriver needs macOS privacy grants; Windows and Linux ask for none. */}
+      {isMacOS() && (
+        <Group
+          title="Using your apps"
+          hint={
+            <>
+              To work in other apps for you, zWork uses a small helper called{" "}
+              <span className="font-medium text-ink">CuaDriver</span>. macOS asks you once to allow it. Turn it on for
+              CuaDriver, not zWork.
+            </>
+          }
+        >
+          {wrongIdentity && (
+            <Notice icon={<AlertTriangle />} title="Allowed for zWork, but it's CuaDriver that needs it">
+              {wrongIdentityHint ??
+                "In System Settings → Privacy & Security → Accessibility, switch on CuaDriver (not zWork), then try again."}
+            </Notice>
+          )}
+          {/* Permission rows mean nothing if the helper isn't there, so say that first. */}
           {driverOk === false && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
-              <ShieldAlert className="h-4 w-4 shrink-0 text-warning mt-0.5" />
-              <div className="flex-1 min-w-0">
-                <div className="text-[12px] font-medium text-ink">
-                  The helper app isn&rsquo;t running
-                </div>
-                <p className="text-[11.5px] text-ink-muted leading-relaxed mt-0.5">
-                  zWork installs CuaDriver on first launch. Quit and reopen zWork
-                  to set it up again. Everything else works without it.
-                </p>
-              </div>
-            </div>
+            <Notice icon={<ShieldAlert />} title="The helper app isn't running">
+              zWork installs CuaDriver on first launch. Quit and reopen zWork to set it up again. Everything else works
+              without it.
+            </Notice>
           )}
-
-          <div className="border-t border-line my-3" />
-
-          {/* Perm 1: Accessibility */}
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-                <span>Control apps</span>
-                <Badge tone={accessibilityPermissionGranted ? "success" : "warning"}>
-                  {accessibilityPermissionGranted ? "Allowed" : "Not allowed"}
-                </Badge>
-              </div>
-              <p className="text-[11.5px] text-ink-muted">
-                Lets zWork read what's in a window, click, and type, like you would.
-              </p>
-            </div>
-            {!accessibilityPermissionGranted && (
-              <Button onClick={requestAccessibility}>Allow</Button>
-            )}
-          </div>
-
-          <div className="border-t border-line-soft" />
-
-          {/* Perm 2: Screen Capture */}
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-                <span>See the screen</span>
-                <Badge tone={screenRecordingPermissionGranted ? "success" : "neutral"}>
-                  {screenRecordingPermissionGranted ? "Allowed" : "Optional"}
-                </Badge>
-              </div>
-              <p className="text-[11.5px] text-ink-muted">
-                Lets zWork take screenshots when an app can't be read directly. Not needed for most tasks.
-              </p>
-            </div>
+          <Row
+            label="Control apps"
+            badge={
+              <Badge tone={accessibilityPermissionGranted ? "success" : "warning"}>
+                {accessibilityPermissionGranted ? "Allowed" : "Not allowed"}
+              </Badge>
+            }
+            hint="Lets zWork read what's in a window, click, and type, like you would."
+          >
+            {!accessibilityPermissionGranted && <Button onClick={requestAccessibility}>Allow</Button>}
+          </Row>
+          <Row
+            label="See the screen"
+            badge={
+              <Badge tone={screenRecordingPermissionGranted ? "success" : "neutral"}>
+                {screenRecordingPermissionGranted ? "Allowed" : "Optional"}
+              </Badge>
+            }
+            hint="Lets zWork take screenshots when an app can't be read directly. Not needed for most tasks."
+          >
             <Button onClick={requestScreenRecording}>Open Settings</Button>
-          </div>
-
-          <div className="border-t border-line-soft" />
-          </>)}
-
-          {/* Perm 3: zWork's Chrome extension (side panel chat + browser control) */}
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-0.5">
-              <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-                <span>Chrome extension</span>
-                {extensionConnected !== null && (
-                  <Badge tone={extensionConnected ? "success" : "neutral"}>
-                    {extensionConnected ? "Connected" : "Not connected"}
-                  </Badge>
-                )}
-              </div>
-              <p className="text-[11.5px] text-ink-muted">
-                Optional. Lets zWork work in your own Chrome, where you're already signed in, and puts a zWork chat next to any page. Without it, zWork uses its own browser.
-              </p>
-            </div>
-            {!extensionConnected && !pairing && (
-              <Button onClick={showPairCode} disabled={pairBusy}>Connect Chrome</Button>
-            )}
-          </div>
-          {pairError && <p className="text-[11.5px] text-error">{pairError}</p>}
-          {pairing && !extensionConnected && (
-            <div className="space-y-3 rounded-xl bg-paper-sunken p-3">
-              <ol className="list-decimal space-y-2 pl-4 text-[12px] leading-relaxed text-ink-muted marker:text-ink-faint">
-                <li>
-                  In Chrome, go to chrome://extensions and turn on Developer mode (top right). Then drag the zWork extension folder onto that page.
-                  {pairing.extension_dir && (
-                    <Button className="ml-0 mt-1.5 block" onClick={() => api.openFile(pairing.extension_dir!, true).catch(() => {})}>
-                      Show the folder
-                    </Button>
-                  )}
-                </li>
-                <li>Click the zWork button in Chrome's toolbar and type this code:</li>
-              </ol>
-              <div className="pl-4 text-[22px] font-semibold tabular-nums tracking-[0.25em] text-ink">{pairing.code}</div>
-              <p className="pl-4 text-[11.5px] text-ink-faint">The code works for 10 minutes. When Chrome connects, this turns to Connected.</p>
-            </div>
-          )}
-
-          <div className="border-t border-line" />
-
-          {/* Single Toggle: Auto-Approve Destructive Actions */}
-          <div className="flex items-start justify-between gap-4 pt-1">
-            <div className="space-y-1 flex-1">
-              <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-                <span>Skip the check before risky actions</span>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-ink-muted">
-                zWork normally stops and asks before anything that can't be undone, like deleting a folder or wiping a disk. Turn this on only if you want it to go ahead without asking. Keep it off unless you're sure.
-              </p>
-            </div>
-            
-            <span className="mt-0.5">
-              <Switch
-                checked={autoApproveDestructive}
-                onChange={() => setAutoApproveDestructive(!autoApproveDestructive)}
-                label="Skip the check before risky actions"
-              />
-            </span>
-          </div>
-        </section>
+          </Row>
+        </Group>
       )}
 
-      {/* Version check */}
-      <section className="rounded-2xl border border-line bg-paper-raised p-4">
-        <Field label="Version" description="If these two numbers differ after an update, quit zWork completely (Cmd+Q) and open it again.">
-          <div className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12.5px] text-ink">
-            <span className="font-medium">zWork</span>
-            <span className="font-mono text-ink-muted">{appVersion}</span>
-            <span className="text-ink-faint">·</span>
-            <span className="text-ink-muted">engine</span>
-            <span className="font-mono text-ink-muted">{backendVersion ?? "…"}</span>
-          </div>
-        </Field>
-        <div className="mt-4">
-          <Field label="Welcome screen" description="Pick a first job and a look again. Your chats, models and settings stay as they are.">
-            <Button
-              onClick={() => {
-                window.sessionStorage.setItem(REDO_ONBOARDING_KEY, "1");
-                setOnboardingDone(false);
-              }}
-            >
-              Redo onboarding
+      <Group title="Your browser">
+        <Row
+          label="Chrome extension"
+          badge={
+            extensionConnected !== null && (
+              <Badge tone={extensionConnected ? "success" : "neutral"}>
+                {extensionConnected ? "Connected" : "Not connected"}
+              </Badge>
+            )
+          }
+          hint="Optional. Lets zWork work in your own Chrome, where you're already signed in, and puts a zWork chat next to any page. Without it, zWork uses its own browser."
+        >
+          {!extensionConnected && !pairing && (
+            <Button onClick={showPairCode} disabled={pairBusy}>
+              Connect Chrome
             </Button>
-          </Field>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-muted">
-          <a
-            href="https://tryzwork.app/privacy"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline-offset-2 hover:text-ink hover:underline"
-          >
-            Privacy Policy
-          </a>
-          <a
-            href="https://tryzwork.app/terms"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline-offset-2 hover:text-ink hover:underline"
-          >
-            Terms of Service
-          </a>
-        </div>
-      </section>
-
-      {/* Privacy & Telemetry Dashboard */}
-      <section className="rounded-2xl border border-line bg-paper-raised p-4 space-y-4 select-none">
-        <div>
-          <h3 className="text-[14px] font-semibold text-ink flex items-center gap-1.5">
-            <ShieldAlert className="h-4 w-4 text-accent" />
-            Privacy
-          </h3>
-          <p className="text-[12px] text-ink-muted mt-1 leading-relaxed">
-            Your chats and files stay on this computer. They only go to the AI model you picked, to get an answer.
-          </p>
-        </div>
-
-        <div className="border-t border-line my-3" />
-
-        <div className="space-y-4">
-          {/* Toggle 1: Telemetry */}
-          <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1 flex-1">
-              <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-                <span>Share anonymous usage stats</span>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-ink-muted">
-                Counts like how often zWork is opened and which features get used, so we know what to improve.
-                Never your messages, replies, file names, keys, or screenshots.
-              </p>
-            </div>
-            
-            {/* Toggle Button */}
-            <span className="mt-0.5">
-              <Switch
-                checked={telemetryEnabled}
-                onChange={() => {
-                  const next = !telemetryEnabled;
-                  setTelemetryEnabled(next);
-                  void onSave({ telemetry_enabled: next });
-                }}
-                label="Share anonymous usage stats"
-              />
-            </span>
-          </div>
-
-          <div className="border-t border-line-soft" />
-
-          {/* Policy */}
-          <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1 flex-1">
-              <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-                <span>Your content is never collected</span>
-                <Badge tone="success">Always</Badge>
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-ink-muted">
-                What you type, what zWork writes back, and your files are never sent to us. This can't be turned off.
-              </p>
-            </div>
-          </div>
-
-          <div className="border-t border-line-soft" />
-
-          {/* Wipe Local Cache Action */}
-          <div className="flex items-center justify-between gap-4 pt-1">
-            <div className="space-y-0.5">
-              <div className="text-[12.5px] font-medium text-ink">Clear saved copy of chats</div>
-              <p className="text-[11.5px] text-ink-muted">zWork keeps a copy of your chat list to show while it starts up. Clearing it doesn't delete any chats.</p>
-            </div>
-            <button
-              onClick={() => {
-                try {
-                  localStorage.removeItem("zwork:cached-chats");
-                  localStorage.removeItem("zwork:cached-summaries");
-                  localStorage.removeItem("zwork:cache-version");
-                  alert("Cleared. Your chats are still there.");
-                } catch {
-                  alert("Couldn't clear it. Try again.");
-                }
-              }}
-              className="press ring-focus inline-flex h-8 shrink-0 items-center rounded-lg border border-error/30 bg-error/10 px-3 text-[12.5px] font-medium text-error transition-colors hover:bg-error/15"
-            >
-              Clear
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {!IS_WEB && <LogsSection />}
-
-      {!IS_WEB && <RuntimeSection />}
-
-      {/* Default model */}
-      <section className="rounded-2xl border border-line bg-paper-raised p-4">
-        <Field label="Default model" description="The AI model new chats start with. You can switch in any chat.">
-          <div className="relative">
-            <select
-              value={defaultModel}
-              onChange={async (e) => {
-                setDefaultModel(e.target.value);
-                await onSave({ default_model: e.target.value });
-              }}
-              className="ring-focus w-full appearance-none rounded-lg border border-line bg-paper px-3 py-2 pr-10 text-[13px] text-ink hover:border-line-strong focus:border-line-strong focus:outline-none cursor-pointer transition-colors"
-            >
-              {models.map((m) => (
-                <option key={m.id} value={m.id} className="bg-paper text-ink">
-                  {m.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-          </div>
-        </Field>
-      </section>
-
-      {/* Local credential config toggle */}
-      <section className="rounded-2xl border border-line bg-paper-raised p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <div className="text-[13px] font-medium text-ink">Use my Claude Code sign-in</div>
-            <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-              If you use Claude Code on this computer and haven't added a key here, zWork can use the same account.
+          )}
+        </Row>
+        {pairError && <p className="py-3 text-[11.5px] text-error">{pairError}</p>}
+        {pairing && !extensionConnected && (
+          <div className="space-y-3 py-3.5">
+            <ol className="list-decimal space-y-2 pl-4 text-[12px] leading-relaxed text-ink-muted marker:text-ink-faint">
+              <li>
+                In Chrome, go to chrome://extensions and turn on Developer mode (top right). Then drag the zWork
+                extension folder onto that page.
+                {pairing.extension_dir && (
+                  <Button
+                    className="ml-0 mt-1.5 block"
+                    onClick={() => api.openFile(pairing.extension_dir!, true).catch(() => {})}
+                  >
+                    Show the folder
+                  </Button>
+                )}
+              </li>
+              <li>Click the zWork button in Chrome's toolbar and type this code:</li>
+            </ol>
+            <div className="pl-4 text-[22px] font-semibold tabular-nums tracking-[0.25em] text-ink">{pairing.code}</div>
+            <p className="pl-4 text-[11.5px] text-ink-muted">
+              The code works for 10 minutes. When Chrome connects, this turns to Connected.
             </p>
           </div>
-          <span className="mt-0.5">
-            <Switch
-              checked={useClaude}
-              onChange={() => {
-                const next = !useClaude;
-                setUseClaude(next);
-                void onSave({ use_claude_code_config: next });
-              }}
-              label="Use my Claude Code sign-in"
-            />
-          </span>
+        )}
+      </Group>
+
+      <Group title="Safety">
+        <Row
+          label="Skip the check before risky actions"
+          hint="zWork normally stops and asks before anything that can't be undone, like deleting a folder or wiping a disk. Turn this on only if you want it to go ahead without asking. Keep it off unless you're sure."
+        >
+          <Switch
+            checked={autoApproveDestructive}
+            onChange={() => setAutoApproveDestructive(!autoApproveDestructive)}
+            label="Skip the check before risky actions"
+          />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+function Notice({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
+  return (
+    <div className="py-3">
+      <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
+        <span className="mt-0.5 shrink-0 text-warning [&_svg]:h-4 [&_svg]:w-4">{icon}</span>
+        <div className="min-w-0 flex-1">
+          <div className="text-[12px] font-medium text-ink">{title}</div>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">{children}</p>
         </div>
-      </section>
-
-      {/* Desktop companion + its keyboard shortcut */}
-      {COMPANION_ENABLED && IS_TAURI && !IS_WEB && (
-        <>
-          <CompanionSection />
-          <GlobalShortcutSection />
-        </>
-      )}
-
-      {/* Prompt Templates */}
-      <TemplatesSection />
+      </div>
     </div>
+  );
+}
+
+// ---------------- Privacy ----------------
+
+const linkButton =
+  "press ring-focus inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-paper px-3 text-[12.5px] font-medium text-ink transition-colors hover:bg-state-hover";
+
+function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: SaveSettings }) {
+  const [telemetryEnabled, setTelemetryEnabled] = useState(!!settings?.telemetry_enabled);
+  useEffect(() => setTelemetryEnabled(!!settings?.telemetry_enabled), [settings?.telemetry_enabled]);
+  const [cleared, setCleared] = useState<"done" | "failed" | null>(null);
+
+  const clearCache = () => {
+    try {
+      localStorage.removeItem("zwork:cached-chats");
+      localStorage.removeItem("zwork:cached-summaries");
+      localStorage.removeItem("zwork:cache-version");
+      setCleared("done");
+    } catch {
+      setCleared("failed");
+    }
+  };
+
+  return (
+    <>
+      <PanelHeader
+        title="Privacy"
+        description="Your chats and files stay on this computer. They only go to the AI model you picked, to get an answer."
+      />
+
+      <Group title="Your data">
+        <Row
+          label="Share anonymous usage stats"
+          hint="Counts like how often zWork is opened and which features get used, so we know what to improve. Never your messages, replies, file names, keys, or screenshots."
+        >
+          <Switch
+            checked={telemetryEnabled}
+            onChange={() => {
+              const next = !telemetryEnabled;
+              setTelemetryEnabled(next);
+              void onSave({ telemetry_enabled: next });
+            }}
+            label="Share anonymous usage stats"
+          />
+        </Row>
+        <Row
+          label="Your content is never collected"
+          badge={<Badge tone="success">Always</Badge>}
+          hint="What you type, what zWork writes back, and your files are never sent to us. This can't be turned off."
+        />
+        <Row
+          label="Clear saved copy of chats"
+          hint={
+            cleared === "done"
+              ? "Cleared. Your chats are still there."
+              : cleared === "failed"
+                ? <span className="text-error">Couldn't clear it. Try again.</span>
+                : "zWork keeps a copy of your chat list to show while it starts up. Clearing it doesn't delete any chats."
+          }
+        >
+          <Button onClick={clearCache} disabled={cleared === "done"}>
+            {cleared === "done" ? "Cleared" : "Clear"}
+          </Button>
+        </Row>
+      </Group>
+
+      <Group title="Policies">
+        <Row label="Privacy Policy" hint="What zWork collects and what it never does.">
+          <a href="https://tryzwork.app/privacy" target="_blank" rel="noopener noreferrer" className={linkButton}>
+            Open <ExternalLink className="h-3 w-3" />
+          </a>
+        </Row>
+        <Row label="Terms of Service" hint="The rules for using zWork.">
+          <a href="https://tryzwork.app/terms" target="_blank" rel="noopener noreferrer" className={linkButton}>
+            Open <ExternalLink className="h-3 w-3" />
+          </a>
+        </Row>
+      </Group>
+    </>
   );
 }
 
 // ---------------- Desktop companion ----------------
 
-function CompanionSection() {
+function CompanionRows() {
   const crew = useApp((s) => s.crew);
   const fetchCrew = useApp((s) => s.fetchCrew);
   const [on, setOn] = useState(() => localStorage.getItem(COMPANION_KEY) !== "off");
@@ -1522,37 +1936,25 @@ function CompanionSection() {
   };
 
   return (
-    <section className="rounded-2xl border border-line bg-paper-raised p-4 space-y-3">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <div className="text-[13px] font-medium text-ink">Show a companion on your desktop</div>
-          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-            A small crewmate that floats over your other apps. Click it to chat, drag it anywhere, and it lets you know when a task is done.
-          </p>
-        </div>
-        <span className="mt-0.5">
-          <Switch checked={on} onChange={() => apply(!on, crewId)} label="Show a companion on your desktop" />
-        </span>
-      </div>
+    <>
+      <Row
+        label="Show a companion on your desktop"
+        hint="A small crewmate that floats over your other apps. Click it to chat, drag it anywhere, and it lets you know when a task is done."
+      >
+        <Switch checked={on} onChange={() => apply(!on, crewId)} label="Show a companion on your desktop" />
+      </Row>
       {on && crew.length > 1 && (
-        <Field label="Who it is" description="New chats you start from the companion go to this crewmate.">
-          <div className="relative">
-            <select
-              value={crewId || crew[0].id}
-              onChange={(e) => apply(true, e.target.value)}
-              className="ring-focus w-full appearance-none rounded-lg border border-line bg-paper px-3 py-2 pr-10 text-[13px] text-ink hover:border-line-strong focus:border-line-strong focus:outline-none cursor-pointer transition-colors"
-            >
-              {crew.map((m) => (
-                <option key={m.id} value={m.id} className="bg-paper text-ink">
-                  {m.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-          </div>
-        </Field>
+        <Row label="Who it is" hint="New chats you start from the companion go to this crewmate.">
+          <Select label="Who it is" value={crewId || crew[0].id} onChange={(v) => apply(true, v)}>
+            {crew.map((m) => (
+              <option key={m.id} value={m.id} className="bg-paper text-ink">
+                {m.name}
+              </option>
+            ))}
+          </Select>
+        </Row>
       )}
-    </section>
+    </>
   );
 }
 
@@ -1560,10 +1962,11 @@ function CompanionSection() {
 
 const OVERLAY_SHORTCUT_KEY = "zwork:overlay-shortcut";
 
-function GlobalShortcutSection() {
+function GlobalShortcutRow() {
   const [shortcut, setShortcut] = useState<string>(() => {
     return localStorage.getItem(OVERLAY_SHORTCUT_KEY) || "Control+Alt+Space";
   });
+  const [error, setError] = useState<string | null>(null);
 
   // On mount, sync the stored shortcut with the Tauri backend
   useEffect(() => {
@@ -1577,10 +1980,12 @@ function GlobalShortcutSection() {
         console.warn("Failed to sync overlay shortcut:", e);
       }
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleChange = async (newShortcut: string) => {
     if (!IS_TAURI || IS_WEB) return;
+    setError(null);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("register_overlay_shortcut", { shortcutStr: newShortcut });
@@ -1592,32 +1997,26 @@ function GlobalShortcutSection() {
       }
     } catch (e) {
       console.error("Failed to register overlay shortcut:", e);
-      alert(`Failed to register shortcut: ${e instanceof Error ? e.message : String(e)}`);
+      setError("That shortcut is taken or can't be used. Try a different one.");
     }
   };
 
   return (
-    <section className="rounded-2xl border border-line bg-paper-raised p-4 space-y-3">
-      <div>
-        <h3 className="text-[14px] font-semibold text-ink">Keyboard shortcut</h3>
-        <p className="text-[12px] text-ink-muted mt-1 leading-relaxed">
-          Works from any app, even when zWork isn&rsquo;t in front.
-        </p>
-      </div>
-      <div className="border-t border-line" />
+    <div className="py-3.5">
       <KeybindRecorder
-        label="Chat with your companion"
-        description="Opens the companion's chat on top of whatever you're doing; press it again to close. Use ⌘, ⌃, ⌥ or ⇧ plus one other key."
+        label="Keyboard shortcut"
+        description="Opens the companion's chat from any app, even when zWork isn't in front. Press it again to close. Use ⌘, ⌃, ⌥ or ⇧ plus one other key."
         value={shortcut}
         onChange={handleChange}
       />
-    </section>
+      {error && <p className="mt-1.5 text-[11.5px] text-error">{error}</p>}
+    </div>
   );
 }
 
 // ---------------- Memory ----------------
 
-function MemoryPanel() {
+function MemoryPanel({ onOpenProfile }: { onOpenProfile: () => void }) {
   const memoryContent = useApp((s) => s.memoryContent);
   const refreshMemory = useApp((s) => s.refreshMemory);
   const saveMemory = useApp((s) => s.saveMemory);
@@ -1635,32 +2034,39 @@ function MemoryPanel() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h2 className="text-[17px] font-semibold tracking-tight text-ink">Memory</h2>
-        <p className="mt-1 text-[13px] leading-5 text-ink-muted">
-          Things zWork remembers about you and your work, in every chat. It only adds to this when you ask it to remember something. You can edit it here.
-        </p>
-      </div>
+    <>
+      <PanelHeader
+        title="Memory"
+        description="Things zWork remembers about you and your work, in every chat. It only adds to this when you ask it to remember something."
+      />
 
-      <section>
-        <textarea
-          value={draft}
-          onChange={(e) => { setDraft(e.target.value); setDirty(true); }}
-          rows={12}
-          className="ring-focus block w-full resize-y rounded-2xl border border-line bg-paper-raised px-4 py-3 font-mono text-[12.5px] leading-5 text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none"
-          placeholder="- No memories saved yet"
-        />
-        <div className="mt-3 flex items-center justify-between">
-          <p className="text-[11.5px] text-ink-faint">
-            {dirty ? "Unsaved changes" : "Saved"}
-          </p>
-          <Button variant="primary" disabled={!dirty || saving} onClick={save}>
-            {saving ? "Saving…" : "Save"}
-          </Button>
+      <Group title="Saved memories" hint="One per line. Edit or remove anything you don't want zWork to keep.">
+        <div className="py-3">
+          <textarea
+            value={draft}
+            onChange={(e) => { setDraft(e.target.value); setDirty(true); }}
+            rows={12}
+            aria-label="Saved memories"
+            className="ring-focus block w-full resize-y rounded-lg border border-line bg-paper px-3 py-2.5 font-mono text-[12.5px] leading-5 text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none"
+            placeholder="- No memories saved yet"
+          />
+          <div className="mt-3 flex items-center justify-between">
+            <p className="text-[11.5px] text-ink-faint">{dirty ? "Unsaved changes" : "Saved"}</p>
+            <Button variant="primary" disabled={!dirty || saving} onClick={save}>
+              {saving ? "Saving…" : "Save"}
+            </Button>
+          </div>
         </div>
-      </section>
-    </div>
+      </Group>
+
+      <p className="text-[12px] leading-relaxed text-ink-muted">
+        To change your name or how zWork replies,{" "}
+        <button type="button" onClick={onOpenProfile} className="font-medium text-ink underline-offset-2 hover:underline">
+          edit your profile
+        </button>
+        .
+      </p>
+    </>
   );
 }
 
@@ -1673,6 +2079,7 @@ function TemplatesSection() {
   const [trigger, setTrigger] = useState("");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   const persist = (next: PromptTemplate[]) => {
     setTemplates(next);
@@ -1684,6 +2091,7 @@ function TemplatesSection() {
     setTrigger("");
     setTitle("");
     setBody("");
+    setError(null);
     setShowForm(false);
   };
 
@@ -1692,6 +2100,7 @@ function TemplatesSection() {
     setTrigger(tpl.trigger);
     setTitle(tpl.title);
     setBody(tpl.body);
+    setError(null);
     setShowForm(true);
   };
 
@@ -1703,7 +2112,7 @@ function TemplatesSection() {
       (t) => t.trigger === cleanTrigger && t.id !== editId,
     );
     if (conflict) {
-      alert(`A template with the trigger "/${cleanTrigger}" already exists.`);
+      setError(`You already have a template called /${cleanTrigger}.`);
       return;
     }
     if (editId) {
@@ -1729,18 +2138,17 @@ function TemplatesSection() {
   };
 
   return (
-    <section className="rounded-2xl border border-line bg-paper-raised p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-[14px] font-semibold text-ink">Prompt templates</h3>
-          <p className="mt-1 text-[12px] text-ink-muted">
-            Saved prompts you can insert by typing{" "}
-            <code className="font-mono text-[11.5px]">/trigger</code> in the
-            composer.
-          </p>
-        </div>
-        <button
-          type="button"
+    <Group
+      title="Prompt templates"
+      hint={
+        <>
+          Saved prompts you can drop into a chat by typing <code className="font-mono text-[11.5px]">/</code> and the
+          template's name.
+        </>
+      }
+      action={
+        <Button
+          icon={<Plus />}
           onClick={() => {
             if (showForm && !editId) {
               resetForm();
@@ -1749,72 +2157,57 @@ function TemplatesSection() {
               setTrigger("");
               setTitle("");
               setBody("");
+              setError(null);
               setShowForm(true);
             }
           }}
-          className="press ring-focus inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-paper px-3 text-[12.5px] font-medium text-ink transition-colors hover:bg-state-hover"
         >
-          <Plus className="h-3.5 w-3.5" />
           New template
-        </button>
-      </div>
-
-      <div className="mt-3 divide-y divide-line-soft border-t border-line-soft">
-        {templates.length === 0 && !showForm && (
-          <p className="pt-3 text-[12.5px] text-ink-muted">No templates yet.</p>
-        )}
-        {templates.map((tpl) => (
-          <div
-            key={tpl.id}
-            className="py-2.5"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium text-ink">{tpl.title}</span>
-                  <span className="rounded-full border border-line px-1.5 py-px font-mono text-[10.5px] text-ink-muted">
-                    /{tpl.trigger}
-                  </span>
-                </div>
-                <p className="mt-1 truncate text-[11.5px] text-ink-muted">
-                  {tpl.body.replace(/\s+/g, " ").trim().slice(0, 120)}
-                </p>
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => startEdit(tpl)}
-                  className="press ring-focus rounded-md px-2 py-1 text-[12px] text-ink-muted hover:bg-state-hover hover:text-ink"
-                >
-                  Edit
-                </button>
-                <IconButton
-                  icon={<Trash2 />}
-                  label="Delete"
-                  size="sm"
-                  onClick={() => remove(tpl.id)}
-                />
-              </div>
+        </Button>
+      }
+    >
+      {templates.length === 0 && !showForm && (
+        <p className="py-3.5 text-[12.5px] text-ink-muted">No templates yet.</p>
+      )}
+      {templates.map((tpl) => (
+        <div key={tpl.id} className="flex items-start justify-between gap-2 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-medium text-ink">{tpl.title}</span>
+              <span className="rounded-full border border-line px-1.5 py-px font-mono text-[10.5px] text-ink-muted">
+                /{tpl.trigger}
+              </span>
             </div>
+            <p className="mt-1 truncate text-[11.5px] text-ink-muted">
+              {tpl.body.replace(/\s+/g, " ").trim().slice(0, 120)}
+            </p>
           </div>
-        ))}
-      </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => startEdit(tpl)}
+              className="press ring-focus rounded-md px-2 py-1 text-[12px] text-ink-muted hover:bg-state-hover hover:text-ink"
+            >
+              Edit
+            </button>
+            <IconButton icon={<Trash2 />} label="Delete" size="sm" onClick={() => remove(tpl.id)} />
+          </div>
+        </div>
+      ))}
 
       {showForm && (
-        <div className="mt-4 border-t border-line pt-4">
+        <div className="py-4">
           <div className="mb-2 flex items-center justify-between">
-            <h4 className="text-[12.5px] font-semibold text-ink">
-              {editId ? "Edit template" : "New template"}
-            </h4>
+            <h4 className="text-[12.5px] font-semibold text-ink">{editId ? "Edit template" : "New template"}</h4>
             <IconButton icon={<X />} label="Cancel" size="sm" onClick={resetForm} />
           </div>
           <div className="flex flex-col gap-3">
-            <Field label="Trigger" description="Lowercase, dashes only. Used as /trigger in the composer.">
+            <Field label="Name" description="Lowercase letters, numbers and dashes. You type /name in a chat to use it.">
               <input
                 value={trigger}
                 onChange={(e) => setTrigger(e.target.value)}
                 placeholder="summarize"
-                className="block w-full rounded-lg border border-line bg-paper px-3 py-2 font-mono text-[12.5px] text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none"
+                className={cn(inputClass, "font-mono")}
               />
             </Field>
             <Field label="Title">
@@ -1822,18 +2215,19 @@ function TemplatesSection() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Summarize"
-                className="block w-full rounded-lg border border-line bg-paper px-3 py-2 text-[12.5px] text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none"
+                className={inputClass}
               />
             </Field>
-            <Field label="Body" description="The text inserted into the composer when the template is chosen.">
+            <Field label="Text" description="What goes into the message box when you pick this template.">
               <textarea
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 rows={6}
-                placeholder="Summarize the following clearly and concisely…"
-                className="block w-full resize-y rounded-lg border border-line bg-paper px-3 py-2 font-mono text-[12.5px] leading-5 text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none"
+                placeholder="Summarize the following clearly and briefly…"
+                className={cn(inputClass, "resize-y leading-5")}
               />
             </Field>
+            {error && <p className="text-[12px] text-error">{error}</p>}
             <div className="flex items-center justify-end gap-2">
               <Button onClick={resetForm}>Cancel</Button>
               <Button
@@ -1847,7 +2241,7 @@ function TemplatesSection() {
           </div>
         </div>
       )}
-    </section>
+    </Group>
   );
 }
 
@@ -1858,6 +2252,7 @@ function AccountPanel() {
   const isLoadingAuth = useApp((s) => s.isLoadingAuth);
   const signInWithGoogle = useApp((s) => s.signInWithGoogle);
   const signOut = useApp((s) => s.signOut);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSignIn = async () => {
     // Web build: the desktop invoke("begin_desktop_auth") path doesn't exist
@@ -1866,36 +2261,26 @@ function AccountPanel() {
       startWebGoogleSignIn();
       return;
     }
+    setError(null);
     try {
       await signInWithGoogle();
-    } catch (error) {
-      alert(`Sign in failed: ${error instanceof Error ? error.message : "Unknown error"}`);
+    } catch {
+      setError("Couldn't sign you in. Try again.");
     }
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h2 className="text-[17px] font-semibold tracking-tight text-ink">Account</h2>
-        <p className="mt-1 text-[13px] leading-5 text-ink-muted">
-          Sign in with Google to sync your data across devices.
-        </p>
-      </div>
+    <>
+      <PanelHeader title="Account" description="Sign in with Google to use zWork's own models and keep your data in sync." />
 
-      <section className="rounded-2xl border border-line bg-paper-raised p-4">
+      <section className={cn(settingsCard, "p-4")}>
         {user ? (
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              {user.picture && (
-                <img
-                  src={user.picture}
-                  alt={user.name}
-                  className="h-10 w-10 rounded-full"
-                />
-              )}
-              <div>
-                <p className="text-[14px] font-medium text-ink">{user.name}</p>
-                <p className="text-[12px] text-ink-muted">{user.email}</p>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex min-w-0 items-center gap-3">
+              {user.picture && <img src={user.picture} alt="" className="h-10 w-10 rounded-full" />}
+              <div className="min-w-0">
+                <p className="truncate text-[14px] font-medium text-ink">{user.name}</p>
+                <p className="truncate text-[12px] text-ink-muted">{user.email}</p>
               </div>
             </div>
             <Button icon={<LogOut />} onClick={signOut}>
@@ -1930,8 +2315,9 @@ function AccountPanel() {
             {isLoadingAuth ? "Signing in…" : "Sign in with Google"}
           </button>
         )}
+        {error && <p className="mt-3 text-[12px] text-error">{error}</p>}
       </section>
-    </div>
+    </>
   );
 }
 
@@ -1959,11 +2345,9 @@ function Field({
   );
 }
 
-/** Python + Node that zWork installs for itself, so office files, skills and
- *  `npx` / `uvx` connectors work without the user installing developer tools. */
 /** "Send logs": one click uploads the error logs (no chat text, no keys)
  *  and shows a short code the user can pass to whoever is helping them. */
-function LogsSection() {
+function LogsRow() {
   const [confirmNode, confirm] = useConfirm();
   const [sending, setSending] = useState(false);
   const [code, setCode] = useState<string | null>(null);
@@ -1999,13 +2383,13 @@ function LogsSection() {
   };
 
   return (
-    <section className="rounded-2xl border border-line bg-paper-raised p-4">
+    <div className="py-3.5">
       {confirmNode}
       <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0 space-y-0.5">
-          <div className="text-[13px] font-medium text-ink">Problem with zWork?</div>
-          <p className="text-[11.5px] leading-relaxed text-ink-muted">
-            Send us zWork's error logs and tell whoever is helping you the code you get back.
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium text-ink">Send logs</div>
+          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
+            Problem with zWork? Send us its error logs and give whoever is helping you the code you get back.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -2028,11 +2412,13 @@ function LogsSection() {
         </p>
       )}
       {error && <p className="mt-3 text-[12px] text-error">{error}</p>}
-    </section>
+    </div>
   );
 }
 
-function RuntimeSection() {
+/** Python + Node that zWork installs for itself, so office files, skills and
+ *  `npx` / `uvx` connectors work without the user installing developer tools. */
+function RuntimeRow() {
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
 
   useEffect(() => {
@@ -2085,31 +2471,31 @@ function RuntimeSection() {
       detail = "Not installed yet.";
   }
 
+  const badge =
+    status.state === "ready" ? (
+      <Badge tone="success">Ready</Badge>
+    ) : status.state === "failed" ? (
+      <Badge tone="error">Failed</Badge>
+    ) : status.state === "installing" ? (
+      <Badge tone="warning">Installing</Badge>
+    ) : (
+      <Badge>Not installed</Badge>
+    );
+
   return (
-    <section className="rounded-2xl border border-line bg-paper-raised p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium text-ink flex items-center gap-2">
-            Built-in tools
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                status.state === "ready"
-                  ? "bg-success"
-                  : status.state === "failed"
-                    ? "bg-error"
-                    : "bg-warning animate-pulse"
-              }`}
-            />
-          </div>
-          <div className="mt-0.5 text-[12px] text-ink-muted">
-            What zWork uses to create Word, Excel, PowerPoint and PDF files and to run connectors.{" "}
-            <span className={status.state === "failed" ? "text-error" : undefined}>{detail}</span>
-          </div>
-        </div>
-        {(status.state === "failed" || status.state === "missing") && (
-          <Button onClick={() => void retry()}>{status.state === "failed" ? "Try again" : "Install"}</Button>
-        )}
-      </div>
-    </section>
+    <Row
+      label="Built-in tools"
+      badge={badge}
+      hint={
+        <>
+          What zWork uses to create Word, Excel, PowerPoint and PDF files and to run connectors.{" "}
+          <span className={status.state === "failed" ? "text-error" : undefined}>{detail}</span>
+        </>
+      }
+    >
+      {(status.state === "failed" || status.state === "missing") && (
+        <Button onClick={() => void retry()}>{status.state === "failed" ? "Try again" : "Install"}</Button>
+      )}
+    </Row>
   );
 }

@@ -225,6 +225,10 @@ pub async fn me() -> impl IntoResponse {
 }
 
 pub fn display_name() -> String {
+    let chosen = settings::load_profile().name;
+    if !chosen.trim().is_empty() {
+        return chosen.trim().to_string();
+    }
     let p = crate::paths::onboarding_path();
     if p.exists() {
         if let Ok(content) = std::fs::read_to_string(&p) {
@@ -645,6 +649,8 @@ pub struct SettingsPatch {
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
     pub account_tier: Option<String>,
+    /// Settings → Profile. Replaces the whole profile.
+    pub profile: Option<settings::Profile>,
 }
 
 pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse {
@@ -688,6 +694,10 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
         };
     }
 
+    if let Some(profile) = patch.profile {
+        s.profile = profile.clamp();
+    }
+
     settings::save(&mut s);
     Json(settings::public_view(&s))
 }
@@ -703,6 +713,9 @@ pub struct SettingsPublic {
     pub custom_models: Vec<settings::CustomModel>,
     pub telegram_chat_id: String,
     pub account_tier: String,
+    pub profile: settings::Profile,
+    /// The name zWork calls the user right now (profile, onboarding, or OS user).
+    pub display_name: String,
     /// `memory::ENABLED`: the UI hides its memory screens when false.
     pub memory_enabled: bool,
 }
@@ -1238,7 +1251,12 @@ pub async fn list_projects() -> impl IntoResponse {
         for entry in entries.flatten() {
             let meta_path = entry.path().join("project.json");
             if let Ok(content) = std::fs::read_to_string(&meta_path) {
-                if let Ok(proj) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut proj) = serde_json::from_str::<serde_json::Value>(&content) {
+                    let id = proj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if let Some(folder) = project_folder_setting(&id) {
+                        proj["folder"] = json!(folder.to_string_lossy());
+                        proj["folder_missing"] = json!(!folder.is_dir());
+                    }
                     projects.push(proj);
                 }
             }
@@ -1262,11 +1280,26 @@ pub struct CreateProjectRequest {
     pub description: String,
     #[serde(default)]
     pub icon: String,
+    /// Where the project lives on disk. Empty: a new folder in Documents/zWork.
+    #[serde(default)]
+    pub folder: String,
 }
 
 pub async fn create_project(Json(req): Json<CreateProjectRequest>) -> impl IntoResponse {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let now = chrono::Utc::now().timestamp_millis();
+
+    let folder = if req.folder.trim().is_empty() {
+        default_project_folder(&req.name)
+    } else {
+        std::path::PathBuf::from(req.folder.trim())
+    };
+    if let Some(problem) = folder_problem(&folder) {
+        return Json(json!({ "error": problem }));
+    }
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        return Json(json!({ "error": format!("Couldn't make the folder: {e}") }));
+    }
 
     let project = serde_json::json!({
         "id": id,
@@ -1276,6 +1309,7 @@ pub async fn create_project(Json(req): Json<CreateProjectRequest>) -> impl IntoR
         "created_at": now,
         "updated_at": now,
         "chat_ids": [],
+        "folder": folder.to_string_lossy(),
     });
 
     let dir = crate::paths::project_dir(&id);
@@ -1283,6 +1317,8 @@ pub async fn create_project(Json(req): Json<CreateProjectRequest>) -> impl IntoR
     let meta_path = dir.join("project.json");
     let _ = std::fs::write(&meta_path, serde_json::to_string_pretty(&project).unwrap_or_default());
 
+    let mut project = project;
+    project["folder_missing"] = json!(false);
     Json(serde_json::json!({ "project": project }))
 }
 
@@ -1292,6 +1328,7 @@ pub struct UpdateProjectRequest {
     pub description: Option<String>,
     pub starred: Option<bool>,
     pub icon: Option<String>,
+    pub folder: Option<String>,
 }
 
 pub async fn update_project(
@@ -1318,19 +1355,56 @@ pub async fn update_project(
     if let Some(icon) = req.icon {
         project["icon"] = json!(icon);
     }
+    if let Some(folder) = req.folder {
+        let folder = std::path::PathBuf::from(folder.trim());
+        if let Some(problem) = folder_problem(&folder) {
+            return Json(json!({ "error": problem }));
+        }
+        if !folder.is_dir() {
+            return Json(json!({ "error": "That folder doesn't exist" }));
+        }
+        project["folder"] = json!(folder.to_string_lossy());
+    }
     project["updated_at"] = json!(chrono::Utc::now().timestamp_millis());
 
     let _ = std::fs::write(&meta_path, serde_json::to_string_pretty(&project).unwrap_or_default());
 
+    if let Some(folder) = project_folder_setting(&project_id) {
+        project["folder"] = json!(folder.to_string_lossy());
+        project["folder_missing"] = json!(!folder.is_dir());
+    }
     Json(json!({ "project": project }))
 }
 
-pub async fn delete_project(Path(project_id): Path<String>) -> impl IntoResponse {
+#[derive(Deserialize, Default)]
+pub struct DeleteProjectQuery {
+    #[serde(default)]
+    pub delete_chats: bool,
+}
+
+/// Removes the project's own data (instructions, notes). Its chats move out of
+/// it unless `delete_chats` is set. The folder the user chose is never touched.
+pub async fn delete_project(
+    Path(project_id): Path<String>,
+    Query(q): Query<DeleteProjectQuery>,
+) -> impl IntoResponse {
     let Some(dir) = safe_project_dir(&project_id) else {
         return Json(json!({ "ok": false, "error": "Project not found" }));
     };
     if !dir.exists() {
         return Json(json!({ "ok": false, "error": "Project not found" }));
+    }
+    for summary in chatstore::list_all() {
+        if summary.get("project_id").and_then(|v| v.as_str()) != Some(project_id.as_str()) {
+            continue;
+        }
+        let Some(chat_id) = summary.get("id").and_then(|v| v.as_str()) else { continue };
+        if q.delete_chats {
+            chatstore::delete(chat_id);
+        } else if let Some(mut chat) = chatstore::get(chat_id) {
+            chat.project_id = String::new();
+            chatstore::save(&chat);
+        }
     }
     match std::fs::remove_dir_all(&dir) {
         Ok(_) => Json(json!({ "ok": true })),
@@ -1914,13 +1988,95 @@ pub(crate) fn display_file_name(stored: &str) -> &str {
     }
 }
 
-/// Files the user added to a project, sorted by name: (stored name, shown name, full path, size).
+/// Where a project lives: the folder the user chose, or, for projects made
+/// before folders, its files folder in zWork's data. May not exist (moved, unplugged).
+pub(crate) fn project_folder_setting(project_id: &str) -> Option<std::path::PathBuf> {
+    let dir = safe_project_dir(project_id)?;
+    let meta = std::fs::read_to_string(dir.join("project.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())?;
+    match meta.get("folder").and_then(|v| v.as_str()).map(str::trim) {
+        Some(f) if !f.is_empty() => Some(std::path::PathBuf::from(f)),
+        _ => {
+            let files = dir.join("files");
+            let _ = std::fs::create_dir_all(&files);
+            Some(files)
+        }
+    }
+}
+
+/// The project's folder when it's there to work in.
+pub(crate) fn project_folder(project_id: &str) -> Option<std::path::PathBuf> {
+    project_folder_setting(project_id).filter(|p| p.is_dir())
+}
+
+/// A new, unused folder for a project: Documents/zWork/<name>, or <name> (2)…
+fn default_project_folder(name: &str) -> std::path::PathBuf {
+    let docs = dirs::document_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
+        .unwrap_or_else(|| crate::paths::home_dir().join("projects-files"));
+    let base = docs.join("zWork");
+    let clean: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = clean.trim().trim_matches('.').trim();
+    let clean = if clean.is_empty() { "Project" } else { clean };
+    let free = |p: &std::path::Path| !p.exists() || std::fs::read_dir(p).map_or(false, |mut d| d.next().is_none());
+    let first = base.join(clean);
+    if free(&first) {
+        return first;
+    }
+    (2..1000).map(|n| base.join(format!("{clean} ({n})"))).find(|p| free(p)).unwrap_or(first)
+}
+
+/// Why a folder can't hold a project, or None when it can.
+pub(crate) fn folder_problem(folder: &std::path::Path) -> Option<&'static str> {
+    if !folder.is_absolute() {
+        return Some("Choose a folder on this computer");
+    }
+    if folder.exists() && !folder.is_dir() {
+        return Some("That's a file, not a folder");
+    }
+    let norm = |p: &std::path::Path| p.components().collect::<std::path::PathBuf>();
+    let folder = norm(folder);
+    if folder.parent().is_none() {
+        return Some("Choose a folder inside your home folder, not the whole disk");
+    }
+    if let Some(home) = dirs::home_dir().map(|h| norm(&h)) {
+        if folder == home {
+            return Some("Choose a folder inside your home folder, not the home folder itself");
+        }
+        let roots = [dirs::document_dir(), dirs::desktop_dir(), dirs::download_dir()];
+        if roots.iter().flatten().any(|r| norm(r) == folder) {
+            return Some("Choose a folder inside Documents, Desktop or Downloads, not the whole of it");
+        }
+        if folder.starts_with(home.join("Library")) {
+            return Some("That folder belongs to the system");
+        }
+    }
+    if folder.starts_with(norm(&crate::paths::home_dir())) {
+        return Some("That folder is where zWork keeps its own data");
+    }
+    let s = folder.to_string_lossy().to_lowercase();
+    let system = ["/system", "/library", "/applications", "/usr", "/bin", "/sbin", "/etc", "/private", "/var", "/opt", "/dev", "/volumes/recovery"];
+    if cfg!(unix) && system.iter().any(|p| s == *p || s.starts_with(&format!("{p}/"))) {
+        return Some("That folder belongs to the system");
+    }
+    if cfg!(windows) && (s.contains(":\\windows") || s.contains(":\\program files") || s.contains(":\\programdata")) {
+        return Some("That folder belongs to the system");
+    }
+    None
+}
+
+/// Files at the top of a project's folder, sorted by name: (stored name, shown name, full path, size).
 pub(crate) fn project_files(project_id: &str) -> Vec<(String, String, std::path::PathBuf, u64)> {
-    let Some(dir) = safe_project_dir(project_id).map(|d| d.join("files")) else { return Vec::new() };
+    let Some(dir) = project_folder(project_id) else { return Vec::new() };
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
         .flatten()
+        .take(5000)
         .filter_map(|entry| {
             let path = entry.path();
             let meta = path.metadata().ok()?;
@@ -1928,7 +2084,7 @@ pub(crate) fn project_files(project_id: &str) -> Vec<(String, String, std::path:
                 return None;
             }
             let stored = path.file_name()?.to_string_lossy().to_string();
-            if stored.starts_with('.') {
+            if stored.starts_with('.') || stored.starts_with("~$") || stored == "desktop.ini" {
                 return None;
             }
             let shown = display_file_name(&stored).to_string();
@@ -1937,6 +2093,44 @@ pub(crate) fn project_files(project_id: &str) -> Vec<(String, String, std::path:
         .collect();
     files.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     files
+}
+
+/// What the agent sees of a project's folder each turn: newest first, folders
+/// summarised, at most `limit` lines. Nothing is read, only listed.
+pub(crate) fn project_folder_listing(folder: &std::path::Path, limit: usize) -> (Vec<String>, usize) {
+    let mut entries: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(5000)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.starts_with("~$") || name == "desktop.ini" {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let line = if meta.is_dir() {
+                let count = std::fs::read_dir(entry.path()).map_or(0, |d| d.count());
+                format!("{name}/ (folder, {count} items)")
+            } else {
+                format!("{name} ({})", human_size(meta.len()))
+            };
+            Some((when, line))
+        })
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    let total = entries.len();
+    (entries.into_iter().take(limit).map(|(_, l)| l).collect(), total)
+}
+
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{} KB", b / (1 << 10)),
+        b => format!("{b} bytes"),
+    }
 }
 
 pub async fn list_project_files(Path(project_id): Path<String>) -> impl IntoResponse {
@@ -1953,8 +2147,8 @@ pub async fn upload_project_files(
     Path(project_id): Path<String>,
     Json(body): Json<UploadBody>,
 ) -> impl IntoResponse {
-    let Some(dir) = safe_project_dir(&project_id).map(|d| d.join("files")) else {
-        return Json(json!({ "error": "Project not found", "files": [] }));
+    let Some(dir) = project_folder(&project_id) else {
+        return Json(json!({ "error": "Can't find this project's folder", "files": [] }));
     };
     let _ = std::fs::create_dir_all(&dir);
     let mut created = Vec::new();
@@ -1990,10 +2184,10 @@ pub async fn delete_project_file(
     if filename.contains('/') || filename.contains('\\') || filename == "." || filename == ".." {
         return Json(json!({ "error": "Invalid filename" }));
     }
-    let Some(dir) = safe_project_dir(&project_id) else {
-        return Json(json!({ "error": "Project not found" }));
+    let Some(dir) = project_folder(&project_id) else {
+        return Json(json!({ "error": "Can't find this project's folder" }));
     };
-    let path = dir.join("files").join(&filename);
+    let path = dir.join(&filename);
     if path.is_file() {
         match std::fs::remove_file(&path) {
             Ok(()) => Json(json!({ "ok": true })),
@@ -3341,7 +3535,43 @@ mod claude_model_tests {
 
 #[cfg(test)]
 mod project_file_tests {
-    use super::{clean_file_name, display_file_name, free_file_path, safe_project_dir};
+    use super::{clean_file_name, display_file_name, folder_problem, free_file_path, project_folder_listing, safe_project_dir};
+
+    #[test]
+    fn project_folders_stay_out_of_whole_drives_and_system_places() {
+        let home = dirs::home_dir().unwrap();
+        assert!(folder_problem(std::path::Path::new("relative/path")).is_some());
+        assert!(folder_problem(std::path::Path::new("/")).is_some());
+        assert!(folder_problem(&home).is_some());
+        assert!(folder_problem(&home.join("Library/Caches/x")).is_some());
+        if let Some(docs) = dirs::document_dir() {
+            assert!(folder_problem(&docs).is_some());
+            assert!(folder_problem(&docs.join("Taxes 2026")).is_none());
+        }
+        assert!(folder_problem(&crate::paths::home_dir().join("projects")).is_some());
+        if cfg!(unix) {
+            assert!(folder_problem(std::path::Path::new("/System/Library")).is_some());
+            assert!(folder_problem(std::path::Path::new("/usr/local/bin")).is_some());
+        }
+    }
+
+    #[test]
+    fn the_folder_listing_is_newest_first_and_capped() {
+        let dir = std::env::temp_dir().join(format!("zwork-pl-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("Receipts")).unwrap();
+        std::fs::write(dir.join(".DS_Store"), b"x").unwrap();
+        for n in 0..5 {
+            std::fs::write(dir.join(format!("f{n}.txt")), vec![0u8; 2048]).unwrap();
+        }
+        let (lines, total) = project_folder_listing(&dir, 3);
+        assert_eq!(total, 6);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| !l.contains(".DS_Store")));
+        let (all, _) = project_folder_listing(&dir, 10);
+        assert!(all.iter().any(|l| l == "Receipts/ (folder, 0 items)"));
+        assert!(all.iter().any(|l| l == "f0.txt (2 KB)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn upload_names_stay_inside_the_folder() {

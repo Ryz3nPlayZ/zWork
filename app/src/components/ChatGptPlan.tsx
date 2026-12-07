@@ -9,7 +9,7 @@ export function ChatGptPlan() {
   const state = status.state ?? "signed_out";
 
   return (
-    <section className="rounded-2xl border border-line bg-paper-raised p-4">
+    <section className="rounded-2xl bg-paper hairline-ring p-4">
       <div className="flex items-center gap-2">
         <h3 className="text-[14px] font-semibold text-ink">Use your ChatGPT subscription</h3>
         {state === "connected" && <Badge tone="success">Connected</Badge>}

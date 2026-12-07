@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zWork sidebar mockups</title>
+<style>
+/* VOICE: a product spec in zWork's own parchment UI, calm and exact.
+   IDEA: the shipped app, frozen mid-use, with notes in the margin.
+   PICTURE: a live app window whose sidebar slides into a project and back.
+   COLOUR and TYPE: zWork tokens from design.md (paper, ink, line); system sans.
+   LAYOUT: window first, then Settings, New project, decisions; stacks under 860px. */
+:root{color-scheme:light dark;
+--paper:light-dark(rgb(242 240 232),rgb(22 22 24));--soft:light-dark(rgb(238 236 228),rgb(26 26 29));
+--raised:light-dark(rgb(234 232 224),rgb(31 31 34));--sunken:light-dark(rgb(246 244 236),rgb(18 18 20));
+--side:light-dark(rgb(236 234 226),rgb(20 20 22));--ink:light-dark(rgb(48 46 40),rgb(236 236 234));
+--muted:light-dark(rgb(110 106 96),rgb(160 160 157));--faint:light-dark(rgb(140 135 124),rgb(120 120 118));
+--line:light-dark(rgb(218 214 202),rgb(45 45 49));--sel:light-dark(rgb(48 46 40 / .08),rgb(236 236 234 / .09));
+--note:light-dark(#8a5a12,#e4b866);--bg:light-dark(rgb(228 226 216),rgb(12 12 13))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(4vw,16px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(26px,3.4vw,38px);line-height:1.08;margin:0 0 8px;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:22px;line-height:1.15;margin:0 0 6px;letter-spacing:-.01em}
+.lede{color:var(--muted);max-width:68ch;margin:0}
+.scroll{display:flex;gap:6px;overflow-x:auto;margin-top:18px;padding-bottom:4px}
+.scroll a{flex:none;color:var(--ink);text-decoration:none;font-size:13px;border:1px solid var(--line);border-radius:999px;padding:6px 12px;background:var(--paper)}
+.scroll a:focus-visible,button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:28px;align-items:start;margin-top:22px}
+.notes{font-size:13.5px;color:var(--muted)}.notes h3{font-size:13px;color:var(--ink);margin:18px 0 4px}.notes h3:first-child{margin-top:0}
+.notes p{margin:0}
+.win{background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 18px 50px -24px rgb(0 0 0 / .35);display:flex;height:560px}
+.side{width:248px;flex:none;background:var(--side);border-right:1px solid var(--line);position:relative;overflow:hidden;font-size:13px}
+.track{display:flex;width:496px;height:100%;will-change:transform}
+.pane{width:248px;height:100%;display:flex;flex-direction:column;padding:12px 8px 0;transition:opacity .15s}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;padding:4px 8px 14px}
+.dot{width:22px;height:22px;border-radius:50%;background:var(--ink);flex:none}
+.row{display:flex;align-items:center;gap:9px;width:100%;border:0;background:none;color:var(--muted);font:inherit;text-align:left;padding:6px 8px;border-radius:7px;cursor:pointer;min-height:30px}
+.row:hover{color:var(--ink);background:var(--sel)}.row.on{background:var(--sel);color:var(--ink);font-weight:600}
+.row .i{width:16px;text-align:center;flex:none;opacity:.8}.row .r{margin-left:auto;font-size:11px;color:var(--faint)}
+.tag{margin-left:auto;font-size:10.5px;color:var(--faint);border:1px solid var(--line);border-radius:5px;padding:0 5px;white-space:nowrap}
+.lab{font-size:11.5px;color:var(--faint);padding:12px 8px 3px;display:flex;justify-content:space-between}
+.list{flex:1;overflow:auto;scrollbar-width:none}
+.acct{border-top:1px solid var(--line);margin:0 -8px;padding:10px 16px;display:flex;align-items:center;gap:9px;font-size:13px}
+.av{width:24px;height:24px;border-radius:50%;background:var(--raised);border:1px solid var(--line);display:grid;place-items:center;font-size:10px;font-weight:600}
+.left{margin-left:auto;font-size:11px;color:var(--muted)}
+.meter{height:3px;background:var(--line);border-radius:2px;margin-top:3px;width:62px}.meter i{display:block;height:100%;width:62%;background:var(--ink);border-radius:2px}
+.folder{font-size:11.5px;color:var(--muted);padding:0 8px 8px 33px;font-family:ui-monospace,Menlo,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.main{flex:1;display:flex;flex-direction:column;background:var(--paper)}
+.bar{height:46px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 18px;font-size:13px;color:var(--muted);gap:6px}
+.bar b{color:var(--ink);font-weight:600}.crumb{border:0;background:none;color:var(--muted);font:inherit;cursor:pointer;padding:2px 4px;border-radius:5px}.crumb:hover{background:var(--sel);color:var(--ink)}
+.body{flex:1;overflow:auto;padding:22px 26px}
+.card{background:var(--raised);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.card h4{margin:0 0 4px;font-size:13.5px}.card p{margin:0;font-size:12.5px;color:var(--muted)}
+.bubble{background:var(--raised);border-radius:12px;padding:10px 14px;max-width:70%;margin-left:auto;font-size:13.5px}
+.reply{font-size:13.5px;margin:16px 0;max-width:62ch}
+.file{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:12.5px;background:var(--paper)}
+.composer{margin:0 22px 18px;border:1px solid var(--line);border-radius:14px;padding:12px 14px;color:var(--faint);font-size:13.5px;display:flex;gap:8px;align-items:center;background:var(--sunken)}
+.chip{font-size:11.5px;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:1px 7px;background:var(--paper)}
+.btn{font:inherit;font-size:12.5px;height:32px;border-radius:8px;padding:0 12px;border:1px solid var(--line);background:var(--paper);color:var(--ink);cursor:pointer}
+.btn.pri{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.set{display:flex;height:560px}.snav{width:210px;flex:none;border-right:1px solid var(--line);padding:14px 10px;overflow:auto;font-size:13px}
+.search{border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--faint);font-size:12.5px;margin-bottom:6px;background:var(--paper)}
+.new{font-size:9.5px;font-weight:600;color:var(--note);margin-left:auto}
+.sbody{flex:1;overflow:auto;padding:22px 28px}.sbody h3{font-size:20px;margin:0}.sbody>p{color:var(--muted);font-size:13px;margin:4px 0 18px}
+.grp{font-size:13px;font-weight:600;margin:18px 0 6px}
+.srow{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:11px 14px;border-bottom:1px solid var(--line);font-size:13px}
+.srow:last-child{border:0}.srow small{display:block;color:var(--muted);font-size:12px}
+.box{background:var(--raised);border:1px solid var(--line);border-radius:14px}
+.sw{width:30px;height:18px;border-radius:9px;background:var(--ink);position:relative;flex:none}.sw::after{content:"";position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:50%;background:var(--paper)}
+.sw.off{background:var(--line)}.sw.off::after{right:auto;left:2px}
+kbd{font:11px ui-monospace,Menlo,monospace;border:1px solid var(--line);border-radius:5px;padding:1px 6px;background:var(--paper);white-space:nowrap}
+.allow{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:8px 0 4px}.allow i{display:block;height:100%;width:38%;background:var(--ink)}
+.dlg{max-width:460px;background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 18px 50px -24px rgb(0 0 0 / .35)}
+.fld{margin-top:14px;font-size:13px}.fld label{display:block;font-weight:600;margin-bottom:5px}
+.inp{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--sunken);font-size:13.5px}
+.opt{display:flex;gap:9px;align-items:flex-start;padding:9px 10px;border:1px solid var(--line);border-radius:10px;margin-top:6px}
+.opt.on{border-color:var(--ink)}.rad{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--ink);flex:none;margin-top:3px}.opt.on .rad{box-shadow:inset 0 0 0 3px var(--paper);background:var(--ink)}
+.opt small{display:block;color:var(--muted);font-family:ui-monospace,Menlo,monospace;font-size:11.5px}
+ol.dec{padding-left:20px;max-width:78ch}ol.dec li{margin:10px 0}ol.dec b{display:block}
+.mark{font-size:12px;color:var(--faint);margin-top:8px}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.win,.set{height:auto;min-height:520px}}
+@media(max-width:640px){.win{flex-direction:column}.side{width:100%;height:470px}.track{width:200%}.pane{width:50%}.main{min-height:380px}
+.set{flex-direction:column}.snav{width:auto;border-right:0;border-bottom:1px solid var(--line);display:flex;gap:4px;overflow-x:auto}.snav .lab,.snav .search{display:none}.snav .row{flex:none;width:auto}.cards{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.track{transition:none}}
+</style>
+</head>
+<body>
+<header class="band">
+<h1>A sidebar you can step into a project from, and always step back out of</h1>
+<p class="lede">Mockups for the sidebar, Settings and Projects proposal (docs/SIDEBAR_SETTINGS_PROJECTS.md). Click a project row, swipe sideways with two fingers on the sidebar, or press ⌘[ to go back. Sample names and numbers throughout.</p>
+<nav class="scroll" aria-label="Sections"><a href="#slide">Sidebar and projects</a><a href="#settings-mock">Settings</a><a href="#new-project">New project</a><a href="#decisions">Decisions</a></nav>
+</header>
+
+<section class="band" id="slide" style="padding-top:0">
+<h2>The sidebar always holds the chat you have open</h2>
+<p class="lede">Home lists every chat, project chats included with a tag. A project slides in from the right and lists only its chats, with "All chats" pinned on top and your latest other chats underneath.</p>
+<div class="grid">
+<div class="win" aria-label="zWork window mockup">
+ <aside class="side" id="side">
+  <div class="track" id="track">
+   <div class="pane" id="home" aria-label="All chats"></div>
+   <div class="pane" id="proj" aria-label="Project Taxes 2026" inert></div>
+  </div>
+ </aside>
+ <div class="main"><div class="bar" id="bar"></div><div class="body" id="body"></div><div class="composer" id="comp"></div></div>
+</div>
+<div class="notes">
+ <h3>Four nav rows, not eight</h3><p>New chat, Inbox, Scheduled, Crew. Connectors and Skills move to Settings; Finance is opt-in. Analytics and Plan become Settings › Usage &amp; plan.</p>
+ <h3>One account row at the foot</h3><p>Avatar, name and allowance left. It opens Settings, Usage &amp; plan, Keyboard shortcuts, Help, Sign out.</p>
+ <h3>The door stays open</h3><p>"All chats" is the first row in a project. "Recent elsewhere" opens any of your last three other chats and slides home on the way.</p>
+ <h3>Motion</h3><p>Critically damped spring, no overshoot on a click. A swipe tracks your fingers 1:1, carries its speed into the spring, and can be reversed mid-flight. Reduced motion gets a short crossfade.</p>
+ <div class="ctl"><button class="btn" id="go">Open Taxes 2026</button><button class="btn" id="back">‹ All chats</button></div>
+ <p class="sr" aria-live="polite" id="live"></p>
+</div>
+</div>
+</section>
+
+<section class="band" id="settings-mock">
+<h2>Settings, grouped by who it's about</h2>
+<p class="lede">New sections are marked. Click any section to see what it holds. Computer access is left as it is for the permissions work; Memory is a placeholder for the memory research.</p>
+<div class="grid">
+<div class="win set" aria-label="Settings mockup"><nav class="snav" id="snav"></nav><div class="sbody" id="sbody"></div></div>
+<div class="notes">
+ <h3>What the other apps have that zWork lacked</h3><p>Usage and plan in Settings, notifications, launch at login, a shortcut list, voice options, data export and delete-all, updates, help.</p>
+ <h3>Already half built</h3><p>Launch at login exists in the app code with no switch. The shortcut list is a modal. The updater runs but Settings only shows a version number.</p>
+ <h3>Left for later</h3><p>Chat retention, app language (needs translation work) and archived chats.</p>
+</div>
+</div>
+</section>
+
+<section class="band" id="new-project">
+<h2>A project is a folder you already understand</h2>
+<p class="lede">Asked once, when you make it. The default needs no knowledge of folders. From then on that folder is where zWork works and where it saves what it makes, and it reads files there only when the task needs them.</p>
+<div class="grid">
+<div class="dlg" role="img" aria-label="New project dialog mockup">
+ <h2 style="font-size:17px">New project</h2>
+ <div class="fld"><label>Name</label><div class="inp">Taxes 2026</div></div>
+ <div class="fld"><label>Folder</label>
+  <div class="opt on"><span class="rad"></span><div>New folder<small>Documents/zWork/Taxes 2026</small></div></div>
+  <div class="opt"><span class="rad"></span><div>Use a folder I already have…<small>Opens Finder</small></div></div>
+ </div>
+ <div class="fld"><label>What's it for? <span style="font-weight:400;color:var(--faint)">optional</span></label><div class="inp" style="color:var(--faint)">Receipts, forms and letters for this year's return</div></div>
+ <div class="ctl" style="justify-content:flex-end;margin-top:18px"><span class="btn">Cancel</span><span class="btn pri">Create</span></div>
+</div>
+<div class="notes">
+ <h3>Inside the folder</h3><p>Reading and saving need no prompt. Deleting or overwriting your own files still asks.</p>
+ <h3>Guards</h3><p>Not your home folder, the whole Documents or Desktop, or system folders. A warning past about 5,000 files, or if another project already uses it.</p>
+ <h3>If the folder moves</h3><p>The project says it can't find it and offers Locate…; until then files go to the usual outputs folder.</p>
+ <h3>Existing projects</h3><p>Keep working on their current files folder, with a quiet offer to choose a real one.</p>
+</div>
+</div>
+</section>
+
+<section class="band" id="decisions">
+<h2>Five decisions before building</h2>
+<ol class="dec">
+<li><b>Connectors and Skills move into Settings, and Finance is opt-in?</b>Recommended: yes; Finance stays on for people who have already used it.</li>
+<li><b>Projects slide in as their own sidebar, or expand inline like ChatGPT?</b>Recommended: slide, with "All chats" on top and "Recent elsewhere" below.</li>
+<li><b>Project chats show in the main list with a tag?</b>Recommended: yes. Today they are hidden from it entirely.</li>
+<li><b>Folder required at creation, with a new Documents/zWork folder as default, and made files saved in the folder itself rather than a zWork subfolder?</b>Recommended: yes to both.</li>
+<li><b>Settings in this PR: the moves plus the cheap gaps, with export, delete-all, retention and app language in a later one?</b>Recommended: yes.</li>
+</ol>
+<p class="mark">Names, chats and figures on this page are samples.</p>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const chats=[
+ {id:"c1",t:"Q3 receipts",p:"Taxes 2026",b:"Today"},{id:"c2",t:"Email to landlord",b:"Today"},
+ {id:"c3",t:"Thesis outline",p:"Thesis",b:"Today"},{id:"c4",t:"1099 from the bank",p:"Taxes 2026",b:"This week"},
+ {id:"c5",t:"Weekly status report",b:"This week"},{id:"c6",t:"Estimated payments",p:"Taxes 2026",b:"This week"},
+ {id:"c7",t:"Lease renewal letter",p:"Rental flat",b:"Earlier"},{id:"c8",t:"Course schedule",b:"Earlier"}];
+let open="c2", inProj=false;
+const row=(i,l,r,on,act)=>`<button class="row${on?" on":""}" data-a="${act||""}"><span class="i" aria-hidden="true">${i}</span><span>${esc(l)}</span>${r?`<span class="r">${esc(r)}</span>`:""}</button>`;
+const chatRow=(c,tag)=>`<button class="row${open===c.id?" on":""}" data-chat="${c.id}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.t)}</span>${tag&&c.p?`<span class="tag">${esc(c.p)}</span>`:""}</button>`;
+const acct=`<div class="acct"><span class="av">JD</span><span>Jamie Doe</span><span class="left">62% left<span class="meter"><i></i></span></span></div>`;
+function render(){
+ const by=b=>chats.filter(c=>c.b===b);
+ $("home").innerHTML=`<div class="brand"><span class="dot"></span>zWork</div>
+  ${row("✎","New chat","⌘N",false)}${row("✉","Inbox","3")}${row("◷","Scheduled")}${row("☺","Crew")}
+  <div class="list"><div class="lab"><span>Projects</span><span>+</span></div>
+  ${row("▸","Taxes 2026","",false,"proj")}${row("▸","Thesis")}${row("▸","Rental flat")}${row(" ","All projects")}
+  ${["Today","This week","Earlier"].map(b=>`<div class="lab">${b}</div>${by(b).map(c=>chatRow(c,true)).join("")}`).join("")}</div>${acct}`;
+ const pc=chats.filter(c=>c.p==="Taxes 2026"), other=chats.filter(c=>c.p!=="Taxes 2026").slice(0,3);
+ $("proj").innerHTML=`${row("‹","All chats","⌘[",false,"home")}
+  <div class="brand" style="padding:14px 8px 2px"><span class="i" aria-hidden="true">▣</span>Taxes 2026<span style="margin-left:auto;color:var(--faint)">⋯</span></div>
+  <div class="folder" title="~/Documents/zWork/Taxes 2026">~/Documents/zWork/Taxes 2026</div>
+  ${row("✎","New chat in Taxes","",open===null&&inProj,"newp")}${row("☰","Instructions")}${row("▤","Files in the folder","12")}
+  <div class="list"><div class="lab">Chats</div>${pc.map(c=>chatRow(c)).join("")}
+  <div class="lab">Recent elsewhere</div>${other.map(c=>chatRow(c,true)).join("")}</div>${acct}`;
+ const c=chats.find(x=>x.id===open);
+ if(!c){
+  $("bar").innerHTML=`<b>Taxes 2026</b><span style="margin-left:auto;font-family:ui-monospace,Menlo,monospace;font-size:11.5px">~/Documents/zWork/Taxes 2026</span>`;
+  $("body").innerHTML=`<h3 style="margin:0;font-size:20px">Taxes 2026</h3><p style="color:var(--muted);font-size:13px;margin:4px 0 0">Receipts, forms and letters for this year's return</p>
+   <div class="cards"><div class="card"><h4>Instructions</h4><p>Use my 2025 return as the template. Round to whole dollars.</p></div>
+   <div class="card"><h4>Files in the folder · 12</h4><p>1099-INT Bank.pdf · Receipts Q3.xlsx · W-2 2026.pdf · and 9 more</p></div>
+   <div class="card"><h4>What zWork remembers here</h4><p>Filing jointly. Home office is 12% of the flat.</p></div>
+   <div class="card"><h4>Memory</h4><p>Use what zWork knows about you in this project: on</p></div></div>`;
+  $("comp").innerHTML=`<span class="chip">Taxes 2026 ✕</span>Start a chat in Taxes 2026`;return;}
+ $("bar").innerHTML=c.p?`<button class="crumb" data-a="proj">${esc(c.p)}</button>›<b>${esc(c.t)}</b>`:`<b>${esc(c.t)}</b>`;
+ $("body").innerHTML=`<div class="bubble">${c.p?"Add up the Q3 receipts and flag anything over $500.":"Draft a short email asking the landlord to fix the heating."}</div>
+  <p class="reply">${c.p?"Done. 41 receipts, $3,218 in total; two are over $500. I saved the summary next to your other files:":"Here's a polite draft you can send as is or change:"}</p>
+  ${c.p?`<span class="file">▤ Q3 receipts summary.xlsx</span>`:`<div class="card" style="max-width:62ch"><p>Hi Sam, the heating in the living room stopped working on Monday…</p></div>`}`;
+ $("comp").innerHTML=`${c.p?`<span class="chip">${esc(c.p)}</span>`:""}Reply to zWork`;
+}
+// Critically damped spring on the track, interruptible from its on-screen value.
+const W=()=>$("home").offsetWidth, reduce=matchMedia("(prefers-reduced-motion: reduce)");
+let x=0,v=0,target=0,raf=0,last=0;
+function setX(px){$("track").style.transform=`translateX(${px}px)`;}
+function tick(t){const dt=Math.min(.032,(t-last)/1000||.016);last=t;const w=2*Math.PI/.35;
+ for(let i=0;i<4;i++){const h=dt/4;v+=(-w*w*(x-target)-2*w*v)*h;x+=v*h;}
+ setX(x);if(Math.abs(x-target)<.3&&Math.abs(v)<5){x=target;v=0;setX(x);raf=0;return;}raf=requestAnimationFrame(tick);}
+function go(p,vel){inProj=p;target=p?-W():0;if(vel!==undefined)v=vel;
+ $("home").inert=p;$("proj").inert=!p;$("live").textContent=p?"Taxes 2026":"All chats";
+ if(reduce.matches){const pane=$(p?"proj":"home");x=target;v=0;setX(x);pane.style.opacity=0;requestAnimationFrame(()=>pane.style.opacity=1);return;}
+ if(!raf){last=performance.now();raf=requestAnimationFrame(tick);}}
+// Two-finger swipe: 1:1 tracking, rubber band at the ends, momentum picks the side.
+let hist=[],idle=0;
+$("side").addEventListener("wheel",e=>{if(Math.abs(e.deltaX)<=Math.abs(e.deltaY))return;e.preventDefault();
+ cancelAnimationFrame(raf);raf=0;const min=-W();x-=e.deltaX;
+ if(x>0)x=x*0.35;if(x<min)x=min+(x-min)*0.35;setX(x);
+ const now=performance.now();hist.push([now,-e.deltaX]);hist=hist.filter(h=>now-h[0]<100);
+ clearTimeout(idle);idle=setTimeout(()=>{const s=hist.reduce((a,h)=>a+h[1],0);const vel=s/0.1;hist=[];
+  const proj=x+(vel/1000)*0.998/(1-0.998);const p=proj<-W()/2;
+  if(p&&!chats.find(c=>c.id===open&&c.p==="Taxes 2026"))open=null;if(!p&&open===null)open="c2";render();go(p,vel);},90);
+},{passive:false});
+function enterProject(){if(!chats.find(c=>c.id===open&&c.p==="Taxes 2026"))open=null;render();go(true);}
+function leave(){if(open===null)open="c2";render();go(false);}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-a],[data-chat]");if(!b)return;
+ const a=b.dataset.a,id=b.dataset.chat;
+ if(a==="proj")enterProject();else if(a==="home")leave();else if(a==="newp"){open=null;render();}
+ else if(id){open=id;const c=chats.find(x=>x.id===id);render();
+  // Invariant: in a project, opening a chat from elsewhere slides home; home never moves by itself.
+  if(inProj&&c.p!=="Taxes 2026")go(false);}});
+$("go").onclick=enterProject;$("back").onclick=leave;
+addEventListener("keydown",e=>{if((e.metaKey||e.ctrlKey)&&e.key==="["&&inProj){e.preventDefault();leave();}});
+addEventListener("resize",()=>{target=inProj?-W():0;x=target;setX(x);});
+render();
+
+// Settings mock
+const secs=[
+ ["You",[["Profile"],["Account"],["Usage & plan",1]]],
+ ["App",[["General"],["Appearance"],["Notifications",1],["Keyboard shortcuts",1],["Voice",1]]],
+ ["AI",[["Models"],["Memory"]]],
+ ["What zWork can use",[["Computer access"],["Connected apps",1],["Skills",1]]],
+ ["Data",[["Privacy & data"],["Help & about",1]]]];
+const sw=(on)=>`<span class="sw${on?"":" off"}" aria-hidden="true"></span>`;
+const R=(l,h,c)=>`<div class="srow"><span>${esc(l)}${h?`<small>${esc(h)}</small>`:""}</span>${c||""}</div>`;
+const G=(t,rows)=>`<div class="grp">${esc(t)}</div><div class="box">${rows.join("")}</div>`;
+const panels={
+ "Usage & plan":["Your plan, what's left this month, and what you've used it on.",
+  `<div class="box" style="padding:14px 16px"><div style="display:flex;justify-content:space-between;font-size:13px"><b>zWork Plus · $12/month</b><span class="btn" style="display:inline-flex;align-items:center">Change plan</span></div><div class="allow"><i></i></div><div style="font-size:12px;color:var(--muted)">38% used · 62% left · resets on 1 January</div></div>`+
+  G("This month",[R("Chats","148"),R("Scheduled runs","22"),R("Most used","Writing and documents · 41%")])+G("Billing",[R("Invoices","Sent to the email on your account",`<span class="btn" style="display:inline-flex;align-items:center">View</span>`)])],
+ "Notifications":["When zWork should get your attention while you're in another app.",
+  G("Tell me when",[R("A task finishes","Only when zWork isn't the window in front",sw(1)),R("zWork needs your OK","Before a risky step, or when it has a question",sw(1)),R("A scheduled task has results","They also land in Inbox",sw(1))])+G("Style",[R("Play a sound","",sw(0)),R("Send a test notification","",`<span class="btn" style="display:inline-flex;align-items:center">Test</span>`)])],
+ "Keyboard shortcuts":["Everything you can do from the keyboard. Click a shortcut to change it.",
+  G("Chats",[R("New chat","",`<kbd>⌘ N</kbd>`),R("Search chats","",`<kbd>⌘ K</kbd>`),R("Back to all chats","",`<kbd>⌘ [</kbd>`),R("Show or hide the sidebar","",`<kbd>⌘ \\</kbd>`)])+G("App",[R("Settings","",`<kbd>⌘ ,</kbd>`),R("Bigger or smaller","",`<kbd>⌘ +</kbd> <kbd>⌘ −</kbd>`)])],
+ "General":["How zWork starts, and the language it replies in.",
+  G("Start up",[R("Open zWork when you log in","",sw(1)),R("Start in the background","So scheduled tasks run without a window",sw(0)),R("Quick-launch shortcut","Ask zWork from any app",`<kbd>⌥ Space</kbd>`)])+G("Replies",[R("Reply language","zWork answers in this unless you write in another",`<span class="btn" style="display:inline-flex;align-items:center">Match my message ▾</span>`)])+G("Sidebar",[R("Show Finance","",sw(0))])+G("Templates",[R("Saved prompts","4 templates",`<span class="btn" style="display:inline-flex;align-items:center">Edit</span>`)])],
+ "Voice":["Dictation and how it looks while you talk.",G("Dictation",[R("Shortcut","Hold to talk",`<kbd>fn</kbd>`),R("Microphone","",`<span class="btn" style="display:inline-flex;align-items:center">MacBook mic ▾</span>`),R("Spoken language","",`<span class="btn" style="display:inline-flex;align-items:center">English ▾</span>`),R("Voice glow","Moved here from Appearance",`<span class="btn" style="display:inline-flex;align-items:center">Match theme ▾</span>`)])],
+ "Help & about":["Versions, updates and help.",G("Updates",[R("Version","0.9.2 · engine 0.9.2",`<span class="btn" style="display:inline-flex;align-items:center">Check for updates</span>`),R("Install updates automatically","",sw(1)),R("What's new","")])+G("Help",[R("Contact support","We usually reply within a day"),R("Logs","Save them to send to support"),R("Welcome screen","",`<span class="btn" style="display:inline-flex;align-items:center">Redo onboarding</span>`)])],
+ "Privacy & data":["What zWork keeps, and how to take it with you or remove it.",G("Your data",[R("Help improve zWork","Anonymous usage counts only",sw(1)),R("Your chats are never used to train AI","zWork doesn't train models"),R("Clear saved copy of chats","")])+G("Take it with you",[R("Export all chats","A zip of your chats and the files zWork made",`<span class="btn" style="display:inline-flex;align-items:center">Export</span>`),R("Delete all chats","Can't be undone",`<span class="btn" style="display:inline-flex;align-items:center;color:#c0392b">Delete…</span>`)])],
+ "Memory":["Placeholder: the memory research will shape this page.",G("Saved memories",[R("What zWork knows about you","12 memories",`<span class="btn" style="display:inline-flex;align-items:center">Edit</span>`),R("Memory in projects","Coming with the memory work")])],
+ "Models":["Which AI answers, and how hard it thinks by default.",G("New chats",[R("Default model","",`<span class="btn" style="display:inline-flex;align-items:center">Auto ▾</span>`),R("Default effort","",`<span class="btn" style="display:inline-flex;align-items:center">Medium ▾</span>`)])+G("Your models",[R("zWork models","Auto · Apex"),R("Use your ChatGPT or Claude subscription","Added by the subscription work")])],
+};
+let cur="Usage & plan";
+function renderSet(){
+ $("snav").innerHTML=`<div class="search">Search settings</div>`+secs.map(([g,items])=>`<div class="lab">${esc(g)}</div>`+items.map(([n,isNew])=>`<button class="row${n===cur?" on":""}" data-s="${esc(n)}"><span>${esc(n)}</span>${isNew?`<span class="new">New</span>`:""}</button>`).join("")).join("");
+ const p=panels[cur]||["As built on this branch; unchanged by this proposal.",""];
+ $("sbody").innerHTML=`<h3>${esc(cur)}</h3><p>${esc(p[0])}</p>${p[1]}`;}
+$("snav").addEventListener("click",e=>{const b=e.target.closest("[data-s]");if(b){cur=b.dataset.s;renderSet();}});
+renderSet();
+}
+</script>
+</body>
+</html>

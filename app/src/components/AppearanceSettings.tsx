@@ -60,7 +60,7 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
     <section>
       <h3 className="text-[13.5px] font-semibold text-ink">{title}</h3>
       {hint && <p className="mt-0.5 text-[12px] text-ink-muted">{hint}</p>}
-      <div className="mt-2.5 divide-y divide-line-soft rounded-2xl border border-line bg-paper-raised px-4">{children}</div>
+      <div className="mt-2.5 divide-y divide-line-soft rounded-2xl bg-paper hairline-ring px-4">{children}</div>
     </section>
   );
 }
@@ -537,8 +537,8 @@ export function AppearanceSettings() {
         </Row>
       </Group>
 
-      {/* ---- Replies and voice ---- */}
-      <Group title="Replies and voice">
+      {/* ---- Replies ---- */}
+      <Group title="Replies">
         <Row label="Reply font" hint="The typeface zWork answers in.">
           <Select label="Reply font" value={look.messageFont} onChange={(messageFont) => patch({ messageFont, preset: look.preset })}>
             {(Object.keys(MESSAGE_FONTS) as MessageFont[]).map((f) => (
@@ -560,15 +560,6 @@ export function AppearanceSettings() {
           <Button disabled={look.messageSize === 15} onClick={() => patch({ messageSize: 15, preset: look.preset })}>
             Reset
           </Button>
-        </Row>
-        <Row label="Voice glow" hint="The light around the message box while you dictate. Match theme is rainbow on plain themes and the accent on colored ones.">
-          <Select label="Voice glow" value={look.glow} onChange={(glow) => patch({ glow, preset: look.preset })}>
-            {GLOW_STYLES.map((g) => (
-              <option key={g} value={g}>
-                {g === "auto" ? "Match theme" : g === "accent" ? "Accent color" : g[0]!.toUpperCase() + g.slice(1)}
-              </option>
-            ))}
-          </Select>
         </Row>
       </Group>
 
@@ -806,5 +797,19 @@ function Swatch({
     >
       {children}
     </button>
+  );
+}
+
+/** Settings › Voice: the light around the message box while you dictate. */
+export function VoiceGlowSelect() {
+  const { look } = useLook();
+  return (
+    <Select label="Voice glow" value={look.glow} onChange={(glow) => saveLook({ glow, preset: look.preset })}>
+      {GLOW_STYLES.map((g) => (
+        <option key={g} value={g}>
+          {g === "auto" ? "Match theme" : g === "accent" ? "Accent color" : g[0]!.toUpperCase() + g.slice(1)}
+        </option>
+      ))}
+    </Select>
   );
 }

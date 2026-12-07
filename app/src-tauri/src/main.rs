@@ -751,6 +751,34 @@ fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
     if enabled { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string())
 }
 
+/// A system notification (Settings › Notifications). The UI only sends one
+/// while zWork's window is in the background.
+#[tauri::command]
+fn notify(app: tauri::AppHandle, title: String, body: String, sound: Option<bool>) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    let mut n = app.notification().builder().title(title).body(body);
+    if sound.unwrap_or(false) {
+        n = n.sound("Default");
+    }
+    n.show().map_err(|e| e.to_string())
+}
+
+/// The system's "choose a folder" window, for a project's folder. None when cancelled.
+#[tauri::command]
+async fn choose_folder(app: tauri::AppHandle, start_in: Option<String>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut picker = app.dialog().file().set_title("Choose the project's folder");
+    if let Some(dir) = start_in.filter(|d| std::path::Path::new(d).is_dir()) {
+        picker = picker.set_directory(dir);
+    }
+    tauri::async_runtime::spawn_blocking(move || picker.blocking_pick_folder())
+        .await
+        .ok()
+        .flatten()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
 // Both backend commands are async and do their work on a blocking thread.
 // Tauri runs a plain `fn` command on the main thread, and these do network
 // round trips (up to 10s against a busy backend), wait on the backend lock
@@ -1355,6 +1383,8 @@ fn main() {
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(process_init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AT_LOGIN_ARG])))
         .plugin(UpdaterBuilder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app: &tauri::AppHandle, shortcut, event| {
@@ -1373,6 +1403,8 @@ fn main() {
         }).build())
         .invoke_handler(tauri::generate_handler![
             open_external,
+            choose_folder,
+            notify,
             log_event,
             set_app_icon,
             ensure_backend,

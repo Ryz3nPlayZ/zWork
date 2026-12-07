@@ -8,6 +8,17 @@ const SpeechCtor: any =
 /** False in WebView2 (Windows) and older browsers; the mic button is hidden there. */
 export const dictationSupported = !!SpeechCtor;
 
+/** The language you speak when dictating; empty = the computer's language. */
+export const DICTATION_LANG_KEY = "zwork.dictation.lang";
+
+export function dictationLang(): string {
+  try {
+    return window.localStorage.getItem(DICTATION_LANG_KEY) || navigator.language || "en-US";
+  } catch {
+    return navigator.language || "en-US";
+  }
+}
+
 /** "mic" = microphone blocked; "speech" = speech recognition turned off for the app. */
 export type DictationBlock = "mic" | "speech" | null;
 
@@ -68,7 +79,7 @@ export function useDictation(getText: () => string, setText: (text: string) => v
     const rec = new SpeechCtor();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = navigator.language || "en-US";
+    rec.lang = dictationLang();
     const typed = io.current.getText().trimEnd();
     const lead = typed ? `${typed} ` : "";
     rec.onresult = (e: any) => {

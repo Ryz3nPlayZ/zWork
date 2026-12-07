@@ -28,12 +28,13 @@ export function TodoPanel() {
   const allDone = completed === todos.length;
 
   return (
-    <div className="mb-2 overflow-hidden rounded-2xl border border-line bg-paper-raised">
+    // Solid bg-paper like the composer below it: bg-paper-raised turns into a 5% tint over a wallpaper.
+    <div className="mb-2 overflow-hidden rounded-2xl bg-paper hairline-ring">
       <button
         type="button"
         aria-expanded={!collapsed}
         onClick={() => setCollapsed(!collapsed)}
-        className="press flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-state-hover"
+        className="flex w-full outline-none focus-visible:bg-state-hover items-center gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-state-hover"
       >
         {allDone ? (
           <Check className="h-3.5 w-3.5 shrink-0 text-accent" />

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Pencil, Check, X, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ArrowLeft, NotebookPen, History } from "lucide-react";
+import { Pencil, Check, X, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ChevronRight, NotebookPen, History } from "lucide-react";
 import { GlideGroup } from "./Glide";
 import { useApp } from "../lib/store";
 import { api } from "../lib/api";
@@ -37,7 +37,8 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
   const rename = useApp((s) => s.renameChat);
   const retry = useApp((s) => s.retry);
   const setView = useApp((s) => s.setView);
-  const setActiveProject = useApp((s) => s.setActiveProject);
+  const openProject = useApp((s) => s.openProject);
+  const chatProject = useApp((s) => (chat?.projectId ? s.projects.find((p) => p.id === chat.projectId) : undefined));
   const regenerateMessage = useApp((s) => s.regenerateMessage);
   const forkFromMessage = useApp((s) => s.forkFromMessage);
   const flagBadResponse = useApp((s) => s.flagBadResponse);
@@ -210,18 +211,19 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
           )}
         >
           <div className="flex min-w-0 items-center gap-2">
-            {chat.projectId && (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveProject(chat.projectId!);
-                  setView("projects");
-                }}
-                className="press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-ink-muted hover:bg-state-hover hover:text-ink"
-                title="Back to project"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-              </button>
+            {chat.projectId && chatProject && !embedded && (
+              // Breadcrumb: "Taxes 2026 ›" before the title. Opens the project and its sidebar.
+              <span className="flex min-w-0 shrink items-center gap-0.5" data-no-drag>
+                <button
+                  type="button"
+                  onClick={() => openProject(chat.projectId!)}
+                  className="press max-w-[180px] truncate rounded-md px-1.5 py-1 text-[13px] text-ink-muted hover:bg-state-hover hover:text-ink"
+                  title={`Open ${chatProject.name}`}
+                >
+                  {chatProject.name}
+                </button>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden />
+              </span>
             )}
             {crewMember && !embedded && (
               <span data-no-drag title={`Crew member: ${crewMember.name}`} className="inline-flex shrink-0">
