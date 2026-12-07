@@ -2,6 +2,8 @@
 
 Date: 2026-12-06. This note covers what zWork remembers today, how other products do memory, and what zWork should build. It is research only; no code changed.
 
+**Update, 2026-12-07:** the owner decided to build on an open-source memory project rather than write one. [Section 4](#4-pick-build-on-ai-memory) names it. The half-built memory is switched off in [pull request 210](https://github.com/Ryz3nPlayZ/zWork/pull/210), so section 1 describes the code before that.
+
 It builds on [agent-memory-and-token-efficiency.md](agent-memory-and-token-efficiency.md) (2026-11-21), which surveys open-source memory methods. Two of that note's findings are fixed since: `save_memory` can now replace and remove, and the clock moved out of the system prompt.
 
 ## 1. What zWork has today
@@ -180,7 +182,7 @@ All preprints, 2026, read from the abstract only. The findings are the authors' 
 
 zWork's users come back for the same jobs: this week's expense report, this month's invoice chasing. The memory worth most is **how to do the job**: which folder, which template, what to leave out, who it goes to, what the user corrected last time. Facts about the person come second. Both must be easy to read and fix by someone who will never open a file.
 
-Keep what works: small lists that are always in the prompt, plus search over past chats. No vector database, knowledge graph or background model calls.
+Keep what works: small lists that are always in the prompt, plus search over past chats. No vector database, knowledge graph or background model calls. (Section 4 changes where facts are stored and how project notes are found.)
 
 **The main choice.** ChatGPT, Claude and Gemini save on their own (section 2). This note recommends that zWork **offers** and the user accepts, except for a scheduled job's own notes. Saving without asking, often done by extra background model calls, repeats flattery and stale facts ([MIST](https://arxiv.org/abs/2606.10949), [STALE](https://arxiv.org/abs/2605.06527)), and gives planted text more chances to stick ([study](https://arxiv.org/abs/2606.04329)). The cost is that zWork will remember less than those apps. It is the owner's call.
 
@@ -246,7 +248,7 @@ The Profile section stays what the user writes about themselves. Memory is what 
 
 ### Build list
 
-Effort is working days for one person or agent, including tests. Rough.
+Effort is working days for one person or agent, including tests. Rough, and estimated for a hand-built store, before the choice in section 4.
 
 | Phase | Work | Effort |
 |---|---|---|
@@ -270,8 +272,61 @@ Add tasks to the lite bench:
 6. "Forget that": the entry is gone from the file, and a new chat does not repeat it unprompted.
 7. Whenever the reply says something was saved, the entry exists.
 
+## 4. Pick: build on `ai-memory`
+
+Added 2026-12-07, after the owner chose to build on an open-source project instead of writing memory from scratch. Nothing here is integrated yet.
+
+**Pick [akitaonrails/ai-memory](https://github.com/akitaonrails/ai-memory)** (Rust, [MIT](https://github.com/akitaonrails/ai-memory/blob/main/LICENSE)), used for storage, search, history and ageing only. No project found is a drop-in: all are built for developers or for servers. This one is the closest.
+
+### The field
+
+Checked on GitHub on 2026-12-07. Nothing was installed or run.
+
+| Project | How it would run in zWork | Licence | Verdict |
+|---|---|---|---|
+| [ai-memory](https://github.com/akitaonrails/ai-memory) | One Rust binary beside the sidecar; no LLM or embeddings required | MIT | **Pick** |
+| [engram](https://github.com/Gentleman-Programming/engram) | One Go binary; SQLite | MIT | Runner-up: smaller (8 MB), but memories are in a database people can't open, the viewer is a terminal UI, and a [Windows write bug](https://github.com/Gentleman-Programming/engram/issues/1937) is open |
+| [mem0](https://github.com/mem0ai/mem0) | Python or TypeScript library, or a Docker server; needs an embedding model and vector store | Apache-2.0 | Wrong packaging |
+| [Letta Code](https://github.com/letta-ai/letta-code) | A whole agent on Node, not a memory part | Apache-2.0 | Wrong packaging |
+| [Graphiti (Zep)](https://github.com/getzep/graphiti) | Python and a graph database; several model calls per item | Apache-2.0 | Wrong packaging, costly |
+| [Cognee](https://github.com/topoteretes/cognee) / [cognee-rs](https://github.com/topoteretes/cognee-rs) | Python, or Rust crates that need C++ tools to build; made for searching documents | Apache-2.0 | Heavy for this job |
+| [memU](https://github.com/NevaMind-AI/memU), [LangMem](https://github.com/langchain-ai/langmem), [Hindsight](https://github.com/hindsightai/hindsight) | Python, some with Postgres | Apache-2.0 / MIT | Wrong packaging |
+| [Basic Memory](https://github.com/basicmachines-co/basic-memory), [OpenViking](https://github.com/volcengine/OpenViking) | Python | AGPL-3.0 | Avoid in a paid closed app |
+
+### Against zWork's needs
+
+| Need | `ai-memory` |
+|---|---|
+| Local, from Rust, small server | One binary with an HTTP and MCP API. It is a second process, about 22–28 MB compressed per platform |
+| Ship in a paid app | MIT: keep the notice |
+| Maintained | v3.7.3 on 2026-12-05. Young (May 2026), fast-moving, mostly one maintainer |
+| Saves and updates facts | Markdown pages in a git folder are the source of truth; a SQLite index is rebuilt from them; an update supersedes the old page and keeps history |
+| Forgets | [Pages decay by age and use](https://github.com/akitaonrails/ai-memory/blob/main/docs/design-memory-aging.md), with no model calls; purge commands delete |
+| Per project | Workspaces and projects, plus a [profile shared across projects](https://github.com/akitaonrails/ai-memory/blob/main/docs/cross-project-profile.md) |
+| See and edit | Plain files, and outside edits are picked up. Its web view is mainly for reading, so zWork needs its own screen |
+
+### How it would plug in
+
+1. **Spike first (2–3 days), on a real Windows machine.** Native Windows is marked [Experimental](https://github.com/akitaonrails/ai-memory/blob/main/docs/support-matrix.md). Check start and stop as a child process, antivirus, paths with spaces and non-English letters, search speed and the file watcher. If it fails, use the fallback below.
+2. **Bundle a pinned release** as a Tauri sidecar: its own data folder under zWork's, this computer only, with a token. Set `embedding_provider = "none"`, because [the default downloads an 87 MB model](https://github.com/akitaonrails/ai-memory/blob/main/docs/local-embeddings.md). Give it no LLM provider, and confirm nothing runs on a schedule or downloads.
+3. **Scope:** one workspace per user; **You** is the shared profile; each zWork project and each scheduled job is a project.
+4. **Reading and writing:** `sidecar-rust` calls it over HTTP. It searches at the start of a task and puts the hits in the prompt; `save_memory` writes, changes and deletes pages. A new module takes over from `memory.rs` behind the `memory::ENABLED` switch, with a small interface so the engine can be swapped.
+5. **zWork keeps its own prompt.** The built-in consolidation prompt [is written for software engineers](https://github.com/akitaonrails/ai-memory/blob/main/crates/ai-memory-consolidate/prompts/single_consolidate_system.md), so zWork leaves it off.
+6. **zWork keeps its own screen**, as in section 3. Deleting must really delete: git keeps history, so "forget" has to use the purge path. Test that.
+
+Section 3's rules for what to save, scopes, offers and the screen still apply; `ai-memory` replaces the hand-built store and search under them. Its caps change from "everything is always in the prompt" to "the profile is, the rest is searched".
+
+One choice differs from the agent that did the survey. It suggested one extra model call at the end of every task to extract facts. Section 3 recommends offers made inside the normal reply, with no extra call. Keep section 3 unless the owner wants zWork to save on its own.
+
+### Risks and fallback
+
+- Open at the time of checking: [searches taking 47–128 s on a store whose statistics were never refreshed](https://github.com/akitaonrails/ai-memory/issues/2706), and [a request to prune a table that grows without limit](https://github.com/akitaonrails/ai-memory/issues/2703).
+- zWork would use a small slice of a large tool, and would have to sign and notarise someone else's binary.
+- **Fallback:** markdown files in the [Agent Memory Repo](https://github.com/AgentMemoryRepo/agentmemoryrepo) format (MIT) with SQLite full-text search inside the sidecar. For a few hundred facts per person this may well be less work; that is a judgement, not a measurement.
+
 ## Not verified
 
+- Nothing from the comparison in section 4 was installed or run, on any system.
 - zWork findings come from reading the code. The app was not run and nothing was measured.
 - Web pages and docs were mostly read through a fetch tool that summarises. The Hermes limits and the Cursor redirect were rechecked directly.
 - Paper findings come from abstracts, except where section 2 says a part was read.
