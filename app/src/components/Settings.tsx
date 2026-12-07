@@ -266,7 +266,7 @@ export function SettingsPage() {
                 : NAV_GROUPS.map((group, gi) => (
                     <div key={gi} className="contents lg:flex lg:flex-col lg:gap-0.5 lg:[&:not(:first-child)]:mt-3">
                       {group.label && (
-                        <div className="hidden h-6 items-center px-2 text-[11.5px] font-medium text-ink-faint lg:flex">{group.label}</div>
+                        <div className="hidden h-6 items-center px-2 text-[11.5px] font-medium text-ink-muted lg:flex">{group.label}</div>
                       )}
                       {group.sections.filter((key) => sections.includes(key)).map((key) => (
                         <NavItem key={key} section={key} active={section === key} onClick={() => openHit({ page: key })} />
