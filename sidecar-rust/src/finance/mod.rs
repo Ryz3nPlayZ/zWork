@@ -80,10 +80,11 @@ fn next_slot() -> &'static Mutex<HashMap<String, Instant>> {
 }
 
 /// Space calls to one host so a busy screen (a 500-ticker heatmap) can't burst past a
-/// free service's limit. The SEC allows 10 a second; the others publish none.
+/// free service's limit. The SEC allows 10 a second; the others publish none, so they get
+/// 20 a second, enough for the heatmap's ~50 calls to land in under 3 seconds.
 async fn throttle(url: &str) -> Result<(), String> {
     let Some(host) = host_of(url) else { return Ok(()) };
-    let gap = Duration::from_millis(if host.ends_with("sec.gov") { 120 } else { 250 });
+    let gap = Duration::from_millis(if host.ends_with("sec.gov") { 120 } else { 50 });
     let wait = {
         let mut m = next_slot().lock().unwrap();
         let now = Instant::now();
