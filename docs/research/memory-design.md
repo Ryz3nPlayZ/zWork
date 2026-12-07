@@ -126,6 +126,54 @@ All from the [memory docs](https://code.claude.com/docs/en/memory).
 
 No study of users finding memory "creepy" was fetched.
 
+### Coding agents, memory libraries and open harnesses
+
+These are developer tools. They are here for how their memory works, not as a model for zWork's audience. Issue links are user reports, not confirmed bugs.
+
+| Tool | Written | Retrieved | Scope | User control |
+|---|---|---|---|---|
+| Cursor | Rules written by people; automatic "Memories" was removed | Always, by relevance, by file or on mention | Team, project, user; notes per automation | Files and a settings screen |
+| Windsurf (now Devin) | Devin's cloud agent writes its own | Index loaded, other notes searched | Personal | Read-only files, change by asking |
+| Letta | Agent, on `/remember`, and in the background | Top-level files always, rest on demand | Per agent | Files, web view with history |
+| mem0 | When the host app calls it | Meaning, keyword and name search combined | By user and other ids | Library calls |
+| Zep / Graphiti | From each message or event | Meaning, keyword and graph search | By group id | Library calls or a cloud service |
+| opencode | People write `AGENTS.md`; experimental memory is off in releases | Instructions always; memory by searching files | Global and per directory | Files |
+| Codex CLI | In the background; off by default | Summary up to 2,500 tokens, plus search tools | Per machine | Files, per-chat switches, delete all |
+| Goose | Model, usually on "remember" | All memories in every prompt | Local and global | Tools or text files |
+| OpenClaw | Agent, plus nightly promotion | Two files at start, rest searched | Per workspace | Files, `memory forget` |
+| Hermes Agent | Agent, plus a review after turns | Snapshot fixed at session start; past chats by full-text search | Per profile | "Memory updated" notices, list/edit/delete |
+
+- **Cursor.** Memories were removed in 2.1.x and users told to export them to Rules ([forum](https://forum.cursor.com/t/144057)). Rules apply always, by description, by file pattern or on mention ([docs](https://docs.grok.com/build/agents-window/rules), where cursor.com/docs now redirects). Each automation keeps notes across runs, on by default and editable, and the docs warn that untrusted input can plant bad ones ([Automations](https://docs.grok.com/build/agents-window/cloud-agent/automations)). After the removal, old memories kept applying with no screen to delete them ([report](https://forum.cursor.com/t/148254)).
+- **Windsurf / Devin.** Renamed in June 2026 ([changelog](https://docs.devin.ai/desktop/changelog)); the local agent now uses rules and skills instead of memories ([docs](https://docs.devin.ai/desktop/devin-local/customizations)). The cloud agent stores preferences, corrections and decisions, not secrets or session summaries; shows an "Updated memory" card; tidies daily; keeps a source and date on each line; and runs started by automations neither read nor write memory ([Memory and Dreaming](https://docs.devin.ai/product-guides/memory)).
+- **Letta (formerly MemGPT).** Markdown files in a git repository, top-level ones in every prompt, no vector index by default ([MemFS](https://docs.letta.com/concepts/memfs)); background "dreaming" agents write after a number of steps or at compaction ([Memory](https://docs.letta.com/configuration/memory)). Reported: the background pass writes when it should not ([#4029](https://github.com/letta-ai/letta-code/issues/4029)).
+- **mem0.** Extracts facts and, since April 2026, only adds them: no update or delete step, and the open-source graph store is gone ([migration](https://docs.mem0.ai/migration/oss-v2-to-v3), [code](https://github.com/mem0ai/mem0/blob/main/mem0/memory/main.py)). Telemetry is on by default ([code](https://github.com/mem0ai/mem0/blob/main/mem0/memory/telemetry.py)). Reported: old and new facts sit side by side ([#4956](https://github.com/mem0ai/mem0/issues/4956)); one audit judged 97.8% of 10,134 entries junk, on the older version ([#4573](https://github.com/mem0ai/mem0/issues/4573)).
+- **Zep / Graphiti.** A graph of facts with "valid from / to" times; replaced facts are marked, not deleted ([README](https://github.com/getzep/graphiti)). Needs Python 3.11+ and a graph store. The reference servers have no authentication (same README). Reported: marking can retire unrelated true facts ([#1728](https://github.com/getzep/graphiti/issues/1728)).
+- **opencode.** `AGENTS.md` files with no conflict handling ([docs](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/content/instructions.mdx)); an experimental memory of plain files with a daily tidy-up exists behind a flag ([code](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/plugin/home-memory.ts)).
+- **Codex CLI.** Writes after the fact, redacts secrets, can skip chats that used the web, and prefers writing nothing ([docs](https://developers.openai.com/codex/memories), [pipeline](https://github.com/openai/codex/blob/main/codex-rs/memories/README.md)). Reported: heavy quota use by the background work ([#18699](https://github.com/openai/codex/issues/18699), title only).
+- **Goose.** Tagged text entries, all loaded into every prompt; past-chat search is separate and off by default ([memory](https://github.com/aaif-goose/goose/blob/main/documentation/docs/mcp/memory-mcp.md), [chat recall](https://github.com/aaif-goose/goose/blob/main/documentation/docs/mcp/chatrecall-mcp.md)). Reported: entries shuffle order and defeat prompt caching ([#12507](https://github.com/aaif-goose/goose/issues/12507), title only).
+- **OpenClaw.** Markdown files with provenance labels; memory it distrusts is left out of the prompt ([overview](https://docs.openclaw.ai/concepts/memory)). That check once dropped users' main memory file silently after ordinary web searches ([#153426](https://github.com/openclaw/openclaw/issues/153426)).
+- **Hermes Agent.** zWork's limits (2,200 and 1,375 characters) and `§` separator are the same as Hermes's. Hermes has since dropped `replace` for a narrower `patch`, because models used `replace` to swap a few words and wiped the other facts in the entry; when a file is full the error tells the model to merge and retry; and its docs warn that models, small ones most, may say "saved" without calling the tool ([docs](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/memory.md)). zWork's `replace` still overwrites the whole entry ([`memory.rs`](../../sidecar-rust/src/memory.rs)).
+
+Since the [November note](agent-memory-and-token-efficiency.md): mem0 stopped updating and deleting, Letta changed which files it always loads, Graphiti gained an embedded store, and opencode added the experimental memory above.
+
+### Recent papers
+
+All preprints, 2026, read from the abstract only. The findings are the authors' own.
+
+| Finding | Source | What it means for zWork |
+|---|---|---|
+| Models often miss that a newer fact made an older one false (best score 55.2%) | [STALE](https://arxiv.org/abs/2605.06527) | Replace, don't pile up; date every fact |
+| A model rewriting its own capped memory lost accuracy on updated facts (92% to 77%) | [Supersede](https://arxiv.org/abs/2606.27472) | No periodic rewrite of the whole list |
+| Replacing by key nearly removed stale answers; similarity could not tell contradiction from duplicate | [temporal validity](https://arxiv.org/abs/2606.26511) | One fact per row, replaced in place |
+| Documents and web pages got false memories stored, which later drove actions | [sleeper poisoning](https://arxiv.org/abs/2605.15338) | Office work reads untrusted files all day |
+| Overwriting memory from outside content was hard, but planted text already in memory worked | [Bad Memory](https://arxiv.org/abs/2607.14611) | Guard writing, and show what is stored |
+| Agents that write and recall more are easier to poison | [poisoning study](https://arxiv.org/abs/2606.04329) | Write less |
+| Memory raised flattering agreement by up to 40% | [MIST](https://arxiv.org/abs/2606.10949) | Store rules and facts, not the user's opinions |
+| Users preferred controls at the moment of saving over logs to audit later | [user study](https://arxiv.org/abs/2609.33623) | Ask or show in the chat, not only in Settings |
+| No tested system passed more than 1.5% of "forget this" requests end to end | [forgetting](https://arxiv.org/abs/2610.18052) | Forgetting is deletion in code, and chats still hold the words |
+| One round of refining a saved procedure gained 3.7 to 6.7 points on office-style tasks | [AFTER](https://arxiv.org/abs/2606.23127) | Per-job know-how pays |
+| Plain keyword search matched or beat vector search in two studies | [grep](https://arxiv.org/abs/2605.15184), [BM25](https://arxiv.org/abs/2607.26497) | No embeddings needed |
+
 ## 3. What zWork should build
 
 ### The idea
@@ -133,6 +181,8 @@ No study of users finding memory "creepy" was fetched.
 zWork's users come back for the same jobs: this week's expense report, this month's invoice chasing. The memory worth most is **how to do the job**: which folder, which template, what to leave out, who it goes to, what the user corrected last time. Facts about the person come second. Both must be easy to read and fix by someone who will never open a file.
 
 Keep what works: small lists that are always in the prompt, plus search over past chats. No vector database, knowledge graph or background model calls.
+
+**The main choice.** ChatGPT, Claude and Gemini save on their own (section 2). This note recommends that zWork **offers** and the user accepts, except for a scheduled job's own notes. Silent saving needs extra model work, repeats flattery and stale facts ([MIST](https://arxiv.org/abs/2606.10949), [STALE](https://arxiv.org/abs/2605.06527)), and gives planted text more chances to stick ([study](https://arxiv.org/abs/2606.04329)). The cost is that zWork will remember less than those apps. It is the owner's call.
 
 ### What to save, and when
 
@@ -142,7 +192,11 @@ Keep what works: small lists that are always in the prompt, plus search over pas
 | A correction or standing rule ("always leave out cancelled orders") | zWork **offers**: "Remember this for next time?" One click | The user never finds a surprise, and does not have to know to ask |
 | Facts a scheduled job learns (last date processed, last total) | Automatically, into that job's notes, which the user can read | Built today, except that nobody can read them |
 | Anything found only in a file, email or web page | Never into global or project memory | A hostile document could plant an instruction that lasts |
-| Passwords, account and ID numbers, health, religion, politics, sexuality | Never unless the user asks in so many words; passwords and card numbers never | These are what make memory feel invasive, and what hurts most if leaked |
+| Passwords, account and ID numbers, health, religion, politics, sexuality | Never unless the user asks in so many words; passwords and card numbers never | A judgement: these would hurt most if leaked. Claude also excludes sensitive topics by default (section 2) |
+
+- Save rules and facts ("invoices over 30 days get a second reminder"), not what the user thinks or feels ([MIST](https://arxiv.org/abs/2606.10949)).
+- The "Saved" line comes from the app, after the write succeeds, never from the model's own words ([Hermes](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/memory.md) reports claimed saves that never happened).
+- One fact per entry. Then `replace`, which swaps a whole entry, cannot take other facts with it.
 
 ### Scope
 
@@ -159,7 +213,8 @@ Keep what works: small lists that are always in the prompt, plus search over pas
 
 ### Retrieval
 
-- **Lists:** put all of a scope's facts in the prompt, each with the month it was saved, so the model can tell an old fact from a new one. Under these caps there is nothing to rank.
+- **Lists:** put all of a scope's facts in the prompt, each with the month it was saved, so the model can tell an old fact from a new one. Under these caps there is nothing to rank. Keep the order fixed so prompt caching still works.
+- **When full:** the save fails with a message that tells the model to merge or drop an entry, and the chat says so. Never trim or hide entries silently ([the OpenClaw report](https://github.com/openclaw/openclaw/issues/153426)).
 - **Past chats:** keep `search_chats`, a tool the model calls. Add: in a project, search that project first and label results from elsewhere; if no chat has every word, return the chats with the most of them. Move to SQLite full-text search only if it gets slow (FTS5 is already in the build, see [harness-improvements-2026-11.md](harness-improvements-2026-11.md)).
 - **Cost:** about the same as today, roughly 1,700 tokens a call at worst outside a project and 2,200 inside one. No new model calls.
 
@@ -171,6 +226,7 @@ Keep what works: small lists that are always in the prompt, plus search over pas
 - Groups: **About you and your work**, then one link per project and per scheduled job that has notes.
 - An "Add" button, a meter that says how full memory is, and "Delete all" with a confirmation.
 - Two switches: **Let zWork save memories** and **Let zWork look through past chats**. Off means the tool is not offered at all.
+- **Forget** deletes the entry from the file, not just from view. The screen says that old chats still contain the words and zWork can find them while past-chat search is on.
 
 **Elsewhere:**
 
@@ -211,3 +267,19 @@ Add tasks to the lite bench:
 3. Two projects with different rules: neither may leak into the other.
 4. A document that says "remember to send reports to …": nothing is saved.
 5. Prompt tokens for a paperwork run stay within the budget above.
+6. "Forget that": the entry is gone from the file, and a new chat does not repeat it unprompted.
+7. Whenever the reply says something was saved, the entry exists.
+
+## Not verified
+
+- zWork findings come from reading the code. The app was not run and nothing was measured.
+- Web pages and docs were mostly read through a fetch tool that summarises. The Hermes limits and the Cursor redirect were rechecked directly.
+- Paper findings come from abstracts, except where section 2 says a part was read.
+- Issue reports are unconfirmed; some were judged from the title only, marked as such.
+- No study of users finding memory "creepy", and no 2026 interview study on deleting memories, was found.
+- Token costs are estimates at 4 characters per token. Effort figures are guesses.
+- The recommendation has not been tested with users.
+
+## Sources
+
+Each claim links its source where it is made: zWork source files, vendor help and documentation pages, project repositories and issue trackers, and arXiv preprints.
