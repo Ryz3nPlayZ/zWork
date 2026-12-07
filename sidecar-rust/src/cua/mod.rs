@@ -47,6 +47,15 @@ pub fn driver_available() -> bool {
     cfg!(target_os = "macos") || std::path::Path::new(&McpClient::find_cua_binary()).is_absolute()
 }
 
+/// Is the driver installed where we will look for it? Never starts it.
+fn driver_installed() -> bool {
+    if cfg!(target_os = "macos") {
+        mcp_client::installed_app_binary().is_some()
+    } else {
+        driver_available()
+    }
+}
+
 /// Mark that a desktop control operation just happened, extending the idle
 /// window before the daemon is torn down.
 pub fn mark_desktop_use() {
@@ -1108,8 +1117,11 @@ pub async fn check_permissions(prompt: bool) -> Result<PermissionStatus, String>
             }
         }
 
+        // Not read yet. `driver_ok` means "installed" here: a driver that is
+        // installed but not running is normal (it starts on Grant or the first
+        // desktop task), and must not be shown as "not installed".
         return Ok(PermissionStatus {
-            driver_ok: false,
+            driver_ok: driver_installed(),
             accessibility: false,
             screen_recording: false,
             source: String::new(),
