@@ -290,6 +290,23 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
         );
     }
 
+    // The user's own ChatGPT plan (codes from OpenAI and chatgpt.rs).
+    let says = |code: &str| lower.contains(code) || raw_lower.contains(code);
+    if says("subscription_sharing_usage_limit_exceeded") {
+        return "You've reached your ChatGPT plan's usage limit. Check it at \
+                https://chatgpt.com/settings/usage, or pick another model."
+            .to_string();
+    }
+    if says("subscription_sharing_user_not_eligible") {
+        return "Your ChatGPT account can't be used in other apps. Pick another model.".to_string();
+    }
+    if says("subscription_sharing_usage_unavailable") {
+        return "ChatGPT can't check your plan right now. Try again in a few minutes.".to_string();
+    }
+    if says("chatgpt_plan_signed_out") {
+        return "Your ChatGPT plan was disconnected. Reconnect it in Settings → Models.".to_string();
+    }
+
     // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
     if lower.contains("504") || lower.contains("gateway timeout") {
         return format!(

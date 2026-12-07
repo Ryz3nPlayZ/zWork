@@ -2,7 +2,7 @@
 
 Date: 2026-11-16. The question was whether zWork's model is working with broken tools or badly managed context, how that compares with opencode, and whether offering too many tools hurts.
 
-Nine notes sit in this folder. This page is the summary; the notes have the evidence and file:line references.
+Ten notes sit in this folder. This page is the summary; the notes have the evidence and file:line references.
 
 | Note | What it covers |
 |---|---|
@@ -14,6 +14,7 @@ Nine notes sit in this folder. This page is the summary; the notes have the evid
 | [desktop-control-and-omp.md](desktop-control-and-omp.md) | A 2M-token run explained, the false CuaDriver permission cards, why desktop control fails, CuaDriver vs alternatives, and what to take from oh-my-pi |
 | [agent-memory-and-token-efficiency.md](agent-memory-and-token-efficiency.md) | Added 2026-11-21. Open-source agent memory (ACE, Mastra Observational Memory, LightMem and others) and token-saving work (ACON, observation masking, source-judged compaction and others), ranked by how new, how proven and how well each fits zWork, with an adoption order and licence warnings |
 | [harness-improvements-2026-11.md](harness-improvements-2026-11.md) | Added 2026-11-29. What other agent harnesses added lately (skills, plugins, connector search, code mode, memory add-ons, the new MCP version) and a ranked list of add-ons zWork should ship, each checked for fit with a single Rust binary and non-technical users |
+| [subscription-signin-terms.md](subscription-signin-terms.md) | Added 2026-12-06. Whether zWork may run on a user's own ChatGPT or Claude Pro/Max plan: official CLI as the engine, Sign in with ChatGPT, token reuse; verdicts per provider from the primary terms and docs |
 
 Every finding listed below as confirmed was checked against the code on `site/redesign` at `66636d9`. External claims spot-checked in source: Codex compacts at 90% of the window (`openai_models.rs` `auto_compact_token_limit`), and Goose at 80% capped at 225k (`context_mgmt/mod.rs`).
 

@@ -315,7 +315,12 @@ fn resolve_claude_code(settings: &settings::Settings, override_base_url: &str) -
         return None;
     }
     let env = read_claude_code_env();
-    let tok = env.get("ANTHROPIC_AUTH_TOKEN").or_else(|| env.get("ANTHROPIC_API_KEY")).filter(|t| !t.trim().is_empty())?;
+    // `sk-ant-oat…` is a Claude Pro/Max sign-in token, which Anthropic only
+    // allows in its own apps (docs/research/subscription-signin-terms.md).
+    let tok = env
+        .get("ANTHROPIC_AUTH_TOKEN")
+        .or_else(|| env.get("ANTHROPIC_API_KEY"))
+        .filter(|t| !t.trim().is_empty() && !t.trim().starts_with("sk-ant-oat"))?;
     let (base, custom) = match (override_base_url.is_empty(), env.get("ANTHROPIC_BASE_URL")) {
         (false, _) => (override_base_url.to_string(), true),
         (true, Some(b)) if !b.is_empty() => (b.clone(), true),
@@ -537,6 +542,18 @@ pub async fn get_providers() -> impl IntoResponse {
     // Push synthesized claude_code entry last so it doesn't win the default slot
     if let Some(cc_entry) = synthesized_cc {
         models.push(cc_entry);
+    }
+    for m in crate::chatgpt::models() {
+        models.push(serde_json::json!({
+            "id": format!("{}{}", crate::chatgpt::MODEL_PREFIX, m.slug),
+            "name": m.name,
+            "subtitle": "Your ChatGPT plan",
+            "shape": "openai",
+            "credential": crate::chatgpt::PROVIDER,
+            "model_id": m.slug,
+            "configured": true,
+            "synthesized": true,
+        }));
     }
 
     // Prefer: 1) saved default_model if valid, 2) first configured model, 3) first model overall

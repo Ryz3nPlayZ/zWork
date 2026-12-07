@@ -1502,6 +1502,14 @@ fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
         configured: true,
     };
 
+    // Must not fall through to the router below: these turns are the user's.
+    if let Some(slug) = model_id.strip_prefix(crate::chatgpt::MODEL_PREFIX) {
+        let r = unconfigured(crate::chatgpt::PROVIDER, crate::chatgpt::API_BASE, Some(Api::OpenAIResponses), slug.to_string(), "Your ChatGPT plan");
+        if !crate::chatgpt::connected() {
+            return r;
+        }
+        return Resolved { api_key: crate::chatgpt::KEY_PLACEHOLDER.into(), configured: true, ..r };
+    }
     if model_id == "__claude_code__" {
         let cc_model = crate::server::read_claude_code_model().unwrap_or_default();
         let real = if cc_model.is_empty() || cc_model == "(default)" { "claude-sonnet-4-5".to_string() } else { cc_model };
@@ -1570,6 +1578,11 @@ fn build_model(r: &Resolved, model_id: &str, tag: Option<&RouterTag>) -> Model {
     model.context_window = context_window_for(model.context_window);
     if r.provider == "zwork_router" {
         configure_router_model(&mut model);
+    }
+    if r.provider == crate::chatgpt::PROVIDER {
+        // Every plan model reasons, and nothing is billed per token.
+        model.reasoning = true;
+        model.cost = Default::default();
     }
     // Router / gateway keys aren't Anthropic keys: they authenticate with a
     // bearer token in addition to x-api-key (matches the legacy loop).
@@ -1646,7 +1659,8 @@ fn clean_title(raw: &str) -> Option<String> {
 
 /// The model an unattended run should use: `preferred` when it has
 /// credentials, else the default model, else the first model the user has a
-/// key for. `None` when nothing is set up (signed out, no keys).
+/// key for. `None` when nothing is set up (signed out, no keys). Never the
+/// user's ChatGPT plan: background use of it needs their express consent.
 pub fn usable_model(preferred: Option<&str>) -> Option<String> {
     let s = settings::load();
     let default = if s.default_model.is_empty() { "zwork-auto" } else { s.default_model.as_str() };
@@ -1654,6 +1668,7 @@ pub fn usable_model(preferred: Option<&str>) -> Option<String> {
         .into_iter()
         .chain([default])
         .chain(s.custom_models.iter().map(|m| m.id.as_str()))
+        .filter(|id| !id.starts_with(crate::chatgpt::MODEL_PREFIX))
         .find(|id| resolve_model(id, &s).configured)
         .map(str::to_string);
     found
@@ -1875,10 +1890,15 @@ pub fn run_agent_turn(
             }))
             .await;
         if !resolved.configured {
+            let message = if resolved.provider == crate::chatgpt::PROVIDER {
+                "Your ChatGPT plan isn't connected. Connect it in Settings → Models, or pick another model."
+            } else {
+                "No model credentials are configured. Add an API key in Settings to start chatting."
+            };
             let _ = tx
                 .send(json!({
                     "type": "needs_setup",
-                    "message": "No model credentials are configured. Add an API key in Settings to start chatting."
+                    "message": message
                 }))
                 .await;
             let _ = tx.send(json!({ "type": "done" })).await;
@@ -1888,7 +1908,12 @@ pub fn run_agent_turn(
         let tag = RouterTag { run_id: &run_id, chat_id: &chat_id, project_id: &project_id, trigger: trigger_for(&run_id) };
         let model = build_model(&resolved, &resolved.real_model_id, Some(&tag));
         let compaction_model = {
-            let id = compaction_model_id(resolved.shape(), &resolved.real_model_id);
+            // A plan only offers its own list, so summarize on the same model.
+            let id = if resolved.provider == crate::chatgpt::PROVIDER {
+                resolved.real_model_id.clone()
+            } else {
+                compaction_model_id(resolved.shape(), &resolved.real_model_id)
+            };
             build_model(&resolved, &id, Some(&tag))
         };
 
