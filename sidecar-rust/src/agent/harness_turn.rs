@@ -2023,7 +2023,11 @@ pub fn run_agent_turn(
                 .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
                 .unwrap_or_default();
             let mut ctx = std::fs::read_to_string(dir.join("context.md")).unwrap_or_default();
-            let memory = std::fs::read_to_string(dir.join("project_memory.md")).unwrap_or_default();
+            let memory = if crate::memory::ENABLED {
+                std::fs::read_to_string(dir.join("project_memory.md")).unwrap_or_default()
+            } else {
+                String::new()
+            };
             if !memory.trim().is_empty() {
                 ctx.push_str("\n\n### Notes from earlier work in this project\n\n");
                 ctx.push_str(memory.trim());
@@ -2171,6 +2175,10 @@ pub fn run_agent_turn(
         let mut schemas = get_tool_schemas(plan_mode);
         let include_finance = chat.crew_id == crate::crewstore::FINANCE_ID || crate::tools::wants_finance_tools(&user_message);
         schemas.retain(|s| crate::tools::tool_in_turn(s["name"].as_str().unwrap_or(""), include_academic, include_finance));
+        // With memory off, save_memory only keeps a scheduled job's own notes.
+        if !crate::memory::ENABLED && crate::schedulestore::task_for_chat(&chat.id).is_none() {
+            schemas.retain(|s| s["name"] != "save_memory");
+        }
         let use_app = UseAppTool::new(&composio_schemas, &shared);
         schemas.extend(composio_schemas);
         let mut tools: Vec<DynTool> = schemas

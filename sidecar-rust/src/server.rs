@@ -230,7 +230,8 @@ pub fn display_name() -> String {
         if let Ok(content) = std::fs::read_to_string(&p) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
                 if let Some(name) = val.get("display_name").and_then(|v| v.as_str()) {
-                    if !name.trim().is_empty() {
+                    // "rWork User" is what older builds saved for a blank name.
+                    if !name.trim().is_empty() && name != "rWork User" {
                         return name.to_string();
                     }
                 }
@@ -238,7 +239,7 @@ pub fn display_name() -> String {
         }
     }
     
-    if let Ok(user) = std::env::var("USER") {
+    if let Ok(user) = std::env::var("USER").or_else(|_| std::env::var("USERNAME")) {
         if !user.trim().is_empty() {
             return user.trim().to_string();
         }
@@ -702,6 +703,8 @@ pub struct SettingsPublic {
     pub custom_models: Vec<settings::CustomModel>,
     pub telegram_chat_id: String,
     pub account_tier: String,
+    /// `memory::ENABLED`: the UI hides its memory screens when false.
+    pub memory_enabled: bool,
 }
 
 pub async fn list_chats() -> impl IntoResponse {
@@ -1124,17 +1127,13 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
     }
 
     // 2. Build zwork.md personalization instructions
-    let mut preferred_name = String::new();
+    let mut preferred_name = String::new(); // empty when left blank
     for ans in &body.answers {
         if ans.key == "name" || ans.key == "preferred_name" {
             preferred_name = ans.answer.trim().to_string();
             break;
         }
     }
-    if preferred_name.is_empty() {
-        preferred_name = "rWork User".to_string();
-    }
-
     // Map answers by key
     let mut by_key = std::collections::HashMap::new();
     let mut qna_lines = Vec::new();
@@ -1172,12 +1171,12 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
          - Match the **{}** tone — no filler, no over-explaining.\n\
          - Default reply length: **{}**.\n\
          - For multi-step work: {}.\n\
-         - Address me by my first name occasionally, never overdone.\n\
-         - Prioritize action and shipping over meta-discussion.\n\n\
+         {}\
+         - Get on with the task, and keep talk about how you will do it short.\n\n\
          ---\n\n\
          ## Raw onboarding answers (for reference)\n\n\
          {}\n",
-        preferred_name,
+        if preferred_name.is_empty() { "(not specified)" } else { &preferred_name },
         if profession.is_empty() { "(not specified)" } else { &profession },
         if goal.is_empty() { "(not specified)" } else { &goal },
         vibe,
@@ -1186,6 +1185,7 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
         vibe,
         verbosity,
         decision_behavior,
+        if preferred_name.is_empty() { "" } else { "- Address me by my first name occasionally, never overdone.\n" },
         qna_lines.join("\n")
     );
 
@@ -1824,7 +1824,8 @@ pub async fn activity_logs() -> impl IntoResponse {
 pub async fn get_project_memory(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("project_memory.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    // Empty content hides the project page's "What zWork remembers" panel.
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -1841,7 +1842,7 @@ pub async fn put_project_memory(
 pub async fn get_project_timeline(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("timeline.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 

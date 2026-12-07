@@ -23,6 +23,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Privacy", keywords: "analytics telemetry tracking data collected" },
     { label: "Share anonymous usage stats", keywords: "analytics telemetry tracking opt out" },
     { label: "Keyboard Shortcuts", keywords: "hotkey keybinding shortcut overlay chatbox summon", desktop: true },
+    { label: "Prompt templates", keywords: "templates snippets slash commands saved prompts" },
     { label: "Version", keywords: "update about release number" },
   ],
   account: [{ label: "Account", keywords: "sign in sign out login google sync profile email" }],
@@ -43,7 +44,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Dithering", keywords: "pixel retro bayer pattern size color levels invert image" },
     { label: "Import and export", keywords: "theme file save share copy paste backup" },
   ],
-  memory: [{ label: "Prompt templates", keywords: "templates snippets slash commands saved prompts remember" }],
+  memory: [],
   models: [{ label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol chatgpt claude subscription plan" }],
   integrations: [{ label: "AI apps", keywords: "claude code codex installed apps reuse rescan integrations" }],
 };
