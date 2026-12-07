@@ -2613,7 +2613,10 @@ fn redact_image_data(value: &Value) -> Value {
         Value::Array(arr) => Value::Array(arr.iter().map(redact_image_data).collect()),
         Value::Object(obj) => Value::Object(
             obj.iter()
-                .map(|(k, v)| (k.clone(), redact_image_data(v)))
+                .map(|(k, v)| {
+                    let v = if k == "b64_json" { Value::String("[image data redacted]".to_string()) } else { redact_image_data(v) };
+                    (k.clone(), v)
+                })
                 .collect(),
         ),
         other => other.clone(),
@@ -3311,6 +3314,11 @@ const IMAGE_ASPECTS: &[&str] = &["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4"
 /// Pull the first generated image (a data URL) out of an OpenRouter chat
 /// completion made with `modalities: ["image"]`.
 fn first_generated_image(body: &Value) -> Option<String> {
+    // `/images` (animated GIFs) answers with bare base64 under `data`.
+    if let Some(b64) = body.pointer("/data/0/b64_json").and_then(|v| v.as_str()) {
+        let mime = body.pointer("/data/0/media_type").and_then(|v| v.as_str()).unwrap_or("image/gif");
+        return mime.starts_with("image/").then(|| format!("data:{mime};base64,{b64}"));
+    }
     body.pointer("/choices/0/message/images/0/image_url/url")
         .and_then(|v| v.as_str())
         .filter(|u| u.starts_with("data:image/") || u.starts_with("https://"))
@@ -3324,20 +3332,28 @@ fn first_generated_image(body: &Value) -> Option<String> {
 ///   the picture `exact`: words or numbers that must read correctly, a precise
 ///   layout, or a photoreal brand asset. Those go to GPT Image 2.6 Flare
 ///   (token-billed, roughly $0.03–0.05 an image).
+/// - Animated GIF (`animate`): paid plans only, GPT Image 2.6 Flare. `None`
+///   on Free, so a still picture is never passed off as an animation.
 ///
 /// Each model can be swapped by env var without a rebuild.
-fn image_route(plan: &str, exact: bool, env: impl Fn(&str) -> Option<String>) -> (&'static str, String) {
+fn image_route(plan: &str, exact: bool, animate: bool, env: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
     let pick = |var: &str, default: &str| env(var).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| default.to_string());
-    if plan_rank(plan) < plan_rank("pro") {
+    let free = plan_rank(plan) < plan_rank("pro");
+    if animate && free {
+        return None;
+    }
+    Some(if free {
         ("image-free", pick("ZWORK_IMAGE_MODEL_FREE", "bytedance-seed/seedream-5-0-flash"))
+    } else if animate {
+        ("image-gif", pick("ZWORK_IMAGE_MODEL_GIF", "openai/gpt-image-2.6-flare"))
     } else if exact {
         ("image-exact", pick("ZWORK_IMAGE_MODEL_EXACT", "openai/gpt-image-2.6-flare"))
     } else {
         ("image", pick("ZWORK_IMAGE_MODEL", "bytedance-seed/seedream-5-5"))
-    }
+    })
 }
 
-/// `POST /api/images/generate {prompt, aspect, exact?}` → `{image, model}`. The app's
+/// `POST /api/images/generate {prompt, aspect, exact?, animate?}` → `{image, model}`. The app's
 /// `generate_image` tool calls this so the OpenRouter key stays here. Signed-in
 /// users only; spend is booked like a chat request, so it counts toward the
 /// plan's allowance (the free model books $0). A failure books nothing.
@@ -3383,13 +3399,21 @@ async fn image_generate(
         return Err((StatusCode::SERVICE_UNAVAILABLE, "hosted_gateway_not_configured".to_string()));
     };
     let exact = body.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
-    let (route, model) = image_route(&user.tier, exact, |k| std::env::var(k).ok());
-    let upstream_body = serde_json::json!({
-        "model": model,
-        "modalities": ["image"],
-        "messages": [{ "role": "user", "content": prompt }],
-        "image_config": { "aspect_ratio": aspect },
-    });
+    let animate = body.get("animate").and_then(|v| v.as_bool()).unwrap_or(false);
+    let Some((route, model)) = image_route(&user.tier, exact, animate, |k| std::env::var(k).ok()) else {
+        return Err((StatusCode::FORBIDDEN, "animated_images_need_a_paid_plan".to_string()));
+    };
+    // Animation only exists on OpenRouter's Images API; stills stay on chat completions.
+    let (path, upstream_body) = if animate {
+        ("images", serde_json::json!({ "model": model, "prompt": prompt, "aspect_ratio": aspect, "output_format": "gif" }))
+    } else {
+        ("chat/completions", serde_json::json!({
+            "model": model,
+            "modalities": ["image"],
+            "messages": [{ "role": "user", "content": prompt }],
+            "image_config": { "aspect_ratio": aspect },
+        }))
+    };
 
     let run_id = run_id_from_headers(&headers);
     let meta = GatewayRequestMeta {
@@ -3407,7 +3431,7 @@ async fn image_generate(
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "gateway_request_log_failed".to_string()))?;
 
-    let endpoint = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
+    let endpoint = format!("{}/{path}", provider.base_url.trim_end_matches('/'));
     let result = state
         .http_client
         .post(endpoint)
@@ -8427,15 +8451,17 @@ mod router_tests {
     #[test]
     fn image_route_picks_model_by_plan_and_need() {
         let none = |_: &str| None;
-        assert_eq!(image_route("free", false, none), ("image-free", "bytedance-seed/seedream-5-0-flash".to_string()));
+        assert_eq!(image_route("free", false, false, none).unwrap(), ("image-free", "bytedance-seed/seedream-5-0-flash".to_string()));
         // The cheapest tier never reaches the dearer model.
-        assert_eq!(image_route("free", true, none).1, "bytedance-seed/seedream-5-0-flash");
-        assert_eq!(image_route("pro", false, none), ("image", "bytedance-seed/seedream-5-5".to_string()));
-        assert_eq!(image_route("max", true, none), ("image-exact", "openai/gpt-image-2.6-flare".to_string()));
+        assert_eq!(image_route("free", true, false, none).unwrap().1, "bytedance-seed/seedream-5-0-flash");
+        assert_eq!(image_route("pro", false, false, none).unwrap(), ("image", "bytedance-seed/seedream-5-5".to_string()));
+        assert_eq!(image_route("max", true, false, none).unwrap(), ("image-exact", "openai/gpt-image-2.6-flare".to_string()));
         let env = |k: &str| (k == "ZWORK_IMAGE_MODEL").then(|| "x/y".to_string());
-        assert_eq!(image_route("pro", false, env).1, "x/y");
+        assert_eq!(image_route("pro", false, false, env).unwrap().1, "x/y");
         let blank = |_: &str| Some("  ".to_string());
-        assert_eq!(image_route("pro", true, blank).1, "openai/gpt-image-2.6-flare");
+        assert_eq!(image_route("pro", true, false, blank).unwrap().1, "openai/gpt-image-2.6-flare");
+        assert_eq!(image_route("pro", false, true, none).unwrap(), ("image-gif", "openai/gpt-image-2.6-flare".to_string()));
+        assert_eq!(image_route("free", false, true, none), None);
     }
 
     #[test]
@@ -8446,6 +8472,10 @@ mod router_tests {
         assert_eq!(first_generated_image(&text_only), None);
         let bad_scheme = serde_json::json!({"choices":[{"message":{"images":[{"image_url":{"url":"file:///etc/passwd"}}]}}]});
         assert_eq!(first_generated_image(&bad_scheme), None);
+        let gif = serde_json::json!({"data":[{"b64_json":"R0lG","media_type":"image/gif"}],"usage":{"cost":0.04}});
+        assert_eq!(first_generated_image(&gif).as_deref(), Some("data:image/gif;base64,R0lG"));
+        assert_eq!(usage_cost(&gif), Some(0.04));
+        assert_eq!(redact_image_data(&gif)["data"][0]["b64_json"], "[image data redacted]");
     }
 
     #[test]

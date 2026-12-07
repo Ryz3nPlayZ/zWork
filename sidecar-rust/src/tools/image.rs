@@ -18,7 +18,7 @@ pub async fn execute(params: &Value, chat_id: &str) -> Result<String, String> {
 }
 
 /// The cloud picks the model (see `image_route` in the API): Seedream by
-/// default, GPT Image when `exact` is set on a paid plan.
+/// default, GPT Image when `exact` or `animate` is set on a paid plan.
 async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_dir: &std::path::Path) -> Result<String, String> {
     let prompt = params.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim();
     if prompt.is_empty() {
@@ -26,6 +26,7 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
     }
     let aspect = params.get("aspect").and_then(|v| v.as_str()).filter(|a| ASPECTS.contains(a)).unwrap_or("1:1");
     let exact = params.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
+    let animate = params.get("animate").and_then(|v| v.as_bool()).unwrap_or(false);
     if token.trim().is_empty() {
         return Err("Making images needs a zWork account. Sign in from Settings, then try again.".into());
     }
@@ -34,8 +35,8 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
         .post(format!("{}/images/generate", base.trim_end_matches('/')))
         .bearer_auth(token.trim())
         .header("x-zwork-chat-id", chat_id)
-        .timeout(Duration::from_secs(120))
-        .json(&json!({ "prompt": prompt, "aspect": aspect, "exact": exact }))
+        .timeout(Duration::from_secs(if animate { 300 } else { 120 }))
+        .json(&json!({ "prompt": prompt, "aspect": aspect, "exact": exact, "animate": animate }))
         .send()
         .await
         .map_err(|e| format!("Couldn't reach zWork to make the image: {e}"))?;
@@ -45,6 +46,7 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
         let detail = body.get("error").and_then(|v| v.as_str()).unwrap_or("unknown error");
         return Err(match status.as_u16() {
             401 => "Making images needs a zWork account. Sign in from Settings, then try again.".into(),
+            403 if detail == "animated_images_need_a_paid_plan" => "Animated GIFs need a paid zWork plan. A still picture can be made instead if the user wants one.".into(),
             429 => "You've used this period's allowance. It refills soon; nothing was charged for this one.".into(),
             _ => format!("The image couldn't be made ({detail}). Nothing was charged."),
         });
@@ -55,10 +57,15 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
     let path = out_dir.join(format!("{}.{}", file_stem(prompt), sniff_ext(&bytes)));
     std::fs::write(&path, &bytes).map_err(|e| format!("The image was made but couldn't be saved: {e}"))?;
 
+    let note = if animate && sniff_ext(&bytes) != "gif" {
+        "This came back as a still picture, not an animation. Tell the user that plainly."
+    } else {
+        "The image is shown to the user in the chat. Don't repeat the path unless asked."
+    };
     Ok(json!({
         "path": path.to_string_lossy(),
         "aspect": aspect,
-        "note": "The image is shown to the user in the chat. Don't repeat the path unless asked.",
+        "note": note,
     })
     .to_string())
 }
@@ -141,7 +148,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("zwork-img-test-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let out = generate(&format!("http://{addr}/api"), "tok", &json!({ "prompt": "Sign saying OPEN", "exact": true }), "c1", &dir)
+        let out = generate(&format!("http://{addr}/api"), "tok", &json!({ "prompt": "Sign saying OPEN", "exact": true, "animate": true }), "c1", &dir)
             .await
             .unwrap();
         let path = serde_json::from_str::<Value>(&out).unwrap()["path"].as_str().unwrap().to_string();
@@ -149,6 +156,7 @@ mod tests {
         assert!(std::fs::read(&path).unwrap().starts_with(b"GIF89a"));
         let sent = seen.lock().unwrap().clone().unwrap();
         assert_eq!((sent["exact"].as_bool(), sent["aspect"].as_str()), (Some(true), Some("1:1")));
+        assert_eq!(sent["animate"].as_bool(), Some(true));
 
         // No sign-in: nothing is sent.
         assert!(generate(&format!("http://{addr}/api"), " ", &json!({ "prompt": "x" }), "c1", &dir).await.is_err());

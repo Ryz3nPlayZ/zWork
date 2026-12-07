@@ -423,7 +423,8 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "properties": {
                     "prompt": { "type": "string", "description": "What the image shows: subject, style, colours, mood. Be concrete." },
                     "aspect": { "type": "string", "enum": image::ASPECTS, "description": "Width:height. Default 1:1; 16:9 for slides and banners, 9:16 for phone screens and stories." },
-                    "exact": { "type": "boolean", "description": "true only when the picture must be exact: words or numbers that have to read correctly, a precise layout, or a photoreal brand asset (logo, product shot). Uses a slower, dearer model. Leave it out for everything else." }
+                    "exact": { "type": "boolean", "description": "true only when the picture must be exact: words or numbers that have to read correctly, a precise layout, or a photoreal brand asset (logo, product shot). Uses a slower, dearer model. Leave it out for everything else." },
+                    "animate": { "type": "boolean", "description": "true only when the user asks for an animation or animated GIF. Paid plans only; slower and dearer than a still." }
                 },
                 "required": ["prompt"]
             }
