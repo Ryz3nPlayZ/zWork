@@ -604,6 +604,14 @@ export const api = {
       body: JSON.stringify({ answer, question_id: questionId }),
     }).then((r) => j<{ status: string }>(r)),
 
+  /** Save a press on an action card under a reply. `busy` means the chat's run is still going. */
+  answerCard: (chatId: string, cardId: string, value: string) =>
+    localFetch(`/api/chats/${chatId}/cards/${cardId}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ value }),
+    }).then((r) => j<{ success: boolean; error?: string }>(r)),
+
   approveGate: (chatId: string, gateId: string) =>
     localFetch(`/api/chats/${chatId}/gate/${gateId}/approve`, {
       method: "POST",
@@ -1553,6 +1561,8 @@ export type StreamEvent =
   | { type: "subagent_done"; task_id: string; result?: string; error?: string }
   | { type: "ask_question"; chat_id: string; question_id?: string; question: string; options: string[] }
   | { type: "permission_recovery"; tool_use_id?: string; kind?: string; message: string }
+  /** An action card the agent put under its reply (connect an app, open Settings). */
+  | { type: "card"; tool_use_id: string; card: unknown }
   | { type: "todo_update"; todos: Array<{ id: string; content: string; status: "pending" | "in_progress" | "completed" }> }
   | { type: "queue"; items: QueuedItem[] }
   | { type: "user_message"; text: string; assistant_id?: string }
@@ -1998,6 +2008,8 @@ export async function streamChat(
     resume?: boolean;
     /** What the user has open next to the chat, e.g. the Finance tab's stock. */
     screen_context?: string;
+    /** The press on an action card this message follows (a finished connect). */
+    card_answer?: { card_id: string; value: string };
   },
   onEvent: (evt: StreamEvent) => void,
   signal?: AbortSignal,

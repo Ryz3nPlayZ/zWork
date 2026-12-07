@@ -7,6 +7,9 @@
 //   [e2e:tool]  calls the bash tool (echo e2e-tool-ok), then reports back
 //   [e2e:file]  calls the write tool to save e2e-report.md, then names it
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
+//   [e2e:card-settings]  puts a card under its reply to open Settings, Models
+//   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
+//                zWork note says the user connected it, answers cardConnected
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -16,6 +19,10 @@ export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
+  cardSettingsWhy: "You need a model key for that.",
+  cardConnectWhy: "I need Gmail to read your inbox.",
+  cardShown: "Press the button when you're ready.",
+  cardConnected: "Gmail is connected, so I'll read your inbox now.",
 };
 
 const LONG = [
@@ -75,6 +82,21 @@ function plan(req) {
           text: "Writing the file.",
           tool: { name: "write", args: { path: "e2e-report.md", content: "# E2E report\n\nAll good.\n" } },
         };
+  }
+  // zWork's own note after a Connect press (cards.rs answer_note): proves the
+  // press reached the model as zWork's context, not as something typed.
+  if (text.includes("<zwork-context>") && text.includes("The user tapped Connect on your card and connected Gmail")) {
+    return { text: REPLIES.cardConnected };
+  }
+  if (hasTools && text.includes("[e2e:card-settings]")) {
+    return done
+      ? { text: REPLIES.cardShown }
+      : { text: REPLIES.cardSettingsWhy, tool: { name: "show_card", args: { kind: "settings", page: "models" } } };
+  }
+  if (hasTools && text.includes("[e2e:card-connect]")) {
+    return done
+      ? { text: REPLIES.cardShown }
+      : { text: REPLIES.cardConnectWhy, tool: { name: "show_card", args: { kind: "connect", app: "gmail" } } };
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
   return { text: REPLIES.hello };

@@ -71,6 +71,16 @@ pub struct ChatStreamRequest {
     /// What the user has open next to the chat (the Finance tab's selected stock).
     #[serde(default)]
     pub screen_context: Option<String>,
+    /// The press on an action card this message follows (a finished connect).
+    /// Recorded on the card, and the next turn gets a trusted note about it.
+    #[serde(default)]
+    pub card_answer: Option<CardAnswer>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct CardAnswer {
+    pub card_id: String,
+    pub value: String,
 }
 
 fn default_true() -> bool {
@@ -905,6 +915,19 @@ pub async fn chat_stream_route(
     let model_id = req.model.unwrap_or_else(|| "deepseek-flash".to_string());
     let project_id = req.project_id.unwrap_or_default();
 
+    // A press on an action card: record it, and tell this turn's model in the
+    // trusted context block (never as message text, which anyone could type).
+    let card_note = req
+        .card_answer
+        .as_ref()
+        .and_then(|a| crate::cards::set_answer(&chat_id, &a.card_id, &a.value).ok())
+        .and_then(|card| crate::cards::answer_note(&card));
+    let extra = [screen_context_block(req.screen_context.as_deref()), card_note]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
     // Plan mode can be toggled by the explicit flag OR by keywords in the
     // message ("plan a feature", "create a plan", …). Mirrors the Python
     // backend so the same phrasings auto-enter plan mode.
@@ -931,7 +954,7 @@ pub async fn chat_stream_route(
         req.auto_approve_destructive,
         req.artifact_mode,
         req.web_search_enabled,
-        screen_context_block(req.screen_context.as_deref()),
+        (!extra.is_empty()).then_some(extra),
         None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
     );
@@ -1627,6 +1650,32 @@ pub async fn answer_question(
 ) -> impl IntoResponse {
     let ok = crate::agent::answer_pending_question(&chat_id, &body.answer, body.question_id.as_deref());
     Json(json!({ "success": ok }))
+}
+
+// ─── Action cards ────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct AnswerCardBody {
+    pub value: String,
+}
+
+/// A press on an action card under a reply (`crate::cards`): "connected" or
+/// "dismissed" for a connect card, "opened" for a Settings card. Saved on the
+/// card so it shows the same after a reload. A finished connect continues
+/// through the chat stream (`card_answer`) so the agent hears about it.
+pub async fn answer_card(
+    Path((chat_id, card_id)): Path<(String, String)>,
+    Json(body): Json<AnswerCardBody>,
+) -> impl IntoResponse {
+    // A run still going rewrites its reply's activities as it works, which
+    // would drop the answer; the app waits for the run to end first.
+    if crate::agent::run_state::live_run(&chat_id).is_some() {
+        return Json(json!({ "success": false, "error": "busy" }));
+    }
+    match crate::cards::set_answer(&chat_id, &card_id, &body.value) {
+        Ok(card) => Json(json!({ "success": true, "card": card })),
+        Err(e) => Json(json!({ "success": false, "error": e })),
+    }
 }
 
 // ─── Chat truncate ───────────────────────────────────────────────────────────

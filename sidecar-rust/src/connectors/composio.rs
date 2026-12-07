@@ -264,6 +264,27 @@ pub fn apps() -> Value {
     json!({ "apps": apps })
 }
 
+/// An app zWork can connect, found by how a person or the model names it:
+/// "gmail", "Google Calendar", "microsoft teams" and "OneDrive" all match.
+/// Returns its slug (what `connect` takes) and its display name. Offline:
+/// looks in the curated list, then the bundled catalogue snapshot.
+pub fn find_app(raw: &str) -> Option<(String, String)> {
+    let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let wanted = key(raw);
+    if wanted.is_empty() {
+        return None;
+    }
+    let curated = apps();
+    let bundled = bundled_catalog();
+    let listed = curated["apps"].as_array().into_iter().flatten().map(|a| (&a["id"], &a["name"]));
+    let catalogued = bundled["toolkits"].as_array().into_iter().flatten().map(|t| (&t["slug"], &t["name"]));
+    listed.chain(catalogued).find_map(|(slug, name)| {
+        let (slug, name) = (slug.as_str()?, name.as_str().unwrap_or_default());
+        (key(slug) == wanted || key(name) == wanted)
+            .then(|| (slug.to_ascii_lowercase(), if name.is_empty() { capitalise(slug) } else { name.to_string() }))
+    })
+}
+
 /// Snapshot of Composio's Toolkit Catalog, trimmed to apps a person can
 /// connect in one step. Regenerate with `scripts/sync-composio-catalog.py`.
 const BUNDLED_CATALOG: &str = include_str!("composio_catalog.json");
