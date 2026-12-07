@@ -1,0 +1,87 @@
+// Starts what the end-to-end tests run against: the fake model and the real
+// zWork backend (sidecar), in a throwaway home folder. Playwright launches this
+// as a web server (see playwright.config.ts) and stops it when the run ends.
+//
+//   node e2e/engine.mjs
+//
+// Env:
+//   E2E_BACKEND_PORT   backend port (default 8799; never 8787, the real app's)
+//   ZWORK_BACKEND_BIN  backend binary (default ../sidecar-rust/target/debug/rwork-backend)
+//   E2E_TOKEN          sidecar token shared with vite (default "e2e")
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startFakeModel } from "./fake-model.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const port = Number(process.env.E2E_BACKEND_PORT || 8799);
+const token = process.env.E2E_TOKEN || "e2e";
+const exe = process.platform === "win32" ? ".exe" : "";
+const bin = resolve(process.env.ZWORK_BACKEND_BIN || join(here, "../../sidecar-rust/target/debug/rwork-backend" + exe));
+
+if (!existsSync(bin)) {
+  console.error(
+    `zWork backend not found at ${bin}.\n` +
+      "Build it first: cargo build --manifest-path sidecar-rust/Cargo.toml --bin rwork-backend\n" +
+      "or point ZWORK_BACKEND_BIN at a built rwork-backend.",
+  );
+  process.exit(1);
+}
+
+const model = await startFakeModel(0);
+const modelUrl = `http://127.0.0.1:${model.address().port}/v1`;
+
+// A fresh home per run, so no real chats, keys or settings are touched.
+const home = mkdtempSync(join(tmpdir(), "zwork-e2e-"));
+// The agent writes relative paths into its working folder, so give it one inside the home.
+const work = join(home, "work");
+mkdirSync(work, { recursive: true });
+writeFileSync(
+  join(home, "settings.json"),
+  JSON.stringify({
+    default_model: "e2e",
+    custom_models: [
+      { id: "e2e", name: "E2E model", shape: "openai", credential: "ollama", model_id: "e2e-model", base_url_override: modelUrl },
+    ],
+    provider_config: { zwork_router: { base_url: modelUrl } },
+    use_claude_code_config: false,
+    telemetry_enabled: false,
+  }),
+);
+
+const backend = spawn(bin, [], {
+  cwd: work,
+  stdio: ["ignore", "inherit", "inherit"],
+  env: {
+    ...process.env,
+    ZWORK_HOME: home,
+    ZWORK_PORT: String(port),
+    ZWORK_HOST: "127.0.0.1",
+    ZWORK_SIDECAR_TOKEN: token,
+    ZWORK_DISABLE_MODELS_FETCH: "1",
+    // Skip the first-launch download of Python and Node (hundreds of MB).
+    ZWORK_NO_RUNTIME: "1",
+  },
+});
+console.log(`e2e engine: backend on ${port}, fake model at ${modelUrl}, home ${home}`);
+
+let stopping = false;
+function stop(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  backend.kill();
+  model.close();
+  try {
+    rmSync(home, { recursive: true, force: true });
+  } catch {}
+  process.exit(code);
+}
+backend.on("exit", (code) => {
+  if (!stopping) {
+    console.error(`zWork backend exited early (code ${code}).`);
+    stop(1);
+  }
+});
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => stop(0));

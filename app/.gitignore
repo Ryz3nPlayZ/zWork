@@ -10,3 +10,8 @@ src-tauri/gen
 
 # OS
 .DS_Store
+
+# Test output (npm run test:e2e)
+test-results
+playwright-report
+blob-report

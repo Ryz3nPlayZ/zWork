@@ -1,0 +1,55 @@
+// The core loop a person relies on: ask, see the answer stream in, let zWork
+// use a tool, get a file back. Real UI + real backend, fake model.
+import { expect, test } from "@playwright/test";
+import { REPLIES } from "./fake-model.mjs";
+import { openApp, send, shot, waitForTurnEnd } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await openApp(page);
+});
+
+test("sends a message and shows the streamed reply", async ({ page }, testInfo) => {
+  await send(page, "Hi there, are you working?");
+  await expect(page.getByText("Hi there, are you working?")).toBeVisible();
+  await expect(page.getByText(REPLIES.hello)).toBeVisible();
+  await waitForTurnEnd(page);
+  // The composer is ready for the next message.
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+  await shot(page, testInfo, "chat-reply");
+});
+
+test("runs a tool and reports what it found", async ({ page }, testInfo) => {
+  await send(page, "[e2e:tool] Check the command works.");
+  // The final answer only arrives after the tool ran and its result went back to the model.
+  await expect(page.getByText(REPLIES.toolDone)).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  // The step list collapses to a summary; opening it shows what ran.
+  const steps = page.getByRole("button", { name: /1 step/ });
+  await expect(steps).toBeVisible();
+  await steps.click();
+  await expect(page.getByText(/Ran a command: echo e2e-tool-ok/)).toBeVisible();
+  await shot(page, testInfo, "tool-steps-open");
+});
+
+test("writes a file and offers it as a chip", async ({ page }, testInfo) => {
+  await send(page, "[e2e:file] Save a short report.");
+  // The chip only appears when the backend confirms the file exists.
+  const chip = page.getByTitle("Open e2e-report.md");
+  await expect(chip).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Show e2e-report.md in folder" })).toBeAttached();
+  await waitForTurnEnd(page);
+  await shot(page, testInfo, "file-chip");
+});
+
+test("lays out a long answer with a list, table and code", async ({ page }, testInfo) => {
+  await send(page, "[e2e:long] Give me the plan.");
+  await expect(page.getByText("That is the end of the long answer.")).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await expect(page.getByRole("heading", { name: "Plan" })).toBeVisible();
+  await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.getByText("console.log('e2e code block');")).toBeVisible();
+  // Nothing in the chat should push the page sideways.
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow, "page scrolls sideways").toBeLessThanOrEqual(0);
+  await shot(page, testInfo, "long-answer");
+});
