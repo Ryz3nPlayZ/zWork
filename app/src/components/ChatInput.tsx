@@ -710,12 +710,32 @@ export function ChatInput({
   };
 
   // Files dragged anywhere over the window open the drop layer, not just over the box.
+  // A live drag fires dragover every ~50ms; when those stop (Esc, dropped elsewhere, a missed dragleave), close the layer.
   useEffect(() => {
-    const enter = (e: DragEvent) => {
-      if (e.dataTransfer?.types.includes("Files")) setDragOver(true);
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const close = () => { clearTimeout(idle); setDragOver(false); };
+    const alive = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      setDragOver(true);
+      clearTimeout(idle);
+      idle = setTimeout(close, 400);
     };
-    window.addEventListener("dragenter", enter);
-    return () => window.removeEventListener("dragenter", enter);
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("dragenter", alive);
+    window.addEventListener("dragover", alive);
+    window.addEventListener("drop", close);
+    window.addEventListener("dragend", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", key);
+    return () => {
+      clearTimeout(idle);
+      window.removeEventListener("dragenter", alive);
+      window.removeEventListener("dragover", alive);
+      window.removeEventListener("drop", close);
+      window.removeEventListener("dragend", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", key);
+    };
   }, []);
 
   const refreshSlashState = (next: string, caret: number) => {
@@ -1136,6 +1156,8 @@ export function ChatInput({
           // Its card ignores the pointer, so leaving this layer means leaving the window.
           onDragLeave={(e) => e.target === e.currentTarget && setDragOver(false)}
           onDragOver={(e) => e.preventDefault()}
+          // A click means no drag is happening, so the layer shouldn't be up.
+          onClick={() => setDragOver(false)}
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
