@@ -15,6 +15,27 @@ pub struct McpClient {
     child: Arc<Mutex<Child>>,
 }
 
+/// The driver inside an installed CuaDriver.app, if there is one.
+/// `/Applications` (a manual install) is checked before `~/Applications`
+/// (where zWork's first-run installer copies it).
+pub(crate) fn installed_app_binary() -> Option<std::path::PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    installed_app_candidates(dirs::home_dir())
+        .into_iter()
+        .find(|p| p.exists())
+}
+
+fn installed_app_candidates(home: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    const REL: &str = "CuaDriver.app/Contents/MacOS/cua-driver";
+    let mut out = vec![std::path::Path::new("/Applications").join(REL)];
+    if let Some(home) = home {
+        out.push(home.join("Applications").join(REL));
+    }
+    out
+}
+
 impl McpClient {
     /// Resolve the cua-driver binary.
     ///
@@ -27,22 +48,26 @@ impl McpClient {
     /// installed, notarized CuaDriver.app is the only working source.
     ///
     /// Priority:
-    /// 1. `/Applications/CuaDriver.app` — canonical macOS install (notarized,
-    ///    signed com.trycua.driver, holds TCC grants).
-    /// 2. Next to our own executable (dev layout).
-    /// 3. Bundled Tauri resource (degenerate fallback — usually signature-killed).
+    /// 1. An installed CuaDriver.app: `/Applications`, then `~/Applications`
+    ///    (where zWork's first-run installer puts it). This is the only copy
+    ///    whose permissions show up in System Settings as "CuaDriver".
+    /// 2. Windows/Linux: the copy the app bundles.
+    /// 3. Next to our own executable (dev layout).
     /// 4. `cua-driver` on `$PATH` / `~/.local/bin` (user install).
+    ///
+    /// On macOS the bare `Resources/binaries/cua-driver` inside zWork.app is
+    /// never used: it is a different code identity ("cua-driver", not
+    /// com.trycua.driver), so any permission macOS records for it is a second,
+    /// orphan entry the user never sees in onboarding.
     pub(crate) fn find_cua_binary() -> String {
-        // 1. Canonical install — the driver's daemon + TCC grants live here.
-        let canonical = std::path::PathBuf::from(
-            "/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
-        );
-        if canonical.exists() {
-            return canonical.to_string_lossy().to_string();
+        // 1. Installed app bundle — the driver's daemon + TCC grants live here.
+        if let Some(app) = installed_app_binary() {
+            return app.to_string_lossy().to_string();
         }
 
         let name = format!("cua-driver{}", std::env::consts::EXE_SUFFIX);
         // 2. The copy the app bundles on Windows/Linux (Tauri passes its resource dir).
+        #[cfg(not(target_os = "macos"))]
         if let Some(res) = std::env::var_os("ZWORK_RESOURCES") {
             let bundled = std::path::Path::new(&res).join("binaries").join(&name);
             if bundled.exists() {
@@ -58,6 +83,8 @@ impl McpClient {
                     return next_to_exe.to_string_lossy().to_string();
                 }
                 // Bundled: .../Contents/MacOS -> .../Contents/Resources/binaries/
+                // (not on macOS: see the note above).
+                #[cfg(not(target_os = "macos"))]
                 if let Some(contents) = dir.parent() {
                     let resource = contents
                         .join("Resources")
@@ -345,5 +372,22 @@ impl McpClient {
                 None => Err(format!("No result in response: {}", trimmed.chars().take(200).collect::<String>())),
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks_in_user_applications_folder() {
+        let c = installed_app_candidates(Some("/Users/u".into()));
+        assert_eq!(
+            c,
+            vec![
+                std::path::PathBuf::from("/Applications/CuaDriver.app/Contents/MacOS/cua-driver"),
+                std::path::PathBuf::from("/Users/u/Applications/CuaDriver.app/Contents/MacOS/cua-driver"),
+            ]
+        );
     }
 }

@@ -90,7 +90,8 @@ pub async fn teardown_driver() {
     }
     stop_driver_process().await;
     // Invalidate the permission cache so the next status poll can't serve a
-    // stale "granted" from before the restart. The poll path will re-warm.
+    // stale "granted" from before the restart. A poll re-reads only once the
+    // daemon is running again; it never restarts it.
     *LAST_PERMS.lock().await = None;
     PERMS_WARMED.store(false, Ordering::SeqCst);
 }
@@ -915,12 +916,34 @@ static PERMS_WARMED: AtomicBool = AtomicBool::new(false);
 /// so this never launches the daemon on its own.
 const PERMS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Is the CuaDriver daemon already running? Checked before any read-only
+/// permission poll talks to the driver, because `cua-driver mcp` relaunches a
+/// stopped daemon, and a daemon launched by a poll keeps re-asking for Screen
+/// Recording. On macOS the daemon is `CuaDriver.app/.../cua-driver serve`
+/// (started by LaunchServices, not by us). Off macOS there is no separate
+/// daemon and no macOS-style permission prompt, so this is always true.
+async fn daemon_running() -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    tokio::process::Command::new("/usr/bin/pgrep")
+        .args(["-f", "CuaDriver.app/Contents/MacOS/cua-driver serve"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Are Accessibility AND Screen Recording granted right now? Asks the driver
 /// only when it is already running (never launches it), so a desktop tool
 /// that just failed can tell a real permission gap from an ordinary error.
 /// `None` when the driver is down or the read fails.
 pub async fn permissions_granted_live() -> Option<bool> {
-    if CUA.lock().await.is_none() {
+    if CUA.lock().await.is_none() || !daemon_running().await {
         return None;
     }
     read_and_cache_perms(false)
@@ -1022,14 +1045,12 @@ fn wrong_identity_message(accessibility: bool, screen_recording: bool) -> String
 /// state WITHOUT launching the daemon; polling must never keep the daemon alive
 /// (see [`LAST_PERMS`]). Always returns a uniform shape.
 pub async fn check_permissions(prompt: bool) -> Result<PermissionStatus, String> {
-    // Read-only: never launch the daemon on a plain poll. But on the very
-    // FIRST poll of a process (before Grant / a desktop session has populated
-    // the cache), do a single best-effort live read so the Settings page shows
-    // the user's real TCC state instead of a hardcoded "not granted". The
-    // PERMS_WARMED guard ensures the daemon is touched at most once per
-    // process — subsequent polls keep returning the cache, exactly as before,
-    // so we never re-introduce the screen-recording prompt loop the cache was
-    // built to prevent (see LAST_PERMS).
+    // Read-only: never launch the daemon on a plain poll. If the daemon is
+    // already running but nothing has been cached yet, do one live read so the
+    // Settings page shows the user's real state instead of "not granted".
+    // Every live read here is gated on `daemon_running()`, so a poll can never
+    // start the daemon and re-introduce the Screen Recording prompt loop (see
+    // LAST_PERMS).
     if !prompt {
         // Cache-first, but staleness-aware. The original cache was write-once
         // and never invalidated, which meant a user who granted a TCC permission
@@ -1057,7 +1078,7 @@ pub async fn check_permissions(prompt: bool) -> Result<PermissionStatus, String>
             // from a poll. If the driver is down, return the last-known state
             // (which may be "all granted" — correct and stable) rather than
             // degrading to a misleading "not running".
-            if CUA.lock().await.is_some() {
+            if CUA.lock().await.is_some() && daemon_running().await {
                 if let Ok(fresh_st) = read_and_cache_perms(false).await {
                     return Ok(fresh_st);
                 }
@@ -1068,13 +1089,15 @@ pub async fn check_permissions(prompt: bool) -> Result<PermissionStatus, String>
             return Ok(st);
         }
 
-        // Cold-start one-shot warm-up. Only the first caller across all pollers
-        // wins the compare_exchange; everyone else falls through. If the warm-up
-        // fails to reach the driver, RESET the guard so a later poll (after the
-        // driver has had time to start) can retry — otherwise the first transient
-        // failure permanently poisoned the flag and every later poll returned
-        // "not running" forever.
-        let already_warmed = PERMS_WARMED.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err();
+        // Cold-start one-shot warm-up, ONLY when the daemon is already running
+        // (started by Grant, a desktop task, or the user). Connecting to a
+        // running daemon launches nothing; connecting when it is down would
+        // launch it from a status poll, which is the prompt loop LAST_PERMS
+        // exists to prevent. Only the first caller across all pollers wins the
+        // compare_exchange. If the read fails, RESET the guard so a later poll
+        // can retry — still only while the daemon is up.
+        let already_warmed = !daemon_running().await
+            || PERMS_WARMED.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err();
         if !already_warmed {
             match read_and_cache_perms(false).await {
                 Ok(st) => return Ok(st),
