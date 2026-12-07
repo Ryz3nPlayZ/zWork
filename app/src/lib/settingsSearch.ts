@@ -45,7 +45,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Import and export", keywords: "theme file save share copy paste backup" },
   ],
   memory: [],
-  models: [{ label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol" }],
+  models: [{ label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol chatgpt claude subscription plan" }],
   integrations: [{ label: "AI apps", keywords: "claude code codex installed apps reuse rescan integrations" }],
 };
 

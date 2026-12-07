@@ -17,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Two commits: HEAD^1 is the base the taste lint compares against
+          # (the PR's base on a pull request, the previous commit on a push).
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -28,9 +32,65 @@ jobs:
       - name: Check TypeScript types
         working-directory: ./app
         run: npx tsc --noEmit
+      # Theme colors: WCAG contrast and status hues, ratcheted (contrast-baseline.json).
+      - name: Unit tests
+        working-directory: ./app
+        run: npm test
+      # Changed lines only: raw colors, transition-all, linear/ease-in motion, native dialogs.
+      - name: Taste lint
+        env:
+          TASTE_BASE: HEAD^1
+        run: node scripts/taste-lint.mjs
       - name: Build
         working-directory: ./app
         run: npm run build
+
+  e2e:
+    # Real UI in Chromium against the real backend and a fake model: send a
+    # message, tool call, file chip, long answer, settings/theme, offline and
+    # recovery, menus on screen, one attachment, plus axe accessibility scans.
+    # Screenshots of every flow are in the e2e-report artifact. docs/TESTING.md.
+    name: User flows (e2e + accessibility)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sidecar-rust -> target
+          key: e2e-backend
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config
+      - name: Build the backend
+        run: cargo build --manifest-path sidecar-rust/Cargo.toml --bin rwork-backend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - name: Install dependencies
+        working-directory: ./app
+        run: npm ci
+      - name: Install Chromium
+        working-directory: ./app
+        run: npx playwright install --with-deps chromium
+      - name: Run user-flow tests
+        working-directory: ./app
+        run: npx playwright test
+      - name: Keep report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            app/playwright-report
+            app/test-results
+          retention-days: 14
 
   admin-web:
     # admin-web compiles app/src/components/admin and page/ directly, so an

@@ -21,7 +21,7 @@ The token authenticates the *caller*, not the *user*: any local process running 
 
 ### `/ws` exemption
 
-The `/ws` endpoint (browser bridge, `sidecar-rust/src/browser_bridge.rs`) is exempt from the token middleware. The zbctl Chrome extension connects there and has no way to learn the per-run token. Exposure is bounded: the socket only carries `browser_*` commands to the extension; the extension cannot use it to reach any other endpoint. A malicious page could still open a WebSocket to `/ws` (WebSockets are not CORS-gated) and race the real extension for command delivery — accepted for now, flagged for a future handshake token.
+The `/ws` endpoint (browser bridge, `sidecar-rust/src/browser_bridge.rs`) and the chat routes the Chrome side panel calls (`/api/chat/stream`, `/api/chats/*`) also accept the extension's key, minted once by pairing (`sidecar-rust/src/extension_pair.rs`): the app shows a 6-digit code (behind the app token, valid 10 minutes, 5 tries), the user types it into the side panel, and the key is stored in `~/.zwork/chrome-extension.key` (mode 600). `/ws` takes the key in its query string, since WebSockets can't carry headers; without it the upgrade is refused, so a page or local process can no longer pose as the extension.
 
 ### Secrets at rest
 

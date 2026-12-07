@@ -24,6 +24,8 @@ const IS_TAURI =
 export const IS_WEB =
   typeof window !== "undefined" &&
   !IS_TAURI &&
+  // The Chrome side panel is part of the desktop app, reached through it.
+  window.location.protocol !== "chrome-extension:" &&
   !["localhost", "127.0.0.1"].includes(window.location.hostname);
 
 const APP_VERSION = packageJson.version ?? "unknown";
@@ -187,6 +189,15 @@ export interface CredentialStatus {
   base_url: string | null;
   shape: string;
   api?: string;
+}
+
+export interface ChatGptPlanStatus {
+  /** False while the feature is switched off; nothing else is sent then. */
+  available: boolean;
+  state?: "signed_out" | "signing_in" | "plan_off" | "connected";
+  email?: string;
+  error?: string | null;
+  models?: number;
 }
 
 export interface ModelEntry {
@@ -605,6 +616,14 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ answer, question_id: questionId }),
     }).then((r) => j<{ status: string }>(r)),
+
+  /** Save a press on an action card under a reply. `busy` means the chat's run is still going. */
+  answerCard: (chatId: string, cardId: string, value: string) =>
+    localFetch(`/api/chats/${chatId}/cards/${cardId}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ value }),
+    }).then((r) => j<{ success: boolean; error?: string }>(r)),
 
   approveGate: (chatId: string, gateId: string) =>
     localFetch(`/api/chats/${chatId}/gate/${gateId}/approve`, {
@@ -1028,6 +1047,15 @@ export const api = {
   providers: () =>
     localFetch("/api/providers").then((r) => j<ProvidersResponse>(r)),
 
+  chatGptPlan: () =>
+    localFetch("/api/chatgpt").then((r) => j<ChatGptPlanStatus>(r)),
+
+  chatGptSignIn: () =>
+    localFetch("/api/chatgpt/sign-in", { method: "POST" }).then((r) => j<{ url: string }>(r)),
+
+  chatGptSignOut: () =>
+    localFetch("/api/chatgpt/sign-out", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
+
   getSettings: () =>
     localFetch("/api/settings").then((r) => j<SettingsPublic>(r)),
 
@@ -1273,6 +1301,11 @@ export const api = {
   browserBridgeStatus: () =>
     localFetch("/api/browser-bridge/status").then((r) =>
       j<{ connected: boolean }>(r),
+    ),
+  /** A 6-digit code the Chrome extension trades for its key, and the folder Chrome loads it from. */
+  extensionPairCode: () =>
+    localFetch("/api/extension/pair-code").then((r) =>
+      j<{ code: string; expires_in: number; extension_dir: string | null }>(r),
     ),
 
   // ---- Skills + onboarding ----
@@ -1555,12 +1588,16 @@ export type StreamEvent =
   | { type: "subagent_done"; task_id: string; result?: string; error?: string }
   | { type: "ask_question"; chat_id: string; question_id?: string; question: string; options: string[] }
   | { type: "permission_recovery"; tool_use_id?: string; kind?: string; message: string }
+  /** An action card the agent put under its reply (connect an app, open Settings). */
+  | { type: "card"; tool_use_id: string; card: unknown }
   | { type: "todo_update"; todos: Array<{ id: string; content: string; status: "pending" | "in_progress" | "completed" }> }
   | { type: "queue"; items: QueuedItem[] }
   | { type: "user_message"; text: string; assistant_id?: string }
   | { type: "queued"; entry_id: string }
   | { type: "message_ids"; user?: string | null; assistant?: string }
-  | { type: "run_state"; live: boolean; run_id?: string; cursor?: number; started_at?: number };
+  | { type: "run_state"; live: boolean; run_id?: string; cursor?: number; started_at?: number }
+  /** Client-side only: an attempt to reach the local engine failed and streamChat is about to retry. */
+  | { type: "connection_lost" };
 
 /** The web app's only context: who it is and the current date and time. */
 function webSystemPrompt(): string {
@@ -2000,6 +2037,8 @@ export async function streamChat(
     resume?: boolean;
     /** What the user has open next to the chat, e.g. the Finance tab's stock. */
     screen_context?: string;
+    /** The press on an action card this message follows (a finished connect). */
+    card_answer?: { card_id: string; value: string };
   },
   onEvent: (evt: StreamEvent) => void,
   signal?: AbortSignal,
@@ -2202,6 +2241,9 @@ export async function streamChat(
       if (sawTerminal || sawServerError) {
         return;
       }
+      // Let the app check right away whether the engine is down, so the
+      // offline banner doesn't wait for every retry below (about 15 s).
+      onEvent({ type: "connection_lost" });
       if (IS_TAURI && !sawEvent && !attemptedRecovery) {
         attemptedRecovery = true;
         onEvent({ type: "status", text: "Restarting local backend" });
