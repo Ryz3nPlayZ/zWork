@@ -1408,6 +1408,22 @@ mod tests {
         );
     }
 
+    /// Run `f` with ZWORK_HOME on a fresh folder, so spilled results land
+    /// somewhere this test owns. Holds HOME_ENV_LOCK and cleans up after itself.
+    fn with_temp_home<T>(f: impl FnOnce() -> T) -> T {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-composio-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let out = f();
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        out
+    }
+
     #[test]
     fn cap_truncates_oversized_result() {
         // Force a result over the cap and confirm it gets cut down with a note
@@ -1416,7 +1432,7 @@ mod tests {
         // `…[truncated…]`. Either marker is acceptable as long as it's present.
         let huge = json!({ "data": { "blob": "x".repeat(SHAPED_RESULT_CAP * 2) } });
         let shaped = shape_json(&huge, &huge.to_string());
-        let capped = cap_result(&shaped);
+        let capped = with_temp_home(|| cap_result(&shaped));
         assert!(
             capped.text.len() <= SHAPED_RESULT_CAP + 400,
             "capped text ({}) must be near the cap ({})",
@@ -1435,10 +1451,12 @@ mod tests {
         // Plain text (not JSON) full of 3-byte chars: the cut must land on a
         // char boundary, and the full text must be readable from the file.
         let body = "日本語のメール本文。".repeat(SHAPED_RESULT_CAP / 10);
-        let capped = cap_result(&Shaped { text: body.clone(), is_error: false });
-        assert!(capped.text.len() <= SHAPED_RESULT_CAP + 400);
-        let path = capped.text.split("saved to ").nth(1).and_then(|r| r.split(" — ").next()).expect("path in note");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+        with_temp_home(|| {
+            let capped = cap_result(&Shaped { text: body.clone(), is_error: false });
+            assert!(capped.text.len() <= SHAPED_RESULT_CAP + 400);
+            let path = capped.text.split("saved to ").nth(1).and_then(|r| r.split(" — ").next()).expect("path in note");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+        });
     }
 
     #[test]

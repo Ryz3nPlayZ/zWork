@@ -1,7 +1,7 @@
 //! `web_fetch`: read a URL the way opencode's `webfetch` does — HTML becomes
 //! markdown (or plain text), images come back as images, and documents
 //! (PDF, Word, Excel, PowerPoint) go through the same extractor as local
-//! files. Output past the usual budget is saved to a temp file the model can
+//! files. Output past the usual budget is saved to a private file the model can
 //! page through with `read`, instead of being thrown away.
 
 use std::time::Duration;
