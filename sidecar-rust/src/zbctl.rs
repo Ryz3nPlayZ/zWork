@@ -5,22 +5,32 @@
 use serde_json::json;
 
 /// Navigate the user's Chrome to a URL.
-pub async fn navigate(url: &str, _tab_id: Option<u32>) -> Result<String, String> {
-    let mut params = json!({"url": url});
-    if let Some(tid) = _tab_id {
+pub async fn navigate(url: &str, tab_id: Option<u32>) -> Result<String, String> {
+    crate::browser_bridge::send_command("navigate", on_tab(json!({"url": url}), tab_id)).await
+}
+
+/// Open a URL in a new tab (in zWork's tab group). Returns the new tab.
+/// `active: false` opens it behind the current tab, so a side panel chat stays in view.
+pub async fn open(url: &str, active: bool) -> Result<String, String> {
+    crate::browser_bridge::send_command("open", json!({"url": url, "active": active})).await
+}
+
+/// Aim an action at one tab; without one the extension uses the active tab.
+fn on_tab(mut params: serde_json::Value, tab_id: Option<u32>) -> serde_json::Value {
+    if let Some(tid) = tab_id {
         params["tabId"] = json!(tid);
     }
-    crate::browser_bridge::send_command("navigate", params).await
+    params
 }
 
 /// Get a structured snapshot of the current browser page.
-pub async fn snapshot(max_items: u32, _include_text: bool) -> Result<String, String> {
-    crate::browser_bridge::send_command("snapshot", json!({"max_items": max_items})).await
+pub async fn snapshot(max_items: u32, tab_id: Option<u32>) -> Result<String, String> {
+    crate::browser_bridge::send_command("snapshot", on_tab(json!({"max_items": max_items}), tab_id)).await
 }
 
 /// Click an element on the page by its element ID.
-pub async fn click(element_id: u32) -> Result<String, String> {
-    page_changed_is_success(crate::browser_bridge::send_command("click", json!({"elementId": element_id})).await)
+pub async fn click(element_id: u32, tab_id: Option<u32>) -> Result<String, String> {
+    page_changed_is_success(crate::browser_bridge::send_command("click", on_tab(json!({"elementId": element_id}), tab_id)).await)
 }
 
 /// A click that opens another page unloads the content script before it can
@@ -46,24 +56,26 @@ fn explain_eval_error(e: String) -> String {
 }
 
 /// Type text into an input field on the page.
-pub async fn type_text(element_id: u32, text: &str) -> Result<String, String> {
-    page_changed_is_success(crate::browser_bridge::send_command("type", json!({"elementId": element_id, "text": text})).await)
+pub async fn type_text(element_id: u32, text: &str, tab_id: Option<u32>) -> Result<String, String> {
+    page_changed_is_success(
+        crate::browser_bridge::send_command("type", on_tab(json!({"elementId": element_id, "text": text}), tab_id)).await,
+    )
 }
 
 /// Execute JavaScript in the current page.
-pub async fn eval(expression: &str) -> Result<String, String> {
-    crate::browser_bridge::send_command("eval", json!({"expression": expression}))
+pub async fn eval(expression: &str, tab_id: Option<u32>) -> Result<String, String> {
+    crate::browser_bridge::send_command("eval", on_tab(json!({"expression": expression}), tab_id))
         .await
         .map_err(explain_eval_error)
 }
 
 /// Scroll the current page.
-pub async fn scroll(direction: &str, amount: Option<i32>) -> Result<String, String> {
+pub async fn scroll(direction: &str, amount: Option<i32>, tab_id: Option<u32>) -> Result<String, String> {
     let mut params = json!({"direction": direction});
     if let Some(amt) = amount {
         params["amount"] = json!(amt);
     }
-    crate::browser_bridge::send_command("scroll", params).await
+    crate::browser_bridge::send_command("scroll", on_tab(params, tab_id)).await
 }
 
 /// List all browser tabs.
@@ -72,8 +84,8 @@ pub async fn tabs() -> Result<String, String> {
 }
 
 /// Take a screenshot of the current browser tab.
-pub async fn screenshot() -> Result<String, String> {
-    crate::browser_bridge::send_command("screenshot", json!({})).await
+pub async fn screenshot(tab_id: Option<u32>) -> Result<String, String> {
+    crate::browser_bridge::send_command("screenshot", on_tab(json!({}), tab_id)).await
 }
 
 #[cfg(test)]

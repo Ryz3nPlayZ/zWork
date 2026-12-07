@@ -62,7 +62,7 @@ pub async fn send_command(action: &str, params: Value) -> Result<String, String>
         state.pending.insert(id.clone(), tx);
 
         let ws_tx = state.ws_tx.clone()
-            .ok_or_else(|| "No browser extension is currently connected. browser_* tools are unavailable. If the task requires browsing Chrome, please tell the user to open Chrome with the zbctl extension enabled.".to_string())?;
+            .ok_or_else(|| "No browser extension is currently connected. browser_* tools are unavailable. If the task requires browsing Chrome, tell the user to open Chrome with the zWork extension, click its button in the toolbar, and if it asks, type the code from zWork Settings > Computer access.".to_string())?;
 
         (id, ws_tx)
     };

@@ -71,6 +71,9 @@ pub struct ChatStreamRequest {
     /// What the user has open next to the chat (the Finance tab's selected stock).
     #[serde(default)]
     pub screen_context: Option<String>,
+    /// From the Chrome side panel: its tab and the tabs the user added.
+    #[serde(default)]
+    pub browser_scope: Option<crate::browser_scope::ScopeRequest>,
 }
 
 fn default_true() -> bool {
@@ -117,7 +120,10 @@ pub async fn health() -> impl IntoResponse {
 /// Whether the zbctl Chrome extension WebSocket is currently connected. The
 /// Settings UI polls this to show live browser-bridge connection state.
 pub async fn browser_bridge_status() -> impl IntoResponse {
-    Json(json!({ "connected": crate::browser_bridge::extension_connected().await }))
+    Json(json!({
+        "connected": crate::browser_bridge::extension_connected().await,
+        "paired": crate::extension_pair::paired_key().is_some(),
+    }))
 }
 
 /// cua-driver TCC permission status (Accessibility + Screen Recording) as
@@ -902,7 +908,11 @@ pub async fn chat_stream_route(
         chat.id
     });
 
-    let model_id = req.model.unwrap_or_else(|| "deepseek-flash".to_string());
+    // The Chrome side panel sends no model: it gets the one picked in Settings.
+    let model_id = req.model.filter(|m| !m.is_empty()).unwrap_or_else(|| {
+        let saved = crate::settings::load().default_model;
+        if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+    });
     let project_id = req.project_id.unwrap_or_default();
 
     // Plan mode can be toggled by the explicit flag OR by keywords in the
@@ -920,6 +930,16 @@ pub async fn chat_stream_route(
         }
     }
 
+    let mut context = screen_context_block(req.screen_context.as_deref());
+    if let Some(scope) = &req.browser_scope {
+        crate::browser_scope::set(&chat_id, scope);
+        let note = crate::browser_scope::describe(scope);
+        context = Some(match context {
+            Some(c) => format!("{c}\n\n{note}"),
+            None => note,
+        });
+    }
+
     let stream = run_agent_turn(
         chat_id,
         req.run_id,
@@ -931,7 +951,7 @@ pub async fn chat_stream_route(
         req.auto_approve_destructive,
         req.artifact_mode,
         req.web_search_enabled,
-        screen_context_block(req.screen_context.as_deref()),
+        context,
         None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
     );
@@ -952,7 +972,7 @@ fn screen_context_block(ctx: Option<&str>) -> Option<String> {
     let ctx: String = ctx?.trim().chars().take(400).collect();
     (!ctx.is_empty()).then(|| {
         format!("## What the user has open
-Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this stock\" or \"this company\", they mean this one.")
+Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this\" or \"this page\", they mean this one.")
     })
 }
 
@@ -2275,7 +2295,7 @@ pdf.output({})
 
 pub async fn screenshot() -> impl IntoResponse {
     // Use zbctl to capture the browser screenshot
-    match crate::zbctl::screenshot().await {
+    match crate::zbctl::screenshot(None).await {
         Ok(result) => {
             // zbctl returns a JSON object with dataUrl field
             if let Ok(val) = serde_json::from_str::<Value>(&result) {
