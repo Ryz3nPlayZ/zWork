@@ -55,6 +55,7 @@ export function KeybindingsModal() {
         { keys: [`${cmdKey}`, "\\"], desc: "Toggle sidebar (alt)" },
         { keys: [`${cmdKey}`, ","], desc: "Open settings" },
         { keys: [`${cmdKey}`, "N"], desc: "New chat" },
+        { keys: [`${cmdKey}`, "["], desc: "Back to all chats (from a project)" },
       ],
     },
     {

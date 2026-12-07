@@ -69,7 +69,9 @@ function fileSize(bytes: number): string {
 
 function ProjectListPage() {
   const projects = useApp((s) => s.projects);
-  const [creating, setCreating] = useState(false);
+  // Kept in the store so the sidebar's "+" can open it too.
+  const creating = useApp((s) => s.newProjectOpen);
+  const setCreating = useApp((s) => s.setNewProjectOpen);
   const [query, setQuery] = useState("");
 
   const q = query.trim().toLowerCase();
@@ -151,7 +153,7 @@ function defaultFolderName(name: string): string {
 
 function CreateProjectDialog({ onClose }: { onClose: () => void }) {
   const createProject = useApp((s) => s.createProject);
-  const setActiveProject = useApp((s) => s.setActiveProject);
+  const openProject = useApp((s) => s.openProject);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [folderChoice, setFolderChoice] = useState<"new" | "existing">("new");
@@ -180,7 +182,7 @@ function CreateProjectDialog({ onClose }: { onClose: () => void }) {
     try {
       const folder = folderChoice === "existing" ? existingFolder ?? undefined : undefined;
       const id = await createProject(n, description.trim() || undefined, undefined, folder);
-      if (id) setActiveProject(id);
+      if (id) openProject(id);
       onClose();
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
@@ -362,7 +364,7 @@ export function DeleteProjectDialog({
 }
 
 function ProjectCard({ project }: { project: Project }) {
-  const setActiveProject = useApp((s) => s.setActiveProject);
+  const openProject = useApp((s) => s.openProject);
   const updateProject = useApp((s) => s.updateProject);
   const chats = useApp((s) => s.chatSummaries.filter((c) => c.project_id === project.id).length);
   const [deleting, setDeleting] = useState(false);
@@ -377,7 +379,7 @@ function ProjectCard({ project }: { project: Project }) {
         }
         title={project.name}
         description={project.description || undefined}
-        onClick={() => setActiveProject(project.id)}
+        onClick={() => openProject(project.id)}
         footer={
           <>
             <span>{chats === 0 ? "No chats yet" : `${chats} chat${chats === 1 ? "" : "s"}`}</span>
@@ -466,6 +468,13 @@ function ProjectDetailBody({ project }: { project: Project }) {
   const [descDraft, setDescDraft] = useState(project.description || "");
   const [instructions, setInstructions] = useState("");
   const [editingInstructions, setEditingInstructions] = useState(false);
+  // The sidebar's "Instructions" row asks for the editor to open.
+  const instructionsRequest = useApp((s) => s.projectInstructionsRequest);
+  useEffect(() => {
+    if (instructionsRequest !== project.id) return;
+    setEditingInstructions(true);
+    useApp.setState({ projectInstructionsRequest: null });
+  }, [instructionsRequest, project.id]);
   const [memory, setMemory] = useState("");
   const [timeline, setTimeline] = useState("");
   const [files, setFiles] = useState<ProjectFile[] | null>(null);

@@ -494,7 +494,13 @@ export default function App() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        openLanding();
+        // Inside a project's sidebar, a new chat starts in that project.
+        const { sidebarProjectId, openProject } = useApp.getState();
+        if (sidebarProjectId) openProject(sidebarProjectId);
+        else openLanding();
+      } else if (mod && e.key === "[" && useApp.getState().sidebarProjectId) {
+        e.preventDefault();
+        useApp.getState().setSidebarProject(null);
       } else if (mod && e.key === "\\") {
         e.preventDefault();
         toggleSidebar();

@@ -572,6 +572,17 @@ export interface Chat {
   queuedItems?: QueuedItem[];
 }
 
+const FINANCE_PREF_KEY = "zwork.sidebar.finance";
+
+function loadFinancePref(): boolean | null {
+  try {
+    const v = localStorage.getItem(FINANCE_PREF_KEY);
+    if (v === "on") return true;
+    if (v === "off") return false;
+  } catch {}
+  return null;
+}
+
 export type View = "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
 
 export type SettingsSection =
@@ -584,7 +595,14 @@ export type SettingsSection =
   | "privacy"
   | "memory"
   | "models"
-  | "integrations";
+  | "integrations"
+  | "usage"
+  | "notifications"
+  | "shortcuts"
+  | "voice"
+  | "connectors"
+  | "skills"
+  | "help";
 
 export type ChatBucket = "Today" | "This week" | "Earlier";
 
@@ -749,6 +767,19 @@ interface AppState {
   projects: Project[];
   activeProjectId: string | null;
   setActiveProject: (id: string | null) => void;
+  /** The project the sidebar has slid into, or null for the home list (every chat). */
+  sidebarProjectId: string | null;
+  setSidebarProject: (id: string | null) => void;
+  /** Opens a project: its page in the main area and its own list in the sidebar. */
+  openProject: (id: string) => void;
+  /** Set to open the New project dialog on the Projects page. */
+  newProjectOpen: boolean;
+  setNewProjectOpen: (v: boolean) => void;
+  /** A project whose page should open with its instructions editor showing. */
+  projectInstructionsRequest: string | null;
+  /** Whether Finance has a row in the sidebar. null = never chosen (shown if the user has finance chats). */
+  showFinance: boolean | null;
+  setShowFinance: (v: boolean) => void;
   refreshProjects: () => Promise<void>;
   /** Creates the project and resolves to its id. */
   /** Throws with a message the user can read when the folder can't be used. */
@@ -831,6 +862,8 @@ interface AppState {
   openChat: (id: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
   renameChat: (id: string, title: string) => Promise<void>;
+  /** Moves a chat into a project, or out of one with null. Its next reply uses that project's folder. */
+  moveChatToProject: (id: string, projectId: string | null) => Promise<void>;
   answerQuestion: (chatId: string, answer: string) => Promise<void>;
   /** Resolve a pending destructive-tool permission gate (Allow / Deny). */
   resolveGate: (chatId: string, messageId: string, gateId: string, allow: boolean) => Promise<void>;
@@ -1120,6 +1153,19 @@ export const useApp = create<AppState>((set, get) => ({
   projects: [],
   activeProjectId: null,
   setActiveProject: (id) => set({ activeProjectId: id }),
+  sidebarProjectId: null,
+  setSidebarProject: (id) => set({ sidebarProjectId: id }),
+  openProject: (id) => set({ view: "projects", activeProjectId: id, sidebarProjectId: id }),
+  newProjectOpen: false,
+  setNewProjectOpen: (v) => set({ newProjectOpen: v }),
+  projectInstructionsRequest: null,
+  showFinance: loadFinancePref(),
+  setShowFinance: (v) => {
+    try {
+      localStorage.setItem(FINANCE_PREF_KEY, v ? "on" : "off");
+    } catch {}
+    set({ showFinance: v });
+  },
   memoryContent: "",
   userMdContent: "",
 
@@ -1272,6 +1318,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => ({
       projects: s.projects.filter((p) => p.id !== id),
       activeProjectId: s.activeProjectId === id ? null : s.activeProjectId,
+      sidebarProjectId: s.sidebarProjectId === id ? null : s.sidebarProjectId,
     }));
     await get().refreshChats();
   },
@@ -1885,6 +1932,21 @@ export const useApp = create<AppState>((set, get) => ({
       };
     });
     await get().refreshChats();
+    void emitChatListChanged();
+  },
+
+  moveChatToProject: async (id, projectId) => {
+    await api.setChatProject(id, projectId ?? "");
+    set((s) => {
+      const c = s.chats[id];
+      return {
+        chatSummaries: s.chatSummaries.map((x) => (x.id === id ? { ...x, project_id: projectId ?? undefined } : x)),
+        chats: c ? { ...s.chats, [id]: { ...c, projectId } } : s.chats,
+        activeProjectId: s.activeChatId === id && s.view === "chat" ? projectId : s.activeProjectId,
+      };
+    });
+    await get().refreshChats();
+    void get().refreshProjects();
     void emitChatListChanged();
   },
 

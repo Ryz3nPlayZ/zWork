@@ -1168,6 +1168,14 @@ export const api = {
     }).then((r) => j<ApiChat>(r));
   },
 
+  /** Moves a chat into a project, or out of one with "". */
+  setChatProject: (id: string, projectId: string) =>
+    localFetch(`/api/chats/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ project_id: projectId }),
+    }).then((r) => j<ApiChat>(r)),
+
   setChatCrew: (id: string, crewId: string) =>
     localFetch(`/api/chats/${id}`, {
       method: "PATCH",
