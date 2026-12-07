@@ -344,6 +344,7 @@ async fn run() {
     // schedules (every N min, or daily at HH:MM) and posts findings to the
     // inbox. See scheduler::scheduler_loop.
     tokio::spawn(scheduler::scheduler_loop());
+    tokio::spawn(stall_watch());
 
     // Finance: fill practice limit orders and fire price alerts every 15 minutes.
     tokio::spawn(finance::portfolio::watch_loop());
@@ -375,5 +376,23 @@ async fn run() {
     if let Err(err) = axum::serve(listener, app).await {
         tracing::error!("server exited with error: {err}");
         std::process::exit(1);
+    }
+}
+
+/// Logs when the backend stops ticking for a while, so "the app died" reports
+/// can tell a sleeping laptop (wall clock jumped, monotonic didn't) from a
+/// blocked runtime (monotonic jumped too) in backend.log.
+async fn stall_watch() {
+    let (mut mono, mut wall) = (std::time::Instant::now(), std::time::SystemTime::now());
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let m = mono.elapsed().as_secs_f64();
+        let w = wall.elapsed().map(|d| d.as_secs_f64()).unwrap_or(m);
+        if w - m > 10.0 {
+            tracing::info!("[stall] computer was asleep for about {:.0}s", w - m);
+        } else if m > 5.0 {
+            tracing::warn!("[stall] backend didn't run for {m:.1}s (something blocked it); requests in that window time out");
+        }
+        (mono, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
     }
 }

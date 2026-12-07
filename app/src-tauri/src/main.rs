@@ -341,6 +341,11 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
                                 String::from_utf8_lossy(&line)
                             ));
                         }
+                        CommandEvent::Terminated(t) => {
+                            // code None + a signal = killed (9 = force-quit/out of memory, 15 = asked to stop).
+                            append_log(&format!("Backend exited pid={pid} code={:?} signal={:?}", t.code, t.signal));
+                        }
+                        CommandEvent::Error(e) => append_log(&format!("Backend process error pid={pid}: {e}")),
                         _ => {}
                     }
                 }
@@ -546,6 +551,12 @@ fn is_http_url(url: &str) -> bool {
 /// CuaDriver a permission the driver's own grant flow can't reliably raise
 /// (Screen Recording). The pane name is validated; macOS opens it via `open`,
 /// other platforms resolve the name but do nothing.
+/// Lets the window note things in backend.log, e.g. why it decided the backend was offline.
+#[tauri::command]
+fn log_event(msg: String) {
+    append_log(&format!("[app] {}", msg.chars().take(500).collect::<String>()));
+}
+
 #[tauri::command]
 fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
     let url = match pane.as_str() {
@@ -1389,6 +1400,7 @@ fn main() {
             open_external,
             choose_folder,
             notify,
+            log_event,
             set_app_icon,
             ensure_backend,
             restart_backend,
@@ -1508,6 +1520,16 @@ fn main() {
     start_backend_watchdog(app_handle.clone());
 
     app.run(|app_handle, event| {
+        // Clicking zWork in the Dock or Finder while it runs doesn't start a second copy on macOS;
+        // the running one gets Reopen. A login launch starts hidden, so without this the click did nothing.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { has_visible_windows: false, .. } = event {
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             if let Some(backend) = app_handle.try_state::<Backend>() {
                 if let Ok(mut guard) = backend.0.lock() {

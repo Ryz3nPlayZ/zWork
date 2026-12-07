@@ -8,7 +8,7 @@ import { consumeInstalledUpdateNotice, detectUpdate, installUpdate, openReleaseU
 import { cn } from "./lib/cn";
 import { dragRegionAttrs, onDragMouseDown } from "./lib/drag";
 import { hasTrafficLights, IS_TAURI, modShortcut, usesIntegratedTitleBar } from "./lib/platform";
-import { IS_WEB } from "./lib/api";
+import { api, IS_WEB } from "./lib/api";
 import { COMPANION_ENABLED, startCompanionBridge } from "./lib/companionBus";
 import { watchInbox } from "./lib/notify";
 import { loadZoom, applyZoom, zoomIn, zoomOut, zoomReset } from "./lib/zoom";
@@ -52,6 +52,23 @@ function OfflineBanner() {
   const bootstrap = useApp((s) => s.bootstrap);
   const [reconnecting, setReconnecting] = useState(false);
 
+  // Reconnect on its own once the backend answers again, so nobody has to restart the app.
+  useEffect(() => {
+    if (!offline) return;
+    let busy = false;
+    const t = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        await api.waitForBackend(2); // 2 tries: the second asks the shell to restart a dead backend
+        api.logEvent("back online: backend answered again");
+        await bootstrap();
+      } catch {}
+      busy = false;
+    }, 5000);
+    return () => clearInterval(t);
+  }, [offline, bootstrap]);
+
   if (!offline) return null;
 
   const handleRetry = async () => {
@@ -70,7 +87,7 @@ function OfflineBanner() {
           Running Offline:
         </span>
         <span className="text-warning/90">
-          The local backend is unreachable. Showing cached chats and local canvas editors.
+          zWork can't reach its engine right now. Trying again every few seconds; your chats are still here.
         </span>
       </div>
       <button

@@ -1815,6 +1815,7 @@ pub fn run_agent_turn(
     artifact_mode: bool,
     _web_search_enabled: bool,
     extra_system_prompt: Option<String>,
+    extra_data: Option<String>,
     effort: Option<String>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> {
     let (tx, rx) = mpsc::channel(100);
@@ -2023,13 +2024,21 @@ pub fn run_agent_turn(
                 turn_extras.push(extra.clone());
             }
         }
+        // What quotes the outside world (earlier tool results, notes saved on
+        // earlier scheduled runs) goes in its own block that the model reads
+        // as data. Only zWork's own notes go in <zwork-context>, which it follows.
+        let mut turn_data: Vec<String> = Vec::new();
         if let Some(traces) = chatstore::render_tool_traces(&chat.messages) {
-            turn_extras.insert(0, traces);
+            turn_data.push(traces);
+        }
+        if let Some(data) = &extra_data {
+            turn_data.push(data.clone());
         }
         let max_turns = max_turns();
         let turn_ctx = orientation::turn_context_block(1, max_turns, &cwd);
         let mut prefix = vec![turn_ctx];
-        prefix.extend(turn_extras);
+        prefix.extend(orientation::zwork_context_block(&turn_extras));
+        prefix.extend(orientation::earlier_results_block(&turn_data));
         let prefix = prefix.join("\n\n");
 
         // History = everything before the message we're about to send.
@@ -2047,7 +2056,8 @@ pub fn run_agent_turn(
             AgentMessage::user_text(format!("{prefix}\n\n{prompt_text}"))
         } else {
             let mut blocks = blocks_to_user_content(&prompts::build_user_content(&prompt_text, &attachments));
-            blocks.push(UserContent::text(prefix));
+            // First, as the system prompt says: only blocks at the very start of the message count.
+            blocks.insert(0, UserContent::text(prefix));
             AgentMessage::Llm(Message::user_blocks(blocks))
         };
 

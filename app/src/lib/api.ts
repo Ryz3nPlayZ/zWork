@@ -608,6 +608,8 @@ export interface FinanceFiling { form: string; date: string; title: string; url:
 export interface FinanceFinancials { symbol: string; name: string; cik: string; years: FinanceYear[]; filings: FinanceFiling[] }
 
 export const api = {
+  /** A line in backend.log from the window (the backend may be the thing that's down, so it goes through the shell). */
+  logEvent: (msg: string) => { if (IS_TAURI) invoke("log_event", { msg }).catch(() => {}); },
   health: healthFetch,
 
   answerQuestion: (chatId: string, answer: string, questionId?: string) =>
