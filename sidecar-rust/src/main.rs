@@ -114,6 +114,7 @@ mod finance;
 mod inboxstore;
 mod scheduler;
 mod server;
+mod chatgpt;
 mod cua;
 mod zbctl;
 mod browser_bridge;
@@ -184,6 +185,9 @@ async fn run() {
         .route("/api/browser-bridge/status", get(server::browser_bridge_status))
         .route("/api/me", get(server::me))
         .route("/api/providers", get(server::get_providers))
+        .route("/api/chatgpt", get(chatgpt::get_status))
+        .route("/api/chatgpt/sign-in", post(chatgpt::post_sign_in))
+        .route("/api/chatgpt/sign-out", post(chatgpt::post_sign_out))
         .route("/api/providers/catalog", get(server::get_provider_catalog))
         .route("/api/providers/catalog/:id", get(server::get_provider_catalog_models))
         .route("/api/settings", get(server::get_settings).put(server::put_settings))
