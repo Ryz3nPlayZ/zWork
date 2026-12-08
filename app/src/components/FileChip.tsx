@@ -1,15 +1,17 @@
 // A file the agent made, shown inline in a reply. Click opens it in the
 // user's own app (Excel, Word, Preview…); the folder button shows it in
 // Finder. Only paths the backend confirms exist become chips.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { File, FileImage, FileSpreadsheet, FileText, FolderOpen, Presentation } from "lucide-react";
 import { api } from "../lib/api";
 
 // A path-looking inline code span: optional dirs, a name, a short extension.
-const FILE_LIKE = /^(?:~\/|\/|\.{1,2}\/)?(?:[^\s`*?<>|"/]+\/)*[^\s`*?<>|"/]+\.[A-Za-z][A-Za-z0-9]{0,4}$/;
+// Spaces are allowed ("Q3 Budget.xlsx"): a false match only costs one existence check, never a chip.
+const FILE_LIKE = /^(?:~\/|\/|\.{1,2}\/)?(?:[^\t\n\r`*?<>|"/]+\/)*[^\t\n\r`*?<>|"/]+\.[A-Za-z][A-Za-z0-9]{0,4}$/;
 
 export function looksLikeFile(s: string) {
-  return s.length < 260 && FILE_LIKE.test(s);
+  // Never a network path (\\server\share, //server/share): even checking one makes Windows contact that server.
+  return s.length < 260 && !/^[\\/]{2}/.test(s) && FILE_LIKE.test(s);
 }
 
 // path -> exists, shared across messages so a chat re-render doesn't re-ask.
@@ -93,4 +95,10 @@ export function FileChip({ path }: { path: string }) {
       )}
     </span>
   );
+}
+
+/** A reply's link to a file on this computer: a chip once the backend confirms the file exists, otherwise just the link's words. */
+export function LocalFileLink({ path, children }: { path: string; children: ReactNode }) {
+  const isFile = useFileCheck([path]);
+  return isFile(path) ? <FileChip path={path} /> : <>{children}</>;
 }

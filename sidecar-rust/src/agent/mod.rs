@@ -290,6 +290,23 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
         );
     }
 
+    // The user's own ChatGPT plan (codes from OpenAI and chatgpt.rs).
+    let says = |code: &str| lower.contains(code) || raw_lower.contains(code);
+    if says("subscription_sharing_usage_limit_exceeded") {
+        return "You've reached your ChatGPT plan's usage limit. Check it at \
+                https://chatgpt.com/settings/usage, or pick another model."
+            .to_string();
+    }
+    if says("subscription_sharing_user_not_eligible") {
+        return "Your ChatGPT account can't be used in other apps. Pick another model.".to_string();
+    }
+    if says("subscription_sharing_usage_unavailable") {
+        return "ChatGPT can't check your plan right now. Try again in a few minutes.".to_string();
+    }
+    if says("chatgpt_plan_signed_out") {
+        return "Your ChatGPT plan was disconnected. Reconnect it in Settings → Models.".to_string();
+    }
+
     // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
     if lower.contains("504") || lower.contains("gateway timeout") {
         return format!(
@@ -499,7 +516,9 @@ pub fn clear_approved_commands(chat_id: &str) {
 }
 
 
-/// Run one chat turn on the pi harness (`harness_turn`).
+/// Run one chat turn on the pi harness (`harness_turn`). `extra_system_prompt`
+/// is zWork's own note for this turn (the model follows it); `extra_data` is
+/// text that quotes the outside world (the model reads it as data only).
 #[allow(clippy::too_many_arguments)]
 pub fn run_agent_turn(
     chat_id: String,
@@ -513,11 +532,12 @@ pub fn run_agent_turn(
     artifact_mode: bool,
     web_search_enabled: bool,
     extra_system_prompt: Option<String>,
+    extra_data: Option<String>,
     effort: Option<String>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> + Send {
     harness_turn::run_agent_turn(
         chat_id, run_id, model_id, user_message, attachments, project_id,
-        plan_mode, auto_approve, artifact_mode, web_search_enabled, extra_system_prompt, effort,
+        plan_mode, auto_approve, artifact_mode, web_search_enabled, extra_system_prompt, extra_data, effort,
     )
 }
 

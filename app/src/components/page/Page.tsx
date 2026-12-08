@@ -10,7 +10,9 @@
  */
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -22,6 +24,11 @@ import { cn } from "../../lib/cn";
 import { GlideGroup } from "../Glide";
 
 // ---- Page shell ----
+
+/** Set by Settings when it shows a whole page (Connected apps, Skills, Usage)
+ *  as one of its sections: the page then drops its own scroller and width and
+ *  takes the Settings section header instead. */
+export const EmbeddedPage = createContext<{ title?: string; subtitle?: ReactNode } | null>(null);
 
 export function PageShell({
   title,
@@ -36,6 +43,24 @@ export function PageShell({
   toolbar?: ReactNode;
   children: ReactNode;
 }) {
+  const embedded = useContext(EmbeddedPage);
+  if (embedded) {
+    title = embedded.title ?? title;
+    subtitle = embedded.subtitle ?? subtitle;
+    return (
+      <div className="flex min-h-full flex-col">
+        <header className="mb-5 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-[17px] font-semibold tracking-tight text-ink">{title}</h2>
+            {subtitle && <p className="mt-1 text-[13px] leading-5 text-ink-muted">{subtitle}</p>}
+          </div>
+          {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
+        </header>
+        {toolbar && <div className="mb-4 flex flex-wrap items-center justify-between gap-2">{toolbar}</div>}
+        {children}
+      </div>
+    );
+  }
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-paper">
       <div className="flex-1 overflow-y-auto">

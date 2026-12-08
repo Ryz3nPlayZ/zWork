@@ -1,0 +1,159 @@
+// A tiny OpenAI-compatible model server for the end-to-end tests.
+//
+// The tests talk to the real zWork backend; the backend talks to this server
+// instead of a real model, so every run is free, offline and the same each
+// time. What it answers depends on a marker in the newest user message:
+//
+//   [e2e:tool]  calls the bash tool (echo e2e-tool-ok), then reports back
+//   [e2e:file]  calls the write tool to save e2e-report.md, then names it
+//   [e2e:long]  a long markdown answer (headings, list, table, code)
+//   [e2e:card-settings]  puts a card under its reply to open Settings, Models
+//   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
+//                zWork note says the user connected it, answers cardConnected
+//   anything else: a short streamed greeting
+//
+// Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
+import http from "node:http";
+
+export const REPLIES = {
+  hello: "Hello from the test model. Everything is working.",
+  toolDone: "The command printed e2e-tool-ok.",
+  fileDone: "I saved `e2e-report.md` with the summary.",
+  cardSettingsWhy: "You need a model key for that.",
+  cardConnectWhy: "I need Gmail to read your inbox.",
+  cardShown: "Press the button when you're ready.",
+  cardConnected: "Gmail is connected, so I'll read your inbox now.",
+};
+
+const LONG = [
+  "## Plan",
+  "",
+  "Here is a longer answer so the chat has to lay out real content.",
+  "",
+  "- First step with a fairly long line of text that should wrap nicely inside the message column",
+  "- Second step",
+  "- Third step",
+  "",
+  "| Item | Owner | Due |",
+  "| --- | --- | --- |",
+  "| Report | Sam | Friday |",
+  "| Invoice | Alex | Monday |",
+  "",
+  "```js",
+  "console.log('e2e code block');",
+  "```",
+  "",
+  "That is the end of the long answer.",
+].join("\n");
+
+function lastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "user") continue;
+    if (typeof m.content === "string") return m.content;
+    if (Array.isArray(m.content)) return m.content.map((p) => p.text || "").join(" ");
+  }
+  return "";
+}
+
+function toolResultsSinceLastUser(messages) {
+  let n = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") break;
+    if (messages[i].role === "tool") n++;
+  }
+  return n;
+}
+
+function plan(req) {
+  const messages = req.messages || [];
+  const text = lastUserText(messages);
+  const done = toolResultsSinceLastUser(messages) > 0;
+  const hasTools = Array.isArray(req.tools) && req.tools.length > 0;
+  if (hasTools && text.includes("[e2e:tool]")) {
+    return done
+      ? { text: REPLIES.toolDone }
+      : { text: "Running it now.", tool: { name: "bash", args: { command: "echo e2e-tool-ok" } } };
+  }
+  if (hasTools && text.includes("[e2e:file]")) {
+    return done
+      ? { text: REPLIES.fileDone }
+      : {
+          text: "Writing the file.",
+          tool: { name: "write", args: { path: "e2e-report.md", content: "# E2E report\n\nAll good.\n" } },
+        };
+  }
+  // zWork's own note after a Connect press (cards.rs answer_note): proves the
+  // press reached the model as zWork's context, not as something typed.
+  if (text.includes("<zwork-context>") && text.includes("The user tapped Connect on your card and connected Gmail")) {
+    return { text: REPLIES.cardConnected };
+  }
+  if (hasTools && text.includes("[e2e:card-settings]")) {
+    return done
+      ? { text: REPLIES.cardShown }
+      : { text: REPLIES.cardSettingsWhy, tool: { name: "show_card", args: { kind: "settings", page: "models" } } };
+  }
+  if (hasTools && text.includes("[e2e:card-connect]")) {
+    return done
+      ? { text: REPLIES.cardShown }
+      : { text: REPLIES.cardConnectWhy, tool: { name: "show_card", args: { kind: "connect", app: "gmail" } } };
+  }
+  if (text.includes("[e2e:long]")) return { text: LONG };
+  return { text: REPLIES.hello };
+}
+
+function chunk(delta, finish = null) {
+  return { id: "e2e", object: "chat.completion.chunk", created: 0, model: "e2e-model",
+    choices: [{ index: 0, delta, finish_reason: finish }] };
+}
+
+function stream(res, p) {
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "close" });
+  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  send(chunk({ role: "assistant", content: "" }));
+  // A few words at a time, like a real model.
+  const words = p.text.split(/(\s+)/);
+  for (let i = 0; i < words.length; i += 4) send(chunk({ content: words.slice(i, i + 4).join("") }));
+  if (p.tool) {
+    const args = JSON.stringify(p.tool.args);
+    send(chunk({ tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: "function",
+      function: { name: p.tool.name, arguments: "" } }] }));
+    for (let i = 0; i < args.length; i += 24) send(chunk({ tool_calls: [{ index: 0, function: { arguments: args.slice(i, i + 24) } }] }));
+    send(chunk({}, "tool_calls"));
+  } else {
+    send(chunk({}, "stop"));
+  }
+  send({ id: "e2e", object: "chat.completion.chunk", created: 0, model: "e2e-model", choices: [],
+    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
+  res.end("data: [DONE]\n\n");
+}
+
+export function startFakeModel(port = 0) {
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const json = (code, obj) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(obj));
+      };
+      if (req.method === "GET") return json(200, { object: "list", data: [{ id: "e2e-model", object: "model" }] });
+      if (!req.url.endsWith("/chat/completions")) return json(404, { error: "not here" });
+      let parsed = {};
+      try { parsed = JSON.parse(body || "{}"); } catch {}
+      const p = plan(parsed);
+      if (!parsed.stream) {
+        return json(200, { id: "e2e", object: "chat.completion", choices: [
+          { index: 0, message: { role: "assistant", content: "E2E chat" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+      }
+      stream(res, p);
+    });
+  });
+  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const server = await startFakeModel(Number(process.argv[2] || 0));
+  console.log(`fake model on ${server.address().port}`);
+}

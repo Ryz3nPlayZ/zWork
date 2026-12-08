@@ -308,6 +308,91 @@ pub fn content_to_text(v: &Value) -> String {
     }
 }
 
+/// A past chat that matches a [`search`], with a few excerpts around the hits.
+pub struct SearchHit {
+    pub id: String,
+    pub title: String,
+    pub updated_at: u64,
+    pub kind: String,
+    pub excerpts: Vec<String>,
+    score: usize,
+}
+
+/// Past chats (other than `exclude_id`) whose title or messages contain every
+/// word of `query`, case-insensitive; most matches first, then most recent.
+// shortcut: reads every chat file per search; move to an SQLite FTS5 index if this gets slow with thousands of chats.
+pub fn search(query: &str, exclude_id: &str, limit: usize) -> Vec<SearchHit> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for entry in fs::read_dir(chats_dir()).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(chat) = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Chat>(&s).ok()) else {
+            continue;
+        };
+        if chat.id == exclude_id {
+            continue;
+        }
+        let texts: Vec<(&str, String)> = chat
+            .messages
+            .iter()
+            .filter(|m| m.role == "user" || m.role == "assistant")
+            .map(|m| (m.role.as_str(), content_to_text(&m.content)))
+            .collect();
+        let lower: Vec<String> = texts.iter().map(|(_, t)| t.to_lowercase()).collect();
+        let title = chat.title.to_lowercase();
+        if !terms.iter().all(|t| title.contains(t) || lower.iter().any(|l| l.contains(t))) {
+            continue;
+        }
+        let score = terms
+            .iter()
+            .map(|t| title.matches(t.as_str()).count() * 3 + lower.iter().map(|l| l.matches(t.as_str()).count()).sum::<usize>())
+            .sum();
+        let excerpts = texts
+            .iter()
+            .zip(&lower)
+            .filter_map(|((role, text), l)| {
+                let at = terms.iter().filter_map(|t| l.find(t.as_str())).min()?;
+                // Char index in the lowercased text; case folding rarely changes
+                // lengths, and the window is clamped, so a small shift is harmless.
+                let at = l[..at].chars().count();
+                let chars: Vec<char> = text.chars().collect();
+                let start = at.saturating_sub(80).min(chars.len());
+                let end = (at + 160).min(chars.len());
+                let body: String = chars[start..end].iter().collect();
+                let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+                let who = if *role == "user" { "User" } else { "Assistant" };
+                Some(format!("{who}: {}{body}{}", if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" }))
+            })
+            .take(3)
+            .collect();
+        hits.push(SearchHit { id: chat.id, title: chat.title, updated_at: chat.updated_at, kind: chat.kind, excerpts, score });
+    }
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.updated_at.cmp(&a.updated_at)));
+    hits.truncate(limit);
+    hits
+}
+
+/// A past chat as plain text, for reading one [`search`] hit in full.
+pub fn transcript(chat_id: &str) -> Option<String> {
+    // The id comes from the model; keep it to a bare file name.
+    if chat_id.is_empty() || !chat_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let chat = get(chat_id)?;
+    let mut out = format!("# {}\n", chat.title);
+    for m in chat.messages.iter().filter(|m| m.role == "user" || m.role == "assistant") {
+        let who = if m.role == "user" { "User" } else { "Assistant" };
+        out.push_str(&format!("\n{who}: {}\n", content_to_text(&m.content).trim()));
+    }
+    Some(out)
+}
+
 /// The provisional title for a chat: its first line, cut at a word
 /// boundary. The agent replaces it with a model-written one shortly after.
 pub fn auto_title(text: &str) -> String {
@@ -802,6 +887,40 @@ mod tests {
         let c = restore_branch(&chat.id, &first_branch).unwrap();
         assert_eq!(c.messages.len(), 4);
         assert_eq!(content_to_text(&c.messages[2].content), "new question");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Env-mutating test — must stay single and self-cleaning.
+    #[test]
+    fn search_finds_past_chats_by_every_word() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-chatstore-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let old = create("Q3 budget", "m", "");
+        append_message(&old.id, "user", serde_json::json!("Can you check the Q3 budget for the Lisbon trip?")).unwrap();
+        append_message(&old.id, "assistant", serde_json::json!("The Lisbon trip comes to €2,400, under budget.")).unwrap();
+        let other = create("Recipes", "m", "");
+        append_message(&other.id, "user", serde_json::json!("Dinner ideas with lisbon-style sardines")).unwrap();
+        let current = create("Now", "m", "");
+        append_message(&current.id, "user", serde_json::json!("what did we say about the Lisbon budget?")).unwrap();
+
+        let hits = search("lisbon BUDGET", &current.id, 5);
+        assert_eq!(hits.len(), 1, "every word must match, and the current chat is skipped");
+        assert_eq!(hits[0].id, old.id);
+        assert!(hits[0].excerpts.iter().any(|e| e.starts_with("Assistant: ") && e.contains("€2,400")));
+        assert_eq!(search("sardines", &current.id, 5)[0].id, other.id);
+        assert!(search("   ", &current.id, 5).is_empty());
+
+        let text = transcript(&old.id).unwrap();
+        assert!(text.starts_with("# Q3 budget") && text.contains("User: Can you check"));
+        assert!(transcript("../secrets").is_none());
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {

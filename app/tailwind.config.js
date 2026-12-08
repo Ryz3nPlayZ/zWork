@@ -118,6 +118,14 @@ export default {
           "100%": { transform: "rotate(360deg) scale(1.08)" },
         },
       },
+      // The house curves (already used across the app), by name. Taste rules:
+      // .claude/skills/zwork-taste/SKILL.md.
+      //   ease-smooth: reveals, layout, panels (long, soft landing)
+      //   ease-snap:   menus, popovers, sheets (quick start, settles)
+      transitionTimingFunction: {
+        smooth: "cubic-bezier(0.22, 1, 0.36, 1)",
+        snap: "cubic-bezier(.32, .72, 0, 1)",
+      },
       animation: {
         "fade-in": "fade-in 180ms ease-out both",
         "menu-in": "menu-in 260ms cubic-bezier(.32,.72,0,1) both",

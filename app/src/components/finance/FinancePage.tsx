@@ -3,7 +3,7 @@
  * The shell owns the sub-nav, keyboard shortcuts, quote polling and what the
  * chat is told is on screen; each view lives in its own file.
  */
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Rows3, Rows4, Search } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApp } from "../../lib/store";
@@ -47,6 +47,11 @@ function MarketPill() {
 export function FinancePage() {
   const { view, symbol, go, watchlist, setWatchlist, compare, density, setDensity, setCommandOpen, screen, range, tab } = useFinance();
   const quote = useFinance((s) => s.quotes[symbol]);
+  // A new page starts at the top, not wherever the last one was scrolled to.
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    scroller.current?.scrollTo(0, 0);
+  }, [view, symbol]);
 
   // The page's chat is the "finance" crew member: resume the latest one, or start fresh.
   useEffect(() => {
@@ -119,10 +124,10 @@ export function FinancePage() {
 
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden bg-paper" data-density={density}>
-      <div className="min-w-0 flex-1 overflow-y-auto [container-type:inline-size]">
+      <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto [container-type:inline-size]">
         <div className="fin-page mx-auto flex w-full max-w-[1180px] flex-col gap-4 px-6 pb-16 pt-2">
           <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <nav aria-label="Finance sections" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+            <nav aria-label="Finance sections" className="flex min-w-0 flex-wrap items-center gap-0.5">
               <h1 className="mr-3 shrink-0 text-[18px] font-semibold tracking-tight text-ink">Finance</h1>
               {NAV.map((n) => (
                 <button
@@ -160,10 +165,10 @@ export function FinancePage() {
               <button
                 type="button"
                 onClick={() => setCommandOpen(true)}
-                className="press ring-focus inline-flex h-7 items-center gap-2 rounded-lg border border-line pl-2 pr-1.5 text-[12.5px] text-ink-muted hover:text-ink"
+                title="Find a stock ( / )"
+                className="press ring-focus inline-flex h-7 items-center gap-1.5 rounded-lg border border-line px-2 text-[12.5px] text-ink-muted hover:text-ink"
               >
                 <Search className="h-3.5 w-3.5" /> Search
-                <kbd className="rounded border border-line px-1 text-[10.5px] text-ink-faint">/</kbd>
               </button>
             </div>
           </header>

@@ -264,6 +264,27 @@ pub fn apps() -> Value {
     json!({ "apps": apps })
 }
 
+/// An app zWork can connect, found by how a person or the model names it:
+/// "gmail", "Google Calendar", "microsoft teams" and "OneDrive" all match.
+/// Returns its slug (what `connect` takes) and its display name. Offline:
+/// looks in the curated list, then the bundled catalogue snapshot.
+pub fn find_app(raw: &str) -> Option<(String, String)> {
+    let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let wanted = key(raw);
+    if wanted.is_empty() {
+        return None;
+    }
+    let curated = apps();
+    let bundled = bundled_catalog();
+    let listed = curated["apps"].as_array().into_iter().flatten().map(|a| (&a["id"], &a["name"]));
+    let catalogued = bundled["toolkits"].as_array().into_iter().flatten().map(|t| (&t["slug"], &t["name"]));
+    listed.chain(catalogued).find_map(|(slug, name)| {
+        let (slug, name) = (slug.as_str()?, name.as_str().unwrap_or_default());
+        (key(slug) == wanted || key(name) == wanted)
+            .then(|| (slug.to_ascii_lowercase(), if name.is_empty() { capitalise(slug) } else { name.to_string() }))
+    })
+}
+
 /// Snapshot of Composio's Toolkit Catalog, trimmed to apps a person can
 /// connect in one step. Regenerate with `scripts/sync-composio-catalog.py`.
 const BUNDLED_CATALOG: &str = include_str!("composio_catalog.json");
@@ -963,10 +984,10 @@ struct Shaped {
     is_error: bool,
 }
 
-/// Cap a shaped result string to [`SHAPED_RESULT_CAP`] chars, keeping JSON
-/// valid by truncating a *string field's contents* (not the JSON structure)
-/// wherever possible. If we can't find a clean cut, fall back to a hard
-/// truncation with an explicit note so the model knows the body was trimmed.
+/// Cap a shaped result string to [`SHAPED_RESULT_CAP`] bytes. Long JSON
+/// string fields are trimmed in place first (keeps the structure readable),
+/// then anything still over is hard-cut. Nothing is lost: the full result is
+/// saved to a file and the note tells the model to page through it.
 fn cap_result(shaped: &Shaped) -> Shaped {
     if shaped.text.len() <= SHAPED_RESULT_CAP {
         return Shaped {
@@ -974,32 +995,33 @@ fn cap_result(shaped: &Shaped) -> Shaped {
             is_error: shaped.is_error,
         };
     }
-    // Try to truncate inside the JSON: parse, walk for long string values,
-    // trim each long string in place, re-serialize. Preserves structure.
-    if let Ok(mut v) = serde_json::from_str::<Value>(&shaped.text) {
-        trim_long_strings(&mut v, SHAPED_RESULT_CAP);
-        let mut compact = serde_json::to_string(&v).unwrap_or_else(|_| shaped.text.clone());
-        if compact.len() <= SHAPED_RESULT_CAP {
-            return Shaped {
-                text: compact,
-                is_error: shaped.is_error,
-            };
+    let parsed = serde_json::from_str::<Value>(&shaped.text).ok();
+    let saved = crate::harness::tools::truncate::spill(&shaped.text, if parsed.is_some() { "json" } else { "txt" });
+    let mut text = match parsed {
+        Some(mut v) => {
+            trim_long_strings(&mut v, SHAPED_RESULT_CAP);
+            serde_json::to_string(&v).unwrap_or_else(|_| shaped.text.clone())
         }
-        // Still over after trimming strings (deeply nested large arrays) —
-        // hard-cut but mark it so the model isn't fooled into re-fetching.
-        compact.truncate(SHAPED_RESULT_CAP);
-        compact.push_str("…[truncated to fit context — original was larger; refine the query or paginate if you need more]");
-        return Shaped {
-            text: compact,
-            is_error: shaped.is_error,
-        };
+        None => shaped.text.clone(),
+    };
+    if text.len() > SHAPED_RESULT_CAP {
+        // String::truncate panics off a char boundary (emoji, CJK in emails).
+        let mut cut = SHAPED_RESULT_CAP;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push('…');
     }
-    // Non-JSON text: hard truncate with a clear marker.
-    let mut t = shaped.text.clone();
-    t.truncate(SHAPED_RESULT_CAP);
-    t.push_str("…[truncated to fit context — original was larger]");
+    text.push_str(&match saved {
+        Some(path) => format!(
+            "\n\n[Trimmed to fit. Full result saved to {} — use `read` with offset/limit to see the rest.]",
+            path.display()
+        ),
+        None => "\n\n[Trimmed to fit — the original was larger; refine the query or paginate if you need more.]".into(),
+    });
     Shaped {
-        text: t,
+        text,
         is_error: shaped.is_error,
     }
 }
@@ -1427,6 +1449,22 @@ mod tests {
         );
     }
 
+    /// Run `f` with ZWORK_HOME on a fresh folder, so spilled results land
+    /// somewhere this test owns. Holds HOME_ENV_LOCK and cleans up after itself.
+    fn with_temp_home<T>(f: impl FnOnce() -> T) -> T {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-composio-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let out = f();
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        out
+    }
+
     #[test]
     fn cap_truncates_oversized_result() {
         // Force a result over the cap and confirm it gets cut down with a note
@@ -1435,18 +1473,31 @@ mod tests {
         // `…[truncated…]`. Either marker is acceptable as long as it's present.
         let huge = json!({ "data": { "blob": "x".repeat(SHAPED_RESULT_CAP * 2) } });
         let shaped = shape_json(&huge, &huge.to_string());
-        let capped = cap_result(&shaped);
+        let capped = with_temp_home(|| cap_result(&shaped));
         assert!(
-            capped.text.len() <= SHAPED_RESULT_CAP + 200,
+            capped.text.len() <= SHAPED_RESULT_CAP + 400,
             "capped text ({}) must be near the cap ({})",
             capped.text.len(),
             SHAPED_RESULT_CAP
         );
         assert!(
-            capped.text.contains("chars omitted") || capped.text.contains("truncated"),
+            capped.text.contains("chars omitted") && capped.text.contains("Full result saved to"),
             "expected a truncation/omission marker the model can act on; got: {}",
             &capped.text[..capped.text.len().min(200)]
         );
+    }
+
+    #[test]
+    fn cap_hard_cuts_multibyte_text_and_saves_the_rest() {
+        // Plain text (not JSON) full of 3-byte chars: the cut must land on a
+        // char boundary, and the full text must be readable from the file.
+        let body = "日本語のメール本文。".repeat(SHAPED_RESULT_CAP / 10);
+        with_temp_home(|| {
+            let capped = cap_result(&Shaped { text: body.clone(), is_error: false });
+            assert!(capped.text.len() <= SHAPED_RESULT_CAP + 400);
+            let path = capped.text.split("saved to ").nth(1).and_then(|r| r.split(" — ").next()).expect("path in note");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+        });
     }
 
     #[test]

@@ -24,7 +24,7 @@ use crate::harness::types::{
 };
 
 /// Providers whose `call_id|item_id` pairs are replayed verbatim.
-const TOOL_CALL_PROVIDERS: [&str; 4] = ["openai", "openai-codex", "opencode", "azure"];
+const TOOL_CALL_PROVIDERS: [&str; 5] = ["openai", "openai-codex", "opencode", "azure", crate::chatgpt::PROVIDER];
 /// Responses rejects `max_output_tokens` below 16.
 const MIN_OUTPUT_TOKENS: u64 = 16;
 
@@ -644,14 +644,28 @@ pub fn stream(model: Model, context: TranscriptContext, options: StreamOptions) 
 }
 
 async fn run(model: &Model, context: &TranscriptContext, options: &StreamOptions, tx: &Tx, st: &mut State) -> Result<(), ProviderError> {
-    let api_key = transport::require_api_key(model, options, &["authorization", "api-key", "cf-aig-authorization"])?;
-    let body = build_params(model, context, options);
+    let mut api_key = transport::require_api_key(model, options, &["authorization", "api-key", "cf-aig-authorization"])?;
+    let mut body = build_params(model, context, options);
+    let mut base_url = model.base_url.as_str();
+    let plan = model.provider == crate::chatgpt::PROVIDER;
+    if plan {
+        // Access tokens last an hour, shorter than some runs: fetch per
+        // request, and only ever send one to OpenAI.
+        api_key = crate::chatgpt::access_token().await.map_err(|e| ProviderError::new(None, e))?;
+        base_url = crate::chatgpt::API_BASE;
+        crate::chatgpt::adapt_request(&mut body);
+    }
     if let Some(cb) = &options.on_payload {
         cb(&body);
     }
     let headers = build_headers(model, &api_key, options);
-    let endpoint = format!("{}/responses", model.base_url.trim_end_matches('/'));
-    let mut sse = transport::open_sse(&endpoint, &headers, &body, options).await?;
+    let endpoint = format!("{}/responses", base_url.trim_end_matches('/'));
+    let mut sse = transport::open_sse(&endpoint, &headers, &body, options).await.map_err(|mut e| {
+        if plan && e.status == Some(401) {
+            e.message = format!("chatgpt_plan_signed_out: {}", e.message);
+        }
+        e
+    })?;
     push(tx, AssistantMessageEvent::Start { partial: st.output.clone() }).await;
     while let Some(ev) = sse.next_json().await? {
         process_event(st, tx, &ev, model).await?;

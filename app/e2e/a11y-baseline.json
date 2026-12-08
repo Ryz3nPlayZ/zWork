@@ -1,0 +1,28 @@
+{
+  "start/light": {
+    "color-contrast": 7,
+    "label-content-name-mismatch": 2
+  },
+  "chat/light": {
+    "color-contrast": 14,
+    "label-content-name-mismatch": 2
+  },
+  "settings/light": {
+    "color-contrast": 10,
+    "label-content-name-mismatch": 1,
+    "label": 1
+  },
+  "start/dark": {
+    "color-contrast": 3,
+    "label-content-name-mismatch": 2
+  },
+  "chat/dark": {
+    "color-contrast": 7,
+    "label-content-name-mismatch": 2
+  },
+  "settings/dark": {
+    "color-contrast": 3,
+    "label-content-name-mismatch": 1,
+    "label": 1
+  }
+}
