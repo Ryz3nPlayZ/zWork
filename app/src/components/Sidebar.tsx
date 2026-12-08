@@ -1048,7 +1048,7 @@ function AccountRow() {
         )}
         <span className="min-w-0 flex-1 truncate font-medium text-ink">{name}</span>
         {left !== null && (
-          <span className={cn("shrink-0 text-[11px]", left <= 20 ? "text-accent" : "text-ink-faint")}>{left}% left</span>
+          <span className={cn("shrink-0 text-[11px]", left <= 20 ? "text-accent" : "text-ink-muted")}>{left}% left</span>
         )}
       </button>
     </div>

@@ -250,6 +250,10 @@ jobs:
         run: |
           if [ -n "${{ secrets.APPLE_SIGNING_IDENTITY }}" ]; then
             echo "APPLE_SIGNING_IDENTITY=${{ secrets.APPLE_SIGNING_IDENTITY }}" >> "$GITHUB_ENV"
+            # Sign the nested desktop-control helper with the same Developer ID,
+            # so notarization accepts it and macOS keeps one stable identity
+            # for its permissions. Unsigned builds sign it ad hoc.
+            echo "ZWORK_HELPER_SIGN_IDENTITY=${{ secrets.APPLE_SIGNING_IDENTITY }}" >> "$GITHUB_ENV"
             # Tauri imports this .p12 (base64) into a temporary keychain before
             # codesign; without it the identity above can't be found on the runner.
             echo "APPLE_CERTIFICATE=${{ secrets.APPLE_CERTIFICATE }}" >> "$GITHUB_ENV"
@@ -298,26 +302,13 @@ jobs:
           name: macos-backend-aarch64
           path: app/src-tauri/binaries
 
-      - name: Download cua-driver (macOS universal)
-        run: |
-          CUA_VERSION="0.5.7"
-          curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_VERSION}/cua-driver-rs-${CUA_VERSION}-darwin-universal-binary.tar.gz" -o /tmp/cua-driver.tar.gz
-          tar -xzf /tmp/cua-driver.tar.gz -C /tmp/
-          cp /tmp/cua-driver app/src-tauri/binaries/cua-driver
-          chmod +x app/src-tauri/binaries/cua-driver
-
-      - name: Download CuaDriver.app bundle (for first-run auto-install)
-        run: |
-          CUA_VERSION="0.5.7"
-          curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_VERSION}/cua-driver-rs-${CUA_VERSION}-darwin-universal.tar.gz" -o /tmp/cua-app.tar.gz
-          tar -xzf /tmp/cua-app.tar.gz -C /tmp/
-          # prepare-bundle.cjs reads ZWORK_CUADRIVER_APP and dittos the real
-          # .app into the bundle. Without this, the CI runner has no
-          # /Applications/CuaDriver.app, so the build ships a placeholder and
-          # the first-run auto-install is silently broken.
-          echo "ZWORK_CUADRIVER_APP=/tmp/cua-driver-rs-${CUA_VERSION}-darwin-universal/CuaDriver.app" >> "$GITHUB_ENV"
-
       - name: Build universal macOS app
+        # prepare-bundle builds zWork Desktop Control (the desktop-control
+        # helper) from the pinned release in scripts/desktop-helper.lock.
+        # Strict: a release without the helper fails here instead of shipping
+        # an app whose desktop control can never be turned on.
+        env:
+          ZWORK_STRICT_DRIVER: "1"
         run: bash scripts/build-macos-universal-release.sh
 
       - name: Notarize & staple macOS app

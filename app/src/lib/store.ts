@@ -21,7 +21,6 @@ import {
 } from "./api";
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
-import { isMacOS } from "./platform";
 import { notifyInBackground } from "./notify";
 import { invoke } from "@tauri-apps/api/core";
 import { answerCard, attachCard, parseCard, type ActionCardData, type CardAnswer } from "./cards";
@@ -125,22 +124,6 @@ function rememberOnboardingDone(done: boolean) {
   }
 }
 
-/**
- * Read whether zWork's OWN process holds the Accessibility grant — a separate
- * TCC identity from CuaDriver's. Used to detect the classic "granted to zWork,
- * not CuaDriver" trap: if zWork is trusted but the driver reports its grant is
- * missing, the user granted to the wrong app. Returns null off-Tauri or on
- * failure so the UI degrades gracefully (never blocks on this read).
- */
-async function readZworkSelfTrusted(): Promise<boolean | null> {
-  if (IS_WEB) return null;
-  try {
-    return await invoke<boolean>("ax_self_trusted");
-  } catch {
-    return null;
-  }
-}
-
 export type Role = "user" | "assistant";
 
 export interface Task {
@@ -235,8 +218,8 @@ export type MessagePart =
     }
   | {
       /** A user-facing recovery hint surfaced when automation failed due to a
-       *  macOS permission problem (the classic "granted to zWork, not CuaDriver"
-       *  trap). Rendered as a distinct amber card with an action button. */
+       *  macOS permission zWork Desktop Control doesn't have yet.
+       *  Rendered as a warning card that opens Settings → Computer access. */
       kind: "permission_recovery";
       id: string;
       /** Discriminator for the recovery type — currently "cuadriver_permissions". */
@@ -817,32 +800,6 @@ interface AppState {
   setPlanMode: (v: boolean) => void;
   autoApproveDestructive: boolean;
   setAutoApproveDestructive: (v: boolean) => void;
-  accessibilityPermissionGranted: boolean | null;
-  screenRecordingPermissionGranted: boolean | null;
-  /**
-   * Whether the cua-driver daemon is reachable. The driver (CuaDriver.app,
-   * identity com.trycua.driver) is what actually performs desktop control and
-   * holds the TCC grants — so the two booleans above reflect ITS grants, and
-   * driverOk distinguishes "permissions missing" from "driver not installed".
-   */
-  driverOk: boolean | null;
-  /**
-   * Ready-to-render message when the TCC grant looks mis-attributed — i.e. the
-   * driver reports its grant missing while the permission check wasn't measured
-   * against CuaDriver's identity. The classic "granted to zWork, not CuaDriver"
-   * trap. null when the state is healthy or ambiguous.
-   */
-  wrongIdentityHint: string | null;
-  /**
-   * Whether zWork's OWN process holds the Accessibility grant (a separate TCC
-   * identity from CuaDriver). Read via the Tauri host's `ax_self_trusted`
-   * command. When true while `accessibilityPermissionGranted` is false, the UI
-   * shows the wrong-identity banner — the user granted to zWork, not CuaDriver.
-   */
-  zworkSelfTrusted: boolean | null;
-  checkMacOSPermissions: () => Promise<void>;
-  requestAccessibility: () => Promise<void>;
-  requestScreenRecording: () => Promise<void>;
   /** Whether the zbctl Chrome extension WebSocket is connected to the backend. */
   extensionConnected: boolean | null;
   checkBrowserBridge: () => Promise<void>;
@@ -1210,11 +1167,6 @@ export const useApp = create<AppState>((set, get) => ({
   setPlanMode: (v) => set({ planMode: v }),
   autoApproveDestructive: SECURITY_PRESET_META[INITIAL_PRESET].autoApproveDestructive,
   setAutoApproveDestructive: (v) => set({ autoApproveDestructive: v }),
-  accessibilityPermissionGranted: null,
-  screenRecordingPermissionGranted: null,
-  driverOk: null,
-  wrongIdentityHint: null,
-  zworkSelfTrusted: null,
   extensionConnected: null,
   webSearchEnabled: SECURITY_PRESET_META[INITIAL_PRESET].webSearchEnabled,
   setWebSearchEnabled: (v) => set({ webSearchEnabled: v }),
@@ -1250,71 +1202,6 @@ export const useApp = create<AppState>((set, get) => ({
       return { subagents: updated };
     }),
   clearSubagents: () => set({ subagents: [] }),
-
-  checkMacOSPermissions: async () => {
-    if (IS_WEB || !isMacOS()) return;
-    try {
-      // Source of truth = the cua-driver daemon's identity (com.trycua.driver),
-      // not zWork's own — the driver is what actually performs the AX work.
-      const [st, selfTrusted] = await Promise.all([
-        api.desktopStatus(),
-        readZworkSelfTrusted(),
-      ]);
-      set({
-        driverOk: st.driver_ok,
-        accessibilityPermissionGranted: st.accessibility,
-        screenRecordingPermissionGranted: st.screen_recording,
-        wrongIdentityHint: st.wrong_identity_hint ?? null,
-        zworkSelfTrusted: selfTrusted,
-      });
-    } catch (e) {
-      // Backend itself unreachable — distinct from driver-not-installed.
-      console.error("Failed to check driver permissions:", e);
-      set({ driverOk: false });
-    }
-  },
-  requestAccessibility: async () => {
-    if (IS_WEB) return;
-    try {
-      // Two-pronged: ask the driver to raise its TCC prompt (the correct
-      // attribution path) AND deep-link to the Accessibility pane, because
-      // macOS does not reliably re-show a driver-attributed AX prompt after
-      // the first launch — without the deep-link, the button could appear to
-      // do nothing. The user lands in System Settings either way and can
-      // toggle CuaDriver on manually.
-      const { invoke } = await import("@tauri-apps/api/core");
-      const [st, selfTrusted] = await Promise.all([
-        api.desktopGrant(),
-        readZworkSelfTrusted(),
-        invoke("open_macos_privacy_pane", { pane: "accessibility" }).catch(() => {}),
-      ]);
-      set({
-        driverOk: st.driver_ok,
-        accessibilityPermissionGranted: st.accessibility,
-        screenRecordingPermissionGranted: st.screen_recording,
-        wrongIdentityHint: st.wrong_identity_hint ?? null,
-        zworkSelfTrusted: selfTrusted,
-      });
-    } catch (e) {
-      console.error("Failed to grant driver permissions:", e);
-    }
-  },
-  requestScreenRecording: async () => {
-    if (IS_WEB) return;
-    // Screen Recording can't be reliably raised by the driver's grant flow
-    // (it tends to surface the Accessibility prompt), and current desktop
-    // capture is AX-only so it isn't even required. Deep-link the user to the
-    // Screen Recording pane to toggle CuaDriver on, then re-poll.
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("open_macos_privacy_pane", { pane: "screen_recording" });
-      setTimeout(() => {
-        get().checkMacOSPermissions().catch(() => {});
-      }, 1500);
-    } catch (e) {
-      console.error("Failed to open Screen Recording settings:", e);
-    }
-  },
 
   checkBrowserBridge: async () => {
     if (IS_WEB) return;
@@ -1693,7 +1580,6 @@ export const useApp = create<AppState>((set, get) => ({
       get().refreshMe(),
       get().refreshProjects(),
       get().fetchCrew(),
-      get().checkMacOSPermissions().catch(() => {}),
       // Inbox + Scheduled are polled by their own pages, but we also seed them
       // at bootstrap so the Inbox unread badge and the Scheduled sidebar state
       // are correct from first paint instead of going stale until opened.
@@ -2783,7 +2669,7 @@ export const useApp = create<AppState>((set, get) => ({
               return { chats: { ...s.chats, [localId]: { ...c, messages: msgs } } };
             });
           } else if (evt.type === "permission_recovery") {
-            // A desktop_* tool failed with a CuaDriver permission-shaped error.
+            // A desktop_* tool failed because a macOS permission is missing.
             // Surface a user-facing recovery card so the user can fix the grant
             // without parsing the model-facing tool error — closes the loop on
             // "automation failed, nothing happens".

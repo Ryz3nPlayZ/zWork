@@ -129,6 +129,15 @@ pub fn unregister_run(chat_id: &str, session_id: &str) {
     }
 }
 
+/// Drops the chat's live-run entry however the turn ends, abort included.
+pub struct LiveRunGuard(pub String, pub String);
+
+impl Drop for LiveRunGuard {
+    fn drop(&mut self) {
+        unregister_run(&self.0, &self.1);
+    }
+}
+
 pub fn live_run(chat_id: &str) -> Option<LiveRun> {
     runs().lock_unpoisoned().get(chat_id).cloned()
 }
@@ -780,6 +789,30 @@ mod tests {
         assert!(live_run("chat-b").is_some());
         unregister_run("chat-b", "s-new");
         assert!(live_run("chat-b").is_none());
+    }
+
+    #[tokio::test]
+    async fn aborted_turn_leaves_no_live_run() {
+        let (harness, lane) = test_harness_lane().await;
+        let (bus, _tx) = HarnessEventBus::new();
+        register_run("chat-stop", LiveRun {
+            run_id: "r".into(),
+            session_id: "s".into(),
+            bus,
+            lane,
+            harness,
+            started_at: 0,
+            user_entries: Arc::new(UserEntries::for_resume()),
+        });
+        // Stop aborts the turn task while it awaits the model.
+        let turn = tokio::spawn(async {
+            let _live = LiveRunGuard("chat-stop".into(), "s".into());
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        turn.abort();
+        let _ = turn.await;
+        assert!(live_run("chat-stop").is_none());
     }
 
     #[tokio::test]

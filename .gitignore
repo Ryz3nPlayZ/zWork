@@ -96,3 +96,5 @@ app/dist_old/
 
 .planning/
 .claude/worktrees/
+# Built by scripts/build-desktop-helper.sh (zWork Desktop Control, macOS).
+app/src-tauri/helpers/

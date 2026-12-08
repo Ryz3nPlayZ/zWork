@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod helper;
 mod mcp_client;
 mod types;
 
@@ -13,17 +15,31 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use crate::sync_util::Unpoison;
 
-/// Cached cua-driver connection. Held in a `Mutex<Option<..>>` (not a
-/// `OnceCell`) so we can drop it on idle — see [`teardown_driver`].
+/// Cached connection to the desktop-control helper. Held in a
+/// `Mutex<Option<..>>` (not a `OnceCell`) so we can drop it on idle; see
+/// [`teardown_driver`].
 static CUA: Mutex<Option<Arc<McpClient>>> = Mutex::const_new(None);
 
-/// Get or initialize the cua-driver MCP client. Lazily connects on first use;
-/// after [`teardown_driver`] clears the cache, the next call reconnects (which
-/// relaunches the daemon via the proxy's default relaunch behavior).
+/// Get or open the connection to the desktop-control helper. Connects on first
+/// use, and again whenever the previous connection's process has exited.
 pub async fn client() -> Result<Arc<McpClient>, String> {
     let mut guard = CUA.lock().await;
     if let Some(c) = guard.as_ref() {
-        return Ok(c.clone());
+        if c.is_alive().await {
+            return Ok(c.clone());
+        }
+        tracing::info!("[desktop] connection to the helper ended; reconnecting");
+        *guard = None;
+    }
+    #[cfg(target_os = "macos")]
+    if !helper::daemon_up() {
+        // The helper is about to start. Note whether it starts with Screen
+        // Recording, so a later grant restarts it (see HELPER_LACKS_SCREEN).
+        // Reads the route directly: read_status may take CUA, which we hold.
+        if let Ok(v) = helper::permission_route(false).await {
+            let sr = v.get("screen_recording").and_then(|b| b.as_bool()).unwrap_or(false);
+            HELPER_LACKS_SCREEN.store(!sr, Ordering::SeqCst);
+        }
     }
     let c = Arc::new(McpClient::connect().await?);
     *guard = Some(c.clone());
@@ -39,20 +55,18 @@ fn last_desktop_use() -> &'static std::sync::Mutex<Instant> {
     V.get_or_init(|| std::sync::Mutex::new(Instant::now()))
 }
 
-/// Whether desktop control can run here. macOS installs CuaDriver.app on first
-/// run; Windows and Linux builds bundle the driver binary, so a build without
-/// one doesn't advertise tools the model would only fail at.
+/// Whether desktop control can run here: macOS builds ship the helper inside
+/// zWork.app, Windows and Linux builds bundle the driver binary. A build
+/// without one doesn't advertise tools the model would only fail at.
 /// shortcut: a driver found only on PATH counts as missing off macOS; resolve PATH if anyone installs it that way.
 pub fn driver_available() -> bool {
-    cfg!(target_os = "macos") || std::path::Path::new(&McpClient::find_cua_binary()).is_absolute()
-}
-
-/// Is the driver installed where we will look for it? Never starts it.
-fn driver_installed() -> bool {
-    if cfg!(target_os = "macos") {
-        mcp_client::installed_app_binary().is_some()
-    } else {
-        driver_available()
+    #[cfg(target_os = "macos")]
+    {
+        helper::app().is_some()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::path::Path::new(&McpClient::find_cua_binary()).is_absolute()
     }
 }
 
@@ -64,24 +78,27 @@ pub fn mark_desktop_use() {
     }
 }
 
-/// Run `cua-driver stop` to bring down the persistent CuaDriver daemon. The
-/// daemon is a separate LaunchServices process (`open -a CuaDriver`), so
-/// dropping our `cua-driver mcp` proxy (via `kill_on_drop` on the dropped
-/// client) does NOT stop it — this command does. Idempotent and best-effort.
+/// Stop the helper's long-running process. Dropping our connection doesn't
+/// stop it; this does. Idempotent and best-effort.
 async fn stop_driver_process() {
-    let bin = McpClient::find_cua_binary();
-    let mut cmd = tokio::process::Command::new(&bin);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // no console window
-    let _ = cmd
-        .arg("stop")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await;
-    tracing::info!("[cua] stopped driver daemon via `{bin} stop`");
+    #[cfg(target_os = "macos")]
+    helper::stop_daemon().await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let bin = McpClient::find_cua_binary();
+        let mut cmd = tokio::process::Command::new(&bin);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // no console window
+        let _ = cmd
+            .arg("stop")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await;
+    }
+    tracing::info!("[desktop] stopped the desktop-control helper");
 }
 
 /// Tear down the driver: drop the cached connection (kills our `cua-driver mcp`
@@ -98,11 +115,6 @@ pub async fn teardown_driver() {
         *guard = None; // drop the Arc → kill_on_drop kills the mcp proxy
     }
     stop_driver_process().await;
-    // Invalidate the permission cache so the next status poll can't serve a
-    // stale "granted" from before the restart. A poll re-reads only once the
-    // daemon is running again; it never restarts it.
-    *LAST_PERMS.lock().await = None;
-    PERMS_WARMED.store(false, Ordering::SeqCst);
 }
 
 /// Begin a desktop-control session: ensure the cua-driver daemon is up and
@@ -112,10 +124,6 @@ pub async fn teardown_driver() {
 /// tear down a freshly-started session.
 pub async fn start_session() -> Result<(), String> {
     let _ = client().await?;
-    // The daemon is legitimately up for this session, so refresh the cached
-    // permission state (read-only — no prompt). This keeps the Settings badge
-    // accurate without the status poll ever needing to launch the daemon.
-    let _ = read_and_cache_perms(false).await;
     mark_desktop_use();
     Ok(())
 }
@@ -407,9 +415,9 @@ pub async fn capture(app: Option<&str>) -> Result<CaptureResult, String> {
     if element_count == 0 {
         return Err(format!(
             "Captured \"{app_name}\" but the accessibility tree came back empty \
-             (0 elements). CuaDriver is almost certainly missing the macOS \
-             Accessibility permission — grant it to CuaDriver in System Settings \
-             → Privacy & Security → Accessibility, then retry. (A truly empty \
+             (0 elements). \"zWork Desktop Control\" is almost certainly \
+             missing the macOS Accessibility permission; the user turns it on in \
+             zWork under Settings → Desktop control, then retry. (A truly empty \
              window is rare; if this persists after granting, the app may expose \
              no on-screen controls.)"
         ));
@@ -871,17 +879,16 @@ pub async fn capture_window_screenshot(window_id: i64) -> Result<String, String>
                 .to_string(),
         };
         return Err(if result_text.contains("No content produced") && cfg!(target_os = "macos") {
-            "CuaDriver couldn't capture this window (\"No content produced\"). \
-             This almost always means CuaDriver is missing the macOS Screen \
-             Recording permission — grant CuaDriver (not zWork) Screen Recording \
-             in System Settings → Privacy & Security → Screen Recording, then \
-             retry."
+            "Couldn't capture this window (\"No content produced\"). This \
+             almost always means \"zWork Desktop Control\" is missing the macOS \
+             screen recording permission; the user turns it on in zWork under \
+             Settings → Desktop control, then retry."
                 .to_string()
         } else if !result_text.is_empty() {
-            format!("cua-driver: {result_text}")
+            format!("desktop control: {result_text}")
         } else {
-            "screenshot capture did not produce a file — check Screen Recording \
-             permission for CuaDriver"
+            "screenshot capture did not produce a file; check the screen \
+             recording permission for \"zWork Desktop Control\""
                 .to_string()
         });
     }
@@ -898,253 +905,121 @@ pub async fn wait(seconds: f64) -> Result<ActionResult, String> {
     })
 }
 
-/// Cached last-known driver permission state. Read-only status checks
-/// (`check_permissions(false)`) return this WITHOUT launching the driver
-/// daemon. Launching the daemon merely to poll status keeps it alive, and the
-/// daemon's screen-capture stream requests Screen Recording (+ audio) on every
-/// cycle while ungranted — with the Settings page polling every 2s that became
-/// an infinite "record screen and audio" prompt loop. The daemon is now
-/// launched only by an explicit Grant (`check_permissions(true)`) or a real
-/// desktop-control session, each of which refreshes this cache.
-static LAST_PERMS: Mutex<Option<(PermissionStatus, std::time::Instant)>> =
-    Mutex::const_new(None);
+/// Last permission read and when it was taken. A read starts a short-lived
+/// helper process, so the Settings and onboarding polls (every 2s, sometimes
+/// two at once) share one read within this window.
+#[cfg(target_os = "macos")]
+static STATUS: Mutex<Option<(PermissionStatus, Instant)>> = Mutex::const_new(None);
+#[cfg(target_os = "macos")]
+const STATUS_TTL: Duration = Duration::from_millis(1500);
 
-/// Process-once guard so the cold-start warm-up (below) only ever launches the
-/// driver a single time to read live TCC state. Without this, a poll-every-2s
-/// Settings page could race multiple warm-ups on the very first paint.
-static PERMS_WARMED: AtomicBool = AtomicBool::new(false);
+/// Did the running helper start before Screen Recording was granted? macOS
+/// applies that grant only to processes started after it, so the helper is
+/// restarted once the grant shows up, and the user never has to restart zWork.
+/// Starts true: a helper left running by an earlier backend is of unknown age.
+#[cfg(target_os = "macos")]
+static HELPER_LACKS_SCREEN: AtomicBool = AtomicBool::new(true);
 
-/// How long a cached permission read stays fresh. The cache exists to stop the
-/// Settings poller from re-prompting Screen Recording on every tick — but a
-/// cache that never expires also hides a user's just-granted permission until
-/// they manually re-click Grant or restart the backend (the original "granted
-/// but still shows Required" bug). 8s is short enough that a user who toggles
-/// a TCC permission and returns to zWork sees the update within ~2 poll cycles,
-/// and long enough that the 2s Settings poller doesn't become a steady driver
-/// load. Re-reads only happen when the driver is already up (`CUA.is_some()`),
-/// so this never launches the daemon on its own.
-const PERMS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(8);
-
-/// Is the CuaDriver daemon already running? Checked before any read-only
-/// permission poll talks to the driver, because `cua-driver mcp` relaunches a
-/// stopped daemon, and a daemon launched by a poll keeps re-asking for Screen
-/// Recording. On macOS the daemon is `CuaDriver.app/.../cua-driver serve`
-/// (started by LaunchServices, not by us). Off macOS there is no separate
-/// daemon and no macOS-style permission prompt, so this is always true.
-async fn daemon_running() -> bool {
-    if !cfg!(target_os = "macos") {
-        return true;
+fn unavailable(error: impl Into<String>) -> PermissionStatus {
+    PermissionStatus {
+        driver_ok: false,
+        accessibility: false,
+        screen_recording: false,
+        source: String::new(),
+        error: error.into(),
     }
-    tokio::process::Command::new("/usr/bin/pgrep")
-        .args(["-f", "CuaDriver.app/Contents/MacOS/cua-driver serve"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
 }
 
-/// Are Accessibility AND Screen Recording granted right now? Asks the driver
-/// only when it is already running (never launches it), so a desktop tool
-/// that just failed can tell a real permission gap from an ordinary error.
-/// `None` when the driver is down or the read fails.
-pub async fn permissions_granted_live() -> Option<bool> {
-    if CUA.lock().await.is_none() || !daemon_running().await {
-        return None;
-    }
-    read_and_cache_perms(false)
-        .await
-        .ok()
-        .map(|st| st.accessibility && st.screen_recording)
-}
-
-/// Read the driver's permission state via a live MCP `check_permissions` call
-/// and cache it. Only called from the Grant path and [`start_session`], where
-/// the daemon is legitimately up — never from the read-only status poll.
-async fn read_and_cache_perms(prompt: bool) -> Result<PermissionStatus, String> {
-    let c = client().await?;
-    let result = c
-        .call("check_permissions", json!({ "prompt": prompt }))
-        .await?;
-    let accessibility = result
-        .get("accessibility")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let screen_recording = result
-        .get("screen_recording")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let source = result
-        .get("source")
-        .map(|s| match s.as_str() {
-            // Some driver versions send source as a bare string.
-            Some(text) => text.to_string(),
-            // 0.5.x sends an object: {attribution, executable, pid, ...}.
-            None => s
-                .get("attribution")
-                .and_then(|a| a.as_str())
-                .map(|a| a.to_string())
-                .unwrap_or_else(|| s.to_string()),
-        })
-        .unwrap_or_default();
-
-    // Detect the classic "granted to zWork, not CuaDriver" trap: the driver
-    // reports a missing grant while the TCC identity we read does not look like
-    // the driver's. The hint is heuristic (driver versions format `source`
-    // differently), so we only set it when something is genuinely missing and
-    // the source is ambiguous/non-driver — never on a healthy read.
-    let missing = !accessibility || !screen_recording;
-    let wrong_identity_hint = if missing && !source_looks_like_driver(&source) {
-        Some(wrong_identity_message(accessibility, screen_recording))
-    } else {
-        None
-    };
-
-    let st = PermissionStatus {
+#[cfg(target_os = "macos")]
+fn status_from(v: &Value) -> PermissionStatus {
+    let flag = |k: &str| v.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+    PermissionStatus {
         driver_ok: true,
-        accessibility,
-        screen_recording,
-        source,
+        accessibility: flag("accessibility"),
+        screen_recording: flag("screen_recording"),
+        source: v
+            .pointer("/source/responsible_bundle_id")
+            .and_then(|s| s.as_str())
+            .unwrap_or_default()
+            .to_string(),
         error: String::new(),
-        wrong_identity_hint,
-        zwork_self_trusted: None,
+    }
+}
+
+/// Read the helper's grants as macOS sees them right now. Read-only: shows
+/// nothing to the user and never starts the long-running helper, so polling
+/// it can't cause a prompt loop.
+#[cfg(target_os = "macos")]
+async fn read_status(fresh: bool) -> PermissionStatus {
+    let mut cache = STATUS.lock().await;
+    if let (false, Some((st, at))) = (fresh, cache.as_ref()) {
+        if at.elapsed() < STATUS_TTL {
+            return st.clone();
+        }
+    }
+    let st = match helper::permission_route(false).await {
+        Ok(v) => status_from(&v),
+        Err(e) => PermissionStatus { driver_ok: true, ..unavailable(e) },
     };
-    *LAST_PERMS.lock().await = Some((st.clone(), std::time::Instant::now()));
-    Ok(st)
-}
-
-/// Heuristic: does `source` (the TCC identity the permission check was
-/// attributed to) look like the CuaDriver daemon rather than zWork or an
-/// unknown launcher? The driver's bundle id is `com.trycua.driver`; some
-/// versions report a human attribution like "CuaDriver" or the executable
-/// name `cua-driver`. zWork's own identity is `com.zwork.desktop` / `zwork`.
-fn source_looks_like_driver(source: &str) -> bool {
-    let s = source.to_ascii_lowercase();
-    if s.is_empty() {
-        return false;
+    *cache = Some((st.clone(), Instant::now()));
+    drop(cache);
+    if st.screen_recording && HELPER_LACKS_SCREEN.swap(false, Ordering::SeqCst) && helper::daemon_up() {
+        tracing::info!("[desktop] Screen Recording is on now; restarting the helper so it applies");
+        *CUA.lock().await = None;
+        helper::stop_daemon().await;
     }
-    s.contains("trycua") || s.contains("cua-driver") || s.contains("cuadriver")
+    st
 }
 
-/// Build the ready-to-render wrong-identity message. Kept here so backend and
-/// (optionally) the recovery-event path share identical copy.
-fn wrong_identity_message(accessibility: bool, screen_recording: bool) -> String {
-    // List which grant(s) still need to go on CuaDriver so the user knows what
-    // to toggle without having to re-derive it.
-    let missing: Vec<&str> = (!accessibility)
-        .then_some("Accessibility")
-        .into_iter()
-        .chain((!screen_recording).then_some("Screen Recording"))
-        .collect();
-    format!(
-        "macOS permissions are granted to zWork, but desktop automation runs through \
-         CuaDriver.app — so the grant must be on CuaDriver, not zWork. In System Settings \
-         → Privacy & Security, toggle on CuaDriver for: {}.",
-        missing.join(" and ")
-    )
+/// Are Accessibility AND Screen Recording granted right now? Lets a desktop
+/// tool that just failed tell a real permission gap from an ordinary error.
+/// `None` when that can't be told.
+pub async fn permissions_granted_live() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        helper::app()?;
+        let st = read_status(false).await;
+        st.error.is_empty().then_some(st.accessibility && st.screen_recording)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        driver_available().then_some(true)
+    }
 }
 
-/// TCC permission status reported by the driver's own identity
-/// (`com.trycua.driver`), not zWork's. With `prompt: true`, launches the daemon
-/// and raises the system dialogs attributed to the driver — the correct grant
-/// path — then caches the result. With `prompt: false`, returns the last-known
-/// state WITHOUT launching the daemon; polling must never keep the daemon alive
-/// (see [`LAST_PERMS`]). Always returns a uniform shape.
+/// The desktop-control permissions, as held by "zWork Desktop Control" (the
+/// helper app), which is what does the clicking and looking. zWork's own
+/// grants don't matter here.
+///
+/// `prompt: false` only reads (safe to poll). `prompt: true` asks macOS for the
+/// first missing permission, Accessibility before Screen Recording: at most one
+/// system prompt per call, never on a timer. If the user turned a permission
+/// off before, macOS shows nothing; the UI then opens System Settings.
+/// Windows and Linux have no such permissions.
 pub async fn check_permissions(prompt: bool) -> Result<PermissionStatus, String> {
-    // Read-only: never launch the daemon on a plain poll. If the daemon is
-    // already running but nothing has been cached yet, do one live read so the
-    // Settings page shows the user's real state instead of "not granted".
-    // Every live read here is gated on `daemon_running()`, so a poll can never
-    // start the daemon and re-introduce the Screen Recording prompt loop (see
-    // LAST_PERMS).
-    if !prompt {
-        // Cache-first, but staleness-aware. The original cache was write-once
-        // and never invalidated, which meant a user who granted a TCC permission
-        // in System Settings and returned to zWork kept seeing "Required" until
-        // they manually re-clicked Grant or restarted the backend — the bug
-        // reported as "already granted but still shows not granted". Now:
-        //
-        //   • fresh cache (within PERMS_CACHE_TTL) → return it, no driver contact
-        //   • stale cache AND driver already up    → re-read live + update cache
-        //   • stale cache AND driver down          → return the stale value
-        //     (better to show last-known state than "not running"), unless there
-        //     is no cache at all, in which case the cold-start warm-up runs
-        //
-        // The re-read is gated on `CUA.is_some()` so polling never launches the
-        // daemon on its own — the TTL only triggers a live check when the driver
-        // is legitimately up (started by Grant or a desktop session).
-        let now = std::time::Instant::now();
-        let cached = LAST_PERMS.lock().await.clone();
-        if let Some((st, read_at)) = cached {
-            let fresh = now.duration_since(read_at) < PERMS_CACHE_TTL;
-            if fresh {
-                return Ok(st);
-            }
-            // Stale. Re-read only if the driver is already up — never launch it
-            // from a poll. If the driver is down, return the last-known state
-            // (which may be "all granted" — correct and stable) rather than
-            // degrading to a misleading "not running".
-            if CUA.lock().await.is_some() && daemon_running().await {
-                if let Ok(fresh_st) = read_and_cache_perms(false).await {
-                    return Ok(fresh_st);
-                }
-                // Driver was up but the read failed (IPC hiccup) — fall back to
-                // the stale value rather than masking it with "not running".
-                return Ok(st);
-            }
-            return Ok(st);
+    #[cfg(target_os = "macos")]
+    {
+        if helper::app().is_none() {
+            return Ok(unavailable("Desktop control isn't included in this copy of zWork."));
         }
-
-        // Cold-start one-shot warm-up, ONLY when the daemon is already running
-        // (started by Grant, a desktop task, or the user). Connecting to a
-        // running daemon launches nothing; connecting when it is down would
-        // launch it from a status poll, which is the prompt loop LAST_PERMS
-        // exists to prevent. Only the first caller across all pollers wins the
-        // compare_exchange. If the read fails, RESET the guard so a later poll
-        // can retry — still only while the daemon is up.
-        let already_warmed = !daemon_running().await
-            || PERMS_WARMED.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err();
-        if !already_warmed {
-            match read_and_cache_perms(false).await {
-                Ok(st) => return Ok(st),
-                Err(_) => {
-                    // Release the guard so the next poll can retry the warm-up.
-                    PERMS_WARMED.store(false, Ordering::SeqCst);
-                }
+        if prompt {
+            if let Err(e) = helper::permission_route(true).await {
+                return Ok(PermissionStatus { driver_ok: true, ..unavailable(e) });
             }
+            return Ok(read_status(true).await);
         }
-
-        // Not read yet. `driver_ok` means "installed" here: a driver that is
-        // installed but not running is normal (it starts on Grant or the first
-        // desktop task), and must not be shown as "not installed".
-        return Ok(PermissionStatus {
-            driver_ok: driver_installed(),
-            accessibility: false,
-            screen_recording: false,
-            source: String::new(),
-            error: "CuaDriver isn't running. It starts when you use desktop control \
-                    or click Grant."
-                .to_string(),
-            wrong_identity_hint: None,
-            zwork_self_trusted: None,
-        });
+        Ok(read_status(false).await)
     }
-
-    // Grant path: launch the daemon, raise its prompts, read + cache the state.
-    match read_and_cache_perms(true).await {
-        Ok(st) => Ok(st),
-        Err(e) => Ok(PermissionStatus {
-            driver_ok: false,
-            accessibility: false,
-            screen_recording: false,
-            source: String::new(),
-            error: e,
-            wrong_identity_hint: None,
-            zwork_self_trusted: None,
-        }),
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = prompt;
+        let ok = driver_available();
+        Ok(PermissionStatus {
+            driver_ok: ok,
+            accessibility: ok,
+            screen_recording: ok,
+            ..unavailable(if ok { "" } else { "Desktop control isn't included in this copy of zWork." })
+        })
     }
 }
 

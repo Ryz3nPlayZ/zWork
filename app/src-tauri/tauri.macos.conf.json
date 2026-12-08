@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": [
+      "extension/**/*",
+      "zWork-Skills/**/*"
+    ],
+    "macOS": {
+      "files": {
+        "Resources/Assets.car": "icons/Assets.car",
+        "Helpers/CuaDriver.app": "helpers/CuaDriver.app"
+      }
+    }
+  }
+}

@@ -109,35 +109,30 @@ pub(crate) fn is_cuadriver_down_error(lower: &str) -> bool {
 /// actionable instruction rather than the raw (often verbose) tool error.
 pub(crate) fn cuadriver_recovery_message(tool_error: &str) -> String {
     let h = tool_error.to_ascii_lowercase();
-    // The most common case: AX tree came back empty → Accessibility grant is
-    // missing on CuaDriver. This phrase is unique to that error.
+    // The most common case: the accessibility tree came back empty, so the
+    // helper is missing Accessibility. This phrase is unique to that error.
     if h.contains("accessibility permission") || h.contains("accessibility tree came back empty") {
-        return "Desktop automation needs Accessibility permission granted to \
-                CuaDriver (not zWork). Open System Settings → Privacy & Security \
-                → Accessibility and toggle CuaDriver on, then retry."
+        return "To use your Mac's apps, zWork needs Accessibility turned on for \
+                \"zWork Desktop Control\". Open Settings → Desktop control in zWork \
+                and follow the steps, then try again."
             .to_string();
     }
-    // Driver is absent or blocked from spawning — usually means it's not
-    // installed, or its grants were revoked.
-    if h.contains("did not respond within")
-        || h.contains("process exited without responding")
-        || h.contains("install cuadriver")
-    {
-        return "CuaDriver.app isn't running. Install it from trycua/cua on \
-                GitHub, or if it's installed, grant it Accessibility permission \
-                in System Settings → Privacy & Security, then retry."
+    // The helper hung or quit, often because a permission is off.
+    if h.contains("did not respond within") || h.contains("process exited without responding") {
+        return "zWork Desktop Control stopped responding. Check Settings → \
+                Desktop control in zWork that both permissions are on, then try \
+                again."
             .to_string();
     }
     if h.contains("screen recording") {
-        return "Desktop capture needs Screen Recording permission granted to \
-                CuaDriver (not zWork). Open System Settings → Privacy & Security \
-                → Screen Recording and toggle CuaDriver on, then retry."
+        return "To see your screen, zWork needs Screen Recording turned on for \
+                \"zWork Desktop Control\". Open Settings → Desktop control in zWork \
+                and follow the steps, then try again."
             .to_string();
     }
-    // Generic fallback — still names CuaDriver, which is the key correction.
-    "Desktop automation failed — this is almost always a macOS permission \
-     issue on CuaDriver.app. In System Settings → Privacy & Security, grant \
-     Accessibility (and Screen Recording) to CuaDriver, not zWork, then retry."
+    "zWork couldn't use your Mac's apps. This is usually a permission that's \
+     off: open Settings → Desktop control in zWork, turn on what it asks for, \
+     then try again."
         .to_string()
 }
 

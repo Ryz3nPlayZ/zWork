@@ -40,9 +40,10 @@ pub struct ActionResult {
     pub action: String,
 }
 
-/// TCC permission state reported by the driver's own identity
-/// (`com.trycua.driver`), not zWork's. This is the source of truth for whether
-/// desktop control will actually work.
+/// Desktop-control permissions as macOS holds them for "zWork Desktop
+/// Control" (the helper app, `com.zwork.desktop.control`), not for zWork
+/// itself: the helper is what clicks and looks, so its grants decide whether
+/// desktop control works.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionStatus {
     pub driver_ok: bool,
@@ -50,26 +51,11 @@ pub struct PermissionStatus {
     pub accessibility: bool,
     #[serde(default)]
     pub screen_recording: bool,
-    /// Which TCC identity the booleans reflect (driver vs launching process).
+    /// The bundle id macOS checked the grants against.
     #[serde(default)]
     pub source: String,
     /// Human-readable error if the driver couldn't be reached.
     #[serde(default)]
     pub error: String,
 
-    /// Set when the booleans look like they were measured against the wrong
-    /// TCC identity — e.g. the driver reports its grant is missing while zWork
-    /// itself is trusted. This is the classic "user granted Accessibility to
-    /// zWork, not to CuaDriver" trap. Holds a ready-to-render message the UI
-    /// can show verbatim. Absent when the state is healthy or unambiguous.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrong_identity_hint: Option<String>,
-
-    /// Whether zWork's *own* process holds the Accessibility grant (a separate
-    /// TCC identity from the driver). Surfaced so the UI can phrase the
-    /// wrong-identity hint precisely ("you granted to zWork, not CuaDriver").
-    /// Absent if the frontend hasn't reported it via the `ax_self_trusted`
-    /// Tauri command or the backend hasn't been asked to include it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zwork_self_trusted: Option<bool>,
 }

@@ -89,8 +89,7 @@
     "resources": [
       "binaries/cua-driver*",
       "extension/**/*",
-      "zWork-Skills/**/*",
-      "CuaDriver.app/**/*"
+      "zWork-Skills/**/*"
     ],
     "targets": "all",
     "windows": {
