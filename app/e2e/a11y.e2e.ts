@@ -13,7 +13,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
-import { openApp, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
+import { openApp, openSettings, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
 
 type Counts = Record<string, number>;
 const baselinePath = fileURLToPath(new URL("./a11y-baseline.json", import.meta.url));
@@ -37,7 +37,7 @@ for (const dark of [false, true]) {
       name: `settings/${theme}`,
       dark,
       go: async (page) => {
-        await page.getByRole("button", { name: /^Settings/ }).click();
+        await openSettings(page);
         await page.getByRole("button", { name: /^Appearance/ }).click();
       },
     },
