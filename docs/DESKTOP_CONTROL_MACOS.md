@@ -50,7 +50,12 @@ Two details that matter:
 - **Default (dev and unsigned releases): ad-hoc.** macOS pins the grant to
   the helper's exact hash, which the lock file fixes per driver version. A
   zWork update that keeps the same driver version keeps the grant. Bumping
-  `version` in the lock asks people for both permissions again.
+  `version` in the lock asks people for both permissions again. The lock's
+  `cdhash` is what the release runner (GitHub `macos-15`) signs. codesign on
+  other macOS versions signs the same bytes to a different hash, so a local
+  build only warns, while a mismatch in CI fails the build. If a runner image
+  update changes it, copy the new hash from the failed log into the lock:
+  that release will ask people for both permissions again.
 - **Releases with Apple secrets: Developer ID.** `release.yml` passes
   `APPLE_SIGNING_IDENTITY` as `ZWORK_HELPER_SIGN_IDENTITY`, so the helper is
   signed with the same team as zWork. The grant then survives driver updates
@@ -65,7 +70,7 @@ Two details that matter:
 | `ZWORK_DESKTOP_SOCKET` | Socket path. E2E and manual tests set it so they never touch the owner's running zWork |
 | `ZWORK_HELPER_SIGN_IDENTITY` | Codesign identity for the helper build (default `-`, ad-hoc) |
 | `ZWORK_HELPER_TARBALL` | Build from a local release tarball instead of downloading |
-| `ZWORK_HELPER_UPDATE_LOCK=1` | Write the new ad-hoc cdhash into the lock file |
+| `ZWORK_HELPER_UPDATE_LOCK=1` | Write the new ad-hoc cdhash into the lock file (only meaningful on the release runner) |
 | `ZWORK_STRICT_DRIVER=1` | Fail the bundle step if the helper is missing (set in the release workflow) |
 
 The helper is always started with update checks and telemetry turned off.
