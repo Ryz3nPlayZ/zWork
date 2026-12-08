@@ -1,227 +1,68 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, Keyboard, Camera, RotateCw, AlertTriangle } from "lucide-react";
-import { api } from "../lib/api";
-import { invoke } from "@tauri-apps/api/core";
-import { isMacOS } from "../lib/platform";
+import { IS_TAURI, isMacOS } from "../lib/platform";
+import { DesktopControlSteps, HELPER_NAME, useDesktopControl } from "./DesktopControlSetup";
 
-const IS_TAURI = typeof window !== "undefined" && !!(window as any).__TAURI_INTERNALS__;
 const DISMISS_KEY = "zwork:permission-prompt-dismissed";
 
-type Status = "checking" | "missing" | "granted";
-
+/**
+ * First-run card on a Mac: turns on desktop control in two steps. Shown once
+ * after onboarding while a permission is missing; "Not now" or finishing both
+ * steps puts it away for good (Settings → Desktop control has the same steps).
+ */
 export function PermissionPrompt() {
-  const [a11y, setA11y] = useState<Status>("checking");
-  const [screen, setScreen] = useState<Status>("checking");
-  // null = unchecked, true = driver reachable, false = CuaDriver not installed.
-  const [driverOk, setDriverOk] = useState<boolean | null>(null);
-  // The wrong-identity signal: shown when zWork itself is trusted but the
-  // driver's grant is missing — i.e. the user granted Accessibility to zWork,
-  // not CuaDriver. Drives the prominent banner below.
-  const [wrongIdentity, setWrongIdentity] = useState<string | null>(null);
-  const [dismissed, setDismissed] = useState(() => {
-    if (!IS_TAURI) return true;
-    return localStorage.getItem(DISMISS_KEY) === "true";
-  });
-  const [busy, setBusy] = useState<"a11y" | "screen" | null>(null);
-
-  const refresh = async () => {
-    if (!IS_TAURI || !isMacOS()) return;
-    try {
-      // Source of truth = cua-driver daemon identity (com.trycua.driver),
-      // the process that actually performs Accessibility + CGEvent work.
-      const [st, selfTrusted] = await Promise.all([
-        api.desktopStatus(),
-        invoke<boolean>("ax_self_trusted").catch(() => null),
-      ]);
-      setDriverOk(st.driver_ok);
-      setA11y(st.accessibility ? "granted" : "missing");
-      setScreen(st.screen_recording ? "granted" : "missing");
-      // Wrong-identity detection: backend may flag it via wrong_identity_hint,
-      // or we infer it locally (zWork trusted + driver grant missing). Either
-      // signal is enough to show the banner — both is even stronger.
-      const inferred =
-        selfTrusted === true && st.driver_ok && (!st.accessibility || !st.screen_recording)
-          ? "macOS shows Accessibility granted to zWork, but automation needs it on CuaDriver — grant to CuaDriver below."
-          : null;
-      setWrongIdentity(st.wrong_identity_hint ?? inferred);
-      if (st.driver_ok && st.accessibility && st.screen_recording) {
+  const [dismissed, setDismissed] = useState(
+    () => !IS_TAURI || !isMacOS() || localStorage.getItem(DISMISS_KEY) === "true",
+  );
+  if (dismissed) return null;
+  return (
+    <PermissionCard
+      onClose={() => {
         localStorage.setItem(DISMISS_KEY, "true");
         setDismissed(true);
-      }
-    } catch {
-      setDriverOk(false);
-      setA11y("missing");
-      setScreen("missing");
-      setWrongIdentity(null);
-    }
-  };
-
-  useEffect(() => {
-    if (!IS_TAURI) return;
-    void refresh();
-  }, []);
-
-  // Periodically re-check while the prompt is open and something is missing —
-  // macOS may grant the permission in System Settings while the app runs.
-  useEffect(() => {
-    if (!IS_TAURI || dismissed) return;
-    if (a11y !== "missing" && screen !== "missing") return;
-    const id = window.setInterval(() => void refresh(), 4000);
-    return () => window.clearInterval(id);
-  }, [IS_TAURI, dismissed, a11y, screen]);
-
-  // Only macOS gates the driver behind privacy grants.
-  if (!IS_TAURI || dismissed || !isMacOS()) return null;
-  if (a11y === "checking" && screen === "checking") return null;
-  if (a11y !== "missing" && screen !== "missing") return null;
-
-  const grant = async (which: "a11y" | "screen") => {
-    setBusy(which);
-    try {
-      // One endpoint raises prompts for ALL missing grants, attributed to the
-      // driver identity (com.trycua.driver) — the process that needs them.
-      // Both buttons hit it; polling picks up the granted state.
-      await api.desktopGrant();
-      setTimeout(() => {
-        void refresh();
-        setBusy(null);
-      }, 1200);
-    } catch {
-      setBusy(null);
-    }
-  };
-
-  const skip = () => {
-    localStorage.setItem(DISMISS_KEY, "true");
-    setDismissed(true);
-  };
-
-  return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 backdrop-blur-[3px] p-4">
-      <div className="w-full max-w-[380px] rounded-2xl border border-line bg-paper-raised shadow-pop max-h-[calc(100vh-32px)] overflow-y-auto">
-        {/* Header */}
-        <div className="px-5 pt-5 pb-4">
-          <h2 className="text-[16px] font-semibold text-ink leading-tight">
-            {driverOk === false ? "Finish setting up desktop control" : "Turn on CuaDriver"}
-          </h2>
-          <p className="text-[12px] text-ink-muted mt-1 leading-relaxed">
-            {driverOk === false
-              ? "zWork uses a helper app called CuaDriver to work in your other apps. Quit and reopen zWork to install it."
-              : "zWork uses a helper app called CuaDriver to work in your other apps. macOS lists it on its own, so switch on CuaDriver, not zWork, for both settings below."}
-          </p>
-        </div>
-
-        {driverOk === false ? (
-          /* Driver unreachable — Enable buttons would do nothing, so show the
-             install guidance instead of the permission rows. */
-          <div className="px-5 pb-2">
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-3">
-              <p className="text-[12px] text-ink leading-relaxed">
-                Still missing after reopening? Download CuaDriver from{" "}
-                <span className="font-mono text-[11px] text-ink-muted">
-                  github.com/trycua/cua
-                </span>
-                , open it once, then reopen zWork.
-              </p>
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Wrong-identity banner — the core fix. Shown when the grant looks
-                mis-attributed (granted to zWork, not CuaDriver). Puts the most
-                common cause of "permission granted but automation dead" in front
-                of the user instead of leaving them to discover it. */}
-            {wrongIdentity && (
-              <div className="mx-5 mb-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 flex gap-2.5">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
-                <p className="text-[12px] text-ink leading-relaxed">{wrongIdentity}</p>
-              </div>
-            )}
-            {/* Permission rows */}
-            <div className="px-3">
-              <PermissionRow
-                icon={<Keyboard className="h-4 w-4" />}
-                name="Accessibility"
-                hint="Click and type in your apps · switch on CuaDriver"
-                status={a11y}
-                busy={busy === "a11y"}
-                onGrant={() => grant("a11y")}
-              />
-              <PermissionRow
-                icon={<Camera className="h-4 w-4" />}
-                name="Screen Recording"
-                hint="See what is on screen · switch on CuaDriver"
-                status={screen}
-                busy={busy === "screen"}
-                onGrant={() => grant("screen")}
-              />
-            </div>
-          </>
-        )}
-
-        {/* Footer */}
-        <div className="flex items-center justify-between px-5 py-4 mt-1">
-          <button
-            onClick={skip}
-            className="text-[12px] font-medium text-ink-faint hover:text-ink-muted transition-colors"
-          >
-            Skip
-          </button>
-          <button
-            onClick={() => void refresh()}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium text-ink-muted hover:text-ink hover:bg-state-hover transition-colors"
-          >
-            <RotateCw className="h-3 w-3" />
-            Recheck
-          </button>
-        </div>
-      </div>
-    </div>
+      }}
+    />
   );
 }
 
-function PermissionRow({
-  icon,
-  name,
-  hint,
-  status,
-  busy,
-  onGrant,
-}: {
-  icon: React.ReactNode;
-  name: string;
-  hint: string;
-  status: Status;
-  busy: boolean;
-  onGrant: () => void;
-}) {
-  const granted = status === "granted";
+function PermissionCard({ onClose }: { onClose: () => void }) {
+  const { status, ready, setStatus } = useDesktopControl();
+
+  // Both steps done: say so briefly, then put the card away for good.
+  useEffect(() => {
+    if (!ready) return;
+    const id = window.setTimeout(onClose, 1200);
+    return () => window.clearTimeout(id);
+  }, [ready, onClose]);
+
+  // Nothing to set up (no helper in this copy), or still reading.
+  if (!status || !status.driver_ok) return null;
+
   return (
-    <div className="flex items-center gap-3 rounded-xl px-2.5 py-2.5">
-      <div
-        className={
-          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg " +
-          (granted ? "bg-emerald-500/10 text-emerald-600" : "bg-paper-sunken text-ink-muted")
-        }
-      >
-        {granted ? <Check className="h-4 w-4" /> : icon}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/40 p-4 backdrop-blur-sm animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="desktop-control-title"
+    >
+      <div className="max-h-[calc(100vh-32px)] w-full max-w-[400px] overflow-y-auto rounded-2xl border border-line bg-paper-raised px-5 pt-5 shadow-pop">
+        <h2 id="desktop-control-title" className="text-[16px] font-semibold leading-tight text-ink">
+          {ready ? "Desktop control is on" : "Let zWork use your other apps"}
+        </h2>
+        <p className="mt-1 text-[12px] leading-relaxed text-ink-muted">
+          macOS asks you to allow this once. It's listed as {HELPER_NAME} in System Settings.
+        </p>
+        <div className="mt-2">
+          <DesktopControlSteps status={status} onStatus={setStatus} />
+        </div>
+        <div className="flex justify-end py-4">
+          <button
+            onClick={onClose}
+            className="ring-focus press rounded-lg px-3 py-1.5 text-[12px] font-medium text-ink-muted transition-colors duration-150 ease-smooth hover:bg-state-hover hover:text-ink"
+          >
+            {ready ? "Done" : "Not now"}
+          </button>
+        </div>
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-ink leading-tight">{name}</div>
-        <div className="text-[11px] text-ink-faint leading-tight mt-0.5">{hint}</div>
-      </div>
-      {granted ? (
-        <span className="text-[11px] font-medium text-emerald-600 pr-1">On</span>
-      ) : (
-        <button
-          onClick={onGrant}
-          disabled={busy}
-          className="inline-flex items-center gap-0.5 rounded-lg border border-line bg-paper px-2.5 py-1.5 text-[11.5px] font-medium text-ink hover:bg-state-hover transition-colors disabled:opacity-60"
-        >
-          {busy ? "…" : "Grant"}
-          {!busy && <ChevronRight className="h-3 w-3" />}
-        </button>
-      )}
     </div>
   );
 }

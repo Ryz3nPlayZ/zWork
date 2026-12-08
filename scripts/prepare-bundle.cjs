@@ -5,8 +5,7 @@
 // here instead. Idempotent — safe to run from both `npm run dev` and
 // `npm run build`. The staged dirs are gitignored (generated artifacts).
 //
-// Also stages CuaDriver.app (see below) so zWork can self-install the driver
-// on first run.
+// On macOS it also builds the zWork Desktop Control helper (see below).
 //
 // Run from app/:  node ../scripts/prepare-bundle.cjs
 const fs = require('fs');
@@ -64,62 +63,37 @@ if (!fs.existsSync(src)) {
   console.log('[prepare-bundle] staged zWork-Skills ->', path.relative(repoRoot, dst));
 }
 
-// ---------- CuaDriver.app ----------
-// Bundle the whole CuaDriver.app so zWork can install it to ~/Applications on
-// first run (see ensure_cuadriver_installed in app/src-tauri/src/main.rs),
-// eliminating the separate manual install. The .app preserves trycua's code
-// signature and the com.trycua.driver TCC identity.
+// ---------- zWork Desktop Control (macOS) ----------
+// Builds the helper app that lets zWork see and use other apps, and that
+// tauri.macos.conf.json places at zWork.app/Contents/Helpers/CuaDriver.app.
+// See scripts/build-desktop-helper.sh and docs/DESKTOP_CONTROL_MACOS.md.
 //
-// Source priority: ZWORK_CUADRIVER_APP env, then /Applications/CuaDriver.app
-// (the standard location on a macOS build machine). On macOS when a real .app
-// is present we `ditto` it (preserves bundle metadata + the executable bit;
-// node's fs copy does NOT preserve Unix modes, which would break launch).
-// Otherwise we leave a placeholder so the `CuaDriver.app/**/*` resource glob
-// still matches on every platform and the build succeeds —
-// ensure_cuadriver_installed detects the placeholder (no Contents/Info.plist)
-// and falls back to the manual-install path.
-const driverSrc =
-  process.env.ZWORK_CUADRIVER_APP || '/Applications/CuaDriver.app';
-const driverDst = path.join(repoRoot, 'app', 'src-tauri', 'CuaDriver.app');
+// The old ~/Applications/CuaDriver.app self-install is gone: one helper, one
+// permission identity, nothing installed outside zWork.app.
+//
+// If the build fails (offline first run, say) we leave an empty folder so
+// Tauri's copy step still works; zWork then says desktop control isn't part of
+// this build. ZWORK_STRICT_DRIVER=1 (release CI) turns that into a failure.
+fs.rmSync(path.join(repoRoot, 'app', 'src-tauri', 'CuaDriver.app'), { recursive: true, force: true });
 
-fs.rmSync(driverDst, { recursive: true, force: true });
-
-const haveReal =
-  process.platform === 'darwin' &&
-  fs.existsSync(driverSrc) &&
-  fs.existsSync(path.join(driverSrc, 'Contents', 'Info.plist'));
-
-if (haveReal) {
+if (process.platform === 'darwin') {
+  const helperDir = path.join(repoRoot, 'app', 'src-tauri', 'helpers');
+  const helperApp = path.join(helperDir, 'CuaDriver.app');
   try {
-    execFileSync('ditto', [driverSrc, driverDst], { stdio: 'inherit' });
-    console.log('[prepare-bundle] staged CuaDriver.app ->', path.relative(repoRoot, driverDst));
+    execFileSync('bash', [path.join(repoRoot, 'scripts', 'build-desktop-helper.sh'), helperDir], {
+      stdio: 'inherit',
+    });
   } catch (e) {
-    console.warn('[prepare-bundle] ditto failed; staged placeholder instead:', e.message);
-    fs.mkdirSync(driverDst, { recursive: true });
-    fs.writeFileSync(path.join(driverDst, '.placeholder'), '');
+    if (process.env.ZWORK_STRICT_DRIVER === '1') {
+      console.error('[prepare-bundle] ZWORK_STRICT_DRIVER=1 and the desktop-control helper did not build:', e.message);
+      process.exit(1);
+    }
+    console.warn('[prepare-bundle] WARNING: desktop-control helper did not build; this build will not control other apps.', e.message);
+    fs.mkdirSync(helperApp, { recursive: true });
   }
-} else {
-  fs.mkdirSync(driverDst, { recursive: true });
-  fs.writeFileSync(path.join(driverDst, '.placeholder'), '');
-  if (process.platform === 'darwin') {
-    console.warn('[prepare-bundle] CuaDriver.app not found at', driverSrc,
-      '— staged placeholder only (desktop control will need a manual driver install)');
-  } else {
-    console.log('[prepare-bundle] non-darwin build; staged CuaDriver.app placeholder only');
-  }
-}
-
-// ZWORK_STRICT_DRIVER=1 (set in release/CI builds, not local dev): refuse to
-// produce a bundle if we only staged the placeholder. A placeholder CuaDriver
-// silently forces every user onto the manual-install path, where the #1
-// reported issue ("permission granted but automation dead") originates. Better
-// to fail the build loudly than ship a broken desktop-control experience.
-if (process.env.ZWORK_STRICT_DRIVER === '1') {
-  const infoPlist = path.join(driverDst, 'Contents', 'Info.plist');
-  if (!fs.existsSync(infoPlist)) {
-    console.error('[prepare-bundle] ZWORK_STRICT_DRIVER=1 but CuaDriver.app is the ' +
-      'placeholder (no Contents/Info.plist). Set ZWORK_CUADRIVER_APP to a real ' +
-      'CuaDriver.app, or place one at /Applications/CuaDriver.app, before building a release.');
+  if (process.env.ZWORK_STRICT_DRIVER === '1' &&
+      !fs.existsSync(path.join(helperApp, 'Contents', 'MacOS', 'cua-driver'))) {
+    console.error('[prepare-bundle] ZWORK_STRICT_DRIVER=1 but', helperApp, 'has no driver inside');
     process.exit(1);
   }
 }

@@ -37,6 +37,9 @@ export default {
           strong: "rgb(var(--border-overlay) / 0.20)",
           muted: "rgb(var(--border-overlay) / 0.06)",
         },
+        // The dimmed backdrop behind a dialog. Dark in every theme on purpose,
+        // so it doesn't flip like ink and paper do.
+        scrim: "rgb(0 0 0 / <alpha-value>)",
         // One hover and one selected fill for every row, item and card: an
         // overlay of the text colour, so dark themes lighten and light themes darken.
         state: {
