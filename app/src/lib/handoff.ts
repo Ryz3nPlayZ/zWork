@@ -1,0 +1,27 @@
+/**
+ * One-shot hand-offs between pages: Today opens a note or a mail thread by
+ * setting it here and switching view; the page takes it once on mount.
+ */
+
+let pendingNote: string | null = null;
+let pendingThread: string | null = null;
+
+export function openNoteNext(id: string) {
+  pendingNote = id;
+}
+
+export function takePendingNote(): string | null {
+  const id = pendingNote;
+  pendingNote = null;
+  return id;
+}
+
+export function openThreadNext(id: string) {
+  pendingThread = id;
+}
+
+export function takePendingThread(): string | null {
+  const id = pendingThread;
+  pendingThread = null;
+  return id;
+}

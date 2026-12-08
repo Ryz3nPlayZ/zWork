@@ -24,6 +24,9 @@ This is the quickest way to understand the shipped desktop app without reading t
 | `components/Settings.tsx` | Account, model and general settings |
 | `components/ProjectView.tsx` | A project's chats and files |
 | `components/tasks/TasksPage.tsx`, `components/scheduled/ScheduledTasksPage.tsx` | Tasks and scheduled tasks |
+| `components/today/TodayPage.tsx` | The start screen: meetings, Waiting on you, Overnight ([TODAY.md](TODAY.md)) |
+| `components/mail/MailPage.tsx` | Read-only reader over the mail cached on this computer |
+| `components/notes/NotesPage.tsx` | Local Markdown notes, one per meeting |
 | `components/InboxPage.tsx` | Messages the agent sent unprompted |
 | `components/ConnectorsPage.tsx` | MCP and Composio connectors |
 | `components/AnalyticsPage.tsx`, `components/PlanPage.tsx` | Hosted usage and plan |

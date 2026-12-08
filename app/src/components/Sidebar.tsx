@@ -27,6 +27,9 @@ import {
   Clock,
   Bot,
   ChartLine,
+  House,
+  Mail,
+  NotebookPen,
   ChevronLeft,
   ChevronRight,
   Plus,
@@ -439,11 +442,35 @@ function HomePane() {
         />
         {!demo && (
           <SidebarButton
+            icon={<House />}
+            label="Home"
+            onClick={() => setView("today")}
+            active={view === "today"}
+          />
+        )}
+        {!demo && (
+          <SidebarButton
             icon={<Inbox />}
             label="Inbox"
             badge={inboxUnread}
             onClick={() => setView("inbox")}
             active={view === "inbox"}
+          />
+        )}
+        {!demo && (
+          <SidebarButton
+            icon={<Mail />}
+            label="Mail"
+            onClick={() => setView("mail")}
+            active={view === "mail"}
+          />
+        )}
+        {!demo && (
+          <SidebarButton
+            icon={<NotebookPen />}
+            label="Notes"
+            onClick={() => setView("notes")}
+            active={view === "notes"}
           />
         )}
         {!demo && (

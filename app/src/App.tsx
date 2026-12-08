@@ -34,6 +34,9 @@ const SkillsPage = lazy(() => import("./components/SkillsPage").then((m) => ({ d
 const AdminPage = lazy(() => import("./components/AdminPage").then((m) => ({ default: m.AdminPage })));
 const TasksPage = lazy(() => import("./components/tasks/TasksPage").then((m) => ({ default: m.TasksPage })));
 const InboxPage = lazy(() => import("./components/InboxPage").then((m) => ({ default: m.InboxPage })));
+const TodayPage = lazy(() => import("./components/today/TodayPage").then((m) => ({ default: m.TodayPage })));
+const MailPage = lazy(() => import("./components/mail/MailPage").then((m) => ({ default: m.MailPage })));
+const NotesPage = lazy(() => import("./components/notes/NotesPage").then((m) => ({ default: m.NotesPage })));
 const ScheduledTasksPage = lazy(() => import("./components/scheduled/ScheduledTasksPage").then((m) => ({ default: m.ScheduledTasksPage })));
 const FinancePage = lazy(() => import("./components/finance/FinancePage").then((m) => ({ default: m.FinancePage })));
 const CrewPage = lazy(() => import("./components/crew/CrewPage").then((m) => ({ default: m.CrewPage })));
@@ -725,6 +728,18 @@ export default function App() {
           ) : view === "inbox" ? (
             <Suspense fallback={panelFallback}>
               <InboxPage />
+            </Suspense>
+          ) : view === "today" ? (
+            <Suspense fallback={panelFallback}>
+              <TodayPage />
+            </Suspense>
+          ) : view === "mail" ? (
+            <Suspense fallback={panelFallback}>
+              <MailPage />
+            </Suspense>
+          ) : view === "notes" ? (
+            <Suspense fallback={panelFallback}>
+              <NotesPage />
             </Suspense>
           ) : view === "scheduled" ? (
             <Suspense fallback={panelFallback}>

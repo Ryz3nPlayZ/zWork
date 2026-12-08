@@ -164,6 +164,22 @@ pub fn restore_pending(item_id: &str, action: PendingAction) {
     }
 }
 
+/// Change a waiting action's parameters before it runs (the user edited a
+/// drafted reply). The body is rebuilt so the inbox shows what will go out.
+/// `None` when the item is gone or its action already ran.
+pub fn update_pending(item_id: &str, f: impl FnOnce(&mut serde_json::Value)) -> Option<InboxItem> {
+    let _guard = write_lock();
+    let mut data = load_data();
+    let item = data.items.iter_mut().find(|i| i.id == item_id)?;
+    let action = item.pending_action.as_mut()?;
+    f(&mut action.params);
+    let described = crate::connectors::composio::describe_action(&action.tool, &action.params);
+    item.body = described.lines().skip(1).collect::<Vec<_>>().join("\n");
+    let updated = item.clone();
+    save_data(&data);
+    Some(updated)
+}
+
 /// The waiting action ran: the item becomes an ordinary, read record of it.
 pub fn mark_action_done(item_id: &str) {
     let _guard = write_lock();
