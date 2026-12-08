@@ -1307,7 +1307,9 @@ async fn drive_durable(
     history: Vec<AgentMessage>,
     tools: &[DynTool],
 ) -> bool {
-    let compacted_on_overflow = drive_durable_attempts(
+    // A guard, so Stop (which drops this future mid-await) frees the lane too.
+    let _lane = LaneGuard(shared);
+    drive_durable_attempts(
         shared,
         model,
         model_product_id,
@@ -1319,9 +1321,15 @@ async fn drive_durable(
         history,
         tools,
     )
-    .await;
-    release_lane(shared);
-    compacted_on_overflow
+    .await
+}
+
+struct LaneGuard<'a>(&'a TurnShared);
+
+impl Drop for LaneGuard<'_> {
+    fn drop(&mut self) {
+        release_lane(self.0);
+    }
 }
 
 /// Drop the run's lane once the run is over. The lane's hooks and tools hold
