@@ -75,6 +75,30 @@ npm run test:e2e          # real UI flows + accessibility (needs the backend bui
 - Use a separate git worktree for PR work when another session may be active.
 - Don't start the CuaDriver daemon unless the task needs it.
 
+## How the team works (agents build, the owner judges feel)
+
+One lead agent coordinates; subagents plan, build, test and review; the owner
+does the last pass on UI and how it feels. The full loop is in
+`docs/TEAM-WORKFLOW.md`. In short:
+
+- **Reuse agents.** Send follow-up work to the agent or session that already
+  has the context (and a warm prompt cache) before starting a new one.
+- **Skills by job:**
+  - Writing or changing code: `ponytail` (smallest complete change, with a check).
+  - Designing new screens or reshaping existing ones: `frontend-design` plus the
+    house `zwork-taste` rules; zWork must still look like zWork.
+  - Open creative choices (names, copy, concepts, visual ideas): `antialgorithm`.
+    Not for code: it trades correctness for novelty.
+  - Copy and UI text, or a final "does this read as generic AI" pass: `antislop`
+    (with `antislop-copywriting` / `antislop-ui` as fits).
+- **UI goes to the owner.** Every PR that changes what users see gets a Linear
+  issue in team `THE`, assigned to the owner, labelled `UI review`, with the PR
+  link, what changed, where to look, and screenshots if taken. The PR body
+  links the issue.
+- **Leave a trail in git.** One topic per branch and PR; commit messages say
+  what changed for the user and why; PR bodies say what was checked and what
+  wasn't.
+
 ## Reporting back
 
 Lead with the outcome. End with three short lines: what you didn't do, what
