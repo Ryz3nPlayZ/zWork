@@ -176,7 +176,7 @@ pub fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "save_widget",
-            "description": "Add a widget to the user's Home page, or replace one's page with widget_id. html is one self-contained page (inline CSS and JS, no network).",
+            "description": "Add or change a Home widget.\nWith widget_id it replaces that widget's page. html is one self-contained page (inline CSS and JS, no network).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -189,7 +189,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "read_widget",
-            "description": "Read a Home widget's page and saved state, before changing it.",
+            "description": "Read a Home widget.\nIts page and saved state, before changing it.",
             "parameters": {
                 "type": "object",
                 "properties": { "widget_id": { "type": "string" } },

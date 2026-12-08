@@ -300,7 +300,7 @@ pub fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "search_notes",
-            "description": "Search the user's zWork notes, meeting notes included. Returns id, title, date and an excerpt. Empty query lists the newest.",
+            "description": "Search the user's notes.\nMeeting notes included. Returns id, title, date and an excerpt. Empty query lists the newest.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -311,7 +311,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "read_note",
-            "description": "Read one zWork note in full by its id from search_notes.",
+            "description": "Read one note in full.\nBy its id from search_notes.",
             "parameters": {
                 "type": "object",
                 "properties": { "note_id": { "type": "string" } },
@@ -320,7 +320,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "save_note",
-            "description": "Save a note the user asked for. With note_id, the text is appended to that note; without, a new note is made. Never overwrites.",
+            "description": "Save or append to a note.\nOnly one the user asked for. With note_id, the text is appended to that note; without, a new note is made. Never overwrites.",
             "parameters": {
                 "type": "object",
                 "properties": {
