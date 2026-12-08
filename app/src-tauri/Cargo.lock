@@ -5997,6 +5997,7 @@ name = "zwork"
 version = "0.7.2"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "dirs 6.0.0",
  "objc2",
  "objc2-app-kit",

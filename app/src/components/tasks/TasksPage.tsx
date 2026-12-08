@@ -17,6 +17,7 @@ import { useApp, type Task } from "../../lib/store";
 import { cn } from "../../lib/cn";
 import { NewTaskModal } from "./NewTaskModal";
 import { CalendarView } from "./CalendarView";
+import { GlideGroup } from "../Glide";
 
 const COLUMNS: { id: Task["column"]; label: string }[] = [
   { id: "inbox", label: "Inbox" },
@@ -305,22 +306,26 @@ function TaskCard({
           {menuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={onMenuToggle} />
-              <div className="absolute right-0 top-full z-50 mt-1 w-[140px] rounded-xl border border-line bg-paper-raised p-1 shadow-pop">
+              <GlideGroup role="menu" highlightClassName="rounded-lg" className="absolute right-0 top-full z-50 mt-1 w-[140px] rounded-xl border border-line bg-paper-raised p-1 shadow-pop">
                 <button
                   type="button"
+                  role="menuitem"
+                  data-glide=""
                   onClick={() => { onMenuToggle(); onEdit(); }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink hover:bg-state-hover"
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink focus-visible:outline-none"
                 >
                   Edit
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  data-glide=""
                   onClick={() => { onMenuToggle(); onDelete(); }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-red-500 hover:bg-red-500/10"
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-error focus-visible:outline-none"
                 >
                   <Trash2 className="h-3 w-3" /> Delete
                 </button>
-              </div>
+              </GlideGroup>
             </>
           )}
         </div>

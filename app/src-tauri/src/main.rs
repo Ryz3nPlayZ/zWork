@@ -1162,6 +1162,45 @@ fn stop_cua_driver_on_quit(app: &tauri::AppHandle) {
     let _ = c.arg("stop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// WebKit asks "Allow zWork to use speech recognition?" on every launch unless the
+/// webview's UI delegate answers this private callback; wry only answers the mic one.
+/// macOS still asks once for the microphone and speech recognition themselves.
+#[cfg(target_os = "macos")]
+fn allow_speech_recognition(webview: *mut std::ffi::c_void) {
+    use block2::Block;
+    use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+    use objc2::{msg_send, sel};
+
+    extern "C-unwind" fn grant(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _webview: *mut AnyObject,
+        _origin: *mut AnyObject,
+        handler: &Block<dyn Fn(Bool)>,
+    ) {
+        handler.call((Bool::YES,));
+    }
+
+    unsafe {
+        let webview = webview as *mut AnyObject;
+        if webview.is_null() {
+            return;
+        }
+        let delegate: *mut AnyObject = msg_send![webview, UIDelegate];
+        let Some(delegate) = delegate.as_ref() else { return };
+        let imp: Imp = std::mem::transmute(
+            grant as extern "C-unwind" fn(_, _, _, _, &Block<dyn Fn(Bool)>),
+        );
+        // Fails harmlessly (returns NO) if the class already has it.
+        objc2::ffi::class_addMethod(
+            delegate.class() as *const _ as *mut _,
+            sel!(_webView:requestSpeechRecognitionPermissionForOrigin:decisionHandler:),
+            imp,
+            c"v@:@@@?".as_ptr(),
+        );
+    }
+}
+
 fn main() {
     // Install a panic hook so a crash in the Tauri host process (the GUI
     // itself, not the sidecar) is captured to <data>/host-crashes.jsonl
@@ -1347,6 +1386,8 @@ fn main() {
                 // The UI is laid out in 11-13px; start at a reading size like
                 // ChatGPT/Claude (~16px body). Cmd +/- still adjusts it.
                 let _ = main_window.set_zoom(1.1);
+                #[cfg(target_os = "macos")]
+                let _ = main_window.with_webview(|wv| allow_speech_recognition(wv.inner()));
                 let win = main_window.clone();
                 main_window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {

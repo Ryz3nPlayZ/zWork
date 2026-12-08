@@ -795,7 +795,7 @@ function RowMenu({
   }, [open, onOpenChange]);
 
   const item =
-    "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink hover:bg-state-hover";
+    "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none";
 
   return (
     <div ref={rootRef} className="relative" onClick={(e) => e.stopPropagation()}>
@@ -812,8 +812,9 @@ function RowMenu({
         aria-expanded={open}
       />
       {open && (
-        <div
+        <GlideGroup
           className="absolute right-0 top-full z-[300] mt-1 w-[200px] animate-fade-in rounded-xl border border-line bg-paper-raised p-1 shadow-pop"
+          highlightClassName="rounded-lg"
           role="menu"
           aria-label="Chat actions"
           onClick={(e) => e.stopPropagation()}
@@ -827,21 +828,21 @@ function RowMenu({
                     <div className="px-2.5 py-2 text-[12px] text-ink-faint">No other projects yet.</div>
                   )}
                   {projects.map((p) => (
-                    <button key={p.id} type="button" role="menuitem" className={item} onClick={() => onMove(p.id)}>
+                    <button key={p.id} type="button" role="menuitem" data-glide="" className={item} onClick={() => onMove(p.id)}>
                       <Folder className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                       <span className="truncate">{p.name}</span>
                     </button>
                   ))}
                 </div>
               ) : (
-                <button type="button" role="menuitem" className={item} onClick={() => setPicking(true)}>
+                <button type="button" role="menuitem" data-glide="" className={item} onClick={() => setPicking(true)}>
                   <FolderInput className="h-3.5 w-3.5 text-ink-muted" />
                   <span className="flex-1">Move to project…</span>
                   <ChevronRight className="h-3.5 w-3.5 text-ink-faint" />
                 </button>
               )}
               {projectName && !picking && (
-                <button type="button" role="menuitem" className={item} onClick={() => onMove(null)}>
+                <button type="button" role="menuitem" data-glide="" className={item} onClick={() => onMove(null)}>
                   <FolderMinus className="h-3.5 w-3.5 text-ink-muted" />
                   <span className="truncate">Remove from {projectName}</span>
                 </button>
@@ -857,12 +858,13 @@ function RowMenu({
                 onOpenChange(false);
               }}
               role="menuitem"
-              className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-error hover:bg-error/10"
+              data-glide=""
+              className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-error focus-visible:outline-none"
             >
               <Trash2 className="h-3.5 w-3.5" /> Delete chat
             </button>
           )}
-        </div>
+        </GlideGroup>
       )}
     </div>
   );
@@ -944,44 +946,45 @@ function AccountRow() {
     fn();
   };
   const item =
-    "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink hover:bg-state-hover";
+    "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none";
 
   return (
     <div ref={rootRef} className="relative">
       {open && (
-        <div
+        <GlideGroup
           className="absolute bottom-full left-0 right-0 z-[300] mb-1 animate-fade-in rounded-xl border border-line bg-paper-raised p-1 shadow-pop"
+          highlightClassName="rounded-lg"
           role="menu"
           aria-label="Account"
         >
-          <button type="button" role="menuitem" className={item} onClick={go(() => openSettings())}>
+          <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => openSettings())}>
             <Settings className="h-3.5 w-3.5 text-ink-muted" />
             <span className="flex-1">Settings</span>
             <span className="font-mono text-[10.5px] text-ink-faint">{modShortcut(",")}</span>
           </button>
           {IS_WEB ? (
             <>
-              <button type="button" role="menuitem" className={item} onClick={go(() => setView("plan"))}>
+              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setView("plan"))}>
                 <CreditCard className="h-3.5 w-3.5 text-ink-muted" />
                 Plan & billing
               </button>
-              <button type="button" role="menuitem" className={item} onClick={go(() => setView("analytics"))}>
+              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setView("analytics"))}>
                 <BarChart3 className="h-3.5 w-3.5 text-ink-muted" />
                 Usage
               </button>
             </>
           ) : (
             <>
-              <button type="button" role="menuitem" className={item} onClick={go(() => openSettings("usage"))}>
+              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => openSettings("usage"))}>
                 <BarChart3 className="h-3.5 w-3.5 text-ink-muted" />
                 Usage & plan
               </button>
-              <button type="button" role="menuitem" className={item} onClick={go(() => setKeybindingsOpen(true))}>
+              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setKeybindingsOpen(true))}>
                 <Keyboard className="h-3.5 w-3.5 text-ink-muted" />
                 <span className="flex-1">Keyboard shortcuts</span>
                 <span className="font-mono text-[10.5px] text-ink-faint">{modShortcut("/")}</span>
               </button>
-              <button type="button" role="menuitem" className={item} onClick={go(() => openSettings("help"))}>
+              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => openSettings("help"))}>
                 <LifeBuoy className="h-3.5 w-3.5 text-ink-muted" />
                 Help & about
               </button>
@@ -990,13 +993,13 @@ function AccountRow() {
           {user && (
             <>
               <div className="my-1 h-px bg-line" role="separator" />
-              <button type="button" role="menuitem" className={item} onClick={go(signOut)}>
+              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(signOut)}>
                 <LogOut className="h-3.5 w-3.5 text-ink-muted" />
                 Sign out
               </button>
             </>
           )}
-        </div>
+        </GlideGroup>
       )}
       <button
         type="button"
