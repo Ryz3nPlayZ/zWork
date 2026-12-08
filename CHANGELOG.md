@@ -2,15 +2,34 @@
 
 All notable changes to zWork are documented in this file.
 
-## Unreleased
+## v0.8.0
 
 ### New
-- **Today.** zWork opens on a page for the day: your meetings, each with the latest mail from the people in it and notes from last time, a Prep me button and a note to take; up to five emails waiting on your reply, each with a drafted answer you can edit and send in one press (nothing goes out until you do); and what your scheduled tasks did overnight, with the pages and tools they checked. Preferences on the page switch the start screen back to a new chat and turn the background drafts off.
-- **Mail on your computer.** Connect Gmail on the Mail page and zWork keeps a read-only copy of the last 90 days on this computer, synced every five minutes. zWork finds and reads your mail from it instantly, and Mail is a plain reader with search, folders and a reply box. Clear cached mail and Disconnect Gmail are in its menu. It needs a Google sign-in client in the build (docs/TODAY.md).
-- **Notes.** A Notes page keeps Markdown notes on this computer, one per meeting when you start them from Today. zWork can search, read and add to them, so what was said comes back the next time that person or topic does.
+- **Home.** zWork now opens on Home. It shows today's meetings, each with the latest mail from the people in it and your notes from last time. It also shows up to five emails waiting on your reply, each with a drafted answer you can edit and send, and nothing goes out until you press Send. Below that is what your scheduled tasks did overnight. If you'd rather start on a new chat, change it in the page's preferences.
+- **Widgets you make by asking.** Ask in chat for something to keep on Home, like "a world clock for Tokyo and Lisbon" or a reading list, and zWork builds it there. Each widget has a Change button. Widgets can't reach the internet. They can only save their own state and look up stock prices.
+- **Mail on your computer.** Connect Gmail on the Mail page and zWork keeps a read-only copy of your last 90 days of mail on this computer, synced every five minutes. zWork finds and reads your mail from that copy instantly. Mail itself is a plain reader with search, folders and a reply box. Clear cached mail and Disconnect Gmail are in its menu.
+- **Notes.** The Notes page keeps notes on this computer, one per meeting when you start them from Home. zWork can search, read and add to them, so what was said comes back the next time that person or topic does.
+- **zWork in Chrome.** The Chrome extension opens zWork's chat in Chrome's side panel, next to the page you're on. Ask it to do something on the page and it reads the page, then clicks and types for you. To set it up, open Settings, then Computer access, then Connect Chrome. It shows a 6-digit code and the two steps to add the extension.
+- **Projects live in a folder.** A project is now a folder on your computer with its own chats and instructions. Clicking a project opens its own sidebar, and Back returns you to all chats.
+- **Buttons under replies.** When something only you can do, like connecting Gmail or adding a model key, zWork puts a Connect or Open Settings button under its reply instead of describing where to go.
+- **Pictures by need.** Pictures that must show exact text or a precise layout go to a stronger image model on paid plans. Paid plans can also make short animated GIFs, and GIFs play in the chat.
+
+### Improvements
+- **Desktop control on Mac sets up in two steps.** It now runs in a helper called zWork Desktop Control, shipped inside zWork. Setup asks for two permissions in turn, "Control your apps" and "See your screen", and each permission gets one row in Privacy & Security.
+- **A shorter sidebar and grouped Settings.** The sidebar shows Finance only if you use it. Settings, Usage & plan, Shortcuts, Help and Sign out sit behind one account row. Settings is grouped by topic and has a profile you fill in.
+- **Finance is calmer.** Changing the chart range keeps the old chart until the new one arrives. The big price follows your pointer along the chart. Your watchlist and the biggest moves come before the heatmap. Gains and losses carry a sign or arrow, not just colour.
+- **Menus match.** Every menu uses the same sliding highlight, and your own models have a side menu in the model picker.
 
 ### Fixes
-- Two tests that failed now and then on a busy machine (a hook-chain test that compared two separate timestamps, and a dropped-run test that saw a killed but not yet reaped process) no longer do.
+- **Stop really stops.** A message sent after pressing Stop now starts a new reply. Before, it could sit in the queue forever.
+- **No more "ran late" floods.** A long scheduled task no longer posts a "ran late" notice every minute while it's still running.
+- **Exact pictures work.** They failed with a server error.
+- **Long sessions stay light.** Finished replies no longer leave files open, and a model that keeps failing shows its error after a few tries instead of retrying for half a minute.
+- **macOS asks for permissions less.** Checking whether permissions are granted no longer starts desktop control, which caused repeated prompts.
+- **Mac window fixes.** Clicking zWork in the Dock brings back a window hidden at login. The red, yellow and green window buttons stay lined up with the header icons after full screen, a display change or a theme switch.
+- **The composer.** A pasted image attaches once instead of twice. The model menu stays on screen. The "Drop files to attach" layer closes when you press Esc or drop somewhere else.
+- **Offline banner.** It clears by itself when zWork's engine answers again, and it shows up within seconds when the engine is down. File links in replies open the file.
+- **Dictation stops asking again.** Dictation no longer asks for the microphone each time you use it.
 
 ## v0.7.2
 

@@ -13,6 +13,13 @@ on:
 permissions:
   contents: read
 
+# Baked into the backend so the Mail page can connect Gmail (sidecar
+# mail/auth.rs reads them with option_env!). Unset secrets become empty
+# strings, which the backend treats as "no client".
+env:
+  ZWORK_GOOGLE_CLIENT_ID: ${{ secrets.ZWORK_GOOGLE_CLIENT_ID }}
+  ZWORK_GOOGLE_CLIENT_SECRET: ${{ secrets.ZWORK_GOOGLE_CLIENT_SECRET }}
+
 jobs:
   verify:
     name: Verify preconditions
