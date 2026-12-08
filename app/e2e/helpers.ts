@@ -11,6 +11,8 @@ export async function openApp(page: Page, opts: { dark?: boolean; waitForModel?:
     sessionStorage.setItem("e2e-init", "1");
     localStorage.clear();
     localStorage.setItem("zwork.theme", dark ? "dark" : "light");
+    // These flows start in chat; the desktop app opens on Home unless the user picked chat.
+    localStorage.setItem("zwork:start-view", "chat");
   }, !!opts.dark);
   await page.goto("/");
   await expect(composer(page)).toBeVisible({ timeout: 30_000 });
