@@ -1,0 +1,7 @@
+# The desktop-control engine zWork ships inside zWork.app (macOS).
+# scripts/build-desktop-helper.sh reads this file. Bump all three lines together:
+# a new version changes the helper's signature, so people are asked for
+# Accessibility and Screen Recording again after that update.
+version=0.73.4
+sha256=b15a353e704687f7c424c4d7cbf1adcedad83e6a298a424c396300a30ce8d0c3
+cdhash=e03c0bd0dd031f951d0de7dc12f5f2466eafc187

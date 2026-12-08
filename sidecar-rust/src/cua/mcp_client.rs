@@ -15,59 +15,27 @@ pub struct McpClient {
     child: Arc<Mutex<Child>>,
 }
 
-/// The driver inside an installed CuaDriver.app, if there is one.
-/// `/Applications` (a manual install) is checked before `~/Applications`
-/// (where zWork's first-run installer copies it).
-pub(crate) fn installed_app_binary() -> Option<std::path::PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    installed_app_candidates(dirs::home_dir())
-        .into_iter()
-        .find(|p| p.exists())
-}
-
-fn installed_app_candidates(home: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
-    const REL: &str = "CuaDriver.app/Contents/MacOS/cua-driver";
-    let mut out = vec![std::path::Path::new("/Applications").join(REL)];
-    if let Some(home) = home {
-        out.push(home.join("Applications").join(REL));
-    }
-    out
-}
-
 impl McpClient {
-    /// Resolve the cua-driver binary.
+    /// Resolve the driver binary.
     ///
-    /// cua-driver is **not self-contained**: `cua-driver mcp` is a thin proxy
-    /// that `open -a CuaDriver`-launches the CuaDriver.app **daemon**, which is
-    /// the process that holds the Accessibility/Screen-Recording TCC grants.
-    /// A copy of the bare Mach-O ripped out of its `.app` bundle is unusable —
-    /// macOS kills it at exec (spctl: "signature modified") because the embedded
-    /// signature only validates as part of the CuaDriver.app bundle. So the
-    /// installed, notarized CuaDriver.app is the only working source.
+    /// macOS: only the zWork Desktop Control helper (see `helper.rs`). The
+    /// bare binary or a CuaDriver.app installed elsewhere is never used: each
+    /// is a different code identity, so a grant made for it would be a second
+    /// Privacy & Security row that the setup card never checks.
     ///
-    /// Priority:
-    /// 1. An installed CuaDriver.app: `/Applications`, then `~/Applications`
-    ///    (where zWork's first-run installer puts it). This is the only copy
-    ///    whose permissions show up in System Settings as "CuaDriver".
-    /// 2. Windows/Linux: the copy the app bundles.
-    /// 3. Next to our own executable (dev layout).
-    /// 4. `cua-driver` on `$PATH` / `~/.local/bin` (user install).
-    ///
-    /// On macOS the bare `Resources/binaries/cua-driver` inside zWork.app is
-    /// never used: it is a different code identity ("cua-driver", not
-    /// com.trycua.driver), so any permission macOS records for it is a second,
-    /// orphan entry the user never sees in onboarding.
+    /// Windows/Linux: the copy the app bundles, then next to our own
+    /// executable (dev), then `~/.local/bin`, then `cua-driver` on PATH.
+    #[cfg(target_os = "macos")]
     pub(crate) fn find_cua_binary() -> String {
-        // 1. Installed app bundle — the driver's daemon + TCC grants live here.
-        if let Some(app) = installed_app_binary() {
-            return app.to_string_lossy().to_string();
-        }
+        super::helper::binary()
+            .map(|b| b.to_string_lossy().to_string())
+            .unwrap_or_else(|| "cua-driver".to_string())
+    }
 
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn find_cua_binary() -> String {
         let name = format!("cua-driver{}", std::env::consts::EXE_SUFFIX);
-        // 2. The copy the app bundles on Windows/Linux (Tauri passes its resource dir).
-        #[cfg(not(target_os = "macos"))]
+        // The copy the app bundles (Tauri passes its resource dir).
         if let Some(res) = std::env::var_os("ZWORK_RESOURCES") {
             let bundled = std::path::Path::new(&res).join("binaries").join(&name);
             if bundled.exists() {
@@ -75,16 +43,13 @@ impl McpClient {
             }
         }
 
-        // 3/4. Relative to our own executable (dev: next-to-exe; bundled: resource).
+        // Relative to our own executable (dev: next-to-exe; bundled: resource).
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let next_to_exe = dir.join(&name);
                 if next_to_exe.exists() {
                     return next_to_exe.to_string_lossy().to_string();
                 }
-                // Bundled: .../Contents/MacOS -> .../Contents/Resources/binaries/
-                // (not on macOS: see the note above).
-                #[cfg(not(target_os = "macos"))]
                 if let Some(contents) = dir.parent() {
                     let resource = contents
                         .join("Resources")
@@ -97,7 +62,7 @@ impl McpClient {
             }
         }
 
-        // 5. User install (e.g. ~/.local/bin/cua-driver → CuaDriver.app) on PATH.
+        // User install in ~/.local/bin.
         // NOTE: a dangling symlink (target uninstalled) returns `exists() ==
         // false`, which is correct — but we check `symlink_metadata` first so a
         // broken link is reported clearly instead of silently falling through
@@ -108,12 +73,9 @@ impl McpClient {
             match std::fs::symlink_metadata(&local) {
                 Ok(_) if local.exists() => return local.to_string_lossy().to_string(),
                 Ok(_) => {
-                    // Symlink exists but its target does not — the user (or an
-                    // uninstaller) removed CuaDriver.app but left the link.
-                    // Surface this explicitly so the fix is obvious.
+                    // Symlink exists but its target does not.
                     tracing::warn!(
-                        "[cua-driver] {} is a broken symlink (its target is missing); \
-                         install CuaDriver.app or remove the link",
+                        "[cua-driver] {} is a broken symlink (its target is missing)",
                         local.display()
                     );
                 }
@@ -132,8 +94,19 @@ impl McpClient {
         // No console window flashing up beside the app on Windows.
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
+        cmd.arg("mcp");
+        // macOS: the helper serves on zWork's private socket and the proxy only
+        // talks to it. CUA_DRIVER_EMBEDDED makes the proxy fail instead of
+        // opening a CuaDriver.app from /Applications when nothing listens.
+        #[cfg(target_os = "macos")]
+        {
+            super::helper::ensure_daemon().await?;
+            super::helper::quiet(&mut cmd)
+                .arg("--socket")
+                .arg(super::helper::socket())
+                .env("CUA_DRIVER_EMBEDDED", "1");
+        }
         let mut child = cmd
-            .arg("mcp")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -182,6 +155,13 @@ impl McpClient {
         let _ = client.initialize().await?;
         let _ = client.notify("notifications/initialized").await;
         Ok(client)
+    }
+
+    /// Is the proxy process still running? A proxy whose helper went away
+    /// (stopped, restarted after a new grant, crashed) exits, and a cached
+    /// client then has to be replaced instead of failing every call.
+    pub async fn is_alive(&self) -> bool {
+        matches!(self.child.lock().await.try_wait(), Ok(None))
     }
 
     /// Send a JSON-RPC notification (no id, no response expected).
@@ -250,7 +230,7 @@ impl McpClient {
                 .and_then(|c| c.get("text"))
                 .and_then(|t| t.as_str())
                 .unwrap_or("tool error");
-            return Err(format!("cua-driver: {}", msg));
+            return Err(format!("desktop control: {}", msg));
         }
 
         // Prefer structuredContent (machine-readable payload).
@@ -316,9 +296,8 @@ impl McpClient {
                     Ok(r) => r.map_err(|e| format!("Read error: {}", e))?,
                     Err(_) => {
                         return Err(
-                            "cua-driver did not respond within 30s — it may be hung, \
-                             missing macOS Accessibility/Screen Recording permissions, \
-                             or an incompatible build."
+                            "Desktop control did not respond within 30s. It may be hung \
+                             or missing the Accessibility or Screen Recording permission."
                                 .to_string(),
                         )
                     }
@@ -330,9 +309,8 @@ impl McpClient {
             // permissions (Accessibility / Screen Recording) it needs.
             if read == 0 {
                 return Err(
-                    "cua-driver process exited without responding. \
-                     Verify cua-driver is installed and that Accessibility \
-                     and Screen Recording permissions are granted."
+                    "Desktop control process exited without responding. Try \
+                     again; it restarts on the next desktop action."
                         .to_string(),
                 );
             }
@@ -363,7 +341,7 @@ impl McpClient {
                 let msg = err.get("message")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Unknown error");
-                return Err(format!("cua-driver error: {}", msg));
+                return Err(format!("desktop control error: {}", msg));
             }
 
             // Return the result
@@ -372,22 +350,5 @@ impl McpClient {
                 None => Err(format!("No result in response: {}", trimmed.chars().take(200).collect::<String>())),
             };
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn looks_in_user_applications_folder() {
-        let c = installed_app_candidates(Some("/Users/u".into()));
-        assert_eq!(
-            c,
-            vec![
-                std::path::PathBuf::from("/Applications/CuaDriver.app/Contents/MacOS/cua-driver"),
-                std::path::PathBuf::from("/Users/u/Applications/CuaDriver.app/Contents/MacOS/cua-driver"),
-            ]
-        );
     }
 }

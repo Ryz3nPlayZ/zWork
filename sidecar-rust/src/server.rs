@@ -136,11 +136,10 @@ pub async fn browser_bridge_status() -> impl IntoResponse {
     }))
 }
 
-/// cua-driver TCC permission status (Accessibility + Screen Recording) as
-/// reported by the driver's own identity (`com.trycua.driver`) — the source of
-/// truth for whether desktop control will actually work. Read-only probe; also
-/// doubles as a driver-health check (`driver_ok` is false if the driver can't
-/// be reached). This is what the Settings permission rows should read.
+/// Desktop-control permission status (Accessibility + Screen Recording) as
+/// macOS holds it for "zWork Desktop Control". Read-only and shows nothing to
+/// the user, so the Settings and onboarding cards poll it. `driver_ok` is false
+/// when this build has no helper.
 pub async fn desktop_status() -> impl IntoResponse {
     Json(crate::cua::check_permissions(false).await.unwrap_or_else(|e| {
         crate::cua::PermissionStatus {
@@ -149,16 +148,13 @@ pub async fn desktop_status() -> impl IntoResponse {
             screen_recording: false,
             source: String::new(),
             error: e,
-            wrong_identity_hint: None,
-            zwork_self_trusted: None,
         }
     }))
 }
 
-/// Raise the macOS permission prompts for any missing grants, attributed to
-/// the driver identity (`com.trycua.driver`). Returns the live status after.
-/// This is the correct grant path — prompting from zWork's own identity would
-/// leave the driver (the process that actually does AX + CGEvents) blocked.
+/// Ask macOS for the first missing desktop-control permission, for "zWork
+/// Desktop Control". One system prompt at most per call. Returns the status
+/// after.
 pub async fn desktop_grant() -> impl IntoResponse {
     Json(crate::cua::check_permissions(true).await.unwrap_or_else(|e| {
         crate::cua::PermissionStatus {
@@ -167,8 +163,6 @@ pub async fn desktop_grant() -> impl IntoResponse {
             screen_recording: false,
             source: String::new(),
             error: e,
-            wrong_identity_hint: None,
-            zwork_self_trusted: None,
         }
     }))
 }
@@ -186,7 +180,7 @@ pub async fn list_windows() -> impl IntoResponse {
 
 /// Capture a screenshot of a specific window for the "Share Window" feature.
 /// Returns the PNG as base64 so the frontend can inject it as an image
-/// attachment. On macOS this needs CuaDriver's Screen Recording grant.
+/// attachment. On macOS this needs Screen Recording for "zWork Desktop Control".
 pub async fn capture_window(
     axum::extract::Path(window_id): axum::extract::Path<i64>,
 ) -> impl IntoResponse {

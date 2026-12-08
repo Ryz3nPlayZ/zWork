@@ -487,16 +487,9 @@ export interface OnboardingStatus {
 }
 
 /**
- * cua-driver TCC permission status. This is the DRIVER's identity
- * (`com.trycua.driver`), not zWork's own — the driver is the process that
- * actually performs Accessibility + CGEvent work, so its grants are the source
- * of truth for whether desktop control will work. `driver_ok` is false when
- * CuaDriver.app isn't installed or the daemon can't be reached.
- *
- * `wrong_identity_hint`, when present, signals the classic "granted
- * Accessibility to zWork, not CuaDriver" trap: the driver reports a missing
- * grant while the TCC identity measured doesn't look like the driver's. The
- * UI renders this verbatim as an amber banner.
+ * Desktop-control permissions, as macOS records them for zWork Desktop
+ * Control (the helper inside zWork.app). Reading this never prompts.
+ * `driver_ok` is false when this copy of zWork has no helper.
  */
 export interface DesktopStatus {
   driver_ok: boolean;
@@ -504,8 +497,6 @@ export interface DesktopStatus {
   screen_recording: boolean;
   source?: string;
   error?: string;
-  /** Ready-to-render message when the grant looks mis-attributed (zWork not CuaDriver). */
-  wrong_identity_hint?: string | null;
 }
 
 export interface OnboardingAnswer {

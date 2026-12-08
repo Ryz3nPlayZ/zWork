@@ -3336,7 +3336,7 @@ const IMAGE_ASPECTS: &[&str] = &["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4"
 /// Pull the first generated image (a data URL) out of an OpenRouter chat
 /// completion made with `modalities: ["image"]`.
 fn first_generated_image(body: &Value) -> Option<String> {
-    // `/images` (animated GIFs) answers with bare base64 under `data`.
+    // `/images` (exact stills and GIFs) answers with bare base64 under `data`.
     if let Some(b64) = body.pointer("/data/0/b64_json").and_then(|v| v.as_str()) {
         let mime = body.pointer("/data/0/media_type").and_then(|v| v.as_str()).unwrap_or("image/gif");
         return mime.starts_with("image/").then(|| format!("data:{mime};base64,{b64}"));
@@ -3353,9 +3353,10 @@ fn first_generated_image(body: &Value) -> Option<String> {
 /// - Paid plans: Seedream 5.5 ($0.02 at up to ~1.5K), unless the agent marked
 ///   the picture `exact`: words or numbers that must read correctly, a precise
 ///   layout, or a photoreal brand asset. Those go to GPT Image 2.6 Flare
-///   (token-billed, roughly $0.03–0.05 an image).
+///   (token-billed; one still cost $0.087 when measured, 2026-12-07).
 /// - Animated GIF (`animate`): paid plans only, GPT Image 2.6 Flare. `None`
-///   on Free, so a still picture is never passed off as an animation.
+///   on Free, so a still picture is never passed off as an animation. One
+///   9-frame GIF cost $0.17 when measured (2026-12-07).
 ///
 /// Each model can be swapped by env var without a rebuild.
 fn image_route(plan: &str, exact: bool, animate: bool, env: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
@@ -3373,6 +3374,26 @@ fn image_route(plan: &str, exact: bool, animate: bool, env: impl Fn(&str) -> Opt
     } else {
         ("image", pick("ZWORK_IMAGE_MODEL", "bytedance-seed/seedream-5-5"))
     })
+}
+
+/// The OpenRouter endpoint and body for a routed picture. GPT Image 2.6 Flare
+/// (`exact` and GIF) is refused by chat completions and only answers on the
+/// Images API; the Seedream routes stay on chat completions.
+fn image_upstream(route: &str, model: &str, prompt: &str, aspect: &str) -> (&'static str, Value) {
+    if !matches!(route, "image-exact" | "image-gif") {
+        let body = serde_json::json!({
+            "model": model,
+            "modalities": ["image"],
+            "messages": [{ "role": "user", "content": prompt }],
+            "image_config": { "aspect_ratio": aspect },
+        });
+        return ("chat/completions", body);
+    }
+    let mut body = serde_json::json!({ "model": model, "prompt": prompt, "aspect_ratio": aspect });
+    if route == "image-gif" {
+        body["output_format"] = "gif".into();
+    }
+    ("images", body)
 }
 
 /// `POST /api/images/generate {prompt, aspect, exact?, animate?}` → `{image, model}`. The app's
@@ -3425,17 +3446,7 @@ async fn image_generate(
     let Some((route, model)) = image_route(&user.tier, exact, animate, |k| std::env::var(k).ok()) else {
         return Err((StatusCode::FORBIDDEN, "animated_images_need_a_paid_plan".to_string()));
     };
-    // Animation only exists on OpenRouter's Images API; stills stay on chat completions.
-    let (path, upstream_body) = if animate {
-        ("images", serde_json::json!({ "model": model, "prompt": prompt, "aspect_ratio": aspect, "output_format": "gif" }))
-    } else {
-        ("chat/completions", serde_json::json!({
-            "model": model,
-            "modalities": ["image"],
-            "messages": [{ "role": "user", "content": prompt }],
-            "image_config": { "aspect_ratio": aspect },
-        }))
-    };
+    let (path, upstream_body) = image_upstream(route, &model, prompt, aspect);
 
     let run_id = run_id_from_headers(&headers);
     let meta = GatewayRequestMeta {
@@ -8556,6 +8567,16 @@ mod router_tests {
         assert_eq!(image_route("pro", true, false, blank).unwrap().1, "openai/gpt-image-2.6-flare");
         assert_eq!(image_route("pro", false, true, none).unwrap(), ("image-gif", "openai/gpt-image-2.6-flare".to_string()));
         assert_eq!(image_route("free", false, true, none), None);
+    }
+
+    #[test]
+    fn flare_routes_use_the_images_api() {
+        let (path, body) = image_upstream("image-exact", "m", "p", "1:1");
+        assert_eq!((path, body.get("output_format")), ("images", None));
+        let (path, body) = image_upstream("image-gif", "m", "p", "1:1");
+        assert_eq!((path, body["output_format"].as_str()), ("images", Some("gif")));
+        assert_eq!(image_upstream("image", "m", "p", "1:1").0, "chat/completions");
+        assert_eq!(image_upstream("image-free", "m", "p", "1:1").0, "chat/completions");
     }
 
     #[test]

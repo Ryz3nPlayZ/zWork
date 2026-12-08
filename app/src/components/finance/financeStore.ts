@@ -64,6 +64,33 @@ interface FinanceState {
   setCommandOpen: (open: boolean) => void;
 }
 
+// Last answer per key, in memory and on disk, so a view opens with what it showed last
+// time and refreshes behind it instead of waiting on the market data services.
+const SAVED_KEY = "zwork.financeSaved";
+const SAVED_MAX = 40;
+const saved: Map<string, unknown> = (() => {
+  try {
+    return new Map(JSON.parse(localStorage.getItem(SAVED_KEY) || "[]"));
+  } catch {
+    return new Map();
+  }
+})();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+export function remember(key: string, data: unknown) {
+  saved.delete(key);
+  saved.set(key, data);
+  while (saved.size > SAVED_MAX) saved.delete(saved.keys().next().value!);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(SAVED_KEY, JSON.stringify([...saved]));
+    } catch {
+      /* full or private mode: the in-memory copy still helps this session */
+    }
+  }, 500);
+}
+export const recall = <T,>(key: string) => (saved.get(key) as T | undefined) ?? null;
+
 const prefs = loadPrefs();
 
 export const useFinance = create<FinanceState>((set, get) => ({
@@ -74,8 +101,8 @@ export const useFinance = create<FinanceState>((set, get) => ({
   compare: [],
   screen: null,
   density: prefs.density ?? "comfortable",
-  watchlist: [],
-  quotes: {},
+  watchlist: recall<string[]>("watchlist") ?? [],
+  quotes: recall<Record<string, FinanceQuote>>("quotes") ?? {},
   flash: null,
   commandOpen: false,
 
@@ -92,14 +119,21 @@ export const useFinance = create<FinanceState>((set, get) => ({
     set({ density });
     savePrefs({ density, range: get().range });
   },
-  setWatchlist: (watchlist) => set({ watchlist }),
+  setWatchlist: (watchlist) => {
+    set({ watchlist });
+    remember("watchlist", watchlist);
+  },
   toggleWatch: (symbol) => {
     const cur = get().watchlist;
     const next = cur.includes(symbol) ? cur.filter((s) => s !== symbol) : [...cur, symbol];
-    set({ watchlist: next });
-    api.setWatchlist(next).then((r) => set({ watchlist: r.watchlist })).catch(() => set({ watchlist: cur }));
+    const { setWatchlist } = get();
+    setWatchlist(next);
+    api.setWatchlist(next).then((r) => setWatchlist(r.watchlist)).catch(() => setWatchlist(cur));
   },
-  mergeQuotes: (list) => set((s) => ({ quotes: { ...s.quotes, ...Object.fromEntries(list.map((q) => [q.symbol, q])) } })),
+  mergeQuotes: (list) => {
+    set((s) => ({ quotes: { ...s.quotes, ...Object.fromEntries(list.map((q) => [q.symbol, q])) } }));
+    remember("quotes", get().quotes);
+  },
   setCommandOpen: (commandOpen) => set({ commandOpen }),
 }));
 

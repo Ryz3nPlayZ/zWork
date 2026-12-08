@@ -10,7 +10,8 @@ X64_BACKEND="$BIN_DIR/zwork-backend-x86_64-apple-darwin"
 ARM64_BACKEND="$BIN_DIR/zwork-backend-aarch64-apple-darwin"
 UNIVERSAL_BACKEND="$BIN_DIR/zwork-backend-universal-apple-darwin"
 RESOURCE_DIR="$ROOT_DIR/app/src-tauri/resources/macos-backends"
-TAURI_CONF="$ROOT_DIR/app/src-tauri/tauri.conf.json"
+# macOS resources live in the platform file, which replaces the base list.
+TAURI_CONF="$ROOT_DIR/app/src-tauri/tauri.macos.conf.json"
 TAURI_CONF_BAK="$TAURI_CONF.bak-universal"
 
 rm -rf "$DIST_DIR"
@@ -68,7 +69,7 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 
-path = Path("app/src-tauri/tauri.conf.json")
+path = Path("app/src-tauri/tauri.macos.conf.json")
 conf = json.loads(path.read_text())
 bundle = conf.setdefault("bundle", {})
 resources = list(bundle.get("resources") or [])

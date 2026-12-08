@@ -594,51 +594,6 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
     app.shell().open(url, None).map_err(|err| err.to_string())
 }
 
-/// Check whether zWork itself has Accessibility permission (TCC). Distinct from
-/// the CuaDriver daemon's AX grant — the app needs its own AX permission for
-/// global input monitoring and certain window-drag features. Returns false on
-/// non-macOS. The `prompt` parameter, when true, triggers the system prompt
-/// (the user sees the standard "allow accessibility" dialog).
-#[tauri::command]
-fn ax_is_trusted(prompt: Option<bool>) -> bool {
-    ax_self_trusted_impl(prompt)
-}
-
-/// Read whether zWork's own process holds the Accessibility grant — a pure
-/// read (never prompts). The frontend uses this to detect the classic
-/// "granted Accessibility to zWork, not CuaDriver" trap: if zWork is trusted
-/// but the driver reports its grant is missing, the user granted to the wrong
-/// app. This is a separate TCC identity from the driver's
-/// (`com.trycua.driver`), which is the one automation actually needs.
-#[tauri::command]
-fn ax_self_trusted() -> bool {
-    ax_self_trusted_impl(None)
-}
-
-/// Shared implementation for the two AX-trust command variants.
-fn ax_self_trusted_impl(prompt: Option<bool>) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        // AXIsProcessTrustedWithOptions is in ApplicationServices.framework.
-        // We link it directly via extern "C" to avoid pulling in objc2/icrate.
-        use std::os::raw::c_void;
-        extern "C" {
-            fn AXIsProcessTrustedWithOptions(options: *mut c_void) -> bool;
-        }
-        // CFDictionaryRef for {kAXTrustedCheckOptionPrompt: true}. Building a
-        // CFDictionary via FFI is verbose; for the prompt=true case we use a
-        // minimal approach: pass null (no prompt) when unsure, or call the
-        // privacy-pane deep link separately.
-        let _ = prompt;
-        unsafe { AXIsProcessTrustedWithOptions(std::ptr::null_mut()) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = prompt;
-        false
-    }
-}
-
 /// The Dock icon: "light" or "dark" pins that tile; anything else hands the Dock
 /// back to the bundle's icon, which follows the system appearance on macOS 26.
 /// shortcut: only the running app's Dock tile changes; Finder and Launchpad keep the bundle icon.
@@ -1158,135 +1113,35 @@ mod percent_decode_tests {
     }
 }
 
-/// Ensure the CuaDriver.app is installed somewhere LaunchServices can find it
-/// (so the cua-driver MCP proxy's `open -a CuaDriver` resolves). If the user
-/// already has it in /Applications or ~/Applications, leave it untouched (they
-/// may have a newer version than the bundled one — version skew is a parked
-/// issue). Otherwise copy the bundled copy (zWork.app/Contents/Resources/
-/// CuaDriver.app) to ~/Applications/CuaDriver.app using `ditto` (preserves the
-/// .app bundle structure, code signature, and extended attributes — cp -R can
-/// drop metadata that invalidates the signature), then register it with
-/// LaunchServices so `open -a CuaDriver` resolves on the first proxy launch.
-///
-/// Preserves trycua's signature and the `com.trycua.driver` TCC identity — see
-/// the cua-driver-dependency-model memory. Best-effort and non-fatal: any
-/// failure logs and falls back to the manual-install path. macOS-only. Called
-/// before the backend starts so the daemon is discoverable when the MCP client
-/// spins up.
+/// Stop zWork Desktop Control (the helper in Contents/Helpers) when zWork
+/// quits. The backend starts it as its own process so macOS treats it as its
+/// own app for permissions, which also means it outlives the backend. The
+/// socket path matches `desktop_socket_path` in sidecar-rust/src/cua/mod.rs.
 #[cfg(target_os = "macos")]
-fn ensure_cuadriver_installed(app: &tauri::AppHandle) {
-    use std::path::PathBuf;
-
-    let home = match std::env::var_os("HOME") {
-        Some(h) => PathBuf::from(h),
-        None => {
-            eprintln!("[cuadriver] no HOME set; skipping auto-install");
-            return;
-        }
-    };
-    let user_apps = home.join("Applications");
-    let dest = user_apps.join("CuaDriver.app");
-
-    // Already present in a standard location? Nothing to do. Never overwrite an
-    // existing install.
-    let std_loc = PathBuf::from("/Applications/CuaDriver.app");
-    if std_loc.exists() || dest.exists() {
+fn stop_cua_driver_on_quit(_app: &tauri::AppHandle) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    // zWork.app/Contents/MacOS/zWork -> zWork.app/Contents
+    let Some(contents) = exe.parent().and_then(|p| p.parent()) else { return };
+    let bin = contents.join("Helpers/CuaDriver.app/Contents/MacOS/cua-driver");
+    if !bin.exists() {
         return;
     }
-
-    // Locate the bundled copy and confirm it's a real .app, not a placeholder
-    // dir (prepare-bundle.cjs leaves a placeholder when CuaDriver.app wasn't
-    // available at build time).
-    let bundled = match app.path().resource_dir() {
-        Ok(d) => d.join("CuaDriver.app"),
-        Err(e) => {
-            eprintln!("[cuadriver] no resource_dir: {e}");
-            return;
-        }
-    };
-    if !bundled.join("Contents/Info.plist").exists() {
-        eprintln!(
-            "[cuadriver] no usable bundled CuaDriver.app; user must install it manually"
-        );
+    let socket = std::env::var_os("ZWORK_DESKTOP_SOCKET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("zwork-desktop-control.sock"));
+    if !socket.exists() {
         return;
     }
-
-    // ~/Applications is user-writable and a LaunchServices-indexed location.
-    if let Err(e) = std::fs::create_dir_all(&user_apps) {
-        eprintln!("[cuadriver] cannot create {}: {e}", user_apps.display());
-        return;
-    }
-
-    // ditto preserves bundle metadata + signature; cp -R does not reliably.
-    match Command::new("ditto")
-        .arg(&bundled)
-        .arg(&dest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-    {
-        Ok(o) if o.status.success() => {
-            eprintln!("[cuadriver] installed CuaDriver.app -> {}", dest.display());
-        }
-        Ok(o) => {
-            eprintln!(
-                "[cuadriver] ditto failed ({}): {}",
-                o.status,
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-            // Remove a partial copy so a later retry isn't confused by it.
-            let _ = std::fs::remove_dir_all(&dest);
-            return;
-        }
-        Err(e) => {
-            eprintln!("[cuadriver] ditto exec failed: {e}");
-            return;
-        }
-    }
-
-    // Register with LaunchServices so `open -a CuaDriver` resolves immediately,
-    // without waiting for the background indexer. Non-fatal.
-    let lsregister = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister";
-    let _ = Command::new(lsregister)
-        .arg("-f")
-        .arg(&dest)
+    let _ = Command::new(bin)
+        .arg("stop")
+        .arg("--socket")
+        .arg(&socket)
+        .env("CUA_DRIVER_RS_UPDATE_CHECK", "false")
+        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-#[cfg(not(target_os = "macos"))]
-fn ensure_cuadriver_installed(_app: &tauri::AppHandle) {}
-
-/// Stop the persistent CuaDriver daemon when zWork quits. The daemon is a
-/// separate LaunchServices process that survives zWork exiting; without this it
-/// keeps burning ~45% CPU (cursor-overlay render loop, can't be disabled in
-/// 0.5.5) until reboot. Best-effort — the backend's own idle teardown handles
-/// the in-app-idle case; this covers "user closed zWork".
-#[cfg(target_os = "macos")]
-fn stop_cua_driver_on_quit(_app: &tauri::AppHandle) {
-    const REL: &str = "CuaDriver.app/Contents/MacOS/cua-driver";
-    // /Applications for a manual install, ~/Applications for the copy zWork
-    // installs on first run (the common case on a clean machine).
-    let mut bins = vec![std::path::Path::new("/Applications").join(REL)];
-    if let Some(home) = std::env::var_os("HOME") {
-        bins.push(std::path::Path::new(&home).join("Applications").join(REL));
-    }
-    bins.push("cua-driver".into());
-    for bin in bins.iter().filter(|b| !b.is_absolute() || b.exists()) {
-        let ok = Command::new(bin)
-            .arg("stop")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok();
-        if ok {
-            break;
-        }
-    }
 }
 
 /// Windows/Linux: the backend runs the driver bundled in resources/binaries,
@@ -1450,8 +1305,6 @@ fn main() {
             restart_backend,
             begin_desktop_auth,
             open_macos_privacy_pane,
-            ax_is_trusted,
-            ax_self_trusted,
             list_windows_native,
             capture_window_native,
             screen_capture_preflight,
@@ -1541,6 +1394,19 @@ fn main() {
                         api.prevent_close();
                         let _ = win.hide();
                     }
+                    // macOS lays the title bar out again (leaving full screen, another
+                    // display, appearance change) and the window buttons fall back to
+                    // its default spot, out of line with the header.
+                    #[cfg(target_os = "macos")]
+                    if matches!(
+                        event,
+                        WindowEvent::Resized(_)
+                            | WindowEvent::Focused(true)
+                            | WindowEvent::ScaleFactorChanged { .. }
+                            | WindowEvent::ThemeChanged(_)
+                    ) {
+                        pin_traffic_lights(&win);
+                    }
                 });
             }
 
@@ -1552,9 +1418,6 @@ fn main() {
         .expect("error while building zWork");
 
     let app_handle = app.handle().clone();
-    // Make CuaDriver.app discoverable before the backend's MCP client tries to
-    // launch the daemon. No-op if already installed; best-effort otherwise.
-    ensure_cuadriver_installed(&app_handle);
     if let Some(backend) = app_handle.try_state::<Backend>() {
         if let Ok(mut guard) = backend.0.lock() {
             guard.child = spawn_backend_initial(&app_handle);
@@ -1590,4 +1453,39 @@ fn main() {
             stop_cua_driver_on_quit(app_handle);
         }
     });
+}
+
+/// Puts the window buttons back where tauri.conf.json's trafficLightPosition
+/// says (the same moves Tauri makes at start-up).
+#[cfg(target_os = "macos")]
+fn pin_traffic_lights(win: &tauri::WebviewWindow) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_foundation::{NSPoint, NSRect};
+    const X: f64 = 20.0; // keep in step with trafficLightPosition in tauri.conf.json
+    const Y: f64 = 30.0;
+    let Ok(ns) = win.ns_window() else { return };
+    let w = ns as *mut AnyObject;
+    unsafe {
+        let buttons: [*mut AnyObject; 3] = [0usize, 1, 2].map(|k| msg_send![w, standardWindowButton: k]);
+        if buttons.iter().any(|b| b.is_null()) {
+            return;
+        }
+        let close: NSRect = msg_send![buttons[0], frame];
+        let mini: NSRect = msg_send![buttons[1], frame];
+        let parent: *mut AnyObject = msg_send![buttons[0], superview];
+        let container: *mut AnyObject = if parent.is_null() { parent } else { msg_send![parent, superview] };
+        if container.is_null() {
+            return;
+        }
+        let window_frame: NSRect = msg_send![w, frame];
+        let mut bar: NSRect = msg_send![container, frame];
+        bar.size.height = close.size.height + Y;
+        bar.origin.y = window_frame.size.height - bar.size.height;
+        let _: () = msg_send![container, setFrame: bar];
+        let gap = mini.origin.x - close.origin.x;
+        for (i, b) in buttons.iter().enumerate() {
+            let f: NSRect = msg_send![*b, frame];
+            let _: () = msg_send![*b, setFrameOrigin: NSPoint::new(X + i as f64 * gap, f.origin.y)];
+        }
+    }
 }

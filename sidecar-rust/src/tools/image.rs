@@ -41,9 +41,11 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
         .await
         .map_err(|e| format!("Couldn't reach zWork to make the image: {e}"))?;
     let status = resp.status();
-    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    let text = resp.text().await.unwrap_or_default();
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() {
-        let detail = body.get("error").and_then(|v| v.as_str()).unwrap_or("unknown error");
+        let detail = error_detail(&body, &text, status.as_u16());
+        let detail = detail.as_str();
         return Err(match status.as_u16() {
             401 => "Making images needs a zWork account. Sign in from Settings, then try again.".into(),
             403 if detail == "animated_images_need_a_paid_plan" => "Animated GIFs need a paid zWork plan. A still picture can be made instead if the user wants one.".into(),
@@ -68,6 +70,16 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
         "note": note,
     })
     .to_string())
+}
+
+/// Why the cloud refused. Its errors come as plain text (`(StatusCode, String)`),
+/// older ones as `{"error": ...}`; either way the user sees the real reason.
+fn error_detail(body: &Value, text: &str, status: u16) -> String {
+    if let Some(e) = body.get("error").and_then(|v| v.as_str()) {
+        return e.to_string();
+    }
+    let t = text.trim();
+    if t.is_empty() { format!("error {status}") } else { t.chars().take(200).collect() }
 }
 
 /// The cloud returns a data URL, or (some models) an https link.
@@ -110,6 +122,14 @@ fn file_stem(prompt: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn error_detail_reads_plain_text_and_json() {
+        use super::error_detail;
+        assert_eq!(error_detail(&serde_json::Value::Null, "animated_images_need_a_paid_plan", 403), "animated_images_need_a_paid_plan");
+        assert_eq!(error_detail(&serde_json::json!({"error": "bad_aspect"}), "", 400), "bad_aspect");
+        assert_eq!(error_detail(&serde_json::Value::Null, "  ", 502), "error 502");
+    }
+
     use super::*;
 
     #[tokio::test]

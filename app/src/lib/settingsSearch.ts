@@ -88,9 +88,9 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Import and export", keywords: "theme file save share copy paste backup" },
   ],
   computer: [
-    { label: "Using your apps", keywords: "permissions computer control accessibility mac allow cuadriver", desktop: true },
-    { label: "Control apps", keywords: "accessibility permission click type mouse keyboard", desktop: true },
-    { label: "See the screen", keywords: "screen recording screenshot permission", desktop: true },
+    { label: "Desktop control", keywords: "permissions computer control your apps accessibility mac allow zwork desktop control", desktop: true },
+    { label: "Control your apps", keywords: "accessibility permission click type mouse keyboard", desktop: true },
+    { label: "See your screen", keywords: "screen recording screenshot permission", desktop: true },
     { label: "Chrome extension", keywords: "browser chrome web extension connect", desktop: true },
     { label: "Skip the check before risky actions", keywords: "approve approval confirm delete destructive ask safety", desktop: true },
   ],
