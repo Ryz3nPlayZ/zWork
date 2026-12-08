@@ -1500,6 +1500,19 @@ fn main() {
                         api.prevent_close();
                         let _ = win.hide();
                     }
+                    // macOS lays the title bar out again (leaving full screen, another
+                    // display, appearance change) and the window buttons fall back to
+                    // its default spot, out of line with the header.
+                    #[cfg(target_os = "macos")]
+                    if matches!(
+                        event,
+                        WindowEvent::Resized(_)
+                            | WindowEvent::Focused(true)
+                            | WindowEvent::ScaleFactorChanged { .. }
+                            | WindowEvent::ThemeChanged(_)
+                    ) {
+                        pin_traffic_lights(&win);
+                    }
                 });
             }
 
@@ -1549,4 +1562,39 @@ fn main() {
             stop_cua_driver_on_quit(app_handle);
         }
     });
+}
+
+/// Puts the window buttons back where tauri.conf.json's trafficLightPosition
+/// says (the same moves Tauri makes at start-up).
+#[cfg(target_os = "macos")]
+fn pin_traffic_lights(win: &tauri::WebviewWindow) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_foundation::{NSPoint, NSRect};
+    const X: f64 = 20.0; // keep in step with trafficLightPosition in tauri.conf.json
+    const Y: f64 = 30.0;
+    let Ok(ns) = win.ns_window() else { return };
+    let w = ns as *mut AnyObject;
+    unsafe {
+        let buttons: [*mut AnyObject; 3] = [0usize, 1, 2].map(|k| msg_send![w, standardWindowButton: k]);
+        if buttons.iter().any(|b| b.is_null()) {
+            return;
+        }
+        let close: NSRect = msg_send![buttons[0], frame];
+        let mini: NSRect = msg_send![buttons[1], frame];
+        let parent: *mut AnyObject = msg_send![buttons[0], superview];
+        let container: *mut AnyObject = if parent.is_null() { parent } else { msg_send![parent, superview] };
+        if container.is_null() {
+            return;
+        }
+        let window_frame: NSRect = msg_send![w, frame];
+        let mut bar: NSRect = msg_send![container, frame];
+        bar.size.height = close.size.height + Y;
+        bar.origin.y = window_frame.size.height - bar.size.height;
+        let _: () = msg_send![container, setFrame: bar];
+        let gap = mini.origin.x - close.origin.x;
+        for (i, b) in buttons.iter().enumerate() {
+            let f: NSRect = msg_send![*b, frame];
+            let _: () = msg_send![*b, setFrameOrigin: NSPoint::new(X + i as f64 * gap, f.origin.y)];
+        }
+    }
 }
