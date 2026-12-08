@@ -24,6 +24,10 @@
     {
       "comment": "Source-code pages in other GitHub repos (blob/tree links, mostly in docs/research). GitHub answers CI runners with 503 when ~100 of them are fetched in a row, so a different handful fails each run though the pages are up. Most are pinned to a tag or commit, so they don't rot.",
       "pattern": "^https://github\\.com/[^/]+/[^/]+/(blob|tree)/"
+    },
+    {
+      "comment": "shields.io badge images drop connections from CI runners (status 0) though they load fine in browsers; badges, not documentation links.",
+      "pattern": "^https://img\\.shields\\.io/"
     }
   ],
   "replacementPatterns": [],

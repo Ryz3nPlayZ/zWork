@@ -1033,7 +1033,7 @@ function AccountRow() {
 function SectionLabel({ title, action }: { title: string; action?: React.ReactNode }) {
   return (
     <div className="flex h-6 items-center justify-between px-2">
-      <span className="text-[11.5px] font-medium text-ink-faint">{title}</span>
+      <span className="text-[11.5px] font-medium text-ink-muted">{title}</span>
       {action}
     </div>
   );

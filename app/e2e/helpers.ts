@@ -77,3 +77,9 @@ export async function expectInsideViewport(page: Page, el: Locator, what: string
   ].filter(Boolean);
   expect(off, `${what} is cut off`).toEqual([]);
 }
+
+// Settings sits in the account menu at the bottom of the sidebar.
+export async function openSettings(page: Page) {
+  await page.getByTitle(/settings and account$/).click();
+  await page.getByRole("menuitem", { name: /^Settings/ }).click();
+}
