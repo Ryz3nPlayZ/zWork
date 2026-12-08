@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, AlertCircle, Plus, Lock } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, AlertCircle, Plus, Lock } from "lucide-react";
 import { cn } from "../lib/cn";
 import { MENU_PANEL, MENU_TRIGGER, menuPlacement, type MenuPlacement } from "../lib/menu";
 import { GlideGroup } from "./Glide";
@@ -30,6 +30,22 @@ export function ModelPicker() {
   const plan = PLAN_RANK[useApp((s) => s.user?.tier) ?? "free"];
 
   const [open, setOpen] = useState(false);
+  // The side menu with the user's own models.
+  const [moreOpen, setMoreOpen] = useState(false);
+  // Where the side menu sits: level with the "Your models" row, growing away from the screen edge.
+  const [side, setSide] = useState<{ top?: number; bottom?: number; maxHeight: number }>({ maxHeight: 480 });
+  const openMore = (row: HTMLElement) => {
+    const root = ref.current?.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (root) {
+      setSide(
+        place.dropDown
+          ? { top: r.top - root.top - 5, maxHeight: Math.min(480, window.innerHeight - r.top - 8) }
+          : { bottom: root.bottom - r.bottom - 5, maxHeight: Math.min(480, r.bottom - 8) },
+      );
+    }
+    setMoreOpen(true);
+  };
   const [place, setPlace] = useState<MenuPlacement>({ dropDown: false, maxHeight: 480 });
   const [freeEscalationsLeft, setFreeEscalationsLeft] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -64,12 +80,71 @@ export function ModelPicker() {
   const thinksOnOnly = current?.credential === "zai" || /api\.z\.ai|open\.bigmodel\.cn/.test(current?.base_url_override ?? "");
   const displayName = current?.name ?? (models.length === 0 ? "No models" : "Choose model");
   const effortLabel = EFFORTS.find((e) => e.id === effort)?.label ?? "Medium";
+  // zWork's own models stay in the menu; the user's own models open to the side
+  // so a long list doesn't push Effort off screen. The one in use stays visible.
+  const own = models.filter((m) => !HOSTED_TIERS[m.id]);
+  const main = models.filter((m) => HOSTED_TIERS[m.id] || m.id === model);
+
+  const row = (m: (typeof models)[number]) => {
+    const selected = m.id === model;
+    const hosted = HOSTED_TIERS[m.id];
+    const locked = !!hosted && plan < hosted.plan;
+    const disabled = !m.configured || locked;
+    let note = "";
+    if (locked) note = `${PLAN_NAME[hosted.plan]} plan`;
+    else if (m.id === "zwork-auto" && plan === 0 && freeEscalationsLeft !== null) {
+      note = `${freeEscalationsLeft} harder task${freeEscalationsLeft === 1 ? "" : "s"} left this month`;
+    }
+    return (
+      <button
+        key={m.id}
+        role="option"
+        data-glide=""
+        aria-selected={selected}
+        aria-disabled={disabled}
+        onClick={() => {
+          if (locked) { setOpen(false); setView("plan"); return; }
+          if (disabled) return;
+          setModel(m.id);
+          setOpen(false);
+        }}
+        className={cn(
+          "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
+          selected && "bg-ink/5",
+          disabled && !locked && "cursor-not-allowed opacity-50",
+        )}
+      >
+        <span className={cn("flex-1 min-w-0", locked && "opacity-55")}>
+          <span className="flex items-center gap-1.5">
+            <span className="truncate text-[12.5px] font-medium text-ink">{m.name}</span>
+            {hosted?.multiplier && (
+              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-muted">
+                {hosted.multiplier}
+              </span>
+            )}
+          </span>
+          <span className="block text-[11px] text-ink-muted truncate">
+            {m.subtitle}
+            {note && ` · ${note}`}
+            {!m.configured && !m.subtitle?.includes("sign in") && " · needs a key"}
+          </span>
+        </span>
+        {locked ? (
+          <Lock className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+        ) : !m.configured ? (
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+        ) : selected ? (
+          <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
+        ) : null}
+      </button>
+    );
+  };
 
   return (
     <div ref={ref} className="relative">
       <button
         type="button"
-        onClick={() => { setPlace(menuPlacement(ref.current)); setOpen((v) => !v); }}
+        onClick={() => { setPlace(menuPlacement(ref.current)); setMoreOpen(false); setOpen((v) => !v); }}
         className={cn(MENU_TRIGGER, open && "bg-ink/5 text-ink")}
       >
         <span className="max-w-[200px] truncate text-ink">{displayName}</span>
@@ -80,6 +155,10 @@ export function ModelPicker() {
       {open && (
         <GlideGroup
           role="listbox"
+          onPointerOver={(e) => {
+            const t = e.target as Element;
+            if (t.closest("[data-glide]") && !t.closest("[aria-haspopup]")) setMoreOpen(false);
+          }}
           style={{ maxHeight: Math.min(480, place.maxHeight) }}
           className={cn(
             MENU_PANEL,
@@ -101,60 +180,26 @@ export function ModelPicker() {
             </div>
           )}
 
-          {models.map((m) => {
-            const selected = m.id === model;
-            const hosted = HOSTED_TIERS[m.id];
-            const locked = !!hosted && plan < hosted.plan;
-            const disabled = !m.configured || locked;
-            let note = "";
-            if (locked) note = `${PLAN_NAME[hosted.plan]} plan`;
-            else if (m.id === "zwork-auto" && plan === 0 && freeEscalationsLeft !== null) {
-              note = `${freeEscalationsLeft} harder task${freeEscalationsLeft === 1 ? "" : "s"} left this month`;
-            }
-            return (
-              <button
-                key={m.id}
-                role="option"
-                data-glide=""
-                aria-selected={selected}
-                aria-disabled={disabled}
-                onClick={() => {
-                  if (locked) { setOpen(false); setView("plan"); return; }
-                  if (disabled) return;
-                  setModel(m.id);
-                  setOpen(false);
-                }}
-                className={cn(
-                  "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
-                  selected && "bg-ink/5",
-                  disabled && !locked && "cursor-not-allowed opacity-50",
-                )}
-              >
-                <span className={cn("flex-1 min-w-0", locked && "opacity-55")}>
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-[12.5px] font-medium text-ink">{m.name}</span>
-                    {hosted?.multiplier && (
-                      <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-muted">
-                        {hosted.multiplier}
-                      </span>
-                    )}
-                  </span>
-                  <span className="block text-[11px] text-ink-muted truncate">
-                    {m.subtitle}
-                    {note && ` · ${note}`}
-                    {!m.configured && !m.subtitle?.includes("sign in") && " · needs a key"}
-                  </span>
-                </span>
-                {locked ? (
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
-                ) : !m.configured ? (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
-                ) : selected ? (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
-                ) : null}
-              </button>
-            );
-          })}
+          {main.map(row)}
+
+          {own.length > 0 && (
+            <button
+              type="button"
+              data-glide=""
+              aria-haspopup="listbox"
+              aria-expanded={moreOpen}
+              onPointerEnter={(e) => openMore(e.currentTarget)}
+              onClick={(e) => (moreOpen ? setMoreOpen(false) : openMore(e.currentTarget))}
+              className={cn(
+                "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none",
+                moreOpen && "bg-ink/5",
+              )}
+            >
+              <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
+              <span className="flex-1">Your models</span>
+              <span className="text-[11px] tabular-nums text-ink-faint">{own.length}</span>
+            </button>
+          )}
 
           {/* z.ai's own API only switches thinking on or off, so every level would do the same. */}
           {!thinksOnOnly && <div className="mt-1 border-t border-line px-2.5 pt-2.5 pb-2">
@@ -198,6 +243,17 @@ export function ModelPicker() {
               </button>
             )}
           </div>
+        </GlideGroup>
+      )}
+
+      {open && moreOpen && own.length > 0 && (
+        <GlideGroup
+          role="listbox"
+          aria-label="Your models"
+          style={side}
+          className={cn(MENU_PANEL, "right-[326px] w-[280px]", place.dropDown ? "origin-top-right" : "origin-bottom-right")}
+        >
+          {own.map(row)}
         </GlideGroup>
       )}
     </div>
