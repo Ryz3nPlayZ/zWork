@@ -1268,6 +1268,9 @@ async fn run_durable_once(
         started_at: run_state::now_ms(),
         user_entries: user_entries.clone(),
     });
+    // Stop aborts this task mid-await; without the guard the dead run stays
+    // registered and every later message gets queued onto it.
+    let _live = run_state::LiveRunGuard(shared.chat_id.clone(), session_id.clone());
 
     let mapper = tokio::spawn(map_harness_events(
         shared.clone(),
@@ -1280,7 +1283,6 @@ async fn run_durable_once(
     // Drain trailing events (usage / turn_end / run_end race the settle).
     let _ = tokio::time::timeout(std::time::Duration::from_secs(10), mapper).await;
     harness.close().await;
-    run_state::unregister_run(&shared.chat_id, &session_id);
     record
 }
 
