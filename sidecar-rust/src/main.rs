@@ -42,7 +42,7 @@ async fn require_sidecar_token(
     let allowed = {
         let path = req.uri().path();
         let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok());
-        if path == "/api/extension/pair" {
+        if path == "/api/extension/pair" || (req.method() == axum::http::Method::GET && widgets::is_page_route(path)) {
             true
         } else if path == "/ws" {
             // The extension can't set headers on a WebSocket, so its key rides in the query.
@@ -139,6 +139,7 @@ mod fileopen;
 mod logs_report;
 mod mail;
 mod notes;
+mod widgets;
 mod today;
 
 fn main() {
@@ -337,6 +338,10 @@ async fn run() {
             "/api/notes/:note_id",
             get(notes::get_handler).put(notes::update_handler).delete(notes::delete_handler),
         )
+        .route("/api/widgets", get(widgets::list_handler))
+        .route("/api/widgets/:widget_id", axum::routing::delete(widgets::delete_handler))
+        .route("/api/widgets/:widget_id/page", get(widgets::page_handler))
+        .route("/api/widgets/:widget_id/state", put(widgets::state_handler))
         .route("/api/uploads", get(server::list_uploads).post(server::upload_files))
         .route("/api/uploads/:filename", get(server::get_upload))
         .route("/api/files/open", post(fileopen::open_file))

@@ -775,6 +775,8 @@ pub(crate) fn step_labels(name: &str, params: &Value) -> (String, String) {
         "search_notes" => pair("Searching your notes for", "Searched your notes for", quoted(arg("query"))),
         "read_note" => pair("Reading a note", "Read a note", String::new()),
         "save_note" => pair("Saving a note", "Saved a note", String::new()),
+        "save_widget" => pair("Putting a widget on Home", "Put a widget on Home", quoted(arg("title"))),
+        "read_widget" => pair("Reading a widget", "Read a widget", String::new()),
         "extract_document" => pair("Reading", "Read", file("path")),
         "spawn_agent" => pair("Handing off a subtask", "Handed off a subtask", String::new()),
         "save_memory" => pair("Saving to memory", "Saved to memory", String::new()),
@@ -2111,7 +2113,8 @@ pub fn run_agent_turn(
             + &crate::harness::context_files::prompt_block(&context_files)
             + &mcp_prompt_block(&mcp)
             + &crate::mail::prompt_block()
-            + &crate::notes::prompt_block();
+            + &crate::notes::prompt_block()
+            + &crate::widgets::prompt_block();
         let browser_connected = crate::browser_bridge::extension_connected().await;
         let system_prompt = format!(
             "{system_prompt}\n\n## Live environment status\n{}",

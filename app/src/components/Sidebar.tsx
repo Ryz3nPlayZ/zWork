@@ -27,7 +27,7 @@ import {
   Clock,
   Bot,
   ChartLine,
-  Sun,
+  House,
   Mail,
   NotebookPen,
   ChevronLeft,
@@ -442,8 +442,8 @@ function HomePane() {
         />
         {!demo && (
           <SidebarButton
-            icon={<Sun />}
-            label="Today"
+            icon={<House />}
+            label="Home"
             onClick={() => setView("today")}
             active={view === "today"}
           />

@@ -23,6 +23,7 @@ import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
 import { Badge, Button, EmptyState, IconTile, RowIconButton, SectionHeading, Switch } from "../page/Page";
 import { DraftReply } from "./DraftReply";
+import { Widgets } from "./Widgets";
 
 function greeting(hour: number): string {
   if (hour < 5) return "Good evening";
@@ -73,7 +74,7 @@ export function TodayPage() {
       setData(await api.today(refresh));
       setError(null);
     } catch {
-      setError("Couldn't load Today. The local service may still be starting.");
+      setError("Couldn't load Home. The local service may still be starting.");
     } finally {
       setLoading(false);
     }
@@ -107,7 +108,7 @@ export function TodayPage() {
           </header>
 
           {error && !data && (
-            <EmptyState icon={<AlertTriangle />} title="Today didn't load" body={error} action={<Button onClick={() => void load(true)}>Try again</Button>} />
+            <EmptyState icon={<AlertTriangle />} title="Home didn't load" body={error} action={<Button onClick={() => void load(true)}>Try again</Button>} />
           )}
 
           {data && (
@@ -116,6 +117,7 @@ export function TodayPage() {
               <Meetings data={data} now={now} onChanged={() => void load()} />
               <WaitingOnYou data={data} onChanged={() => void load()} />
               <Overnight runs={data.overnight.runs} label={data.overnight.label} onOpenChat={(id) => void openChat(id)} onOpenInbox={() => setView("inbox")} />
+              <Widgets />
               <Preferences data={data} onChanged={() => void load()} />
             </>
           )}
@@ -542,9 +544,9 @@ function Preferences({ data, onChanged }: { data: TodayResponse; onChanged: () =
     <section className="mt-10 space-y-2 border-t border-line pt-4 text-[12.5px] text-ink-muted">
       <label className="flex items-center justify-between gap-3">
         <span className="flex items-center gap-2">
-          <Sun className="h-3.5 w-3.5" /> Open zWork on Today
+          <Sun className="h-3.5 w-3.5" /> Open zWork on Home
         </span>
-        <Switch checked={startOnToday} onChange={toggleStart} label="Open zWork on Today" />
+        <Switch checked={startOnToday} onChange={toggleStart} label="Open zWork on Home" />
       </label>
       {data.mail.connected && (
         <label className="flex items-center justify-between gap-3">

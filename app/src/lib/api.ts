@@ -678,6 +678,12 @@ export interface UploadedFile {
   size: number;
 }
 
+export interface HomeWidget {
+  id: string;
+  title: string;
+  updated_at: number;
+}
+
 export interface FinanceQuote {
   symbol: string;
   name: string;
@@ -1180,6 +1186,14 @@ export const api = {
     localFetch("/api/today/prep", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ meeting }) }).then((r) =>
       j<{ ok: boolean; note?: Note; error?: string }>(r),
     ),
+
+  // --- Home widgets ---
+  listWidgets: () => localFetch("/api/widgets").then((r) => j<{ widgets: HomeWidget[] }>(r)),
+  /** Framed by Home; the page route needs no token (an iframe can't send one). */
+  widgetPageUrl: (id: string, version: number, scheme: "light" | "dark") => u(`/api/widgets/${id}/page?v=${version}&scheme=${scheme}`),
+  saveWidgetState: (id: string, state: unknown) =>
+    localFetch(`/api/widgets/${id}/state`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ state }) }),
+  deleteWidget: (id: string) => localFetch(`/api/widgets/${id}`, { method: "DELETE" }),
 
   // --- Notes ---
   listNotes: (q?: string) =>
