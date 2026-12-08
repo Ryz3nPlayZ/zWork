@@ -3,7 +3,7 @@ import { useEffect, useState, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import type { FinanceQuote } from "../../lib/api";
 import { cn } from "../../lib/cn";
-import { useFinance } from "./financeStore";
+import { recall, remember, useFinance } from "./financeStore";
 
 export const up = "rgb(var(--success))";
 export const down = "rgb(var(--error))";
@@ -126,16 +126,21 @@ export function useLoad<T>(key: string, fn: () => Promise<T>): [T | null, string
   const [state, setState] = useState<{ key: string; data: T | null; error: string }>({ key: "", data: null, error: "" });
   useEffect(() => {
     let live = true;
-    setState({ key, data: null, error: "" });
+    const last = key ? recall<T>(key) : null;
+    setState({ key, data: last, error: "" });
     fn()
-      .then((data) => live && setState({ key, data, error: "" }))
-      .catch((e) => live && setState({ key, data: null, error: String(e?.message || e || "Failed") }));
+      .then((data) => {
+        if (key && data) remember(key, data);
+        if (live) setState({ key, data, error: "" });
+      })
+      // A failed refresh keeps the last answer on screen.
+      .catch((e) => live && !last && setState({ key, data: null, error: String(e?.message || e || "Failed") }));
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-  return state.key === key ? [state.data, state.error] : [null, ""];
+  return state.key === key ? [state.data, state.error] : [recall<T>(key), ""];
 }
 
 /** The last answer that loaded, so a new range or edited holdings can dim what's there instead of blanking it. */
