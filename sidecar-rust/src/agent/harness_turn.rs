@@ -45,6 +45,10 @@ use super::{
 const DEFAULT_MAX_TURNS: u32 = 80;
 const GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const MAX_TRANSIENT_RETRIES: u32 = 3;
+/// HTTP-level retries inside one provider call. Zero, as in pi: the runtime's
+/// assistant retry (`retry_policy`) already retries transient failures, and
+/// both layers together multiplied, so one lasting 503 became 16 requests.
+const PROVIDER_HTTP_RETRIES: u32 = 0;
 
 /// Context window used for auto-compaction: the model's own window, capped at
 /// 200k — every turn re-sends the whole history, so compacting at 200k keeps
@@ -1147,7 +1151,7 @@ async fn run_durable_once(
     config.stream_options = HarnessStreamOptionsSnapshot {
         api_key: Some(api_key.to_string()),
         max_tokens: Some(model.max_tokens),
-        max_retries: Some(MAX_TRANSIENT_RETRIES),
+        max_retries: Some(PROVIDER_HTTP_RETRIES),
         session_id: Some(shared.chat_id.clone()),
         ..Default::default()
     };
@@ -1298,6 +1302,44 @@ async fn run_durable_once(
 /// whether an overflow compaction happened.
 #[allow(clippy::too_many_arguments)]
 async fn drive_durable(
+    shared: &Arc<TurnShared>,
+    model: &Model,
+    model_product_id: &str,
+    compaction_model: &Model,
+    api_key: &str,
+    stream_fn: StreamFn,
+    system_prompt: &str,
+    prompt_message: AgentMessage,
+    history: Vec<AgentMessage>,
+    tools: &[DynTool],
+) -> bool {
+    let compacted_on_overflow = drive_durable_attempts(
+        shared,
+        model,
+        model_product_id,
+        compaction_model,
+        api_key,
+        stream_fn,
+        system_prompt,
+        prompt_message,
+        history,
+        tools,
+    )
+    .await;
+    release_lane(shared);
+    compacted_on_overflow
+}
+
+/// Drop the run's lane once the run is over. The lane's hooks and tools hold
+/// `shared`, so while `shared` also holds the lane neither is ever freed: the
+/// app's stream stays open after `end` and the durable SQLite session (its
+/// connection and file handles) leaks once per turn.
+fn release_lane(shared: &TurnShared) {
+    shared.lane.lock_unpoisoned().take();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_durable_attempts(
     shared: &Arc<TurnShared>,
     model: &Model,
     model_product_id: &str,
@@ -2524,7 +2566,7 @@ async fn spawn_subagent_durable(
     config.stream = Some(stream_fn);
     config.stream_options = HarnessStreamOptionsSnapshot {
         api_key: Some(api_key.to_string()),
-        max_retries: Some(2),
+        max_retries: Some(PROVIDER_HTTP_RETRIES),
         ..Default::default()
     };
     config.retry_policy = RetryPolicySnapshot { enabled: true, max_retries: 2, base_delay_ms: 2_000, ..Default::default() };
@@ -2986,7 +3028,7 @@ async fn resume_one_interrupted(
     config.stream_options = crate::harness::session::types::HarnessStreamOptionsSnapshot {
         api_key: Some(resolved.api_key.clone()),
         max_tokens: Some(model.max_tokens),
-        max_retries: Some(MAX_TRANSIENT_RETRIES),
+        max_retries: Some(PROVIDER_HTTP_RETRIES),
         session_id: Some(chat_id.clone()),
         ..Default::default()
     };
@@ -3045,6 +3087,7 @@ async fn resume_one_interrupted(
     let record = harness.resume(&lane_name).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(10), mapper).await;
     harness.close().await;
+    release_lane(&shared);
     run_state::unregister_run(&chat_id, session_id);
 
     if aborting {
@@ -3273,5 +3316,75 @@ mod tests {
         std::env::set_var("ZWORK_COMPACTION_MODEL", "custom-flash-id");
         assert_eq!(compaction_model_id("anthropic", "claude-opus-4-8"), "custom-flash-id");
         std::env::remove_var("ZWORK_COMPACTION_MODEL");
+    }
+
+    /// Env-mutating test: holds HOME_ENV_LOCK and cleans up after itself.
+    /// A finished run must free its turn state. The lane's hooks hold
+    /// `shared`, so if `shared` kept the lane, the app's stream would never
+    /// close and every turn would leak its durable SQLite session.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn finished_run_frees_its_turn_state_and_closes_the_stream() {
+        use crate::harness::test_support::{model, scripted_stream, Script};
+
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-turn-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let chat = chatstore::create("t", "m", "");
+        let assistant_msg_id = chatstore::append_message(&chat.id, "assistant", json!("")).unwrap().id;
+        let (tx, mut rx) = mpsc::channel(100);
+        let shared = Arc::new(TurnShared {
+            chat_id: chat.id.clone(),
+            run_id: "run-1".into(),
+            tx,
+            assistant_msg_id: Mutex::new(assistant_msg_id),
+            auto_approve: true,
+            effort: None,
+            max_turns: 5,
+            accumulated_text: Mutex::new(String::new()),
+            activities: Mutex::new(Vec::new()),
+            db_lock: tokio::sync::Mutex::new(()),
+            turn: AtomicU32::new(0),
+            doomed: AtomicBool::new(false),
+            hit_turn_cap: AtomicBool::new(false),
+            thinking_open: AtomicBool::new(false),
+            doom: Mutex::new(DoomLoopDetector::new()),
+            call_args: Mutex::new(HashMap::new()),
+            traces: Mutex::new(Vec::new()),
+            usage: Mutex::new(Usage::empty()),
+            lane: Mutex::new(None),
+            last_delta_persist: Mutex::new(None),
+        });
+        // The app's side of the stream: reads until the sender is gone.
+        let reader = tokio::spawn(async move {
+            let mut events = Vec::new();
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+            events
+        });
+
+        let m = model();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stream = scripted_stream(vec![Script::Text("hello back".into())], requests.clone());
+        drive_durable(&shared, &m, "m", &m, "", stream, "system", AgentMessage::user_text("hello"), Vec::new(), &[]).await;
+        assert_eq!(requests.lock().unwrap().len(), 1, "the scripted reply ran");
+
+        let weak = Arc::downgrade(&shared);
+        drop(shared);
+        assert!(weak.upgrade().is_none(), "nothing keeps the turn state alive after the run");
+        let events = tokio::time::timeout(std::time::Duration::from_secs(5), reader)
+            .await
+            .expect("the stream closes once the run is over")
+            .unwrap();
+        assert!(events.iter().any(|e| e["type"] == "delta"), "the reply streamed: {events:?}");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
