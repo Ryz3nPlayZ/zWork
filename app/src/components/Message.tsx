@@ -1120,34 +1120,21 @@ function WorkingLabel({ status }: { status?: string }) {
   );
 }
 
-/** A user-facing recovery card shown when desktop automation failed due to a
- *  macOS permission problem. Turns the silent "nothing happens" failure into
- *  an actionable hint — the #1 reported cause is "granted Accessibility to
- *  zWork, not CuaDriver". The button deep-links to the right System Settings
- *  pane so the user can fix it without leaving the chat. */
+/** Shown when desktop control stopped because macOS hasn't allowed it yet.
+ *  The button opens Settings → Computer access, where the two steps live. */
 function PermissionRecoveryCard({ message }: { message: string }) {
-  const openSettings = useCallback(async () => {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      // Open Accessibility first — it's the more common missing grant. The
-      // user can navigate to Screen Recording from the sidebar if needed.
-      await invoke("open_macos_privacy_pane", { pane: "accessibility" });
-    } catch {
-      // Non-Tauri or command missing — the message already names the path.
-    }
-  }, []);
-
+  const openSettings = useApp((s) => s.openSettings);
   return (
-    <div className="mt-2 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5">
-      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+    <div className="mt-2 flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning/5 px-3 py-2.5">
+      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-ink">Permission needed for desktop control</div>
+        <div className="text-[13px] font-medium text-ink">Desktop control needs your OK</div>
         <p className="mt-0.5 text-[12px] leading-relaxed text-ink-muted">{message}</p>
         <button
-          onClick={openSettings}
-          className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-paper-raised px-2.5 py-1 text-[11.5px] font-medium text-ink hover:bg-state-hover transition-colors"
+          onClick={() => openSettings("computer")}
+          className="ring-focus press mt-2 inline-flex items-center gap-1 rounded-lg border border-line bg-paper-raised px-2.5 py-1 text-[11.5px] font-medium text-ink transition-colors duration-150 ease-smooth hover:bg-state-hover"
         >
-          Open System Settings
+          Set up desktop control
         </button>
       </div>
     </div>

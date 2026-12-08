@@ -594,51 +594,6 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
     app.shell().open(url, None).map_err(|err| err.to_string())
 }
 
-/// Check whether zWork itself has Accessibility permission (TCC). Distinct from
-/// the CuaDriver daemon's AX grant — the app needs its own AX permission for
-/// global input monitoring and certain window-drag features. Returns false on
-/// non-macOS. The `prompt` parameter, when true, triggers the system prompt
-/// (the user sees the standard "allow accessibility" dialog).
-#[tauri::command]
-fn ax_is_trusted(prompt: Option<bool>) -> bool {
-    ax_self_trusted_impl(prompt)
-}
-
-/// Read whether zWork's own process holds the Accessibility grant — a pure
-/// read (never prompts). The frontend uses this to detect the classic
-/// "granted Accessibility to zWork, not CuaDriver" trap: if zWork is trusted
-/// but the driver reports its grant is missing, the user granted to the wrong
-/// app. This is a separate TCC identity from the driver's
-/// (`com.trycua.driver`), which is the one automation actually needs.
-#[tauri::command]
-fn ax_self_trusted() -> bool {
-    ax_self_trusted_impl(None)
-}
-
-/// Shared implementation for the two AX-trust command variants.
-fn ax_self_trusted_impl(prompt: Option<bool>) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        // AXIsProcessTrustedWithOptions is in ApplicationServices.framework.
-        // We link it directly via extern "C" to avoid pulling in objc2/icrate.
-        use std::os::raw::c_void;
-        extern "C" {
-            fn AXIsProcessTrustedWithOptions(options: *mut c_void) -> bool;
-        }
-        // CFDictionaryRef for {kAXTrustedCheckOptionPrompt: true}. Building a
-        // CFDictionary via FFI is verbose; for the prompt=true case we use a
-        // minimal approach: pass null (no prompt) when unsure, or call the
-        // privacy-pane deep link separately.
-        let _ = prompt;
-        unsafe { AXIsProcessTrustedWithOptions(std::ptr::null_mut()) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = prompt;
-        false
-    }
-}
-
 /// The Dock icon: "light" or "dark" pins that tile; anything else hands the Dock
 /// back to the bundle's icon, which follows the system appearance on macOS 26.
 /// shortcut: only the running app's Dock tile changes; Finder and Launchpad keep the bundle icon.
@@ -1311,8 +1266,6 @@ fn main() {
             restart_backend,
             begin_desktop_auth,
             open_macos_privacy_pane,
-            ax_is_trusted,
-            ax_self_trusted,
             list_windows_native,
             capture_window_native,
             screen_capture_preflight,

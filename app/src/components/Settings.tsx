@@ -19,8 +19,6 @@ import {
   CircleUser,
   UserRound,
   LogOut,
-  ShieldAlert,
-  AlertTriangle,
   ChevronDown,
   Palette,
   Download,
@@ -65,6 +63,7 @@ import { DICTATION_LANG_KEY, dictationSupported } from "../lib/dictation";
 import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
 import { detectUpdate, installUpdate, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
+import { DesktopControlSteps, HELPER_NAME, useDesktopControl } from "./DesktopControlSetup";
 
 type Section =
   | "profile"
@@ -1648,14 +1647,6 @@ function HelpSection() {
 // ---------------- Computer access ----------------
 
 function ComputerPanel() {
-  const accessibilityPermissionGranted = useApp((s) => s.accessibilityPermissionGranted);
-  const screenRecordingPermissionGranted = useApp((s) => s.screenRecordingPermissionGranted);
-  const driverOk = useApp((s) => s.driverOk);
-  const wrongIdentityHint = useApp((s) => s.wrongIdentityHint);
-  const zworkSelfTrusted = useApp((s) => s.zworkSelfTrusted);
-  const checkMacOSPermissions = useApp((s) => s.checkMacOSPermissions);
-  const requestAccessibility = useApp((s) => s.requestAccessibility);
-  const requestScreenRecording = useApp((s) => s.requestScreenRecording);
   const extensionConnected = useApp((s) => s.extensionConnected);
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
@@ -1680,33 +1671,14 @@ function ComputerPanel() {
 
   useEffect(() => {
     if (IS_WEB) return;
-    checkMacOSPermissions();
     checkBrowserBridge();
-    const interval = setInterval(() => {
-      checkMacOSPermissions();
-      checkBrowserBridge();
-    }, 2000);
-    // Re-check the instant the window regains focus — e.g. the user just
-    // returned from System Settings after toggling CuaDriver on.
-    const onFocus = () => {
-      checkMacOSPermissions();
-      checkBrowserBridge();
-    };
-    window.addEventListener("focus", onFocus);
+    const interval = setInterval(checkBrowserBridge, 2000);
+    window.addEventListener("focus", checkBrowserBridge);
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", checkBrowserBridge);
     };
-  }, [checkMacOSPermissions, checkBrowserBridge]);
-
-  // The grant looks mis-attributed (given to zWork, not CuaDriver): the most
-  // common cause of "permission granted but automation still dead".
-  const wrongIdentity =
-    driverOk !== false &&
-    driverOk !== null &&
-    (wrongIdentityHint ||
-      (zworkSelfTrusted === true &&
-        (accessibilityPermissionGranted === false || screenRecordingPermissionGranted === false)));
+  }, [checkBrowserBridge]);
 
   return (
     <>
@@ -1715,55 +1687,8 @@ function ComputerPanel() {
         description="What zWork may do on this computer, and when it stops to ask you first."
       />
 
-      {/* CuaDriver needs macOS privacy grants; Windows and Linux ask for none. */}
-      {isMacOS() && (
-        <Group
-          title="Using your apps"
-          hint={
-            <>
-              To work in other apps for you, zWork uses a small helper called{" "}
-              <span className="font-medium text-ink">CuaDriver</span>. macOS asks you once to allow it. Turn it on for
-              CuaDriver, not zWork.
-            </>
-          }
-        >
-          {wrongIdentity && (
-            <Notice icon={<AlertTriangle />} title="Allowed for zWork, but it's CuaDriver that needs it">
-              {wrongIdentityHint ??
-                "In System Settings → Privacy & Security → Accessibility, switch on CuaDriver (not zWork), then try again."}
-            </Notice>
-          )}
-          {/* Permission rows mean nothing if the helper isn't there, so say that first. */}
-          {driverOk === false && (
-            <Notice icon={<ShieldAlert />} title="The helper app isn't running">
-              zWork installs CuaDriver on first launch. Quit and reopen zWork to set it up again. Everything else works
-              without it.
-            </Notice>
-          )}
-          <Row
-            label="Control apps"
-            badge={
-              <Badge tone={accessibilityPermissionGranted ? "success" : "warning"}>
-                {accessibilityPermissionGranted ? "Allowed" : "Not allowed"}
-              </Badge>
-            }
-            hint="Lets zWork read what's in a window, click, and type, like you would."
-          >
-            {!accessibilityPermissionGranted && <Button onClick={requestAccessibility}>Allow</Button>}
-          </Row>
-          <Row
-            label="See the screen"
-            badge={
-              <Badge tone={screenRecordingPermissionGranted ? "success" : "neutral"}>
-                {screenRecordingPermissionGranted ? "Allowed" : "Optional"}
-              </Badge>
-            }
-            hint="Lets zWork take screenshots when an app can't be read directly. Not needed for most tasks."
-          >
-            <Button onClick={requestScreenRecording}>Open Settings</Button>
-          </Row>
-        </Group>
-      )}
+      {/* Only macOS asks for permissions; Windows and Linux need none. */}
+      {!IS_WEB && isMacOS() && <DesktopControlGroup />}
 
       <Group title="Your browser">
         <Row
@@ -1822,6 +1747,20 @@ function ComputerPanel() {
         </Row>
       </Group>
     </>
+  );
+}
+
+function DesktopControlGroup() {
+  const { status, setStatus } = useDesktopControl();
+  return (
+    <Group
+      title="Desktop control"
+      hint={`To work in your other apps, zWork needs your OK in macOS once. System Settings lists it as ${HELPER_NAME}.`}
+    >
+      <div data-testid="desktop-control">
+        <DesktopControlSteps status={status} onStatus={setStatus} />
+      </div>
+    </Group>
   );
 }
 
