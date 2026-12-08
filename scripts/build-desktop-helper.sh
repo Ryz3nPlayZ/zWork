@@ -40,6 +40,14 @@ SHA256="$(lock_value sha256)"
 EXPECTED_CDHASH="$(lock_value cdhash)"
 [[ -n "$VERSION" && -n "$SHA256" ]] || { echo "[desktop-helper] $LOCK is missing version or sha256" >&2; exit 1; }
 
+STAMP_FILE="$OUT_DIR/.desktop-helper-stamp"
+STAMP="$(cat "$LOCK"; echo "identity=$IDENTITY"; shasum -a 256 "$ICON" "$0" | awk "{print \$1}")"
+if [[ "${ZWORK_HELPER_UPDATE_LOCK:-0}" != "1" && -f "$STAMP_FILE" && "$(cat "$STAMP_FILE")" == "$STAMP" ]] \
+  && codesign --verify --strict "$OUT_DIR/CuaDriver.app" 2>/dev/null; then
+  echo "[desktop-helper] $DISPLAY_NAME $VERSION is up to date"
+  exit 0
+fi
+
 NAME="cua-driver-rs-${VERSION}-darwin-universal"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/Library/Caches}/zwork-build"
 TARBALL="${ZWORK_HELPER_TARBALL:-$CACHE_DIR/$NAME.tar.gz}"
@@ -160,4 +168,6 @@ fi
 mkdir -p "$OUT_DIR"
 rm -rf "$OUT_DIR/CuaDriver.app"
 ditto "$APP" "$OUT_DIR/CuaDriver.app"
+# Read the lock again: ZWORK_HELPER_UPDATE_LOCK may have just changed it.
+printf "%s" "$(cat "$LOCK"; echo "identity=$IDENTITY"; shasum -a 256 "$ICON" "$0" | awk "{print \$1}")" > "$STAMP_FILE"
 echo "[desktop-helper] built $DISPLAY_NAME $VERSION -> $OUT_DIR/CuaDriver.app (cdhash $CDHASH)"
