@@ -21,6 +21,15 @@ export async function openApp(page: Page, opts: { dark?: boolean; waitForModel?:
   await expect(page.getByRole("button", { name: /E2E model/ }).first()).toBeVisible({ timeout: 30_000 });
 }
 
+/**
+ * Opens Settings the way a person does: the account button at the foot of
+ * the sidebar, then Settings in its menu.
+ */
+export async function openSettings(page: Page) {
+  await page.getByTitle(/settings and account$/).click();
+  await page.getByRole("menu", { name: "Account" }).getByRole("menuitem", { name: /^Settings/ }).click();
+}
+
 export function composer(page: Page): Locator {
   return page.locator("textarea:visible").first();
 }
