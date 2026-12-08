@@ -42,7 +42,7 @@ async function handleAction(id, action, params) {
     }
 
     case "open":
-      return { result: await chrome.tabs.create({ url: params.url }) };
+      return { result: await groupTab(await chrome.tabs.create({ url: params.url, active: params.active !== false })) };
 
     case "close": {
       const tabId = params.tabId || (await getActiveTabId());
@@ -51,7 +51,14 @@ async function handleAction(id, action, params) {
     }
 
     case "screenshot": {
-      const dataUrl = await chrome.tabs.captureVisibleTab(null, {
+      // Chrome can only take a picture of the tab that's showing.
+      let windowId = null;
+      if (params.tabId) {
+        const tab = await chrome.tabs.get(params.tabId);
+        if (!tab.active) throw new Error("That tab isn't showing, so zWork can't take a picture of it. Read it with browser_snapshot instead.");
+        windowId = tab.windowId;
+      }
+      const dataUrl = await chrome.tabs.captureVisibleTab(windowId, {
         format: "png",
       });
       return { result: { dataUrl } };
@@ -72,7 +79,7 @@ async function handleAction(id, action, params) {
 
     case "new-tab": {
       const newTab = await chrome.tabs.create(params.url ? { url: params.url } : {});
-      return { result: newTab };
+      return { result: await groupTab(newTab) };
     }
   }
 
@@ -284,6 +291,48 @@ async function getActiveTabId() {
   return tab.id;
 }
 
+// Tabs zWork opens go in one "zWork" group per window, so the user can tell
+// them from their own.
+async function groupTab(tab) {
+  try {
+    const [group] = await chrome.tabGroups.query({ title: "zWork", windowId: tab.windowId });
+    const groupId = await chrome.tabs.group({ tabIds: tab.id, ...(group ? { groupId: group.id } : {}) });
+    if (!group) await chrome.tabGroups.update(groupId, { title: "zWork", color: "grey" });
+  } catch {
+    // Grouping is a nicety: the tab is open either way.
+  }
+  return tab;
+}
+
+// ─── Side panel: one per tab, or one that follows you ─────────
+// "stay" (the default): the toolbar button opens a panel that belongs to the
+// tab it was opened on; other tabs don't show it, and coming back finds it as
+// it was. "follow": one panel for the whole window, across tabs.
+const PANEL = "panel/sidepanel.html";
+
+async function panelMode() {
+  const { panelMode } = await chrome.storage.local.get("panelMode");
+  return panelMode === "follow" ? "follow" : "stay";
+}
+
+async function applyPanelMode() {
+  const follow = (await panelMode()) === "follow";
+  await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: follow }).catch(() => {});
+  await chrome.sidePanel.setOptions({ path: PANEL, enabled: follow }).catch(() => {});
+}
+
+// Fires only in "stay" mode (in "follow" Chrome opens the panel itself).
+// Nothing is awaited before open(): it has to run inside the click.
+chrome.action.onClicked.addListener((tab) => {
+  chrome.sidePanel.setOptions({ tabId: tab.id, path: `${PANEL}?tab=${tab.id}`, enabled: true });
+  chrome.sidePanel.open({ tabId: tab.id }).catch((e) => console.warn("[zWork] open panel:", e && e.message));
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.panelMode) applyPanelMode();
+});
+
 // ─── Start ────────────────────────────────────────────────────
 // Run on every worker startup (initial load and each wake after suspension).
 ensureOffscreen();
+applyPanelMode();

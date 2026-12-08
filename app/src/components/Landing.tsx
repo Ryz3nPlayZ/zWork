@@ -89,7 +89,9 @@ export function Landing({
   onDismissUpdate?: () => void;
 }) {
   const me = useApp((s) => s.me);
-  const firstName = (me?.name?.split(/\s+/)[0] || "friend").trim();
+  // The name the user chose in Settings > Profile wins over the account's.
+  const profileName = useApp((s) => s.settings?.profile?.name?.trim());
+  const firstName = (profileName || me?.name?.split(/\s+/)[0] || "friend").trim();
   const [sending, setSending] = useState(false);
   const [inputValue, setInputValue] = useState(() => useApp.getState().starterDraft);
   useEffect(() => useApp.setState({ starterDraft: "" }), []);

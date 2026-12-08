@@ -71,6 +71,19 @@ pub struct ChatStreamRequest {
     /// What the user has open next to the chat (the Finance tab's selected stock).
     #[serde(default)]
     pub screen_context: Option<String>,
+    /// The press on an action card this message follows (a finished connect).
+    /// Recorded on the card, and the next turn gets a trusted note about it.
+    #[serde(default)]
+    pub card_answer: Option<CardAnswer>,
+    /// From the Chrome side panel: its tab and the tabs the user added.
+    #[serde(default)]
+    pub browser_scope: Option<crate::browser_scope::ScopeRequest>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct CardAnswer {
+    pub card_id: String,
+    pub value: String,
 }
 
 fn default_true() -> bool {
@@ -117,7 +130,10 @@ pub async fn health() -> impl IntoResponse {
 /// Whether the zbctl Chrome extension WebSocket is currently connected. The
 /// Settings UI polls this to show live browser-bridge connection state.
 pub async fn browser_bridge_status() -> impl IntoResponse {
-    Json(json!({ "connected": crate::browser_bridge::extension_connected().await }))
+    Json(json!({
+        "connected": crate::browser_bridge::extension_connected().await,
+        "paired": crate::extension_pair::paired_key().is_some(),
+    }))
 }
 
 /// cua-driver TCC permission status (Accessibility + Screen Recording) as
@@ -209,12 +225,17 @@ pub async fn me() -> impl IntoResponse {
 }
 
 pub fn display_name() -> String {
+    let chosen = settings::load_profile().name;
+    if !chosen.trim().is_empty() {
+        return chosen.trim().to_string();
+    }
     let p = crate::paths::onboarding_path();
     if p.exists() {
         if let Ok(content) = std::fs::read_to_string(&p) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
                 if let Some(name) = val.get("display_name").and_then(|v| v.as_str()) {
-                    if !name.trim().is_empty() {
+                    // "rWork User" is what older builds saved for a blank name.
+                    if !name.trim().is_empty() && name != "rWork User" {
                         return name.to_string();
                     }
                 }
@@ -222,7 +243,7 @@ pub fn display_name() -> String {
         }
     }
     
-    if let Ok(user) = std::env::var("USER") {
+    if let Ok(user) = std::env::var("USER").or_else(|_| std::env::var("USERNAME")) {
         if !user.trim().is_empty() {
             return user.trim().to_string();
         }
@@ -309,7 +330,12 @@ fn resolve_claude_code(settings: &settings::Settings, override_base_url: &str) -
         return None;
     }
     let env = read_claude_code_env();
-    let tok = env.get("ANTHROPIC_AUTH_TOKEN").or_else(|| env.get("ANTHROPIC_API_KEY")).filter(|t| !t.trim().is_empty())?;
+    // `sk-ant-oat…` is a Claude Pro/Max sign-in token, which Anthropic only
+    // allows in its own apps (docs/research/subscription-signin-terms.md).
+    let tok = env
+        .get("ANTHROPIC_AUTH_TOKEN")
+        .or_else(|| env.get("ANTHROPIC_API_KEY"))
+        .filter(|t| !t.trim().is_empty() && !t.trim().starts_with("sk-ant-oat"))?;
     let (base, custom) = match (override_base_url.is_empty(), env.get("ANTHROPIC_BASE_URL")) {
         (false, _) => (override_base_url.to_string(), true),
         (true, Some(b)) if !b.is_empty() => (b.clone(), true),
@@ -532,6 +558,18 @@ pub async fn get_providers() -> impl IntoResponse {
     if let Some(cc_entry) = synthesized_cc {
         models.push(cc_entry);
     }
+    for m in crate::chatgpt::models() {
+        models.push(serde_json::json!({
+            "id": format!("{}{}", crate::chatgpt::MODEL_PREFIX, m.slug),
+            "name": m.name,
+            "subtitle": "Your ChatGPT plan",
+            "shape": "openai",
+            "credential": crate::chatgpt::PROVIDER,
+            "model_id": m.slug,
+            "configured": true,
+            "synthesized": true,
+        }));
+    }
 
     // Prefer: 1) saved default_model if valid, 2) first configured model, 3) first model overall
     let default_model = if !s.default_model.is_empty() && models.iter().any(|m| m.get("id").and_then(|v| v.as_str()) == Some(&s.default_model)) {
@@ -611,6 +649,8 @@ pub struct SettingsPatch {
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
     pub account_tier: Option<String>,
+    /// Settings → Profile. Replaces the whole profile.
+    pub profile: Option<settings::Profile>,
 }
 
 pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse {
@@ -654,6 +694,10 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
         };
     }
 
+    if let Some(profile) = patch.profile {
+        s.profile = profile.clamp();
+    }
+
     settings::save(&mut s);
     Json(settings::public_view(&s))
 }
@@ -669,6 +713,11 @@ pub struct SettingsPublic {
     pub custom_models: Vec<settings::CustomModel>,
     pub telegram_chat_id: String,
     pub account_tier: String,
+    pub profile: settings::Profile,
+    /// The name zWork calls the user right now (profile, onboarding, or OS user).
+    pub display_name: String,
+    /// `memory::ENABLED`: the UI hides its memory screens when false.
+    pub memory_enabled: bool,
 }
 
 pub async fn list_chats() -> impl IntoResponse {
@@ -902,8 +951,25 @@ pub async fn chat_stream_route(
         chat.id
     });
 
-    let model_id = req.model.unwrap_or_else(|| "deepseek-flash".to_string());
+    // The Chrome side panel sends no model: it gets the one picked in Settings.
+    let model_id = req.model.filter(|m| !m.is_empty()).unwrap_or_else(|| {
+        let saved = crate::settings::load().default_model;
+        if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+    });
     let project_id = req.project_id.unwrap_or_default();
+
+    // A press on an action card: record it, and tell this turn's model in the
+    // trusted context block (never as message text, which anyone could type).
+    let card_note = req
+        .card_answer
+        .as_ref()
+        .and_then(|a| crate::cards::set_answer(&chat_id, &a.card_id, &a.value).ok())
+        .and_then(|card| crate::cards::answer_note(&card));
+    let extra = [screen_context_block(req.screen_context.as_deref()), card_note]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
 
     // Plan mode can be toggled by the explicit flag OR by keywords in the
     // message ("plan a feature", "create a plan", …). Mirrors the Python
@@ -920,6 +986,16 @@ pub async fn chat_stream_route(
         }
     }
 
+    let mut context = (!extra.is_empty()).then_some(extra);
+    if let Some(scope) = &req.browser_scope {
+        crate::browser_scope::set(&chat_id, scope);
+        let note = crate::browser_scope::describe(scope);
+        context = Some(match context {
+            Some(c) => format!("{c}\n\n{note}"),
+            None => note,
+        });
+    }
+
     let stream = run_agent_turn(
         chat_id,
         req.run_id,
@@ -931,7 +1007,7 @@ pub async fn chat_stream_route(
         req.auto_approve_destructive,
         req.artifact_mode,
         req.web_search_enabled,
-        screen_context_block(req.screen_context.as_deref()),
+        context,
         None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
     );
@@ -952,7 +1028,7 @@ fn screen_context_block(ctx: Option<&str>) -> Option<String> {
     let ctx: String = ctx?.trim().chars().take(400).collect();
     (!ctx.is_empty()).then(|| {
         format!("## What the user has open
-Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this stock\" or \"this company\", they mean this one.")
+Next to this chat the user is looking at: {ctx}. When they say \"it\", \"this\" or \"this page\", they mean this one.")
     })
 }
 
@@ -1064,17 +1140,13 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
     }
 
     // 2. Build zwork.md personalization instructions
-    let mut preferred_name = String::new();
+    let mut preferred_name = String::new(); // empty when left blank
     for ans in &body.answers {
         if ans.key == "name" || ans.key == "preferred_name" {
             preferred_name = ans.answer.trim().to_string();
             break;
         }
     }
-    if preferred_name.is_empty() {
-        preferred_name = "rWork User".to_string();
-    }
-
     // Map answers by key
     let mut by_key = std::collections::HashMap::new();
     let mut qna_lines = Vec::new();
@@ -1112,12 +1184,12 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
          - Match the **{}** tone — no filler, no over-explaining.\n\
          - Default reply length: **{}**.\n\
          - For multi-step work: {}.\n\
-         - Address me by my first name occasionally, never overdone.\n\
-         - Prioritize action and shipping over meta-discussion.\n\n\
+         {}\
+         - Get on with the task, and keep talk about how you will do it short.\n\n\
          ---\n\n\
          ## Raw onboarding answers (for reference)\n\n\
          {}\n",
-        preferred_name,
+        if preferred_name.is_empty() { "(not specified)" } else { &preferred_name },
         if profession.is_empty() { "(not specified)" } else { &profession },
         if goal.is_empty() { "(not specified)" } else { &goal },
         vibe,
@@ -1126,6 +1198,7 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
         vibe,
         verbosity,
         decision_behavior,
+        if preferred_name.is_empty() { "" } else { "- Address me by my first name occasionally, never overdone.\n" },
         qna_lines.join("\n")
     );
 
@@ -1178,7 +1251,12 @@ pub async fn list_projects() -> impl IntoResponse {
         for entry in entries.flatten() {
             let meta_path = entry.path().join("project.json");
             if let Ok(content) = std::fs::read_to_string(&meta_path) {
-                if let Ok(proj) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(mut proj) = serde_json::from_str::<serde_json::Value>(&content) {
+                    let id = proj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if let Some(folder) = project_folder_setting(&id) {
+                        proj["folder"] = json!(folder.to_string_lossy());
+                        proj["folder_missing"] = json!(!folder.is_dir());
+                    }
                     projects.push(proj);
                 }
             }
@@ -1202,11 +1280,26 @@ pub struct CreateProjectRequest {
     pub description: String,
     #[serde(default)]
     pub icon: String,
+    /// Where the project lives on disk. Empty: a new folder in Documents/zWork.
+    #[serde(default)]
+    pub folder: String,
 }
 
 pub async fn create_project(Json(req): Json<CreateProjectRequest>) -> impl IntoResponse {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let now = chrono::Utc::now().timestamp_millis();
+
+    let folder = if req.folder.trim().is_empty() {
+        default_project_folder(&req.name)
+    } else {
+        std::path::PathBuf::from(req.folder.trim())
+    };
+    if let Some(problem) = folder_problem(&folder) {
+        return Json(json!({ "error": problem }));
+    }
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        return Json(json!({ "error": format!("Couldn't make the folder: {e}") }));
+    }
 
     let project = serde_json::json!({
         "id": id,
@@ -1216,6 +1309,7 @@ pub async fn create_project(Json(req): Json<CreateProjectRequest>) -> impl IntoR
         "created_at": now,
         "updated_at": now,
         "chat_ids": [],
+        "folder": folder.to_string_lossy(),
     });
 
     let dir = crate::paths::project_dir(&id);
@@ -1223,6 +1317,8 @@ pub async fn create_project(Json(req): Json<CreateProjectRequest>) -> impl IntoR
     let meta_path = dir.join("project.json");
     let _ = std::fs::write(&meta_path, serde_json::to_string_pretty(&project).unwrap_or_default());
 
+    let mut project = project;
+    project["folder_missing"] = json!(false);
     Json(serde_json::json!({ "project": project }))
 }
 
@@ -1232,6 +1328,7 @@ pub struct UpdateProjectRequest {
     pub description: Option<String>,
     pub starred: Option<bool>,
     pub icon: Option<String>,
+    pub folder: Option<String>,
 }
 
 pub async fn update_project(
@@ -1258,19 +1355,56 @@ pub async fn update_project(
     if let Some(icon) = req.icon {
         project["icon"] = json!(icon);
     }
+    if let Some(folder) = req.folder {
+        let folder = std::path::PathBuf::from(folder.trim());
+        if let Some(problem) = folder_problem(&folder) {
+            return Json(json!({ "error": problem }));
+        }
+        if !folder.is_dir() {
+            return Json(json!({ "error": "That folder doesn't exist" }));
+        }
+        project["folder"] = json!(folder.to_string_lossy());
+    }
     project["updated_at"] = json!(chrono::Utc::now().timestamp_millis());
 
     let _ = std::fs::write(&meta_path, serde_json::to_string_pretty(&project).unwrap_or_default());
 
+    if let Some(folder) = project_folder_setting(&project_id) {
+        project["folder"] = json!(folder.to_string_lossy());
+        project["folder_missing"] = json!(!folder.is_dir());
+    }
     Json(json!({ "project": project }))
 }
 
-pub async fn delete_project(Path(project_id): Path<String>) -> impl IntoResponse {
+#[derive(Deserialize, Default)]
+pub struct DeleteProjectQuery {
+    #[serde(default)]
+    pub delete_chats: bool,
+}
+
+/// Removes the project's own data (instructions, notes). Its chats move out of
+/// it unless `delete_chats` is set. The folder the user chose is never touched.
+pub async fn delete_project(
+    Path(project_id): Path<String>,
+    Query(q): Query<DeleteProjectQuery>,
+) -> impl IntoResponse {
     let Some(dir) = safe_project_dir(&project_id) else {
         return Json(json!({ "ok": false, "error": "Project not found" }));
     };
     if !dir.exists() {
         return Json(json!({ "ok": false, "error": "Project not found" }));
+    }
+    for summary in chatstore::list_all() {
+        if summary.get("project_id").and_then(|v| v.as_str()) != Some(project_id.as_str()) {
+            continue;
+        }
+        let Some(chat_id) = summary.get("id").and_then(|v| v.as_str()) else { continue };
+        if q.delete_chats {
+            chatstore::delete(chat_id);
+        } else if let Some(mut chat) = chatstore::get(chat_id) {
+            chat.project_id = String::new();
+            chatstore::save(&chat);
+        }
     }
     match std::fs::remove_dir_all(&dir) {
         Ok(_) => Json(json!({ "ok": true })),
@@ -1629,6 +1763,32 @@ pub async fn answer_question(
     Json(json!({ "success": ok }))
 }
 
+// ─── Action cards ────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct AnswerCardBody {
+    pub value: String,
+}
+
+/// A press on an action card under a reply (`crate::cards`): "connected" or
+/// "dismissed" for a connect card, "opened" for a Settings card. Saved on the
+/// card so it shows the same after a reload. A finished connect continues
+/// through the chat stream (`card_answer`) so the agent hears about it.
+pub async fn answer_card(
+    Path((chat_id, card_id)): Path<(String, String)>,
+    Json(body): Json<AnswerCardBody>,
+) -> impl IntoResponse {
+    // A run still going rewrites its reply's activities as it works, which
+    // would drop the answer; the app waits for the run to end first.
+    if crate::agent::run_state::live_run(&chat_id).is_some() {
+        return Json(json!({ "success": false, "error": "busy" }));
+    }
+    match crate::cards::set_answer(&chat_id, &card_id, &body.value) {
+        Ok(card) => Json(json!({ "success": true, "card": card })),
+        Err(e) => Json(json!({ "success": false, "error": e })),
+    }
+}
+
 // ─── Chat truncate ───────────────────────────────────────────────────────────
 
 pub async fn truncate_message(
@@ -1738,7 +1898,8 @@ pub async fn activity_logs() -> impl IntoResponse {
 pub async fn get_project_memory(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("project_memory.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    // Empty content hides the project page's "What zWork remembers" panel.
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -1755,7 +1916,7 @@ pub async fn put_project_memory(
 pub async fn get_project_timeline(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("timeline.md");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -1827,13 +1988,95 @@ pub(crate) fn display_file_name(stored: &str) -> &str {
     }
 }
 
-/// Files the user added to a project, sorted by name: (stored name, shown name, full path, size).
+/// Where a project lives: the folder the user chose, or, for projects made
+/// before folders, its files folder in zWork's data. May not exist (moved, unplugged).
+pub(crate) fn project_folder_setting(project_id: &str) -> Option<std::path::PathBuf> {
+    let dir = safe_project_dir(project_id)?;
+    let meta = std::fs::read_to_string(dir.join("project.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())?;
+    match meta.get("folder").and_then(|v| v.as_str()).map(str::trim) {
+        Some(f) if !f.is_empty() => Some(std::path::PathBuf::from(f)),
+        _ => {
+            let files = dir.join("files");
+            let _ = std::fs::create_dir_all(&files);
+            Some(files)
+        }
+    }
+}
+
+/// The project's folder when it's there to work in.
+pub(crate) fn project_folder(project_id: &str) -> Option<std::path::PathBuf> {
+    project_folder_setting(project_id).filter(|p| p.is_dir())
+}
+
+/// A new, unused folder for a project: Documents/zWork/<name>, or <name> (2)…
+fn default_project_folder(name: &str) -> std::path::PathBuf {
+    let docs = dirs::document_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
+        .unwrap_or_else(|| crate::paths::home_dir().join("projects-files"));
+    let base = docs.join("zWork");
+    let clean: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = clean.trim().trim_matches('.').trim();
+    let clean = if clean.is_empty() { "Project" } else { clean };
+    let free = |p: &std::path::Path| !p.exists() || std::fs::read_dir(p).map_or(false, |mut d| d.next().is_none());
+    let first = base.join(clean);
+    if free(&first) {
+        return first;
+    }
+    (2..1000).map(|n| base.join(format!("{clean} ({n})"))).find(|p| free(p)).unwrap_or(first)
+}
+
+/// Why a folder can't hold a project, or None when it can.
+pub(crate) fn folder_problem(folder: &std::path::Path) -> Option<&'static str> {
+    if !folder.is_absolute() {
+        return Some("Choose a folder on this computer");
+    }
+    if folder.exists() && !folder.is_dir() {
+        return Some("That's a file, not a folder");
+    }
+    let norm = |p: &std::path::Path| p.components().collect::<std::path::PathBuf>();
+    let folder = norm(folder);
+    if folder.parent().is_none() {
+        return Some("Choose a folder inside your home folder, not the whole disk");
+    }
+    if let Some(home) = dirs::home_dir().map(|h| norm(&h)) {
+        if folder == home {
+            return Some("Choose a folder inside your home folder, not the home folder itself");
+        }
+        let roots = [dirs::document_dir(), dirs::desktop_dir(), dirs::download_dir()];
+        if roots.iter().flatten().any(|r| norm(r) == folder) {
+            return Some("Choose a folder inside Documents, Desktop or Downloads, not the whole of it");
+        }
+        if folder.starts_with(home.join("Library")) {
+            return Some("That folder belongs to the system");
+        }
+    }
+    if folder.starts_with(norm(&crate::paths::home_dir())) {
+        return Some("That folder is where zWork keeps its own data");
+    }
+    let s = folder.to_string_lossy().to_lowercase();
+    let system = ["/system", "/library", "/applications", "/usr", "/bin", "/sbin", "/etc", "/private", "/var", "/opt", "/dev", "/volumes/recovery"];
+    if cfg!(unix) && system.iter().any(|p| s == *p || s.starts_with(&format!("{p}/"))) {
+        return Some("That folder belongs to the system");
+    }
+    if cfg!(windows) && (s.contains(":\\windows") || s.contains(":\\program files") || s.contains(":\\programdata")) {
+        return Some("That folder belongs to the system");
+    }
+    None
+}
+
+/// Files at the top of a project's folder, sorted by name: (stored name, shown name, full path, size).
 pub(crate) fn project_files(project_id: &str) -> Vec<(String, String, std::path::PathBuf, u64)> {
-    let Some(dir) = safe_project_dir(project_id).map(|d| d.join("files")) else { return Vec::new() };
+    let Some(dir) = project_folder(project_id) else { return Vec::new() };
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
         .flatten()
+        .take(5000)
         .filter_map(|entry| {
             let path = entry.path();
             let meta = path.metadata().ok()?;
@@ -1841,7 +2084,7 @@ pub(crate) fn project_files(project_id: &str) -> Vec<(String, String, std::path:
                 return None;
             }
             let stored = path.file_name()?.to_string_lossy().to_string();
-            if stored.starts_with('.') {
+            if stored.starts_with('.') || stored.starts_with("~$") || stored == "desktop.ini" {
                 return None;
             }
             let shown = display_file_name(&stored).to_string();
@@ -1850,6 +2093,44 @@ pub(crate) fn project_files(project_id: &str) -> Vec<(String, String, std::path:
         .collect();
     files.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
     files
+}
+
+/// What the agent sees of a project's folder each turn: newest first, folders
+/// summarised, at most `limit` lines. Nothing is read, only listed.
+pub(crate) fn project_folder_listing(folder: &std::path::Path, limit: usize) -> (Vec<String>, usize) {
+    let mut entries: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(5000)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.starts_with("~$") || name == "desktop.ini" {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let line = if meta.is_dir() {
+                let count = std::fs::read_dir(entry.path()).map_or(0, |d| d.count());
+                format!("{name}/ (folder, {count} items)")
+            } else {
+                format!("{name} ({})", human_size(meta.len()))
+            };
+            Some((when, line))
+        })
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    let total = entries.len();
+    (entries.into_iter().take(limit).map(|(_, l)| l).collect(), total)
+}
+
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{} KB", b / (1 << 10)),
+        b => format!("{b} bytes"),
+    }
 }
 
 pub async fn list_project_files(Path(project_id): Path<String>) -> impl IntoResponse {
@@ -1866,8 +2147,8 @@ pub async fn upload_project_files(
     Path(project_id): Path<String>,
     Json(body): Json<UploadBody>,
 ) -> impl IntoResponse {
-    let Some(dir) = safe_project_dir(&project_id).map(|d| d.join("files")) else {
-        return Json(json!({ "error": "Project not found", "files": [] }));
+    let Some(dir) = project_folder(&project_id) else {
+        return Json(json!({ "error": "Can't find this project's folder", "files": [] }));
     };
     let _ = std::fs::create_dir_all(&dir);
     let mut created = Vec::new();
@@ -1903,10 +2184,10 @@ pub async fn delete_project_file(
     if filename.contains('/') || filename.contains('\\') || filename == "." || filename == ".." {
         return Json(json!({ "error": "Invalid filename" }));
     }
-    let Some(dir) = safe_project_dir(&project_id) else {
-        return Json(json!({ "error": "Project not found" }));
+    let Some(dir) = project_folder(&project_id) else {
+        return Json(json!({ "error": "Can't find this project's folder" }));
     };
-    let path = dir.join("files").join(&filename);
+    let path = dir.join(&filename);
     if path.is_file() {
         match std::fs::remove_file(&path) {
             Ok(()) => Json(json!({ "ok": true })),
@@ -2275,7 +2556,7 @@ pdf.output({})
 
 pub async fn screenshot() -> impl IntoResponse {
     // Use zbctl to capture the browser screenshot
-    match crate::zbctl::screenshot().await {
+    match crate::zbctl::screenshot(None).await {
         Ok(result) => {
             // zbctl returns a JSON object with dataUrl field
             if let Ok(val) = serde_json::from_str::<Value>(&result) {
@@ -3254,7 +3535,43 @@ mod claude_model_tests {
 
 #[cfg(test)]
 mod project_file_tests {
-    use super::{clean_file_name, display_file_name, free_file_path, safe_project_dir};
+    use super::{clean_file_name, display_file_name, folder_problem, free_file_path, project_folder_listing, safe_project_dir};
+
+    #[test]
+    fn project_folders_stay_out_of_whole_drives_and_system_places() {
+        let home = dirs::home_dir().unwrap();
+        assert!(folder_problem(std::path::Path::new("relative/path")).is_some());
+        assert!(folder_problem(std::path::Path::new("/")).is_some());
+        assert!(folder_problem(&home).is_some());
+        assert!(folder_problem(&home.join("Library/Caches/x")).is_some());
+        if let Some(docs) = dirs::document_dir() {
+            assert!(folder_problem(&docs).is_some());
+            assert!(folder_problem(&docs.join("Taxes 2026")).is_none());
+        }
+        assert!(folder_problem(&crate::paths::home_dir().join("projects")).is_some());
+        if cfg!(unix) {
+            assert!(folder_problem(std::path::Path::new("/System/Library")).is_some());
+            assert!(folder_problem(std::path::Path::new("/usr/local/bin")).is_some());
+        }
+    }
+
+    #[test]
+    fn the_folder_listing_is_newest_first_and_capped() {
+        let dir = std::env::temp_dir().join(format!("zwork-pl-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("Receipts")).unwrap();
+        std::fs::write(dir.join(".DS_Store"), b"x").unwrap();
+        for n in 0..5 {
+            std::fs::write(dir.join(format!("f{n}.txt")), vec![0u8; 2048]).unwrap();
+        }
+        let (lines, total) = project_folder_listing(&dir, 3);
+        assert_eq!(total, 6);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| !l.contains(".DS_Store")));
+        let (all, _) = project_folder_listing(&dir, 10);
+        assert!(all.iter().any(|l| l == "Receipts/ (folder, 0 items)"));
+        assert!(all.iter().any(|l| l == "f0.txt (2 KB)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn upload_names_stay_inside_the_folder() {

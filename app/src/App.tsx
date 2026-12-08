@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ExternalLink, X, AlertTriangle, PanelLeft, Search } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Landing } from "./components/Landing";
@@ -10,6 +10,7 @@ import { dragRegionAttrs, onDragMouseDown } from "./lib/drag";
 import { hasTrafficLights, IS_TAURI, modShortcut, usesIntegratedTitleBar } from "./lib/platform";
 import { api, IS_WEB } from "./lib/api";
 import { COMPANION_ENABLED, startCompanionBridge } from "./lib/companionBus";
+import { watchInbox } from "./lib/notify";
 import { loadZoom, applyZoom, zoomIn, zoomOut, zoomReset } from "./lib/zoom";
 import { useTranslucencyPref, nativeVibrancySupported } from "./lib/translucency";
 import { recordTelemetry, setTelemetryEnabled, startTelemetrySession, stopTelemetrySession } from "./lib/telemetry";
@@ -281,6 +282,12 @@ export default function App() {
   // Tell the desktop companion when chats here start and finish.
   useEffect(() => (COMPANION_ENABLED && IS_TAURI && !IS_WEB ? startCompanionBridge() : undefined), []);
 
+  // Keep the Inbox badge current and notify when a scheduled task leaves something new.
+  useEffect(
+    () => (IS_TAURI && !IS_WEB && !previewMode ? watchInbox((n) => useApp.setState({ inboxUnreadCount: n })) : undefined),
+    [previewMode],
+  );
+
   // Re-register the saved overlay shortcut on every main-window launch.
   // Rust can't read webview localStorage, so the Tauri boot path hardcodes the
   // default shortcut — without this, a user's custom binding only gets restored
@@ -511,7 +518,13 @@ export default function App() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        openLanding();
+        // Inside a project's sidebar, a new chat starts in that project.
+        const { sidebarProjectId, openProject } = useApp.getState();
+        if (sidebarProjectId) openProject(sidebarProjectId);
+        else openLanding();
+      } else if (mod && e.key === "[" && useApp.getState().sidebarProjectId) {
+        e.preventDefault();
+        useApp.getState().setSidebarProject(null);
       } else if (mod && e.key === "\\") {
         e.preventDefault();
         toggleSidebar();
@@ -548,7 +561,14 @@ export default function App() {
   }, [openLanding, toggleSidebar, setView, setSearchOpen, triggerFocusChatInput, keybindingsOpen, setKeybindingsOpen]);
 
   const [showLandingOverlay, setShowLandingOverlay] = useState(showLanding);
-  const [particlesExiting, setParticlesExiting] = useState(false);
+  // After a send the start page fades out over the chat. It is leaving from
+  // the first frame the chat shows, so from then on it can't take clicks,
+  // focus or screen-reader attention away from the chat.
+  const landingLeaving = showLandingOverlay && !showLanding;
+  const landingOverlayRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (landingOverlayRef.current) landingOverlayRef.current.inert = landingLeaving;
+  }, [landingLeaving, showLandingOverlay]);
   const panelFallback = (
     <div className="flex h-full w-full items-center justify-center bg-paper">
       <div className="rounded-2xl border border-line bg-paper-raised px-4 py-2 text-[12.5px] text-ink-muted">
@@ -560,15 +580,10 @@ export default function App() {
   useEffect(() => {
     if (showLanding) {
       setShowLandingOverlay(true);
-      setParticlesExiting(false);
       return;
     }
     if (showLandingOverlay) {
-      setParticlesExiting(true);
-      const t = window.setTimeout(() => {
-        setShowLandingOverlay(false);
-        setParticlesExiting(false);
-      }, 340);
+      const t = window.setTimeout(() => setShowLandingOverlay(false), 340);
       return () => window.clearTimeout(t);
     }
   }, [showLanding, showLandingOverlay]);
@@ -736,13 +751,14 @@ export default function App() {
               )}
               {showLandingOverlay && (
                 <div
+                  ref={landingOverlayRef}
                   className={cn(
                     "absolute inset-0 z-10 transition-opacity duration-300 ease-out",
-                    particlesExiting ? "opacity-0" : "opacity-100",
+                    landingLeaving ? "pointer-events-none opacity-0" : "opacity-100",
                   )}
                 >
                   <Landing
-                    particlesExiting={particlesExiting}
+                    particlesExiting={landingLeaving}
                     updateCard={updateCard}
                     updateProgress={updateProgress}
                     onUpdate={updateCard ? runUpdate : undefined}

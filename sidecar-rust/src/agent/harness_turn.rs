@@ -308,8 +308,17 @@ impl NativeTool {
         let turn = shared.turn();
         llm_trace(&shared.chat_id, turn, "tool_dispatch", json!({ "id": tc_id, "name": self.name, "input": params }));
 
-        if !shared.permission_gate(&self.name, evaluate_tool_risk(&self.name, &params), tc_id, &params).await {
+        // A chat from the Chrome side panel may use its own tab freely; other
+        // tabs, new tabs and web searches ask first (browser_scope.rs).
+        let mut params = params;
+        let scope_risk = crate::browser_scope::check(&shared.chat_id, &self.name, &mut params);
+        let scope_asks = matches!(scope_risk, Some(Risk::Destructive { .. }));
+        let risk = if scope_asks { scope_risk.unwrap() } else { evaluate_tool_risk(&self.name, &params) };
+        if !shared.permission_gate(&self.name, risk, tc_id, &params).await {
             return Err(shared.denied(&self.name, tc_id).await);
+        }
+        if scope_asks {
+            crate::browser_scope::grant(&shared.chat_id, &self.name, &params);
         }
 
         let (running, finished) = step_labels(&self.name, &params);
@@ -507,6 +516,66 @@ impl AgentTool for UseAppTool {
         _on_update: AgentToolUpdateCallback,
     ) -> ToolFuture<'a> {
         Box::pin(self.run(params))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// show_card: a button under the reply (connect an app, open Settings)
+// ---------------------------------------------------------------------------
+
+/// Puts an action card under the reply (see `crate::cards`). It changes
+/// nothing by itself, so it runs without the permission gate; the card is
+/// saved on the reply's activities so it comes back when the chat reopens.
+struct ShowCardTool {
+    /// Apps the user has connected (all of them, not only a crew's), so a
+    /// card never offers one they already have.
+    connected: Vec<String>,
+    shared: Arc<TurnShared>,
+}
+
+impl ShowCardTool {
+    async fn run(&self, tc_id: &str, params: Value) -> Result<AgentToolResult, String> {
+        let shared = &self.shared;
+        llm_trace(&shared.chat_id, shared.turn(), "tool_dispatch", json!({ "id": tc_id, "name": crate::cards::TOOL_NAME, "input": params }));
+        let outcome = crate::cards::build(&params, &self.connected);
+        let (ok, message) = match &outcome {
+            Ok(card) => {
+                shared.upsert_activity(crate::cards::activity(card));
+                shared.persist().await;
+                shared.send(json!({ "type": "card", "tool_use_id": tc_id, "card": card })).await;
+                (true, crate::cards::tool_reply(card))
+            }
+            Err(e) => (false, e.clone()),
+        };
+        shared
+            .send(json!({ "type": "tool_result", "tool": crate::cards::TOOL_NAME, "ok": ok, "message": message, "tool_use_id": tc_id }))
+            .await;
+        if ok {
+            Ok(AgentToolResult::text(message))
+        } else {
+            Err(message)
+        }
+    }
+}
+
+impl AgentTool for ShowCardTool {
+    fn name(&self) -> &str {
+        crate::cards::TOOL_NAME
+    }
+    fn description(&self) -> &str {
+        crate::cards::DESCRIPTION
+    }
+    fn parameters(&self) -> Value {
+        crate::cards::parameters()
+    }
+    fn execute<'a>(
+        &'a self,
+        tool_call_id: &'a str,
+        params: Value,
+        _signal: Option<&'a AbortSignal>,
+        _on_update: AgentToolUpdateCallback,
+    ) -> ToolFuture<'a> {
+        Box::pin(self.run(tool_call_id, params))
     }
 }
 
@@ -989,6 +1058,17 @@ fn compaction_reason(reason: &crate::harness::runtime::events::StructuralReason)
     }
 }
 
+/// Where a turn works: the chat's project folder when it has one that exists,
+/// otherwise the sidecar's own working folder (as before projects had folders).
+fn turn_cwd(project_id: &str) -> String {
+    if !project_id.is_empty() {
+        if let Some(folder) = crate::server::project_folder(project_id) {
+            return folder.to_string_lossy().to_string();
+        }
+    }
+    std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| ".".to_string())
+}
+
 /// One durable attempt: a fresh per-run session (crash-resumable artifact
 /// under `~/.zwork/sessions/`), the harness facade over it, the doom-loop
 /// guard on the hook registry, the event mapper, and the prompt driven to
@@ -1026,7 +1106,8 @@ async fn run_durable_once(
     // api key itself is never persisted). App namespace, not pi.*.
     {
         use crate::harness::session::values::value;
-        let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        let project_id = crate::chatstore::get(&shared.chat_id).map(|c| c.project_id).unwrap_or_default();
+        let cwd = turn_cwd(&project_id);
         let writes = [
             ("turn.chat_id", json!(shared.chat_id)),
             ("turn.run_id", json!(shared.run_id)),
@@ -1358,9 +1439,21 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
             // reloaded chat shows only the final answer (the text after
             // the last tool call); the frontend mirrors this by demoting
             // the same text into its process panel.
+            // A card is the exception: the sentence before it says why the
+            // user should press it, so it stays in the answer, above the card.
             let had_narration = {
                 let mut text = shared.accumulated_text.lock_unpoisoned();
-                if text.is_empty() { false } else { text.clear(); true }
+                if text.is_empty() {
+                    false
+                } else if tool_call.name == crate::cards::TOOL_NAME {
+                    if !text.ends_with("\n\n") {
+                        text.push_str("\n\n");
+                    }
+                    false
+                } else {
+                    text.clear();
+                    true
+                }
             };
             if had_narration {
                 shared.persist().await;
@@ -1493,6 +1586,14 @@ fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
         configured: true,
     };
 
+    // Must not fall through to the router below: these turns are the user's.
+    if let Some(slug) = model_id.strip_prefix(crate::chatgpt::MODEL_PREFIX) {
+        let r = unconfigured(crate::chatgpt::PROVIDER, crate::chatgpt::API_BASE, Some(Api::OpenAIResponses), slug.to_string(), "Your ChatGPT plan");
+        if !crate::chatgpt::connected() {
+            return r;
+        }
+        return Resolved { api_key: crate::chatgpt::KEY_PLACEHOLDER.into(), configured: true, ..r };
+    }
     if model_id == "__claude_code__" {
         let cc_model = crate::server::read_claude_code_model().unwrap_or_default();
         let real = if cc_model.is_empty() || cc_model == "(default)" { "claude-sonnet-4-5".to_string() } else { cc_model };
@@ -1561,6 +1662,11 @@ fn build_model(r: &Resolved, model_id: &str, tag: Option<&RouterTag>) -> Model {
     model.context_window = context_window_for(model.context_window);
     if r.provider == "zwork_router" {
         configure_router_model(&mut model);
+    }
+    if r.provider == crate::chatgpt::PROVIDER {
+        // Every plan model reasons, and nothing is billed per token.
+        model.reasoning = true;
+        model.cost = Default::default();
     }
     // Router / gateway keys aren't Anthropic keys: they authenticate with a
     // bearer token in addition to x-api-key (matches the legacy loop).
@@ -1637,7 +1743,8 @@ fn clean_title(raw: &str) -> Option<String> {
 
 /// The model an unattended run should use: `preferred` when it has
 /// credentials, else the default model, else the first model the user has a
-/// key for. `None` when nothing is set up (signed out, no keys).
+/// key for. `None` when nothing is set up (signed out, no keys). Never the
+/// user's ChatGPT plan: background use of it needs their express consent.
 pub fn usable_model(preferred: Option<&str>) -> Option<String> {
     let s = settings::load();
     let default = if s.default_model.is_empty() { "zwork-auto" } else { s.default_model.as_str() };
@@ -1645,6 +1752,7 @@ pub fn usable_model(preferred: Option<&str>) -> Option<String> {
         .into_iter()
         .chain([default])
         .chain(s.custom_models.iter().map(|m| m.id.as_str()))
+        .filter(|id| !id.starts_with(crate::chatgpt::MODEL_PREFIX))
         .find(|id| resolve_model(id, &s).configured)
         .map(str::to_string);
     found
@@ -1866,10 +1974,15 @@ pub fn run_agent_turn(
             }))
             .await;
         if !resolved.configured {
+            let message = if resolved.provider == crate::chatgpt::PROVIDER {
+                "Your ChatGPT plan isn't connected. Connect it in Settings → Models, or pick another model."
+            } else {
+                "No model credentials are configured. Add an API key in Settings to start chatting."
+            };
             let _ = tx
                 .send(json!({
                     "type": "needs_setup",
-                    "message": "No model credentials are configured. Add an API key in Settings to start chatting."
+                    "message": message
                 }))
                 .await;
             let _ = tx.send(json!({ "type": "done" })).await;
@@ -1879,14 +1992,19 @@ pub fn run_agent_turn(
         let tag = RouterTag { run_id: &run_id, chat_id: &chat_id, project_id: &project_id, trigger: trigger_for(&run_id) };
         let model = build_model(&resolved, &resolved.real_model_id, Some(&tag));
         let compaction_model = {
-            let id = compaction_model_id(resolved.shape(), &resolved.real_model_id);
+            // A plan only offers its own list, so summarize on the same model.
+            let id = if resolved.provider == crate::chatgpt::PROVIDER {
+                resolved.real_model_id.clone()
+            } else {
+                compaction_model_id(resolved.shape(), &resolved.real_model_id)
+            };
             build_model(&resolved, &id, Some(&tag))
         };
 
         // ── System prompt (unchanged from the legacy loop) ──────────────
         let user_name = crate::server::display_name();
         let os_name = std::env::consts::OS.to_string();
-        let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| ".".to_string());
+        let cwd = turn_cwd(&project_id);
         let include_academic = crate::tools::wants_specialist_tools(&user_message);
         let skills_list = crate::skills::format_for_system_prompt(include_academic);
         let skills = crate::skills::list_skills();
@@ -1896,6 +2014,7 @@ pub fn run_agent_turn(
         let crew_member = crate::crewstore::get(&chat.crew_id);
         let mut composio_schemas = crate::connectors::composio::all_tool_schemas().await;
         let mut composio_apps = crate::connectors::composio::connected_apps().await;
+        let all_connected_apps = composio_apps.clone();
         if let Some(member) = &crew_member {
             composio_schemas.retain(|schema| {
                 let name = schema["name"].as_str().unwrap_or("");
@@ -1916,25 +2035,49 @@ pub fn run_agent_turn(
                 .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
                 .unwrap_or_default();
             let mut ctx = std::fs::read_to_string(dir.join("context.md")).unwrap_or_default();
-            let memory = std::fs::read_to_string(dir.join("project_memory.md")).unwrap_or_default();
+            let memory = if crate::memory::ENABLED {
+                std::fs::read_to_string(dir.join("project_memory.md")).unwrap_or_default()
+            } else {
+                String::new()
+            };
             if !memory.trim().is_empty() {
                 ctx.push_str("\n\n### Notes from earlier work in this project\n\n");
                 ctx.push_str(memory.trim());
             }
-            // The Projects page tells the user their files are used in every chat here,
-            // so the model has to know they exist and where.
-            let files = crate::server::project_files(&project_id);
-            if !files.is_empty() {
-                ctx.push_str(
-                    "\n\n### Files in this project\n\nThe user added these files to the project. \
-                     Read the ones that matter for the request (use extract_document for PDFs and Office files):\n",
-                );
-                for (_, shown, path, _) in files.iter().take(50) {
-                    ctx.push_str(&format!("- {} ({})\n", shown, path.display()));
+            // The project's folder is where this chat works: relative paths start
+            // there, files it makes are saved there, and it sees what's in it.
+            match crate::server::project_folder_setting(&project_id) {
+                Some(folder) if folder.is_dir() => {
+                    let (lines, total) = crate::server::project_folder_listing(&folder, 200);
+                    ctx.push_str(&format!(
+                        "\n\n### Project folder\n\nThis project lives in `{f}`. It is your working folder: relative paths start there, \
+                         and when the user mentions a file they usually mean one in it. Save the files you make for this project in \
+                         this folder (not in the outputs folder) and write each file's full path. Read a file only when the request \
+                         needs it (use extract_document for PDFs and Office files). Never delete, move or overwrite the user's own files \
+                         here unless they ask.\n",
+                        f = folder.display()
+                    ));
+                    if lines.is_empty() {
+                        ctx.push_str("\nThe folder is empty.\n");
+                    } else {
+                        ctx.push_str("\nWhat's in it now, newest first:\n");
+                        for line in &lines {
+                            ctx.push_str(&format!("- {line}\n"));
+                        }
+                        if total > lines.len() {
+                            ctx.push_str(&format!("- …and {} more\n", total - lines.len()));
+                        }
+                    }
                 }
-                if files.len() > 50 {
-                    ctx.push_str(&format!("- …and {} more in {}\n", files.len() - 50, dir.join("files").display()));
+                Some(folder) => {
+                    ctx.push_str(&format!(
+                        "\n\n### Project folder\n\nThis project's folder `{}` can't be found right now (moved, renamed or on a drive \
+                         that isn't connected). Save files to the outputs folder as usual, and tell the user once that the project's \
+                         folder is missing; they can point zWork at it again from the project page.\n",
+                        folder.display()
+                    ));
                 }
+                None => {}
             }
             (name, ctx)
         } else {
@@ -2064,6 +2207,10 @@ pub fn run_agent_turn(
         let mut schemas = get_tool_schemas(plan_mode);
         let include_finance = chat.crew_id == crate::crewstore::FINANCE_ID || crate::tools::wants_finance_tools(&user_message);
         schemas.retain(|s| crate::tools::tool_in_turn(s["name"].as_str().unwrap_or(""), include_academic, include_finance));
+        // With memory off, save_memory only keeps a scheduled job's own notes.
+        if !crate::memory::ENABLED && crate::schedulestore::task_for_chat(&chat.id).is_none() {
+            schemas.retain(|s| s["name"] != "save_memory");
+        }
         let use_app = UseAppTool::new(&composio_schemas, &shared);
         schemas.extend(composio_schemas);
         let mut tools: Vec<DynTool> = schemas
@@ -2072,6 +2219,7 @@ pub fn run_agent_turn(
             .map(|t| Arc::new(t) as DynTool)
             .collect();
         tools.extend(use_app.map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
+        tools.push(Arc::new(ShowCardTool { connected: all_connected_apps, shared: shared.clone() }) as DynTool);
         // pi core tools. Plan mode keeps only the read-only ones.
         let supports_images: crate::harness::tools::SupportsImagesFn = {
             let has_image = model.input.contains(&InputType::Image);
@@ -2800,6 +2948,8 @@ async fn resume_one_interrupted(
         .map(|t| Arc::new(t) as DynTool)
         .collect();
     tools.extend(use_app.map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
+    let connected = crate::connectors::composio::connected_apps().await;
+    tools.push(Arc::new(ShowCardTool { connected, shared: shared.clone() }) as DynTool);
     let supports_images: crate::harness::tools::SupportsImagesFn = {
         let has_image = model.input.contains(&InputType::Image);
         Arc::new(move || has_image)

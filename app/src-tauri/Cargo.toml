@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +31,7 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 # shortcut: pinned because 2.7 forces a Tauri and wry upgrade; unpin with the next Tauri bump.
 tauri-plugin-autostart = "=2.5.1"
+tauri-plugin-notification = "2"
 
 # The Dock icon choice (Settings > Appearance). Same versions Tauri already builds.
 [target.'cfg(target_os = "macos")'.dependencies]

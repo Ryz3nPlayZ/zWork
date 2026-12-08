@@ -22,7 +22,9 @@ import {
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
 import { isMacOS } from "./platform";
+import { notifyInBackground } from "./notify";
 import { invoke } from "@tauri-apps/api/core";
+import { answerCard, attachCard, parseCard, type ActionCardData, type CardAnswer } from "./cards";
 import { setTelemetryEnabled, trackError, recordTelemetry } from "./telemetry";
 import {
   emitChatListChanged,
@@ -228,6 +230,8 @@ export type MessagePart =
       /** Set while a destructive-tool permission gate is awaiting the user's
        *  Allow/Deny decision. Carries the gate_id the backend is waiting on. */
       pendingGate?: { gateId: string; reason: string };
+      /** The action card this call put under the reply (`show_card`). */
+      card?: ActionCardData;
     }
   | {
       /** A user-facing recovery hint surfaced when automation failed due to a
@@ -359,6 +363,7 @@ export function normalizeToParts(msg: {
       input: a.input,
       result: a.result,
       ok: a.ok,
+      card: parseCard(a.card),
     });
   }
   return parts;
@@ -461,6 +466,8 @@ export interface Activity {
   input?: unknown;
   result?: string;
   ok?: boolean;
+  /** An action card (`show_card`), with the person's answer once they press it. */
+  card?: unknown;
 }
 
 /**
@@ -572,15 +579,43 @@ export interface Chat {
   queuedItems?: QueuedItem[];
 }
 
+const FINANCE_PREF_KEY = "zwork.sidebar.finance";
+
+function loadFinancePref(): boolean | null {
+  try {
+    const v = localStorage.getItem(FINANCE_PREF_KEY);
+    if (v === "on") return true;
+    if (v === "off") return false;
+  } catch {}
+  return null;
+}
+
 export type View = "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
 
+const SETTINGS_PAGES: Partial<Record<View, SettingsSection>> = {
+  analytics: "usage",
+  connectors: "connectors",
+  skills: "skills",
+};
+
 export type SettingsSection =
+  | "profile"
   | "account"
   | "plan"
   | "general"
+  | "appearance"
+  | "computer"
+  | "privacy"
   | "memory"
   | "models"
-  | "integrations";
+  | "integrations"
+  | "usage"
+  | "notifications"
+  | "shortcuts"
+  | "voice"
+  | "connectors"
+  | "skills"
+  | "help";
 
 export type ChatBucket = "Today" | "This week" | "Earlier";
 
@@ -745,11 +780,29 @@ interface AppState {
   projects: Project[];
   activeProjectId: string | null;
   setActiveProject: (id: string | null) => void;
+  /** The project the sidebar has slid into, or null for the home list (every chat). */
+  sidebarProjectId: string | null;
+  setSidebarProject: (id: string | null) => void;
+  /** Opens a project: its page in the main area and its own list in the sidebar. */
+  openProject: (id: string) => void;
+  /** Set to open the New project dialog on the Projects page. */
+  newProjectOpen: boolean;
+  setNewProjectOpen: (v: boolean) => void;
+  /** A project whose page should open with its instructions editor showing. */
+  projectInstructionsRequest: string | null;
+  /** Whether Finance has a row in the sidebar. null = never chosen (shown if the user has finance chats). */
+  showFinance: boolean | null;
+  setShowFinance: (v: boolean) => void;
   refreshProjects: () => Promise<void>;
   /** Creates the project and resolves to its id. */
-  createProject: (name: string, description?: string, icon?: string) => Promise<string | undefined>;
-  updateProject: (id: string, data: { name?: string; description?: string; starred?: boolean; icon?: string }) => Promise<void>;
-  deleteProject: (id: string) => Promise<void>;
+  /** Throws with a message the user can read when the folder can't be used. */
+  createProject: (name: string, description?: string, icon?: string, folder?: string) => Promise<string | undefined>;
+  updateProject: (
+    id: string,
+    data: { name?: string; description?: string; starred?: boolean; icon?: string; folder?: string },
+  ) => Promise<void>;
+  /** Its chats move to the main list unless deleteChats is set. */
+  deleteProject: (id: string, opts?: { deleteChats?: boolean }) => Promise<void>;
 
   // Memory / user-md content (cached for settings editor)
   memoryContent: string;
@@ -822,6 +875,8 @@ interface AppState {
   openChat: (id: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
   renameChat: (id: string, title: string) => Promise<void>;
+  /** Moves a chat into a project, or out of one with null. Its next reply uses that project's folder. */
+  moveChatToProject: (id: string, projectId: string | null) => Promise<void>;
   answerQuestion: (chatId: string, answer: string) => Promise<void>;
   /** Resolve a pending destructive-tool permission gate (Allow / Deny). */
   resolveGate: (chatId: string, messageId: string, gateId: string, allow: boolean) => Promise<void>;
@@ -834,8 +889,12 @@ interface AppState {
       attachments?: SendAttachment[];
       /** Re-attach to the chat's run that is still going (after a reload); `text` is ignored. */
       resume?: boolean;
+      /** The press on an action card this message follows (a finished connect). */
+      cardAnswer?: { cardId: string; value: CardAnswer };
     },
   ) => Promise<void>;
+  /** Show a press on an action card in the reply (the card component saves it). */
+  markCardAnswer: (chatId: string, cardId: string, answer: CardAnswer) => void;
   retry: () => Promise<void>;
   regenerateMessage: (messageId: string) => Promise<void>;
   flagBadResponse: (messageId: string) => void;
@@ -980,7 +1039,13 @@ export const useApp = create<AppState>((set, get) => ({
     set({ sidebarOpen: v });
   },
   view: "chat",
-  setView: (v) => set({ view: v }),
+  // On the desktop app Usage, Connected apps and Skills are Settings sections;
+  // the old page names still lead there.
+  setView: (v) => {
+    const section = IS_WEB ? undefined : SETTINGS_PAGES[v];
+    if (section) set({ view: "settings", settingsSection: section });
+    else set({ view: v });
+  },
   settingsSection: null,
   openSettings: (section) =>
     set({ view: "settings", settingsSection: section ?? null }),
@@ -1111,6 +1176,19 @@ export const useApp = create<AppState>((set, get) => ({
   projects: [],
   activeProjectId: null,
   setActiveProject: (id) => set({ activeProjectId: id }),
+  sidebarProjectId: null,
+  setSidebarProject: (id) => set({ sidebarProjectId: id }),
+  openProject: (id) => set({ view: "projects", activeProjectId: id, sidebarProjectId: id }),
+  newProjectOpen: false,
+  setNewProjectOpen: (v) => set({ newProjectOpen: v }),
+  projectInstructionsRequest: null,
+  showFinance: loadFinancePref(),
+  setShowFinance: (v) => {
+    try {
+      localStorage.setItem(FINANCE_PREF_KEY, v ? "on" : "off");
+    } catch {}
+    set({ showFinance: v });
+  },
   memoryContent: "",
   userMdContent: "",
 
@@ -1243,22 +1321,29 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) { console.warn("refreshProjects failed:", e) }
   },
 
-  createProject: async (name, description, icon) => {
-    const res = await api.createProject(name, description, icon);
+  createProject: async (name, description, icon, folder) => {
+    const res = await api.createProject(name, description, icon, folder);
+    if (res.error) throw new Error(res.error);
     await get().refreshProjects();
     return res.project?.id;
   },
 
 
   updateProject: async (id, data) => {
-    await api.updateProject(id, data);
+    const res = await api.updateProject(id, data);
     await get().refreshProjects();
+    if (res.error) throw new Error(res.error);
   },
 
 
-  deleteProject: async (id) => {
-    await api.deleteProject(id);
-    set((s) => ({ projects: s.projects.filter((p) => p.id !== id) }));
+  deleteProject: async (id, opts) => {
+    await api.deleteProject(id, opts);
+    set((s) => ({
+      projects: s.projects.filter((p) => p.id !== id),
+      activeProjectId: s.activeProjectId === id ? null : s.activeProjectId,
+      sidebarProjectId: s.sidebarProjectId === id ? null : s.sidebarProjectId,
+    }));
+    await get().refreshChats();
   },
 
   refreshMemory: async () => {
@@ -1630,13 +1715,13 @@ export const useApp = create<AppState>((set, get) => ({
       set({ chatSummaries: demoSummariesFromChats(get().chats) });
       return;
     }
-    // No early return while offline: a successful list is how the app notices the backend is back.
+    // Don't clear backendOffline here: only the banner's retry may, since it also re-runs bootstrap (providers, settings).
     try {
       const { chats } = await api.listChats();
       // Filter out automation chats (scheduled-task runs) — they surface inside
       // the scheduled task's run history, not in the main chat list.
       const visible = chats.filter((c) => c.kind !== "automation");
-      set({ chatSummaries: visible, backendOffline: false });
+      set({ chatSummaries: visible });
     } catch (e) {
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.
@@ -1874,6 +1959,21 @@ export const useApp = create<AppState>((set, get) => ({
     void emitChatListChanged();
   },
 
+  moveChatToProject: async (id, projectId) => {
+    await api.setChatProject(id, projectId ?? "");
+    set((s) => {
+      const c = s.chats[id];
+      return {
+        chatSummaries: s.chatSummaries.map((x) => (x.id === id ? { ...x, project_id: projectId ?? undefined } : x)),
+        chats: c ? { ...s.chats, [id]: { ...c, projectId } } : s.chats,
+        activeProjectId: s.activeChatId === id && s.view === "chat" ? projectId : s.activeProjectId,
+      };
+    });
+    await get().refreshChats();
+    void get().refreshProjects();
+    void emitChatListChanged();
+  },
+
   renameChat: async (id, title) => {
     try {
       await api.renameChat(id, title);
@@ -1885,6 +1985,17 @@ export const useApp = create<AppState>((set, get) => ({
     });
     await get().refreshChats();
     void emitChatListChanged();
+  },
+
+  markCardAnswer: (chatId, cardId, answer) => {
+    set((s) => {
+      const c = s.chats[chatId];
+      if (!c) return s;
+      const msgs = c.messages.map((m) =>
+        m.parts.some((p) => p.kind === "tool" && p.card?.id === cardId) ? withParts(m, answerCard(m.parts, cardId, answer)) : m,
+      );
+      return { chats: { ...s.chats, [chatId]: { ...c, messages: msgs } } };
+    });
   },
 
   answerQuestion: async (chatId, answer) => {
@@ -2254,7 +2365,6 @@ export const useApp = create<AppState>((set, get) => ({
     // Clear any previous subagent state
     set({ subagents: [] });
 
-    const model = pickAvailableModel(get().providers, get().model);
     const planMode = options?.planMode ?? get().planMode;
     const autoApproveDestructive = options?.autoApproveDestructive ?? get().autoApproveDestructive;
     const activeProjectId = get().activeProjectId;
@@ -2397,6 +2507,12 @@ export const useApp = create<AppState>((set, get) => ({
     };
     armWatchdog();
 
+    // Right after launch the model list may not have loaded yet, and `model`
+    // is still "". A message sent then went out with no model and came back
+    // as "Open Settings". The message already shows, so wait for the list here.
+    if (!get().providers) await get().refreshProviders();
+    const model = pickAvailableModel(get().providers, get().model);
+
     try {
       await streamChat(
         {
@@ -2414,6 +2530,9 @@ export const useApp = create<AppState>((set, get) => ({
           history: priorHistory,
           resume,
           screen_context: get().view === "finance" ? get().financeFocus || undefined : undefined,
+          card_answer: options?.cardAnswer
+            ? { card_id: options.cardAnswer.cardId, value: options.cardAnswer.value }
+            : undefined,
         },
         (evt) => {
           // Any event means the stream is alive — push the silence watchdog
@@ -2458,6 +2577,16 @@ export const useApp = create<AppState>((set, get) => ({
                 };
               });
               void emitChatListChanged();
+            }
+          } else if (evt.type === "connection_lost") {
+            // The engine didn't answer and the send is retrying. If a quick
+            // health check fails too, show the offline banner now rather than
+            // after every retry (about 15 s). It clears itself once the engine is back.
+            if (!IS_WEB && !get().backendOffline) {
+              void api.waitForBackend(1).catch(() => {
+                api.logEvent("offline: a send couldn't reach the engine and neither could a health check");
+                set({ backendOffline: true });
+              });
             }
           } else if (evt.type === "status") {
             set((s) => {
@@ -2555,7 +2684,9 @@ export const useApp = create<AppState>((set, get) => ({
                   done: false,
                 };
                 // Text streamed before this tool call is narration, not the
-                // answer — demote it into the process panel.
+                // answer — demote it into the process panel. A card is the
+                // exception: the sentence before it says why to press it.
+                if (evt.name === "show_card") return withParts(m, [...m.parts, toolPart]);
                 return withParts(m, [...demoteTrailingTextToNarration(m.parts), toolPart]);
               });
               return {
@@ -2608,6 +2739,7 @@ export const useApp = create<AppState>((set, get) => ({
               };
             });
           } else if (evt.type === "ask_question") {
+            notifyInBackground("needsYou", get().chats[localId]?.title || "zWork", evt.question || "zWork has a question for you.");
             set((s) => {
               const c = s.chats[localId];
               if (!c) return s;
@@ -2624,6 +2756,18 @@ export const useApp = create<AppState>((set, get) => ({
                   },
                 },
               };
+            });
+          } else if (evt.type === "card") {
+            // The agent put an action card under its reply: attach it to the
+            // tool part that made it, so it renders under the answer.
+            const card = parseCard(evt.card);
+            if (card) set((s) => {
+              const c = s.chats[localId];
+              if (!c) return s;
+              const msgs = c.messages.map((m) =>
+                m.id === activeAsstId ? withParts(m, attachCard(m.parts, evt.tool_use_id, card)) : m,
+              );
+              return { chats: { ...s.chats, [localId]: { ...c, messages: msgs } } };
             });
           } else if (evt.type === "permission_recovery") {
             // A desktop_* tool failed with a CuaDriver permission-shaped error.
@@ -2724,6 +2868,9 @@ export const useApp = create<AppState>((set, get) => ({
               };
             });
           } else if (evt.type === "permission") {
+            if (evt.blocked && evt.gate_id) {
+              notifyInBackground("needsYou", get().chats[localId]?.title || "zWork", "Waiting for your OK before it goes on.");
+            }
             // Permission gate event. When `blocked && gate_id` are present the
             // backend has paused the tool and is waiting for the user's Allow /
             // Deny decision on the gate — surface an inline prompt on the tool
@@ -3025,6 +3172,7 @@ export const useApp = create<AppState>((set, get) => ({
             return;
           } else if (evt.type === "done" || evt.type === "end") {
             void get().fetchSchedules(); // the run may have saved a schedule
+            notifyInBackground("done", get().chats[localId]?.title || "zWork", "Finished. Open zWork to see what it did.");
             set((s) => {
               const c = s.chats[localId];
               if (!c) return s;

@@ -58,9 +58,11 @@ interface Props {
   kind?: "candle" | "line";
   indicators?: Indicator[];
   height?: number;
+  /** Called with the point under the cursor, for a header that follows it. Must be stable. */
+  onHover?: (point: FinanceCandle | null) => void;
 }
 
-export function CandleChart({ chart, compare = NONE, kind = "candle", indicators = [], height = 320 }: Props) {
+export function CandleChart({ chart, compare = NONE, kind = "candle", indicators = [], height = 320, onHover }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const api = useRef<IChartApi | null>(null);
   const theme = useThemeKey();
@@ -68,6 +70,7 @@ export function CandleChart({ chart, compare = NONE, kind = "candle", indicators
   const pts = useMemo(() => clean(chart.points), [chart.points]);
   const intraday = chart.range === "1d" || chart.range === "5d";
   const comparing = compare.length > 0;
+  const candles = kind === "candle" && !intraday && !comparing;
   const ind = indicators.join(",");
   // Callers rebuild arrays each render; key on what's in them so the chart isn't recreated every time.
   const cmpKey = compare.map((c) => `${c.symbol}:${c.range}:${c.points.length}`).join(",");
@@ -81,17 +84,21 @@ export function CandleChart({ chart, compare = NONE, kind = "candle", indicators
     const downC = cssColor("error");
     const c = createChart(el, {
       autoSize: true,
+      // Only the candle chart zooms and pans; elsewhere the wheel has to keep scrolling the page.
+      handleScroll: candles,
+      handleScale: candles,
       layout: { background: { color: "transparent" }, textColor: ink, fontSize: 11, fontFamily: getComputedStyle(document.body).fontFamily, panes: { separatorColor: grid } },
       grid: { vertLines: { visible: false }, horzLines: { color: grid } },
       rightPriceScale: { borderVisible: false, mode: comparing ? PriceScaleMode.Percentage : PriceScaleMode.Normal },
       timeScale: { borderVisible: false, timeVisible: intraday, secondsVisible: false, rightOffset: 2 },
-      crosshair: { vertLine: { color: cssColor("ink-faint", 0.6), labelBackgroundColor: cssColor("ink-soft") }, horzLine: { color: cssColor("ink-faint", 0.6), labelBackgroundColor: cssColor("ink-soft") } },
+      crosshair: { vertLine: { color: cssColor("ink-faint", 0.6), labelBackgroundColor: cssColor("ink-soft") }, horzLine: { visible: candles, labelVisible: candles, color: cssColor("ink-faint", 0.6), labelBackgroundColor: cssColor("ink-soft") } },
       localization: { priceFormatter: (p: number) => (comparing ? `${p.toFixed(1)}%` : price(p)) },
     });
     api.current = c;
     const closes = pts.map((p) => p.c);
     const last = closes[closes.length - 1];
-    const base = chart.range === "1d" ? chart.previousClose ?? closes[0] : closes[0];
+    // previousClose is the close before the range starts, the same base the header's change uses.
+    const base = chart.previousClose ?? closes[0];
     const trend = last >= base ? upC : downC;
 
     let main;
@@ -102,7 +109,7 @@ export function CandleChart({ chart, compare = NONE, kind = "candle", indicators
         const s = c.addSeries(LineSeries, { color: cssColor(PALETTE[i % PALETTE.length]), lineWidth: 2, priceLineVisible: false, title: other.symbol });
         s.setData(clean(other.points).map((p) => ({ time: local(p.t), value: p.c })));
       });
-    } else if (kind === "candle" && !intraday) {
+    } else if (candles) {
       main = c.addSeries(CandlestickSeries, { upColor: upC, downColor: downC, borderVisible: false, wickUpColor: upC, wickDownColor: downC, priceLineVisible: false });
       main.setData(pts.map((p) => ({ time: local(p.t), open: p.o, high: p.h, low: p.l, close: p.c })));
     } else {
@@ -153,12 +160,17 @@ export function CandleChart({ chart, compare = NONE, kind = "candle", indicators
     }
 
     const byTime = new Map(pts.map((p) => [local(p.t) as number, p]));
-    c.subscribeCrosshairMove((e) => setHover(e.time == null ? null : byTime.get(e.time as number) ?? null));
+    c.subscribeCrosshairMove((e) => {
+      const p = e.time == null ? null : byTime.get(e.time as number) ?? null;
+      setHover(p);
+      onHover?.(p);
+    });
     c.timeScale().fitContent();
     return () => {
       c.remove();
       api.current = null;
       setHover(null);
+      onHover?.(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pts, cmpKey, kind, ind, theme, intraday, comparing, chart.range, chart.previousClose, chart.symbol]);
@@ -171,7 +183,7 @@ export function CandleChart({ chart, compare = NONE, kind = "candle", indicators
   if (pts.length < 2) return <p className="py-16 text-center text-[12.5px] text-ink-muted">Not enough prices to draw this range.</p>;
   return (
     <div className="relative">
-      {shown && !comparing && (
+      {shown && candles && (
         <div className="pointer-events-none absolute left-1 top-0 z-10 flex flex-wrap gap-x-3 text-[11.5px] tabular-nums text-ink-muted">
           <span className="text-ink-faint">{when(shown.t)}</span>
           <span>O {price(shown.o)}</span>
