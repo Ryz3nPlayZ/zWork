@@ -230,6 +230,8 @@ mod tests {
 
     #[test]
     fn bare_names_find_the_outputs_folder() {
+        // The outputs folder sits under ZWORK_HOME, which other tests move.
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let name = format!("zwork-test-{}.txt", std::process::id());
         let f = crate::paths::workspace_outputs_dir().join(&name);
         std::fs::write(&f, "x").unwrap();
