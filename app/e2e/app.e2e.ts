@@ -3,11 +3,11 @@
 // on screen, attaching a file once.
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
-import { composer, expectInsideViewport, openApp, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
+import { composer, expectInsideViewport, openApp, openSettings, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
 
 test("opens Settings and switches to the dark theme", async ({ page }, testInfo) => {
   await openApp(page);
-  await page.getByRole("button", { name: /^Settings/ }).click();
+  await openSettings(page);
   await page.getByRole("button", { name: /^Appearance/ }).click();
   const dark = page.getByRole("button", { name: "Dark", exact: true }).first();
   await dark.click();
