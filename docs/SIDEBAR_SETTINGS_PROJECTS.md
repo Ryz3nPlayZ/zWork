@@ -131,7 +131,7 @@ Data                Privacy & data
 
 The Settings header gets a back arrow that returns to wherever you came from (today it always goes to chat).
 
-Side note from the screenshot that came with the brief: the model picker shows raw endpoint URLs ("Z.AI Coding Plan · https://api.z.ai/…") and two rows both called "GLM-5.4". The URL belongs in Settings › Models, not the picker; the picker subtitle should be the source only ("Z.AI", "Your Claude sign-in"). Not part of this work unless the owner wants it folded in.
+Side note from the screenshot that came with the brief: the model picker shows raw endpoint URLs (`Z.AI Coding Plan · https://api.z.ai/…`) and two rows both called "GLM-5.4". The URL belongs in Settings › Models, not the picker; the picker subtitle should be the source only ("Z.AI", "Your Claude sign-in"). Not part of this work unless the owner wants it folded in.
 
 ---
 

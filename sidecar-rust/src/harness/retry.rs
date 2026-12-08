@@ -279,7 +279,11 @@ pub fn is_provider_limit_error(text: &str) -> bool {
 static RETRYABLE_PROVIDER_ERROR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"overloaded|currently experiencing high demand|rate.?limit|too many requests|",
-        r"429|500|502|503|504|520|524|service.?unavailable|server.?error|internal.?error|",
+        // A status code counts only on its own, not inside a longer number or
+        // id such as "65000 tokens" or "req_4291…" (pi #11057). No
+        // lookbehind in `regex`, so the edges are matched instead.
+        r"(?:^|[^A-Za-z0-9])(?:429|500|502|503|504|520|524)(?:[^A-Za-z0-9]|$)|",
+        r"service.?unavailable|server.?error|internal.?error|",
         r"provider.?returned.?error|exceeded request buffer limit while retrying upstream|",
         r"network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|",
         r"fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|upstream.?connect|reset before headers|",
@@ -289,7 +293,9 @@ static RETRYABLE_PROVIDER_ERROR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         r"http2 request did not get a response|retry delay|",
         r"you can retry your request|try your request again|please retry your request|ResourceExhausted|",
         // The same failures in reqwest/hyper words (pi sees Node's wording).
-        r"stream read error|error decoding response body|unexpected EOF|connection reset|broken pipe|",
+        // "error sending request" is reqwest's "fetch failed": the request
+        // never got a response (connect, DNS, timeout).
+        r"error sending request|stream read error|error decoding response body|unexpected EOF|connection reset|broken pipe|",
         r"incomplete message|connection closed before message completed",
     ))
     .unwrap()
@@ -352,6 +358,27 @@ mod assistant_error_tests {
         assert!(is_retryable_assistant_error(&errored("overloaded error, please retry (503)")));
         assert!(!is_retryable_assistant_error(&errored("insufficient_quota: 429")));
         assert!(!is_retryable_assistant_error(&errored("invalid x-api-key")));
+    }
+
+    #[test]
+    fn status_codes_count_only_on_their_own() {
+        // Real transient statuses, however the provider words them.
+        for msg in ["503 Service Unavailable", "upstream returned 502", "HTTP 429: slow down", "(524) timeout at edge", "error_code=500"] {
+            assert!(is_retryable_assistant_error(&errored(msg)), "{msg}");
+        }
+        // Permanent errors that only contain those digits inside a number or id.
+        let too_long = r#"400 Bad Request: {"error":{"message":"This model's maximum context length is 65000 tokens"}}"#;
+        let with_id = r#"400 Bad Request: {"error":{"message":"Invalid tool schema","request_id":"req_84291f"}}"#;
+        assert!(!is_retryable_assistant_error(&errored(too_long)));
+        assert!(!is_retryable_assistant_error(&errored(with_id)));
+    }
+
+    #[test]
+    fn a_request_that_never_got_an_answer_retries() {
+        // reqwest's wording when connect, DNS or the request timeout fails;
+        // the provider layer no longer retries it, so the runtime must.
+        let err = ProviderError::new(None, "request failed: error sending request for url (https://api.example.com/v1/chat/completions)");
+        assert!(is_retryable_assistant_error(&errored(&err.format())));
     }
 
     #[test]
