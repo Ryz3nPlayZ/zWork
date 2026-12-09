@@ -114,10 +114,11 @@ async function runReveal(page: Page, testInfo: TestInfo, label: string) {
     return gl ? (d ? String(gl.getParameter(d.UNMASKED_RENDERER_WEBGL)) : "webgl2") : "no webgl2";
   });
   const software = SOFTWARE.test(renderer);
-  if (software) await page.clock.install();
+  const T0 = new Date("2026-01-01T09:00:00Z").getTime();
+  if (software) await page.clock.install({ time: T0 });
   await page.goto(`/e2e/fixtures/image-reveal.html${software ? "?small" : ""}`);
   await expect(page.locator("figure canvas").first()).toBeVisible();
-  if (software) await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
+  if (software) await page.clock.pauseAt(T0 + 30_000);
   await page.evaluate(resetReads);
   await pass(page, software, 1500); // the card churns, as while an image is being made
   const churn = await within(page, 15_000, takeReads);
