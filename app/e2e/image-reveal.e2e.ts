@@ -36,11 +36,10 @@ function imageShowing(teal: number[]) {
   return false;
 }
 
-/** The read-back shaders from the patched library, so the pixel test runs the shipped code. */
-function patchShaders(): [string, string] {
+/** The patched library's shrink function, so the pixel test runs the shipped code. */
+function patchShrink(): string {
   const lib = readFileSync(resolve("node_modules/img-fx/dist/index.es.js"), "utf8");
-  const code = lib.slice(lib.indexOf("const GR_VS ="), lib.indexOf("function Rp("));
-  return new Function(`${code}; return [GR_VS, GR_FS];`)() as [string, string];
+  return lib.slice(lib.indexOf("function Rs("), lib.indexOf("function Rr("));
 }
 
 type Reads = { getImageData: number; syncReadPixels: number; asyncReadPixels: number; bufferReads: number; maxFrameGap: number; frames: number };
@@ -169,8 +168,8 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
   page.on("console", (m) => m.text().startsWith("[image-reveal]") && console.log(m.text()));
   await page.goto("/e2e/fixtures/image-reveal.html?empty");
   // Same steps as img-fx's old ftSync and our new ft, on a busy shader with
-  // uneven alpha (the hard case for the premultiply rounding).
-  const r = await page.evaluate(async (shaders) => {
+  // sharp edges and uneven alpha (the hard case for the filter and rounding).
+  const r = await page.evaluate(async (shrinkSrc) => {
     const log = (s: string) => console.log(`[image-reveal] ${s}`);
     const W = 600, H = 600, s = 550, h = 520, o = 96;
     const cv = document.createElement("canvas");
@@ -227,60 +226,22 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
     }
     log(`old read ms ${oldMs.map((x) => x.toFixed(1)).join(", ")}`);
 
-    // New: the patch's own shaders (read from the patched library), the same
-    // GL steps, then a fence picked up on a later frame.
-    const [VS, FS] = shaders;
-    const sh2 = (type: number, src: string) => {
-      const x = gl.createShader(type)!;
-      gl.shaderSource(x, src);
-      gl.compileShader(x);
-      if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) log(`shader error ${gl.getShaderInfoLog(x)}`);
-      return x;
-    };
-    const rp = gl.createProgram()!;
-    gl.attachShader(rp, sh2(gl.VERTEX_SHADER, VS));
-    gl.attachShader(rp, sh2(gl.FRAGMENT_SHADER, FS));
-    gl.bindAttribLocation(rp, 0, "a_scale");
-    gl.linkProgram(rp);
-    const tex = gl.createTexture(), srcFb = gl.createFramebuffer(), fb = gl.createFramebuffer(), rb = gl.createRenderbuffer(), pbo = gl.createBuffer();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, s, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, srcFb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, o, o);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    // New: the patch's steps. Copy the region into a buffer, fence, pick it
+    // up on a later frame, then shrink it with the patch's own function.
+    const shrink = new Function(`${shrinkSrc}; return Rs;`)() as (c: Uint8Array, s: number, h: number, o: number, d: Uint8ClampedArray) => Uint8ClampedArray;
+    const pbo = gl.createBuffer();
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, o * o * 4, gl.STREAM_READ);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, s * h * 4, gl.STREAM_READ);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    const raw = new Uint8Array(o * o * 4), b = new Uint8ClampedArray(o * o * 4);
+    const raw = new Uint8Array(s * h * 4), b = new Uint8ClampedArray(o * o * 4);
     const newMs: number[] = [], waits: number[] = [];
-    let src = new Uint8Array(s * h * 4);
     for (let i = 0; i < 5; i++) {
       await frame();
       draw();
-      if (i === 4) {
-        // For the log only: the source pixels, to compare two models of the canvas.
-        gl.readPixels(0, 0, s, h, gl.RGBA, gl.UNSIGNED_BYTE, src);
-      }
       let t = performance.now();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, srcFb);
-      gl.blitFramebuffer(0, 0, s, h, 0, 0, s, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.viewport(0, 0, o, o);
-      gl.useProgram(rp);
-      gl.vertexAttrib2f(0, s / o, h / o);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-      gl.readPixels(0, 0, o, o, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.readPixels(0, 0, s, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)!;
       gl.flush();
       const ms = performance.now() - t;
@@ -295,111 +256,28 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, raw);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gl.deleteSync(sync);
-      for (let j = 0; j < raw.length; j += 4) {
-        const A = raw[j + 3];
-        for (let k = 0; k < 3; k++) b[j + k] = A ? Math.round((raw[j + k] * 255) / A) : 0;
-        b[j + 3] = A;
-      }
+      shrink(raw, s, h, o, b);
       newMs.push(ms + performance.now() - t);
     }
-    log(`new read ms ${newMs.map((x) => x.toFixed(1)).join(", ")}; frames until ready ${waits.join(", ")}`);
+    log(`new read ms (main thread) ${newMs.map((x) => x.toFixed(1)).join(", ")}; frames until ready ${waits.join(", ")}`);
 
-    // Log only: which shrink the old canvas read matches on this machine,
-    // compared in premultiplied values (what both paths store; dividing by a
-    // small alpha later blows a 1-step rounding difference up to 255).
+    // Compare as getImageData gives it, and in premultiplied values (what the
+    // canvas stores; dividing by a tiny alpha turns a 1-step difference into 255).
     const P = (d: ArrayLike<number>, j: number) => [0, 1, 2].map((k) => Math.round((d[j + k] * d[j + 3]) / 255)).concat(d[j + 3]);
-    const pm = new Float64Array(s * h * 4); // premultiplied source, top row first
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < s; x++) {
-        const q = P(src, ((h - 1 - y) * s + x) * 4);
-        for (let k = 0; k < 4; k++) pm[(y * s + x) * 4 + k] = q[k];
-      }
-    const bilinear = (img: Float64Array, w: number, ht: number, sx: number, sy: number) => {
-      const out = new Float64Array(o * o * 4);
-      const at = (x: number, y: number, k: number) => img[(Math.min(Math.max(y, 0), ht - 1) * w + Math.min(Math.max(x, 0), w - 1)) * 4 + k];
-      for (let y = 0; y < o; y++)
-        for (let x = 0; x < o; x++) {
-          const u = (x + 0.5) * sx - 0.5, v = (y + 0.5) * sy - 0.5, x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
-          for (let k = 0; k < 4; k++)
-            out[(y * o + x) * 4 + k] = Math.round((at(x0, y0, k) * (1 - fx) + at(x0 + 1, y0, k) * fx) * (1 - fy) + (at(x0, y0 + 1, k) * (1 - fx) + at(x0 + 1, y0 + 1, k) * fx) * fy);
-        }
-      return out;
-    };
-    const halve = (img: Float64Array, w: number, ht: number) => {
-      const W = w >> 1, H2 = ht >> 1, out = new Float64Array(W * H2 * 4);
-      for (let y = 0; y < H2; y++)
-        for (let x = 0; x < W; x++)
-          for (let k = 0; k < 4; k++) {
-            const i = (yy: number, xx: number) => img[(yy * w + xx) * 4 + k];
-            out[(y * W + x) * 4 + k] = Math.round((i(2 * y, 2 * x) + i(2 * y, 2 * x + 1) + i(2 * y + 1, 2 * x) + i(2 * y + 1, 2 * x + 1)) / 4);
-          }
-      return { img: out, w: W, h: H2 };
-    };
-    const area = () => {
-      const out = new Float64Array(o * o * 4), fx = s / o, fy = h / o;
-      for (let y = 0; y < o; y++)
-        for (let x = 0; x < o; x++)
-          for (let k = 0; k < 4; k++) {
-            let sum = 0, wsum = 0;
-            for (let yy = Math.floor(y * fy); yy < Math.ceil((y + 1) * fy); yy++)
-              for (let xx = Math.floor(x * fx); xx < Math.ceil((x + 1) * fx); xx++) {
-                const wgt = (Math.min(xx + 1, (x + 1) * fx) - Math.max(xx, x * fx)) * (Math.min(yy + 1, (y + 1) * fy) - Math.max(yy, y * fy));
-                sum += pm[(yy * s + xx) * 4 + k] * wgt;
-                wsum += wgt;
-              }
-            out[(y * o + x) * 4 + k] = Math.round(sum / wsum);
-          }
-      return out;
-    };
-    const vsOld = (name: string, m: ArrayLike<number>) => {
-      let mx = 0, off = 0, amx = 0;
-      for (let j = 0; j < o * o * 4; j += 4) {
-        const q = P(a, j);
-        for (let k = 0; k < 4; k++) {
-          const d = Math.abs(q[k] - m[j + k]);
-          mx = Math.max(mx, d);
-          if (k === 3) amx = Math.max(amx, d);
-          if (d > 1) off++;
-        }
-      }
-      return `${name}: max ${mx} (alpha ${amx}), ${off} off by more than 1`;
-    };
-    let l1 = halve(pm, s, h);
-    const l2 = halve(l1.img, l1.w, l1.h), l3 = halve(l2.img, l2.w, l2.h);
-    const newPm = new Float64Array(o * o * 4);
-    for (let j = 0; j < raw.length; j++) newPm[j] = raw[j];
-    log(
-      "old read vs (premultiplied values) " +
-        [
-          vsOld("patch", newPm),
-          vsOld("bilinear", bilinear(pm, s, h, s / o, h / o)),
-          vsOld("area average", area()),
-          vsOld("mip level 2 + bilinear", bilinear(l2.img, l2.w, l2.h, l2.w / o, l2.h / o)),
-          vsOld("mip level 3 + bilinear", bilinear(l3.img, l3.w, l3.h, l3.w / o, l3.h / o)),
-        ].join("; "),
-    );
-    l1 = { img: new Float64Array(0), w: 0, h: 0 };
-    src = new Uint8Array(0);
-
-    let maxDiff = 0, sum = 0, over2 = 0;
-    for (let j = 0; j < a.length; j++) {
-      const d = Math.abs(a[j] - b[j]);
-      maxDiff = Math.max(maxDiff, d);
-      sum += d;
-      if (d > 2) over2++;
-    }
-    // The same in premultiplied values, which is what the reveal's picture is made of.
-    let premulMaxDiff = 0, premulOff = 0;
+    let maxDiff = 0, sum = 0, over2 = 0, premulMaxDiff = 0, premulOff = 0;
     for (let j = 0; j < a.length; j += 4) {
-      const q = P(a, j);
+      const qa = P(a, j), qb = P(b, j);
       for (let k = 0; k < 4; k++) {
-        const d = Math.abs(q[k] - raw[j + k]);
-        premulMaxDiff = Math.max(premulMaxDiff, d);
-        if (d > 1) premulOff++;
+        const d = Math.abs(a[j + k] - b[j + k]), dp = Math.abs(qa[k] - qb[k]);
+        maxDiff = Math.max(maxDiff, d);
+        sum += d;
+        if (d > 2) over2++;
+        premulMaxDiff = Math.max(premulMaxDiff, dp);
+        if (dp > 0) premulOff++;
       }
     }
     return { premulMaxDiff, premulOff, maxDiff, meanDiff: sum / a.length, valuesOff: over2, values: a.length, framesToReady: Math.max(...waits) };
-  }, patchShaders());
+  }, patchShrink());
   testInfo.annotations.push({ type: "old vs new read", description: JSON.stringify(r) });
   console.log(`[image-reveal] old vs new pixels: ${JSON.stringify(r)}`);
 

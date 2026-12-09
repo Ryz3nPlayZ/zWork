@@ -1,88 +1,80 @@
 diff --git a/node_modules/img-fx/dist/index.es.js b/node_modules/img-fx/dist/index.es.js
-index f4e4c83..b458ca7 100644
+index f4e4c83..88c7abf 100644
 --- a/node_modules/img-fx/dist/index.es.js
 +++ b/node_modules/img-fx/dist/index.es.js
-@@ -1368,7 +1368,79 @@ function Qt(e, t, a, n) {
+@@ -1368,7 +1368,71 @@ function Qt(e, t, a, n) {
        return -1;
    }
  }
 +// zWork patch: read the shader sample back without blocking the page.
-+// The old path (ftSync) drew the WebGL canvas into a CPU canvas and read it,
-+// a synchronous GPU readback every other frame. On Windows (WebView2, ANGLE
-+// over Direct3D) each one waits for the GPU and the window freezes. Here the
-+// GPU does the same shrink the canvas did (premultiply each pixel, bilinear
-+// filter, 8-bit result) into a pixel buffer, and the bytes are picked up on
-+// a later frame once a fence says they're ready. Same picture, one frame
-+// (0.1 s) later. Nothing in here waits on the GPU.
-+// The scale comes in as a constant vertex attribute and the sampler uses
-+// unit 0, so there are no uniform lookups (each one can wait on the GPU).
-+const GR_VS = "#version 300 es\nlayout(location=0) in vec2 a_scale;flat out vec2 v_scale;void main(){v_scale=a_scale;gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}";
-+const GR_FS = "#version 300 es\nprecision highp float;precision highp int;uniform highp sampler2D u_src;flat in vec2 v_scale;out vec4 o_col;" +
-+  // One source pixel, premultiplied and stored in 8 bits, as the canvas keeps it.
-+  "vec4 px(ivec2 p,ivec2 m){vec4 t=texelFetch(u_src,clamp(p,ivec2(0),m),0);return vec4(floor(t.rgb*t.a*255.+.5)/255.,t.a);}" +
-+  // Output row 0 is the top row (as in ImageData); the source is GL rows 0..h, bottom up.
-+  "void main(){ivec2 m=textureSize(u_src,0)-1;vec2 q=(floor(gl_FragCoord.xy)+.5)*v_scale-.5;q.y=float(m.y)-q.y;" +
-+  "ivec2 b=ivec2(floor(q));vec2 f=q-floor(q);" +
-+  "o_col=mix(mix(px(b,m),px(b+ivec2(1,0),m),f.x),mix(px(b+ivec2(0,1),m),px(b+ivec2(1,1),m),f.x),f.y);}";
-+function Rp(g) {
-+  const sh = (type, src) => { const x = g.createShader(type); return g.shaderSource(x, src), g.compileShader(x), x; };
-+  const p = g.createProgram();
-+  return g.attachShader(p, sh(g.VERTEX_SHADER, GR_VS)), g.attachShader(p, sh(g.FRAGMENT_SHADER, GR_FS)), g.bindAttribLocation(p, 0, "a_scale"), g.linkProgram(p), { gl: g, prog: p };
-+}
++// The old path (ftSync) drew the WebGL canvas into a small CPU canvas and
++// read it: a synchronous GPU readback every other frame. On Windows (WebView2,
++// ANGLE over Direct3D) each one waits for the GPU and the window freezes.
++// Here the same region is copied into a pixel buffer in the background, and
++// picked up on a later frame once a fence says it's ready (no call in here
++// waits on the GPU). It is then shrunk on the CPU exactly as the canvas did
++// (Skia's bilinear: premultiplied, 16-step weights, truncated) and divided
++// back out as getImageData does. Same numbers, one frame (0.1 s) later.
  function ft(e, t, a, n, o) {
 +  const g = t.gl;
-+  if (typeof WebGL2RenderingContext > "u" || !(g instanceof WebGL2RenderingContext) || !t.renderer.resetState) return ftSync(e, t, a, n, o);
++  if (typeof WebGL2RenderingContext > "u" || !(g instanceof WebGL2RenderingContext)) return ftSync(e, t, a, n, o);
 +  let r = e.gpuRead;
-+  if (r && (r.size !== o || r.gl !== g)) Rr(e), r = null;
-+  if (!r) {
-+    r = e.gpuRead = { gl: g, size: o, tex: g.createTexture(), srcFb: g.createFramebuffer(), sw: 0, sh: 0, fb: g.createFramebuffer(), rb: g.createRenderbuffer(), pbo: g.createBuffer(), sync: null, key: "", raw: new Uint8Array(o * o * 4), data: new Uint8ClampedArray(o * o * 4) };
-+    g.bindRenderbuffer(g.RENDERBUFFER, r.rb), g.renderbufferStorage(g.RENDERBUFFER, g.RGBA8, o, o), g.bindRenderbuffer(g.RENDERBUFFER, null);
-+    g.bindFramebuffer(g.FRAMEBUFFER, r.fb), g.framebufferRenderbuffer(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.RENDERBUFFER, r.rb), g.bindFramebuffer(g.FRAMEBUFFER, null);
-+    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.bufferData(g.PIXEL_PACK_BUFFER, o * o * 4, g.STREAM_READ), g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
-+    (!t.gpuReadProg || t.gpuReadProg.gl !== g) && (t.gpuReadProg = Rp(g));
-+  }
++  if (r && r.gl !== g) Rr(e), r = null;
++  r || (r = e.gpuRead = { gl: g, pbo: g.createBuffer(), bytes: 0, sync: null, key: "", s: 0, h: 0, o: 0, raw: null, data: null });
 +  const key = e.revealStartMs + ":" + e.boilStartMs;
 +  // Pick up the last copy once the GPU is done. Until then keep the last
 +  // picture: reading an unfinished copy would wait, like the old path did.
 +  if (r.sync && g.getSyncParameter(r.sync, g.SYNC_STATUS) === g.SIGNALED) {
-+    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, r.raw), g.bindBuffer(g.PIXEL_PACK_BUFFER, null), g.deleteSync(r.sync), r.sync = null;
-+    if (r.key === key) {
-+      // getImageData divides the premultiplied pixels back out; round the same way.
-+      const c = r.raw, d = r.data;
-+      for (let i = 0; i < c.length; i += 4) {
-+        const A = c[i + 3];
-+        for (let k = 0; k < 3; k++) d[i + k] = A ? Math.round(c[i + k] * 255 / A) : 0;
-+        d[i + 3] = A;
-+      }
-+      e.sampleDataCache = d;
-+    }
++    const raw = r.raw.subarray(0, r.s * r.h * 4);
++    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, raw), g.bindBuffer(g.PIXEL_PACK_BUFFER, null), g.deleteSync(r.sync), r.sync = null;
++    r.key === key && r.o === o && (e.sampleDataCache = Rs(raw, r.s, r.h, o, r.data));
 +  }
 +  if (!r.sync) {
 +    const i = t.uniforms.u_dotMode.value, l = t.uniforms.u_fillOpacity.value, c = a.preset.dotMode, f = c < 1.5 ? 0 : 1;
 +    t.uniforms.u_dotMode.value = f, t.uniforms.u_fillOpacity.value = f > 0.5 ? c === 1 ? a.preset.pixelConfig.fillOpacity : a.preset.dotConfig.fillOpacity : 0, t.renderer.render(t.scene, t.camera), t.uniforms.u_dotMode.value = i, t.uniforms.u_fillOpacity.value = l;
-+    // The region the old drawImage took is the bottom s x h of the canvas, GL rows 0..h.
-+    const s = Math.max(1, Math.min(g.drawingBufferWidth, Math.floor(a.cssWidth * a.dpr))), h = Math.max(1, Math.min(g.drawingBufferHeight, Math.floor(a.cssHeight * a.dpr))), P = t.gpuReadProg;
-+    // Raw GL from here, so put GL in its defaults and tell three.js (twice).
-+    t.renderer.resetState();
-+    g.bindTexture(g.TEXTURE_2D, r.tex);
-+    (r.sw !== s || r.sh !== h) && (g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, s, h, 0, g.RGBA, g.UNSIGNED_BYTE, null), g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST), g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST), g.bindFramebuffer(g.FRAMEBUFFER, r.srcFb), g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, r.tex, 0), r.sw = s, r.sh = h);
-+    g.bindFramebuffer(g.READ_FRAMEBUFFER, null), g.bindFramebuffer(g.DRAW_FRAMEBUFFER, r.srcFb), g.blitFramebuffer(0, 0, s, h, 0, 0, s, h, g.COLOR_BUFFER_BIT, g.NEAREST);
-+    g.bindFramebuffer(g.FRAMEBUFFER, r.fb), g.viewport(0, 0, o, o), g.useProgram(P.prog), g.vertexAttrib2f(0, s / o, h / o), g.drawArrays(g.TRIANGLES, 0, 3);
-+    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.readPixels(0, 0, o, o, g.RGBA, g.UNSIGNED_BYTE, 0), g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
-+    t.renderer.resetState();
-+    r.sync = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0), r.key = key, g.flush();
++    // The region the old drawImage took: the bottom s x h of the canvas, GL rows 0..h.
++    const s = Math.max(1, Math.min(g.drawingBufferWidth, Math.floor(a.cssWidth * a.dpr))), h = Math.max(1, Math.min(g.drawingBufferHeight, Math.floor(a.cssHeight * a.dpr)));
++    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo);
++    s * h * 4 > r.bytes && (r.bytes = s * h * 4, g.bufferData(g.PIXEL_PACK_BUFFER, r.bytes, g.STREAM_READ), r.raw = new Uint8Array(r.bytes));
++    r.o !== o && (r.o = o, r.data = new Uint8ClampedArray(o * o * 4));
++    g.readPixels(0, 0, s, h, g.RGBA, g.UNSIGNED_BYTE, 0), g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
++    r.sync = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0), r.key = key, r.s = s, r.h = h, g.flush();
 +  }
 +  return e.sampleDataCache;
 +}
++// Shrink the s x h region (straight colour, bottom row first) to o x o the way
++// the canvas drawImage did, then return it as getImageData would.
++function Rs(c, s, h, o, d) {
++  const sx = s / o, sy = h / o, X = new Int32Array(o * 3);
++  for (let i = 0; i < o; i++) {
++    const u = (i + 0.5) * sx - 0.5, b = Math.floor(u);
++    X[i * 3] = Math.min(Math.max(b, 0), s - 1) * 4, X[i * 3 + 1] = Math.min(Math.max(b + 1, 0), s - 1) * 4, X[i * 3 + 2] = Math.floor((u - b) * 16);
++  }
++  const pm = (j, k) => { const v = c[j + k] * c[j + 3] + 128; return (v + (v >> 8)) >> 8; };
++  for (let y = 0; y < o; y++) {
++    const v = (y + 0.5) * sy - 0.5, b = Math.floor(v), fy = Math.floor((v - b) * 16);
++    const r0 = (h - 1 - Math.min(Math.max(b, 0), h - 1)) * s * 4, r1 = (h - 1 - Math.min(Math.max(b + 1, 0), h - 1)) * s * 4;
++    for (let x = 0; x < o; x++) {
++      const x0 = X[x * 3], x1 = X[x * 3 + 1], fx = X[x * 3 + 2], w11 = fx * fy, w01 = 16 * fx - w11, w10 = 16 * fy - w11, w00 = 256 - 16 * fx - 16 * fy + w11;
++      const j00 = r0 + x0, j01 = r0 + x1, j10 = r1 + x0, j11 = r1 + x1, A = (c[j00 + 3] * w00 + c[j01 + 3] * w01 + c[j10 + 3] * w10 + c[j11 + 3] * w11) >> 8, q = (y * o + x) * 4;
++      for (let k = 0; k < 3; k++) {
++        const p = (pm(j00, k) * w00 + pm(j01, k) * w01 + pm(j10, k) * w10 + pm(j11, k) * w11) >> 8;
++        d[q + k] = A ? Math.round(p * 255 / A) : 0;
++      }
++      d[q + 3] = A;
++    }
++  }
++  return d;
++}
 +function Rr(e) {
 +  const r = e.gpuRead;
-+  r && (r.sync && r.gl.deleteSync(r.sync), r.gl.deleteBuffer(r.pbo), r.gl.deleteFramebuffer(r.fb), r.gl.deleteRenderbuffer(r.rb), r.gl.deleteFramebuffer(r.srcFb), r.gl.deleteTexture(r.tex)), e.gpuRead = null;
++  r && (r.sync && r.gl.deleteSync(r.sync), r.gl.deleteBuffer(r.pbo)), e.gpuRead = null;
 +}
 +function ftSync(e, t, a, n, o) {
    const i = t.uniforms.u_dotMode.value, l = t.uniforms.u_fillOpacity.value, c = a.preset.dotMode, f = c < 1.5 ? 0 : 1;
    t.uniforms.u_dotMode.value = f, t.uniforms.u_fillOpacity.value = f > 0.5 ? c === 1 ? a.preset.pixelConfig.fillOpacity : a.preset.dotConfig.fillOpacity : 0, t.renderer.render(t.scene, t.camera);
    const s = Math.max(1, Math.floor(a.cssWidth * a.dpr)), h = Math.max(1, Math.floor(a.cssHeight * a.dpr)), u = Math.max(0, t.glCanvas.height - h);
-@@ -1399,7 +1471,7 @@ function Xt(e, t, a, n) {
+@@ -1399,7 +1463,7 @@ function Xt(e, t, a, n) {
    let C = null, y = null, k = null;
    if (x) {
      const T = e.sampleFrameCounter++;
@@ -91,7 +83,7 @@ index f4e4c83..b458ca7 100644
      const N = {
        shaderColor1: 0,
        shaderColor2: 1,
-@@ -1603,8 +1675,7 @@ function ta(e, t, a, n, o, i) {
+@@ -1603,8 +1667,7 @@ function ta(e, t, a, n, o, i) {
    }, U = e.pixDropImgData.data, z = e.boilPattern, q = rt(c);
    ut(e, q);
    const se = e.sampleFrameCounter++, r = e.sampleDataCache == null || se % 3 === 0, D = !e.boilField || e.boilField.length !== P, K = r ? ft(e, t, a, e.sampleCtx, q) : e.sampleDataCache;
@@ -101,7 +93,7 @@ index f4e4c83..b458ca7 100644
      const B = e.boilField;
      let $ = 1, ue = 0;
      for (let Q = 0; Q < b; Q++) {
-@@ -1735,7 +1806,7 @@ function aa(e) {
+@@ -1735,7 +1798,7 @@ function aa(e) {
        return a.active;
      },
      dispose() {
