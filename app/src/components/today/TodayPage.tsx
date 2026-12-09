@@ -114,7 +114,9 @@ export function TodayPage() {
           {data && (
             <>
               <Setup data={data} onConnectMail={() => setView("mail")} onConnectCalendar={() => setView("connectors")} />
-              <Meetings data={data} now={now} onChanged={() => void load()} />
+              {(data.calendar.state !== "not_connected" || data.meetings.length > 0) && (
+                <Meetings data={data} now={now} onChanged={() => void load()} />
+              )}
               <WaitingOnYou data={data} onChanged={() => void load()} />
               <Overnight runs={data.overnight.runs} label={data.overnight.label} onOpenChat={(id) => void openChat(id)} onOpenInbox={() => setView("inbox")} />
               <Widgets />
@@ -136,7 +138,8 @@ function Setup({
   onConnectMail: () => void;
   onConnectCalendar: () => void;
 }) {
-  const mailMissing = !data.mail.connected || data.mail.needs_reauth;
+  // No Google sign-in in this build means Gmail can't be connected here, so don't offer it.
+  const mailMissing = data.mail.configured && (!data.mail.connected || data.mail.needs_reauth);
   const calendarMissing = data.calendar.state === "not_connected";
   if (!mailMissing && !calendarMissing) return null;
   return (
@@ -327,7 +330,7 @@ function Meetings({ data, now, onChanged }: { data: TodayResponse; now: number; 
                     )}
                     {extras === 0 && (
                       <p className="text-[12.5px] text-ink-muted">
-                        {data.mail.connected ? "No recent mail or earlier notes about this one." : "Connect Gmail to see recent mail with these people."}
+                        {data.mail.connected || !data.mail.configured ? "No recent mail or earlier notes about this one." : "Connect Gmail to see recent mail with these people."}
                       </p>
                     )}
                   </div>

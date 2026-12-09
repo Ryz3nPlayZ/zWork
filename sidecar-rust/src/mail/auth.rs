@@ -252,7 +252,7 @@ pub fn pkce_challenge(verifier: &str) -> String {
 /// the browser. The sign-in finishes in the background; poll `connect_state`.
 pub async fn start_connect() -> Result<String, String> {
     let cfg = client_config().ok_or_else(|| {
-        "Mail sign-in isn't set up in this build yet: zWork needs its Google OAuth client id. See docs/TODAY.md.".to_string()
+        "Gmail can't be connected in this version of zWork yet. Connect Gmail in Settings, under Connected apps, instead.".to_string()
     })?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
