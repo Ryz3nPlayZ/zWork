@@ -16,10 +16,14 @@ import { describeScreen } from "./parse";
 import { StockView } from "./StockView";
 import { marketStatus, Spinner } from "./ui";
 
-const CompareView = lazy(() => import("./CompareView").then((m) => ({ default: m.CompareView })));
-const ScreenerView = lazy(() => import("./ScreenerView").then((m) => ({ default: m.ScreenerView })));
-const CalendarView = lazy(() => import("./CalendarView").then((m) => ({ default: m.CalendarView })));
-const PortfolioView = lazy(() => import("./PortfolioView").then((m) => ({ default: m.PortfolioView })));
+const loadCompare = () => import("./CompareView").then((m) => ({ default: m.CompareView }));
+const loadScreener = () => import("./ScreenerView").then((m) => ({ default: m.ScreenerView }));
+const loadCalendar = () => import("./CalendarView").then((m) => ({ default: m.CalendarView }));
+const loadPortfolio = () => import("./PortfolioView").then((m) => ({ default: m.PortfolioView }));
+const CompareView = lazy(loadCompare);
+const ScreenerView = lazy(loadScreener);
+const CalendarView = lazy(loadCalendar);
+const PortfolioView = lazy(loadPortfolio);
 
 const NAV: { value: FinanceView; label: string }[] = [
   { value: "markets", label: "Markets" },
@@ -70,6 +74,8 @@ export function FinancePage() {
 
   useEffect(() => {
     api.getWatchlist().then((r) => setWatchlist(r.watchlist)).catch(() => {});
+    // The other tabs' code, so switching to them never waits.
+    for (const load of [loadScreener, loadCalendar, loadPortfolio, loadCompare]) void load().catch(() => {});
   }, [setWatchlist]);
 
   // shortcut: polls every minute while the page is open; prices are ~15 min delayed anyway.
