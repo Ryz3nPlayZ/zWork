@@ -10,7 +10,8 @@ function Harness() {
   const [done, setDone] = useState(false);
   (window as unknown as { finishImage: () => void }).finishImage = () => setDone(true);
   return (
-    <div className="p-6">
+    // ?small: a narrow card, so machines that draw WebGL on the CPU keep up.
+    <div className="p-6" style={location.search.includes("small") ? { width: 200 } : undefined}>
       <ImageCard
         part={{
           kind: "tool",

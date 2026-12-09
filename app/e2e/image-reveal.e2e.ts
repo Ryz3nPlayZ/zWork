@@ -48,7 +48,7 @@ type Reads = { getImageData: number; syncReadPixels: number; asyncReadPixels: nu
 /** Counts GPU reads and the longest gap between frames. `oldPath` hides
  *  WebGL2RenderingContext so the patch falls back to img-fx's old blocking read. */
 async function instrument(page: Page, oldPath: boolean) {
-  await page.addInitScript((old) => {
+  await page.addInitScript(({ old, show, teal }) => {
     const c = { getImageData: 0, syncReadPixels: 0, asyncReadPixels: 0, bufferReads: 0, maxFrameGap: 0, frames: 0 };
     (window as unknown as { __reads: typeof c }).__reads = c;
     const gid = CanvasRenderingContext2D.prototype.getImageData;
@@ -69,6 +69,7 @@ async function instrument(page: Page, oldPath: boolean) {
       return gbs.apply(this, a);
     };
     if (old) delete (window as unknown as { WebGL2RenderingContext?: unknown }).WebGL2RenderingContext;
+    (window as unknown as { __shown: () => boolean }).__shown = () => (new Function(`return (${show})`)() as (t: number[]) => boolean)(teal);
     let last = 0;
     const tick = (t: number) => {
       if (last) c.maxFrameGap = Math.max(c.maxFrameGap, t - last);
@@ -77,7 +78,7 @@ async function instrument(page: Page, oldPath: boolean) {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-  }, oldPath);
+  }, { old: oldPath, show: imageShowing.toString(), teal: TEAL });
 }
 
 /** page.evaluate that reports a frozen page instead of hanging the test. */
@@ -91,31 +92,49 @@ const resetReads = () => {
 };
 const takeReads = () => ({ ...(window as unknown as { __reads: Reads }).__reads });
 
+/** Lets `ms` of page time pass: real time on a GPU machine; on a CPU-drawn
+ *  one the page clock is held and stepped 0.1 s (one library frame) at a time,
+ *  so the 3 s reveal gets all its frames however slowly each one draws.
+ *  Stops early when `until` returns true in the page. */
+async function pass(page: Page, stepped: boolean, ms: number, until?: () => boolean) {
+  const end = Date.now() + ms;
+  for (let t = 0; stepped ? t < ms : Date.now() < end; t += 100) {
+    if (stepped) await page.clock.runFor(100);
+    else await page.waitForTimeout(100);
+    if (until && (await page.evaluate(until).catch(() => false))) return true;
+  }
+  return until ? page.evaluate(until).catch(() => false) : true;
+}
+
 async function runReveal(page: Page, testInfo: TestInfo, label: string) {
   await page.route("**/api/files/output-image", (r) => r.fulfill({ contentType: "image/svg+xml", body: SVG }));
-  await page.goto("/e2e/fixtures/image-reveal.html");
-  await expect(page.locator("figure canvas").first()).toBeVisible();
+  await page.goto("/e2e/fixtures/image-reveal.html?empty");
   const renderer = await page.evaluate(() => {
     const gl = document.createElement("canvas").getContext("webgl2");
     const d = gl?.getExtension("WEBGL_debug_renderer_info");
     return gl ? (d ? String(gl.getParameter(d.UNMASKED_RENDERER_WEBGL)) : "webgl2") : "no webgl2";
   });
+  const software = SOFTWARE.test(renderer);
+  if (software) await page.clock.install();
+  await page.goto(`/e2e/fixtures/image-reveal.html${software ? "?small" : ""}`);
+  await expect(page.locator("figure canvas").first()).toBeVisible();
+  if (software) await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
   await page.evaluate(resetReads);
-  await page.waitForTimeout(1500); // the card churns, as while an image is being made
+  await pass(page, software, 1500); // the card churns, as while an image is being made
   const churn = await within(page, 15_000, takeReads);
   await page.evaluate(() => {
     const c = (window as unknown as { __reads: Reads }).__reads;
     Object.assign(c, { getImageData: 0, syncReadPixels: 0, asyncReadPixels: 0, bufferReads: 0, maxFrameGap: 0, frames: 0 });
     (window as unknown as { finishImage: () => void }).finishImage();
   });
-  // The pixels-organic reveal runs for 3 s (a library constant). On a machine
-  // without a GPU (CI) frames come slowly, so wait for the image itself.
+  // The pixels-organic reveal runs for 3 s (a library constant).
   const t0 = Date.now();
-  const done = await page
-    .waitForFunction(imageShowing, TEAL, { timeout: 45_000, polling: 500 })
-    .then(() => true, () => false);
+  const shown = () => (window as unknown as { __shown: () => boolean }).__shown();
+  // On a GPU machine, measure the whole reveal before checking the result.
+  if (!software) await page.waitForTimeout(3600);
+  const done = await pass(page, software, software ? 8000 : 4000, shown);
   const reveal = await within(page, 15_000, takeReads);
-  const result = { label, renderer, software: SOFTWARE.test(renderer), done, revealMs: Date.now() - t0, churn, reveal };
+  const result = { label, renderer, software, done, revealMs: Date.now() - t0, churn, reveal };
   testInfo.annotations.push({ type: label, description: JSON.stringify(result) });
   console.log(`[image-reveal] ${JSON.stringify(result)}`);
   return result;
@@ -285,38 +304,81 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
     }
     log(`new read ms ${newMs.map((x) => x.toFixed(1)).join(", ")}; frames until ready ${waits.join(", ")}`);
 
-    // Log only: which canvas model the old read follows on this machine.
-    // A premultiplies each pixel before the bilinear filter (what the patch
-    // does), B filters first and premultiplies after.
-    const model = (premulFirst: boolean) => {
-      const out = new Uint8ClampedArray(o * o * 4);
-      const at = (x: number, y: number) => {
-        x = Math.min(Math.max(x, 0), s - 1);
-        y = Math.min(Math.max(y, 0), h - 1);
-        const j = ((h - 1 - y) * s + x) * 4, A = src[j + 3];
-        return premulFirst ? [0, 1, 2].map((k) => Math.round((src[j + k] * A) / 255)).concat(A) : [src[j], src[j + 1], src[j + 2], A];
-      };
+    // Log only: which shrink the old canvas read matches on this machine,
+    // compared in premultiplied values (what both paths store; dividing by a
+    // small alpha later blows a 1-step rounding difference up to 255).
+    const P = (d: ArrayLike<number>, j: number) => [0, 1, 2].map((k) => Math.round((d[j + k] * d[j + 3]) / 255)).concat(d[j + 3]);
+    const pm = new Float64Array(s * h * 4); // premultiplied source, top row first
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < s; x++) {
+        const q = P(src, ((h - 1 - y) * s + x) * 4);
+        for (let k = 0; k < 4; k++) pm[(y * s + x) * 4 + k] = q[k];
+      }
+    const bilinear = (img: Float64Array, w: number, ht: number, sx: number, sy: number) => {
+      const out = new Float64Array(o * o * 4);
+      const at = (x: number, y: number, k: number) => img[(Math.min(Math.max(y, 0), ht - 1) * w + Math.min(Math.max(x, 0), w - 1)) * 4 + k];
       for (let y = 0; y < o; y++)
         for (let x = 0; x < o; x++) {
-          const u = ((x + 0.5) * s) / o - 0.5, v = ((y + 0.5) * h) / o - 0.5, x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
-          const p00 = at(x0, y0), p10 = at(x0 + 1, y0), p01 = at(x0, y0 + 1), p11 = at(x0 + 1, y0 + 1);
-          const f = [0, 1, 2, 3].map((k) => (p00[k] * (1 - fx) + p10[k] * fx) * (1 - fy) + (p01[k] * (1 - fx) + p11[k] * fx) * fy);
-          const A = Math.round(f[3]), j = (y * o + x) * 4;
-          for (let k = 0; k < 3; k++) {
-            const pm = premulFirst ? Math.round(f[k]) : Math.round((f[k] * A) / 255);
-            out[j + k] = A ? Math.round((pm * 255) / A) : 0;
-          }
-          out[j + 3] = A;
+          const u = (x + 0.5) * sx - 0.5, v = (y + 0.5) * sy - 0.5, x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
+          for (let k = 0; k < 4; k++)
+            out[(y * o + x) * 4 + k] = Math.round((at(x0, y0, k) * (1 - fx) + at(x0 + 1, y0, k) * fx) * (1 - fy) + (at(x0, y0 + 1, k) * (1 - fx) + at(x0 + 1, y0 + 1, k) * fx) * fy);
         }
-      let mx = 0, off = 0;
-      for (let j = 0; j < out.length; j++) {
-        const d = Math.abs(out[j] - a[j]);
-        mx = Math.max(mx, d);
-        if (d > 2) off++;
-      }
-      return `max ${mx}, ${off} values off by more than 2`;
+      return out;
     };
-    log(`old read vs model A (premultiply, then filter): ${model(true)}; vs model B (filter, then premultiply): ${model(false)}`);
+    const halve = (img: Float64Array, w: number, ht: number) => {
+      const W = w >> 1, H2 = ht >> 1, out = new Float64Array(W * H2 * 4);
+      for (let y = 0; y < H2; y++)
+        for (let x = 0; x < W; x++)
+          for (let k = 0; k < 4; k++) {
+            const i = (yy: number, xx: number) => img[(yy * w + xx) * 4 + k];
+            out[(y * W + x) * 4 + k] = Math.round((i(2 * y, 2 * x) + i(2 * y, 2 * x + 1) + i(2 * y + 1, 2 * x) + i(2 * y + 1, 2 * x + 1)) / 4);
+          }
+      return { img: out, w: W, h: H2 };
+    };
+    const area = () => {
+      const out = new Float64Array(o * o * 4), fx = s / o, fy = h / o;
+      for (let y = 0; y < o; y++)
+        for (let x = 0; x < o; x++)
+          for (let k = 0; k < 4; k++) {
+            let sum = 0, wsum = 0;
+            for (let yy = Math.floor(y * fy); yy < Math.ceil((y + 1) * fy); yy++)
+              for (let xx = Math.floor(x * fx); xx < Math.ceil((x + 1) * fx); xx++) {
+                const wgt = (Math.min(xx + 1, (x + 1) * fx) - Math.max(xx, x * fx)) * (Math.min(yy + 1, (y + 1) * fy) - Math.max(yy, y * fy));
+                sum += pm[(yy * s + xx) * 4 + k] * wgt;
+                wsum += wgt;
+              }
+            out[(y * o + x) * 4 + k] = Math.round(sum / wsum);
+          }
+      return out;
+    };
+    const vsOld = (name: string, m: ArrayLike<number>) => {
+      let mx = 0, off = 0, amx = 0;
+      for (let j = 0; j < o * o * 4; j += 4) {
+        const q = P(a, j);
+        for (let k = 0; k < 4; k++) {
+          const d = Math.abs(q[k] - m[j + k]);
+          mx = Math.max(mx, d);
+          if (k === 3) amx = Math.max(amx, d);
+          if (d > 1) off++;
+        }
+      }
+      return `${name}: max ${mx} (alpha ${amx}), ${off} off by more than 1`;
+    };
+    let l1 = halve(pm, s, h);
+    const l2 = halve(l1.img, l1.w, l1.h), l3 = halve(l2.img, l2.w, l2.h);
+    const newPm = new Float64Array(o * o * 4);
+    for (let j = 0; j < raw.length; j++) newPm[j] = raw[j];
+    log(
+      "old read vs (premultiplied values) " +
+        [
+          vsOld("patch", newPm),
+          vsOld("bilinear", bilinear(pm, s, h, s / o, h / o)),
+          vsOld("area average", area()),
+          vsOld("mip level 2 + bilinear", bilinear(l2.img, l2.w, l2.h, l2.w / o, l2.h / o)),
+          vsOld("mip level 3 + bilinear", bilinear(l3.img, l3.w, l3.h, l3.w / o, l3.h / o)),
+        ].join("; "),
+    );
+    l1 = { img: new Float64Array(0), w: 0, h: 0 };
     src = new Uint8Array(0);
 
     let maxDiff = 0, sum = 0, over2 = 0;
@@ -326,13 +388,23 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
       sum += d;
       if (d > 2) over2++;
     }
-    return { maxDiff, meanDiff: sum / a.length, valuesOff: over2, values: a.length, framesToReady: Math.max(...waits) };
+    // The same in premultiplied values, which is what the reveal's picture is made of.
+    let premulMaxDiff = 0, premulOff = 0;
+    for (let j = 0; j < a.length; j += 4) {
+      const q = P(a, j);
+      for (let k = 0; k < 4; k++) {
+        const d = Math.abs(q[k] - raw[j + k]);
+        premulMaxDiff = Math.max(premulMaxDiff, d);
+        if (d > 1) premulOff++;
+      }
+    }
+    return { premulMaxDiff, premulOff, maxDiff, meanDiff: sum / a.length, valuesOff: over2, values: a.length, framesToReady: Math.max(...waits) };
   }, patchShaders());
   testInfo.annotations.push({ type: "old vs new read", description: JSON.stringify(r) });
   console.log(`[image-reveal] old vs new pixels: ${JSON.stringify(r)}`);
 
-  // Each of the 36,864 values (96 x 96 RGBA) may be off by a rounding step;
+  // Each of the 36,864 values (96 x 96 RGBA) may be off by one rounding step;
   // anything more would show as a different dissolve pattern.
-  expect(r.maxDiff, "largest difference in one colour value, out of 255").toBeLessThanOrEqual(2);
+  expect(r.premulMaxDiff, "largest difference in one stored value, out of 255").toBeLessThanOrEqual(1);
   expect(r.framesToReady, "frames until the async copy is ready").toBeLessThan(30);
 });
