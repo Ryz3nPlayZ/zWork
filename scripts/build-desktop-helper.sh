@@ -159,9 +159,14 @@ if [[ "$IDENTITY" == "-" ]]; then
     echo "[desktop-helper] recorded cdhash $CDHASH in $LOCK"
   elif [[ -n "$EXPECTED_CDHASH" && "$CDHASH" != "$EXPECTED_CDHASH" ]]; then
     # A different signature means macOS forgets the grants people gave.
+    # The lock holds what the release runner (macos-15) signs; codesign on
+    # other macOS versions signs the same bytes differently, so only CI fails.
     echo "[desktop-helper] signature changed: expected $EXPECTED_CDHASH, got $CDHASH" >&2
-    echo "  If you meant to change the helper, rerun with ZWORK_HELPER_UPDATE_LOCK=1." >&2
-    exit 1
+    if [[ -n "${CI:-}" ]]; then
+      echo "  If you meant to change the helper, rerun with ZWORK_HELPER_UPDATE_LOCK=1." >&2
+      exit 1
+    fi
+    echo "  (local build: fine for testing, but grants given to it won't carry over to a release build)" >&2
   fi
 fi
 

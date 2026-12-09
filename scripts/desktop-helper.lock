@@ -4,4 +4,5 @@
 # Accessibility and Screen Recording again after that update.
 version=0.73.4
 sha256=b15a353e704687f7c424c4d7cbf1adcedad83e6a298a424c396300a30ce8d0c3
-cdhash=e03c0bd0dd031f951d0de7dc12f5f2466eafc187
+# cdhash is what the release runner (GitHub macos-15) signs; see the script.
+cdhash=c453ebe3f466bd9f848e83e6b9b390aa06a577de
