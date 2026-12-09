@@ -27,4 +27,5 @@ function Harness() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Harness />);
+// ?empty: no card, for tests that only need a page.
+if (!location.search.includes("empty")) createRoot(document.getElementById("root")!).render(<Harness />);

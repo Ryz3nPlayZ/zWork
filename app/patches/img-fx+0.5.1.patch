@@ -1,8 +1,8 @@
 diff --git a/node_modules/img-fx/dist/index.es.js b/node_modules/img-fx/dist/index.es.js
-index f4e4c83..7eb1d02 100644
+index f4e4c83..255b7af 100644
 --- a/node_modules/img-fx/dist/index.es.js
 +++ b/node_modules/img-fx/dist/index.es.js
-@@ -1368,7 +1368,58 @@ function Qt(e, t, a, n) {
+@@ -1368,7 +1368,60 @@ function Qt(e, t, a, n) {
        return -1;
    }
  }
@@ -17,17 +17,18 @@ index f4e4c83..7eb1d02 100644
 +  const g = t.gl;
 +  if (typeof WebGL2RenderingContext > "u" || !(g instanceof WebGL2RenderingContext)) return ftSync(e, t, a, n, o);
 +  let r = e.gpuRead;
-+  if (r && (r.size !== o || !g.isBuffer(r.pbo))) Rr(e), r = null;
++  if (r && (r.size !== o || r.gl !== g)) Rr(e), r = null;
 +  if (!r) {
-+    r = e.gpuRead = { gl: g, size: o, fb: g.createFramebuffer(), rb: g.createRenderbuffer(), pbo: g.createBuffer(), sync: null, age: 0, key: "", raw: new Uint8Array(o * o * 4), data: new Uint8ClampedArray(o * o * 4) };
++    r = e.gpuRead = { gl: g, size: o, fb: g.createFramebuffer(), rb: g.createRenderbuffer(), pbo: g.createBuffer(), sync: null, key: "", raw: new Uint8Array(o * o * 4), data: new Uint8ClampedArray(o * o * 4) };
 +    g.bindRenderbuffer(g.RENDERBUFFER, r.rb), g.renderbufferStorage(g.RENDERBUFFER, g.RGBA8, o, o), g.bindRenderbuffer(g.RENDERBUFFER, null);
 +    g.bindFramebuffer(g.DRAW_FRAMEBUFFER, r.fb), g.framebufferRenderbuffer(g.DRAW_FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.RENDERBUFFER, r.rb), g.bindFramebuffer(g.FRAMEBUFFER, null);
 +    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.bufferData(g.PIXEL_PACK_BUFFER, o * o * 4, g.STREAM_READ), g.bindBuffer(g.PIXEL_PACK_BUFFER, null);
 +  }
 +  const key = e.revealStartMs + ":" + e.boilStartMs;
-+  // Pick up the last copy once the GPU is done. If a fence is still open
-+  // after 3 frames, read anyway (that waits, as the old path always did).
-+  if (r.sync && (g.getSyncParameter(r.sync, g.SYNC_STATUS) === g.SIGNALED || ++r.age > 3)) {
++  // Pick up the last copy once the GPU is done. Until then keep the last
++  // picture: reading an unfinished copy would wait, like the old path did.
++  // (No other GL query in here waits on the GPU process either.)
++  if (r.sync && g.getSyncParameter(r.sync, g.SYNC_STATUS) === g.SIGNALED) {
 +    g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.getBufferSubData(g.PIXEL_PACK_BUFFER, 0, r.raw), g.bindBuffer(g.PIXEL_PACK_BUFFER, null), g.deleteSync(r.sync), r.sync = null;
 +    if (r.key === key) {
 +      // The canvas path stored the pixels premultiplied in 8 bits and
@@ -45,11 +46,12 @@ index f4e4c83..7eb1d02 100644
 +    const i = t.uniforms.u_dotMode.value, l = t.uniforms.u_fillOpacity.value, c = a.preset.dotMode, f = c < 1.5 ? 0 : 1;
 +    t.uniforms.u_dotMode.value = f, t.uniforms.u_fillOpacity.value = f > 0.5 ? c === 1 ? a.preset.pixelConfig.fillOpacity : a.preset.dotConfig.fillOpacity : 0, t.renderer.render(t.scene, t.camera), t.uniforms.u_dotMode.value = i, t.uniforms.u_fillOpacity.value = l;
 +    const s = Math.max(1, Math.floor(a.cssWidth * a.dpr)), h = Math.max(1, Math.floor(a.cssHeight * a.dpr)), sc = g.isEnabled(g.SCISSOR_TEST);
-+    // The canvas region the old drawImage took (top-left s x h) is GL rows
-+    // 0..h; flip it so row 0 of the buffer is the top row, as in ImageData.
++    // The region the old drawImage took (the bottom s x h of the canvas) is
++    // GL rows 0..h; flip it so row 0 of the buffer is the top row, as in
++    // ImageData.
 +    g.disable(g.SCISSOR_TEST), g.bindFramebuffer(g.READ_FRAMEBUFFER, null), g.bindFramebuffer(g.DRAW_FRAMEBUFFER, r.fb), g.blitFramebuffer(0, 0, s, h, 0, o, o, 0, g.COLOR_BUFFER_BIT, g.LINEAR);
 +    g.bindFramebuffer(g.READ_FRAMEBUFFER, r.fb), g.bindBuffer(g.PIXEL_PACK_BUFFER, r.pbo), g.readPixels(0, 0, o, o, g.RGBA, g.UNSIGNED_BYTE, 0), g.bindBuffer(g.PIXEL_PACK_BUFFER, null), g.bindFramebuffer(g.FRAMEBUFFER, null), sc && g.enable(g.SCISSOR_TEST);
-+    r.sync = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0), r.age = 0, r.key = key, g.flush();
++    r.sync = g.fenceSync(g.SYNC_GPU_COMMANDS_COMPLETE, 0), r.key = key, g.flush();
 +  }
 +  return e.sampleDataCache;
 +}
@@ -61,7 +63,7 @@ index f4e4c83..7eb1d02 100644
    const i = t.uniforms.u_dotMode.value, l = t.uniforms.u_fillOpacity.value, c = a.preset.dotMode, f = c < 1.5 ? 0 : 1;
    t.uniforms.u_dotMode.value = f, t.uniforms.u_fillOpacity.value = f > 0.5 ? c === 1 ? a.preset.pixelConfig.fillOpacity : a.preset.dotConfig.fillOpacity : 0, t.renderer.render(t.scene, t.camera);
    const s = Math.max(1, Math.floor(a.cssWidth * a.dpr)), h = Math.max(1, Math.floor(a.cssHeight * a.dpr)), u = Math.max(0, t.glCanvas.height - h);
-@@ -1399,7 +1450,7 @@ function Xt(e, t, a, n) {
+@@ -1399,7 +1452,7 @@ function Xt(e, t, a, n) {
    let C = null, y = null, k = null;
    if (x) {
      const T = e.sampleFrameCounter++;
@@ -70,7 +72,7 @@ index f4e4c83..7eb1d02 100644
      const N = {
        shaderColor1: 0,
        shaderColor2: 1,
-@@ -1603,8 +1654,7 @@ function ta(e, t, a, n, o, i) {
+@@ -1603,8 +1656,7 @@ function ta(e, t, a, n, o, i) {
    }, U = e.pixDropImgData.data, z = e.boilPattern, q = rt(c);
    ut(e, q);
    const se = e.sampleFrameCounter++, r = e.sampleDataCache == null || se % 3 === 0, D = !e.boilField || e.boilField.length !== P, K = r ? ft(e, t, a, e.sampleCtx, q) : e.sampleDataCache;
@@ -80,7 +82,7 @@ index f4e4c83..7eb1d02 100644
      const B = e.boilField;
      let $ = 1, ue = 0;
      for (let Q = 0; Q < b; Q++) {
-@@ -1735,7 +1785,7 @@ function aa(e) {
+@@ -1735,7 +1787,7 @@ function aa(e) {
        return a.active;
      },
      dispose() {
