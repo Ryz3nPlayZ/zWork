@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { CheckCircle2, ExternalLink, X, AlertTriangle, PanelLeft, Search } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Landing } from "./components/Landing";
@@ -22,24 +22,37 @@ import { PreviewAppShell, PreviewAuthShell } from "./components/PreviewShell";
 
 const Onboarding = lazy(() => import("./components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const LoginScreen = lazy(() => import("./components/LoginScreen").then((m) => ({ default: m.LoginScreen })));
+// Main-window pages load in the background once the app is up, so the first
+// click on Finance, Connectors and the rest shows the page, not "Loading…".
+const pageLoaders: (() => Promise<unknown>)[] = [];
+function page<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  pageLoaders.push(load);
+  return lazy(load);
+}
+function preloadPages() {
+  const run = () => pageLoaders.forEach((load) => void load().catch(() => {}));
+  const idle = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+  if (idle) idle(run, { timeout: 3000 });
+  else setTimeout(run, 1500);
+}
 const loadChatView = () => import("./components/ChatView").then((m) => ({ default: m.ChatView }));
-const ChatView = lazy(loadChatView);
-const SettingsPage = lazy(() => import("./components/Settings").then((m) => ({ default: m.SettingsPage })));
-const SearchModal = lazy(() => import("./components/SearchModal").then((m) => ({ default: m.SearchModal })));
-const ProjectView = lazy(() => import("./components/ProjectView").then((m) => ({ default: m.ProjectView })));
+const ChatView = page(loadChatView);
+const SettingsPage = page(() => import("./components/Settings").then((m) => ({ default: m.SettingsPage })));
+const SearchModal = page(() => import("./components/SearchModal").then((m) => ({ default: m.SearchModal })));
+const ProjectView = page(() => import("./components/ProjectView").then((m) => ({ default: m.ProjectView })));
 const AnalyticsPage = lazy(() => import("./components/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage })));
-const PlanPage = lazy(() => import("./components/PlanPage").then((m) => ({ default: m.PlanPage })));
-const ConnectorsPage = lazy(() => import("./components/ConnectorsPage").then((m) => ({ default: m.ConnectorsPage })));
-const SkillsPage = lazy(() => import("./components/SkillsPage").then((m) => ({ default: m.SkillsPage })));
+const PlanPage = page(() => import("./components/PlanPage").then((m) => ({ default: m.PlanPage })));
+const ConnectorsPage = page(() => import("./components/ConnectorsPage").then((m) => ({ default: m.ConnectorsPage })));
+const SkillsPage = page(() => import("./components/SkillsPage").then((m) => ({ default: m.SkillsPage })));
 const AdminPage = lazy(() => import("./components/AdminPage").then((m) => ({ default: m.AdminPage })));
-const TasksPage = lazy(() => import("./components/tasks/TasksPage").then((m) => ({ default: m.TasksPage })));
-const InboxPage = lazy(() => import("./components/InboxPage").then((m) => ({ default: m.InboxPage })));
-const TodayPage = lazy(() => import("./components/today/TodayPage").then((m) => ({ default: m.TodayPage })));
-const MailPage = lazy(() => import("./components/mail/MailPage").then((m) => ({ default: m.MailPage })));
-const NotesPage = lazy(() => import("./components/notes/NotesPage").then((m) => ({ default: m.NotesPage })));
-const ScheduledTasksPage = lazy(() => import("./components/scheduled/ScheduledTasksPage").then((m) => ({ default: m.ScheduledTasksPage })));
-const FinancePage = lazy(() => import("./components/finance/FinancePage").then((m) => ({ default: m.FinancePage })));
-const CrewPage = lazy(() => import("./components/crew/CrewPage").then((m) => ({ default: m.CrewPage })));
+const TasksPage = page(() => import("./components/tasks/TasksPage").then((m) => ({ default: m.TasksPage })));
+const InboxPage = page(() => import("./components/InboxPage").then((m) => ({ default: m.InboxPage })));
+const TodayPage = page(() => import("./components/today/TodayPage").then((m) => ({ default: m.TodayPage })));
+const MailPage = page(() => import("./components/mail/MailPage").then((m) => ({ default: m.MailPage })));
+const NotesPage = page(() => import("./components/notes/NotesPage").then((m) => ({ default: m.NotesPage })));
+const ScheduledTasksPage = page(() => import("./components/scheduled/ScheduledTasksPage").then((m) => ({ default: m.ScheduledTasksPage })));
+const FinancePage = page(() => import("./components/finance/FinancePage").then((m) => ({ default: m.FinancePage })));
+const CrewPage = page(() => import("./components/crew/CrewPage").then((m) => ({ default: m.CrewPage })));
 const CompanionView = lazy(() => import("./components/companion/CompanionView").then((m) => ({ default: m.CompanionView })));
 const ShareWindowApp = lazy(() => import("./components/ShareWindowApp").then((m) => ({ default: m.ShareWindowApp })));
 const DesktopBillingReturn = lazy(() => import("./components/DesktopBillingReturn").then((m) => ({ default: m.DesktopBillingReturn })));
@@ -572,9 +585,11 @@ export default function App() {
   useLayoutEffect(() => {
     if (landingOverlayRef.current) landingOverlayRef.current.inert = landingLeaving;
   }, [landingLeaving, showLandingOverlay]);
+  useEffect(preloadPages, []);
+  // Shown only if a page takes longer than a moment; a quick load is just blank paper.
   const panelFallback = (
     <div className="flex h-full w-full items-center justify-center bg-paper">
-      <div className="rounded-2xl border border-line bg-paper-raised px-4 py-2 text-[12.5px] text-ink-muted">
+      <div className="animate-fade-in rounded-2xl border border-line bg-paper-raised px-4 py-2 text-[12.5px] text-ink-muted [animation-delay:400ms]">
         Loading…
       </div>
     </div>

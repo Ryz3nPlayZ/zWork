@@ -209,7 +209,18 @@ function friendlyConnectError(raw: string): string {
 }
 
 /** One fetch per app session; the page reopens instantly after the first. */
-let catalogCache: ComposioToolkit[] | null = null;
+// The app catalogue is kept between launches, so Connectors opens with the apps
+// already listed; it is fetched again once per session to stay current.
+const CATALOG_KEY = "zwork.composioCatalog";
+let catalogCache: ComposioToolkit[] | null = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CATALOG_KEY) ?? "null");
+    return Array.isArray(saved) && saved.length ? (saved as ComposioToolkit[]) : null;
+  } catch {
+    return null;
+  }
+})();
+let catalogFresh = false;
 
 export function ConnectorsPage() {
   const composioAccounts = useApp((s) => s.composioAccounts);
@@ -237,6 +248,12 @@ export function ConnectorsPage() {
     try {
       const { toolkits } = await api.composioCatalog();
       catalogCache = toolkits;
+      catalogFresh = true;
+      try {
+        localStorage.setItem(CATALOG_KEY, JSON.stringify(toolkits));
+      } catch {
+        /* storage full: the in-memory copy still serves this session */
+      }
       setCatalog(toolkits);
       setCatalogFailed(false);
     } catch {
@@ -246,7 +263,7 @@ export function ConnectorsPage() {
 
   useEffect(() => {
     void refreshComposio();
-    if (!catalogCache) void loadCatalog();
+    if (!catalogFresh) void loadCatalog();
   }, [refreshComposio]);
 
   const bySlug = useMemo(() => new Map((catalog ?? []).map((a) => [a.slug, a])), [catalog]);
