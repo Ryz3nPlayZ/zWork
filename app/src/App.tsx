@@ -841,8 +841,9 @@ export default function App() {
         className={cn(
           "absolute z-50 flex items-center gap-0.5",
           trafficLights
-            // Centred on the traffic lights' row (which lines up with the chat header), one light-spacing after them.
-            ? "left-[80px] top-[15px]"
+            // The traffic lights don't scale with zoom (their centre is 32pt down, measured),
+            // so divide by the zoom to keep these 28px buttons centred on them at any zoom.
+            ? "left-[calc(80px/var(--zoom-level,1))] top-[calc(32px/var(--zoom-level,1)_-_14px)]"
             : cn(
                 "top-[14px] transition-[left] duration-200 ease-out",
                 sidebarOpen ? "left-[182px]" : "left-[12px]",
