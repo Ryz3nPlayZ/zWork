@@ -7,10 +7,13 @@
 // this file on Linux and on Windows (playwright.reveal.config.ts).
 import type { Page, TestInfo } from "@playwright/test";
 import { test, expect } from "./test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { shot } from "./helpers";
 
 test.use({ reducedMotion: "no-preference" });
-test.setTimeout(90_000);
+// Machines without a GPU (CI) draw WebGL on the CPU and get a frame every few seconds.
+test.setTimeout(180_000);
 
 const TEAL = [31, 138, 112];
 const SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="rgb(${TEAL})"/></svg>`;
@@ -31,6 +34,13 @@ function imageShowing(teal: number[]) {
     if (teal.every((v, i) => Math.abs(px[i] - v) < 16) && px[3] > 240) return true;
   }
   return false;
+}
+
+/** The read-back shaders from the patched library, so the pixel test runs the shipped code. */
+function patchShaders(): [string, string] {
+  const lib = readFileSync(resolve("node_modules/img-fx/dist/index.es.js"), "utf8");
+  const code = lib.slice(lib.indexOf("const GR_VS ="), lib.indexOf("function Rp("));
+  return new Function(`${code}; return [GR_VS, GR_FS];`)() as [string, string];
 }
 
 type Reads = { getImageData: number; syncReadPixels: number; asyncReadPixels: number; bufferReads: number; maxFrameGap: number; frames: number };
@@ -121,12 +131,15 @@ test("a generated image dissolves in without any blocking GPU read", async ({ pa
   expect(reveal.getImageData, "blocking canvas reads").toBe(0);
   expect(reveal.asyncReadPixels, "the reveal should sample its shader through the async copy").toBeGreaterThan(0);
   // Smoothness only means something with a real GPU; CI machines draw WebGL on the CPU.
-  if (!software) expect(reveal.maxFrameGap, "longest gap between frames, ms").toBeLessThan(250);
+  if (software) return;
+  expect(reveal.maxFrameGap, "longest gap between frames, ms").toBeLessThan(250);
   await shot(page, testInfo, "image revealed");
 });
 
 test("for comparison: the old blocking read on this machine", async ({ page }, testInfo) => {
   // Only logs: shows what the patch removed (blocking reads, longest frame gap).
+  // Without a GPU both paths crawl, so there is nothing to compare.
+  test.skip(!!process.env.CI, "needs a real GPU to say anything");
   await instrument(page, true);
   const r = await runReveal(page, testInfo, "old blocking read");
   // Sanity check that this run really took the old path.
@@ -138,7 +151,7 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
   await page.goto("/e2e/fixtures/image-reveal.html?empty");
   // Same steps as img-fx's old ftSync and our new ft, on a busy shader with
   // uneven alpha (the hard case for the premultiply rounding).
-  const r = await page.evaluate(async () => {
+  const r = await page.evaluate(async (shaders) => {
     const log = (s: string) => console.log(`[image-reveal] ${s}`);
     const W = 600, H = 600, s = 550, h = 520, o = 96;
     const cv = document.createElement("canvas");
@@ -195,26 +208,56 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
     }
     log(`old read ms ${oldMs.map((x) => x.toFixed(1)).join(", ")}`);
 
-    // New: blit-shrink into a buffer, fence, pick it up on a later frame.
-    const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer(), pbo = gl.createBuffer();
+    // New: the patch's own shaders (read from the patched library), the same
+    // GL steps, then a fence picked up on a later frame.
+    const [VS, FS] = shaders;
+    const sh2 = (type: number, src: string) => {
+      const x = gl.createShader(type)!;
+      gl.shaderSource(x, src);
+      gl.compileShader(x);
+      if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) log(`shader error ${gl.getShaderInfoLog(x)}`);
+      return x;
+    };
+    const rp = gl.createProgram()!;
+    gl.attachShader(rp, sh2(gl.VERTEX_SHADER, VS));
+    gl.attachShader(rp, sh2(gl.FRAGMENT_SHADER, FS));
+    gl.bindAttribLocation(rp, 0, "a_scale");
+    gl.linkProgram(rp);
+    const tex = gl.createTexture(), srcFb = gl.createFramebuffer(), fb = gl.createFramebuffer(), rb = gl.createRenderbuffer(), pbo = gl.createBuffer();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, s, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, srcFb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, o, o);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
-    gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
     gl.bufferData(gl.PIXEL_PACK_BUFFER, o * o * 4, gl.STREAM_READ);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     const raw = new Uint8Array(o * o * 4), b = new Uint8ClampedArray(o * o * 4);
     const newMs: number[] = [], waits: number[] = [];
+    let src = new Uint8Array(s * h * 4);
     for (let i = 0; i < 5; i++) {
       await frame();
       draw();
+      if (i === 4) {
+        // For the log only: the source pixels, to compare two models of the canvas.
+        gl.readPixels(0, 0, s, h, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      }
       let t = performance.now();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
-      gl.blitFramebuffer(0, 0, s, h, 0, o, o, 0, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, srcFb);
+      gl.blitFramebuffer(0, 0, s, h, 0, 0, s, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.viewport(0, 0, o, o);
+      gl.useProgram(rp);
+      gl.vertexAttrib2f(0, s / o, h / o);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
       gl.readPixels(0, 0, o, o, gl.RGBA, gl.UNSIGNED_BYTE, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
@@ -235,12 +278,46 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
       gl.deleteSync(sync);
       for (let j = 0; j < raw.length; j += 4) {
         const A = raw[j + 3];
-        for (let k = 0; k < 3; k++) b[j + k] = A ? Math.round((Math.round((raw[j + k] * A) / 255) * 255) / A) : 0;
+        for (let k = 0; k < 3; k++) b[j + k] = A ? Math.round((raw[j + k] * 255) / A) : 0;
         b[j + 3] = A;
       }
       newMs.push(ms + performance.now() - t);
     }
     log(`new read ms ${newMs.map((x) => x.toFixed(1)).join(", ")}; frames until ready ${waits.join(", ")}`);
+
+    // Log only: which canvas model the old read follows on this machine.
+    // A premultiplies each pixel before the bilinear filter (what the patch
+    // does), B filters first and premultiplies after.
+    const model = (premulFirst: boolean) => {
+      const out = new Uint8ClampedArray(o * o * 4);
+      const at = (x: number, y: number) => {
+        x = Math.min(Math.max(x, 0), s - 1);
+        y = Math.min(Math.max(y, 0), h - 1);
+        const j = ((h - 1 - y) * s + x) * 4, A = src[j + 3];
+        return premulFirst ? [0, 1, 2].map((k) => Math.round((src[j + k] * A) / 255)).concat(A) : [src[j], src[j + 1], src[j + 2], A];
+      };
+      for (let y = 0; y < o; y++)
+        for (let x = 0; x < o; x++) {
+          const u = ((x + 0.5) * s) / o - 0.5, v = ((y + 0.5) * h) / o - 0.5, x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
+          const p00 = at(x0, y0), p10 = at(x0 + 1, y0), p01 = at(x0, y0 + 1), p11 = at(x0 + 1, y0 + 1);
+          const f = [0, 1, 2, 3].map((k) => (p00[k] * (1 - fx) + p10[k] * fx) * (1 - fy) + (p01[k] * (1 - fx) + p11[k] * fx) * fy);
+          const A = Math.round(f[3]), j = (y * o + x) * 4;
+          for (let k = 0; k < 3; k++) {
+            const pm = premulFirst ? Math.round(f[k]) : Math.round((f[k] * A) / 255);
+            out[j + k] = A ? Math.round((pm * 255) / A) : 0;
+          }
+          out[j + 3] = A;
+        }
+      let mx = 0, off = 0;
+      for (let j = 0; j < out.length; j++) {
+        const d = Math.abs(out[j] - a[j]);
+        mx = Math.max(mx, d);
+        if (d > 2) off++;
+      }
+      return `max ${mx}, ${off} values off by more than 2`;
+    };
+    log(`old read vs model A (premultiply, then filter): ${model(true)}; vs model B (filter, then premultiply): ${model(false)}`);
+    src = new Uint8Array(0);
 
     let maxDiff = 0, sum = 0, over2 = 0;
     for (let j = 0; j < a.length; j++) {
@@ -250,7 +327,7 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
       if (d > 2) over2++;
     }
     return { maxDiff, meanDiff: sum / a.length, valuesOff: over2, values: a.length, framesToReady: Math.max(...waits) };
-  });
+  }, patchShaders());
   testInfo.annotations.push({ type: "old vs new read", description: JSON.stringify(r) });
   console.log(`[image-reveal] old vs new pixels: ${JSON.stringify(r)}`);
 
