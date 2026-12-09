@@ -204,8 +204,8 @@ export function MailPage() {
       <PageShell title="Mail">
         <EmptyState
           icon={<Mail />}
-          title="Mail isn't set up in this copy of zWork"
-          body="This build has no Google sign-in client yet. Add one (docs/TODAY.md has the steps), then restart zWork."
+          title="Gmail can't be connected here yet"
+          body="This version of zWork can't sign in to Google for Mail. To have zWork read and answer your email now, connect Gmail in Settings, under Connected apps."
         />
       </PageShell>
     );
