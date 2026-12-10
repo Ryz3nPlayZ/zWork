@@ -151,8 +151,8 @@ pub fn is_specialist_tool(name: &str) -> bool {
 }
 
 /// Whether this message is about the work those tools are for.
-/// shortcut: keyword match on the latest message, so "now do the same again"
-/// loses them; replace with an opt-in setting if people hit that.
+/// The agent loop checks every user message in the chat, so once a chat asks
+/// for them they stay for the rest of it and the cached prefix stays put.
 pub fn wants_specialist_tools(message: &str) -> bool {
     const WORDS: &[&str] = &[
         "research paper", "citation", "cite ", "literature", "academic", "journal article", "thesis",

@@ -102,7 +102,8 @@ pub fn detect_compat(model: &Model) -> ResolvedCompat {
 
     let is_openrouter_dev_role_model =
         is_openrouter && (model.id.starts_with("anthropic/") || model.id.starts_with("openai/"));
-    let cache_control_format = if provider == "openrouter" && model.id.starts_with("anthropic/") {
+    // Also for a custom endpoint pointed at openrouter.ai, or Claude never caches there.
+    let cache_control_format = if is_openrouter && model.id.starts_with("anthropic/") {
         Some(CacheControlFormat::Anthropic)
     } else {
         None
@@ -1451,6 +1452,18 @@ mod tests {
         assert_eq!(c.thinking_format, ThinkingFormat::Openrouter);
         assert!(c.send_session_affinity_headers);
         assert!(!c.supports_developer_role);
+    }
+
+    #[test]
+    fn claude_via_openrouter_gets_cache_markers_under_any_provider_name() {
+        for provider in ["openrouter", "custom"] {
+            let mut m = model(provider, "https://openrouter.ai/api/v1");
+            m.id = "anthropic/claude-haiku-5.5".into();
+            assert_eq!(get_compat(&m).cache_control_format, Some(CacheControlFormat::Anthropic), "{provider}");
+        }
+        let mut m = model("custom", "https://example.com/v1");
+        m.id = "anthropic/claude-haiku-5.5".into();
+        assert_eq!(get_compat(&m).cache_control_format, None);
     }
 
     #[test]
