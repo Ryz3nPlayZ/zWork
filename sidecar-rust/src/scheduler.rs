@@ -11,14 +11,17 @@
 //! same way every other module does (global singletons + on-disk stores).
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::convert::Infallible;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveTime};
-use futures_util::StreamExt;
-use tokio::sync::Mutex;
+use futures_util::{Stream, StreamExt};
+use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::schedulestore::{self, ScheduledTask};
+use crate::sync_util::Unpoison;
 
 /// Tasks currently running. Prevents overlapping runs of the *same* task (a
 /// slow daily run that hasn't finished when the next tick fires).
@@ -30,8 +33,27 @@ fn running() -> &'static Mutex<HashSet<String>> {
 
 /// Ids of the tasks running right now.
 pub async fn running_ids() -> HashSet<String> {
-    running().lock().await.clone()
+    running().lock_unpoisoned().clone()
 }
+
+/// Marks a task as running until dropped, so a panic or an aborted run can't
+/// leave it stuck as "running" (skipped every tick) until restart.
+struct Running(String);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        running().lock_unpoisoned().remove(&self.0);
+    }
+}
+
+/// `None` if the task is already running.
+fn claim(id: &str) -> Option<Running> {
+    running().lock_unpoisoned().insert(id.to_string()).then(|| Running(id.to_string()))
+}
+
+/// A scheduled run still going after this is stopped and reported, so a turn
+/// whose stream never ends can't hold the task or its inbox result forever.
+const RUN_CAP: Duration = Duration::from_secs(20 * 60);
 
 /// Free-tier limits. These bound the per-user monthly cost the operator
 /// subsidizes. Pro/Max tiers lift the task cap; the min-interval floor still
@@ -202,18 +224,11 @@ async fn run_task(task: ScheduledTask) {
     }
 
     // Per-task overlap guard: never run the same task concurrently.
-    {
-        let mut guard = running().lock().await;
-        if guard.contains(&task_id) {
-            warn!("scheduler: task {} already running, skipping tick", task_id);
-            return;
-        }
-        guard.insert(task_id.clone());
-    }
+    let Some(_running) = claim(&task_id) else {
+        warn!("scheduler: task {} already running, skipping tick", task_id);
+        return;
+    };
 
-    // Ensure the guard is released on every exit path (including early returns
-    // above, which `return` straight through). Runs below this point always
-    // release via `release_task` at the end.
     let task_title = task.title.clone();
     info!("scheduler: firing task «{}» ({})", task_title, task_id);
 
@@ -238,7 +253,6 @@ async fn run_task(task: ScheduledTask) {
             });
         }
         advance_schedule(&task, now_ms());
-        release_task(task_id).await;
         return;
     };
     let mut chat = crate::chatstore::create_kind(&task_title, &model, "", "automation");
@@ -309,6 +323,20 @@ async fn run_task(task: ScheduledTask) {
         None,                   // effort: the default
     );
 
+    report_run(&task, &chat.id, stream, started_at).await;
+}
+
+/// Read a run's events until it ends (or hits [`RUN_CAP`]), post the result to
+/// the inbox and advance the schedule.
+async fn report_run(
+    task: &ScheduledTask,
+    chat_id: &str,
+    mut stream: impl Stream<Item = Result<Value, Infallible>> + Unpin,
+    started_at: u64,
+) {
+    let task_id = &task.id;
+    let task_title = &task.title;
+
     // 4. Drain the stream. Capture assistant text for the summary; watch for
     //    errors. `post_to_inbox` tool calls already wrote to the inbox inside
     //    the tool dispatcher, so we don't double-post those.
@@ -316,51 +344,66 @@ async fn run_task(task: ScheduledTask) {
     let mut posted_to_inbox = false;
     let mut had_error = false;
     let mut error_text = String::new();
-    let mut stream = stream;
-    while let Some(ev) = stream.next().await {
-        let val = ev.unwrap_or_default();
-        match val.get("type").and_then(|v| v.as_str()) {
-            Some("delta") => {
-                if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
-                    assistant_text.push_str(t);
-                }
-            }
-            // Text before a tool call is narration ("I'll check your inbox…");
-            // keep only what follows the last one, i.e. the actual result.
-            Some("tool_use") => {
-                assistant_text.clear();
-                if val.get("name").and_then(|v| v.as_str()) == Some("post_to_inbox") {
-                    posted_to_inbox = true;
-                }
-            }
-            // Belt and braces: the turn found no credentials after all.
-            Some("needs_setup") => {
-                had_error = true;
-                error_text = "needs_setup".to_string();
-            }
-            Some("error") => {
-                had_error = true;
-                if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
-                    if !error_text.is_empty() {
-                        error_text.push('\n');
+    let drain = async {
+        while let Some(ev) = stream.next().await {
+            let val = ev.unwrap_or_default();
+            match val.get("type").and_then(|v| v.as_str()) {
+                Some("delta") => {
+                    if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
+                        assistant_text.push_str(t);
                     }
-                    error_text.push_str(t);
                 }
+                // Text before a tool call is narration ("I'll check your inbox…");
+                // keep only what follows the last one, i.e. the actual result.
+                Some("tool_use") => {
+                    assistant_text.clear();
+                    if val.get("name").and_then(|v| v.as_str()) == Some("post_to_inbox") {
+                        posted_to_inbox = true;
+                    }
+                }
+                // Belt and braces: the turn found no credentials after all.
+                Some("needs_setup") => {
+                    had_error = true;
+                    error_text = "needs_setup".to_string();
+                }
+                Some("error") => {
+                    had_error = true;
+                    if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
+                        if !error_text.is_empty() {
+                            error_text.push('\n');
+                        }
+                        error_text.push_str(t);
+                    }
+                }
+                // The turn is over; don't wait for the stream to close.
+                Some("done" | "end") => break,
+                _ => {}
             }
-            _ => {}
         }
-    }
+    };
+    let timed_out = tokio::time::timeout(RUN_CAP, drain).await.is_err();
 
     let finished_at = now_ms();
 
     // 5. Post a result to the inbox. Errors get an `error` item; a clean run
     //    with notable final text gets a `summary`. We avoid posting an empty
     //    summary when the run already posted flags via `post_to_inbox`.
-    if had_error {
+    if timed_out {
+        warn!("scheduler: task {} stopped after {}s", task_id, RUN_CAP.as_secs());
+        crate::watchdog::cancel_run(chat_id);
+        crate::inboxstore::create(crate::inboxstore::CreateParams {
+            task_id: Some(task_id.clone()),
+            chat_id: Some(chat_id.to_string()),
+            kind: Some("error".to_string()),
+            title: format!("“{}” took too long", task_title),
+            body: Some(TOOK_TOO_LONG.to_string()),
+            ..Default::default()
+        });
+    } else if had_error {
         let body = friendly_error(&error_text);
         crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: Some(task_id.clone()),
-            chat_id: Some(chat.id.clone()),
+            chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
             title: format!("“{}” hit an error", task_title),
             body: Some(body),
@@ -384,7 +427,7 @@ async fn run_task(task: ScheduledTask) {
             };
             crate::inboxstore::create(crate::inboxstore::CreateParams {
                 task_id: Some(task_id.clone()),
-                chat_id: Some(chat.id.clone()),
+                chat_id: Some(chat_id.to_string()),
                 kind: Some("summary".to_string()),
                 title: format!("“{}” finished", task_title),
                 body: Some(body),
@@ -394,23 +437,23 @@ async fn run_task(task: ScheduledTask) {
     }
 
     // 6. Advance the schedule and record the run.
-    let next = compute_next_run(&task, finished_at).unwrap_or_else(|| {
+    let next = compute_next_run(task, finished_at).unwrap_or_else(|| {
         // No resolvable schedule — push a default interval to avoid a hot loop.
         finished_at + 3_600_000
     });
-    schedulestore::set_run_state(&task_id, started_at, next, &chat.id);
+    schedulestore::set_run_state(task_id, started_at, next, chat_id);
 
     info!(
         "scheduler: task «{}» finished in {}s, next run at {}",
         task_title,
-        (finished_at - started_at) / 1000,
+        finished_at.saturating_sub(started_at) / 1000,
         chrono::DateTime::from_timestamp_millis(next as i64)
             .map(|dt| dt.to_string())
             .unwrap_or_else(|| "?".to_string())
     );
-
-    release_task(task_id).await;
 }
+
+const TOOK_TOO_LONG: &str = "It was still going after 20 minutes, so zWork stopped it. It will try again at the next scheduled time. Open the conversation to see what it got done.";
 
 /// The inbox is read by non-technical users: say what happened and what
 /// happens next, not the raw error. The full text stays in the transcript.
@@ -477,11 +520,6 @@ async fn tier_allows_new_run() -> bool {
         return true;
     }
     schedulestore::count_enabled() <= FREE_TIER_MAX_ENABLED_TASKS
-}
-
-async fn release_task(id: String) {
-    let mut guard = running().lock().await;
-    guard.remove(&id);
 }
 
 #[cfg(test)]
