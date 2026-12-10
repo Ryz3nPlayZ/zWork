@@ -36,49 +36,48 @@ async fn wait_for_port(port: u16, timeout: Duration) -> bool {
     false
 }
 
-/// Start a detached background server. Uses `sh -c` so the model's command
-/// (including env vars like `PORT=5173 npm run dev`) parses correctly.
-fn run_background(command: &str, cwd: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c").arg(command).current_dir(cwd);
-        unsafe {
-            cmd.pre_exec(|| {
-                // Detach into a new session so we don't tie the process group
-                // to the backend (it must survive the agent turn ending).
-                libc_setsid();
-                Ok(())
-            });
-        }
-        // Redirect stdio so the child doesn't inherit the backend's pipes.
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let _ = cmd.spawn();
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows: spawn detached via CREATE_NO_WINDOW.
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.arg("/C").arg(command).current_dir(cwd);
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        let _ = cmd.spawn();
-    }
+/// `npm` is a batch file on Windows, and `Command` only finds it by its full name.
+fn npm_program(windows: bool) -> &'static str {
+    if windows { "npm.cmd" } else { "npm" }
 }
 
-#[cfg(unix)]
-unsafe fn libc_setsid() {
-    // Detach from the controlling terminal/process group so the server keeps
-    // running after the agent turn ends. `nix` is already a dependency.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let _ = nix::unistd::setsid();
+fn npm(args: &[&str]) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(npm_program(cfg!(windows)));
+    c.args(args);
+    c
+}
+
+/// zWork's managed Python (or `python` / `python3` from PATH) serving the folder.
+fn static_server(port: u16) -> tokio::process::Command {
+    let mut c = crate::runtime::python();
+    c.args(["-m", "http.server", &port.to_string()]);
+    c
+}
+
+/// Start a detached server with `PORT` in its environment. No shell: `cmd`
+/// on Windows can't read `PORT=… npm …`. The returned child is only for
+/// tests; dropping it leaves the server running past the agent turn.
+fn run_background(mut cmd: tokio::process::Command, port: u16, cwd: &Path) -> std::io::Result<tokio::process::Child> {
+    cmd.env("PORT", port.to_string())
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    unsafe {
+        cmd.pre_exec(|| {
+            // New session, so the server isn't tied to the backend's process group.
+            let _ = nix::unistd::setsid();
+            Ok(())
+        });
     }
+    #[cfg(windows)]
+    {
+        const DETACHED_PROCESS: u32 = 0x00000008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn()
 }
 
 /// Expand a leading `~/` to the user's home directory. Returns the input
@@ -113,7 +112,9 @@ pub async fn deploy(project_path: &str, _framework: &str) -> Value {
                 let has = |key: &str| scripts.map(|s| s.contains_key(key)).unwrap_or(false);
                 if has("dev") {
                     let port = pick_free_port(&[5173, 3000, 8080]);
-                    run_background(&format!("PORT={} npm run dev", port), p);
+                    if let Err(e) = run_background(npm(&["run", "dev"]), port, p) {
+                        return json!({ "ok": false, "message": format!("Couldn't start `npm run dev`: {e}. Is Node.js installed?") });
+                    }
                     if wait_for_port(port, Duration::from_secs(8)).await {
                         return json!({
                             "ok": true,
@@ -125,7 +126,9 @@ pub async fn deploy(project_path: &str, _framework: &str) -> Value {
                 }
                 if has("start") {
                     let port = pick_free_port(&[3000, 8080]);
-                    run_background(&format!("PORT={} npm start", port), p);
+                    if let Err(e) = run_background(npm(&["start"]), port, p) {
+                        return json!({ "ok": false, "message": format!("Couldn't start `npm start`: {e}. Is Node.js installed?") });
+                    }
                     if wait_for_port(port, Duration::from_secs(8)).await {
                         return json!({
                             "ok": true,
@@ -142,7 +145,9 @@ pub async fn deploy(project_path: &str, _framework: &str) -> Value {
     let index = p.join("index.html");
     if index.exists() {
         let port = pick_free_port(&[8000, 8080, 5173]);
-        run_background(&format!("python3 -m http.server {}", port), p);
+        if let Err(e) = run_background(static_server(port), port, p) {
+            return json!({ "ok": false, "message": format!("Couldn't start Python's web server: {e}") });
+        }
         if wait_for_port(port, Duration::from_secs(5)).await {
             return json!({
                 "ok": true,
@@ -154,4 +159,30 @@ pub async fn deploy(project_path: &str, _framework: &str) -> Value {
     }
 
     json!({ "ok": false, "message": format!("No index.html or package.json in {}. Nothing obvious to serve.", project_path) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn npm_is_the_batch_file_on_windows() {
+        assert_eq!(npm_program(true), "npm.cmd");
+        assert_eq!(npm_program(false), "npm");
+    }
+
+    // Runs in the Linux and Windows CI jobs: a folder with an index.html is
+    // served without a shell, on the port we chose.
+    #[tokio::test]
+    async fn serves_a_static_folder() {
+        let dir = std::env::temp_dir().join(format!("zwork-deploy-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<h1>hi</h1>").unwrap();
+        let port = pick_free_port(&[]);
+        let mut child = run_background(static_server(port), port, &dir).expect("python starts");
+        let up = wait_for_port(port, Duration::from_secs(15)).await;
+        let _ = child.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(up, "http.server never opened port {port}");
+    }
 }
