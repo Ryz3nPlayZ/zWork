@@ -42,8 +42,12 @@ fn log_agent_event(chat_id: &str, run_id: &str, event: &str, payload: Value) {
 /// the zWork Cloud Router serves: `zwork-apex`, or the auto router, which
 /// picks the upstream model for each run itself. Retired tier ids and the
 /// upstream ids older installs pinned all mean auto; unknown ids fall back to
-/// it WITH a log line.
+/// it WITH a log line. Team-only ids (`zwork-team-*`) pass through: the
+/// cloud decides who may use them.
 fn router_real_model(model_id: &str) -> String {
+    if model_id.starts_with("zwork-team-") {
+        return model_id.to_string();
+    }
     match model_id {
         "zwork-apex" => "zwork-apex",
         "zwork-auto" | "zwork-flash" | "zwork-pro" | "zwork-ultra" | "zwork-ultimate" | "zwork-vision"
@@ -239,6 +243,16 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     // zWork's own allowance (the router's 429). Same words as the app's.
     if says(&["root_request_quota_exceeded"]) {
         return "You've used this period's allowance. It refills over the next few hours; upgrading raises it.".to_string();
+    }
+    // Team models (the router's 403s for them). Before the generic 403 below.
+    if says(&["team_access_required"]) {
+        return "Your account doesn't have team access. Pick another model.".to_string();
+    }
+    if says(&["team_disclosure_required"]) {
+        return "Pick this team model again and accept its notice to use it.".to_string();
+    }
+    if says(&["team_models_off"]) {
+        return "Team models are turned off right now. Pick another model.".to_string();
     }
     // Out of credit. z.ai sends this as a 429, so it must come before "busy".
     if !via_router && crate::harness::retry::is_provider_limit_error(&all) {
@@ -583,6 +597,9 @@ mod tests {
             ("upstream HTTP 401 Unauthorized", Some("gateway_access_denied"), "Sign in again"),
             ("401 Unauthorized: {\"error\":{\"message\":\"Incorrect API key provided\",\"type\":\"invalid_request_error\"}}", None, "didn't accept your key"),
             ("403 Forbidden: {\"error\":{\"message\":\"not allowed\"}}", None, "doesn't include this model"),
+            ("upstream HTTP 403 Forbidden", Some("team_access_required"), "doesn't have team access"),
+            ("upstream HTTP 403 Forbidden", Some("team_disclosure_required"), "accept its notice"),
+            ("upstream HTTP 403 Forbidden", Some("team_models_off"), "turned off right now"),
             ("429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", None, "busy"),
             ("529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", None, "busy"),
             (r#"429 Too Many Requests: {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#, None, "out of credit"),

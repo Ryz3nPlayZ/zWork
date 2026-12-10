@@ -171,6 +171,10 @@ struct GatewayConfig {
     /// The free models, in try order (`ROUTER_FREE_MODEL_LIST`, comma
     /// separated; default `FREE_MODELS`).
     free_model_list: Vec<String>,
+    /// NVIDIA's API (build.nvidia.com), used only by the team models (see
+    /// `TEAM_MODELS`). Empty (the default): the team models are off.
+    nvidia_api_key: String,
+    nvidia_base_url: String,
     /// How far past the budget a run already under way may go.
     continuation_headroom: f64,
     /// Dollars per usage unit shown in the app (≈ one typical Flash message).
@@ -340,6 +344,60 @@ fn free_model_list(env: Option<&str>) -> Vec<String> {
         warn!("ROUTER_FREE_MODEL_LIST: ignoring {dropped:?}, only :free models are allowed");
     }
     if list.is_empty() { FREE_MODELS.iter().map(|m| m.to_string()).collect() } else { list }
+}
+
+/// Team-only models, served by NVIDIA's API: (app id, NVIDIA id, name).
+/// NVIDIA's free API is for prototyping and may use prompts for training, so
+/// only accounts with team access that accepted the notice reach them (see
+/// `team_gate`), and their calls are logged with route `team` at $0.
+const TEAM_MODELS: &[(&str, &str, &str)] = &[
+    ("zwork-team-kimi", "moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+    ("zwork-team-glm", "z-ai/glm-5.3-flash", "GLM 5.3 Flash"),
+    ("zwork-team-mistral", "mistralai/mistral-large-4-1t-a52b", "Mistral Large 4"),
+    ("zwork-team-minimax", "minimaxai/minimax-m3.1-flash", "MiniMax M3.1 Flash"),
+    ("zwork-team-nemotron", "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra"),
+];
+const TEAM_TIER: HostedTier = HostedTier { alias: "zwork-team", plan: "free" };
+
+/// The NVIDIA ids to try for a team model id: the one asked for, then the
+/// other team models as failover. `None` for anything that isn't a team model.
+fn team_candidates(model: &str) -> Option<Vec<String>> {
+    let first = TEAM_MODELS.iter().find(|(id, _, _)| *id == model)?.1;
+    Some(std::iter::once(first).chain(TEAM_MODELS.iter().map(|t| t.1).filter(|m| *m != first)).map(str::to_string).collect())
+}
+
+/// Whether this caller may use the team models: the server has an NVIDIA key,
+/// the account has team access, and it accepted the notice.
+fn team_gate(key_set: bool, user: Option<&AppUser>) -> Result<(), (StatusCode, String)> {
+    let deny = |why: &str| Err((StatusCode::FORBIDDEN, why.to_string()));
+    match user {
+        _ if !key_set => deny("team_models_off"),
+        None => deny("team_access_required"),
+        Some(u) if !u.team_access => deny("team_access_required"),
+        Some(u) if !u.team_accepted => deny("team_disclosure_required"),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Fill in the team models an account sees: all of them with access and a
+/// key, none otherwise.
+fn with_team_models(nvidia_key: &str, mut user: AppUser) -> AppUser {
+    user.team_models = if user.team_access && !nvidia_key.is_empty() {
+        TEAM_MODELS.iter().map(|(id, _, name)| TeamModel { id: id.to_string(), name: name.to_string() }).collect()
+    } else {
+        Vec::new()
+    };
+    user
+}
+
+/// OpenRouter's provider, pointed at NVIDIA's API with its own key.
+fn nvidia_provider(gw: &GatewayConfig, openrouter: &GatewayProvider) -> GatewayProvider {
+    GatewayProvider {
+        name: "NVIDIA".to_string(),
+        base_url: gw.nvidia_base_url.clone(),
+        api_key: gw.nvidia_api_key.clone(),
+        ..openrouter.clone()
+    }
 }
 
 /// Which model serves a run. Chosen on the run's first call and stored on
@@ -852,6 +910,14 @@ fn route_models(gw: &GatewayConfig, route: Route) -> Vec<String> {
     free.into_iter().chain(route.candidates().iter().map(|m| m.to_string())).collect()
 }
 
+/// NVIDIA rejects OpenRouter's own request fields with a 400.
+fn strip_openrouter_fields(body: &mut Value) {
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove("session_id");
+        obj.remove("usage");
+    }
+}
+
 /// Key in `FREE_COOLDOWN` for OpenRouter's own account-wide free limit.
 const FREE_ROUTE: &str = "*";
 
@@ -1025,6 +1091,22 @@ struct AppUser {
     subscription_current_period_end: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    /// Redeemed a team code and wasn't revoked since.
+    #[serde(default)]
+    team_access: bool,
+    /// Accepted the team models notice (see `team_gate`).
+    #[serde(default)]
+    team_accepted: bool,
+    /// Filled by `with_team_models`; empty unless the account can use them.
+    #[sqlx(skip)]
+    #[serde(default)]
+    team_models: Vec<TeamModel>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct TeamModel {
+    id: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -1249,6 +1331,8 @@ struct AdminUserRow {
     /// Free months of Pro an admin gave: when they end (past = over) and why.
     free_pro_until: Option<DateTime<Utc>>,
     free_pro_note: Option<String>,
+    /// Since when they have team access (see TEAM_MODELS); none if never or revoked.
+    team_access_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1492,6 +1576,33 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
         ALTER TABLE app_users
         ADD COLUMN IF NOT EXISTS free_pro_until TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS free_pro_note TEXT;
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // Team models (see TEAM_MODELS): who has access, who accepted the notice,
+    // and the single-use codes an owner makes in the admin dashboard. Only a
+    // hash of each code is stored.
+    sqlx::query(
+        r#"
+        ALTER TABLE app_users
+        ADD COLUMN IF NOT EXISTS team_access_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS team_disclosure_at TIMESTAMPTZ;
+        "#,
+    )
+    .execute(db)
+    .await?;
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS team_access_codes (
+            code_hash TEXT PRIMARY KEY,
+            created_by TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            expires_at TIMESTAMPTZ NOT NULL,
+            redeemed_by TEXT REFERENCES app_users(user_id) ON DELETE SET NULL,
+            redeemed_at TIMESTAMPTZ
+        );
         "#,
     )
     .execute(db)
@@ -2220,7 +2331,8 @@ fn run_id_from_headers(headers: &HeaderMap) -> String {
 const APP_USER_COLUMNS: &str = "user_id, email, name, \
      CASE WHEN tier = 'free' AND free_pro_until > NOW() THEN 'pro' ELSE tier END AS tier, coupon_code, \
      stripe_customer_id, subscription_id, subscription_status, \
-     subscription_price_id, subscription_current_period_end, created_at, updated_at";
+     subscription_price_id, subscription_current_period_end, created_at, updated_at, \
+     team_access_at IS NOT NULL AS team_access, team_disclosure_at IS NOT NULL AS team_accepted";
 
 /// Which app_users row a sign-in belongs to.
 #[derive(Debug, PartialEq)]
@@ -2578,6 +2690,18 @@ struct UsageLimits {
     weekly_usd: f64,
 }
 
+/// Free users active this week, who share the weekly pool. Team-only traffic
+/// (route `team`, $0, outside quota) doesn't make someone a pool user.
+const ACTIVE_FREE_USERS_SQL: &str = r#"
+    SELECT COUNT(DISTINCT gr.user_id)
+    FROM gateway_requests gr
+    JOIN app_users au ON au.user_id = gr.user_id
+    WHERE au.tier = 'free'
+      AND (au.free_pro_until IS NULL OR au.free_pro_until <= NOW())
+      AND gr.created_at >= NOW() - INTERVAL '7 days'
+      AND gr.route IS DISTINCT FROM 'team'
+    "#;
+
 /// Pro and Max get a fixed weekly budget. Free users split one weekly pool
 /// evenly across the free users active this week, clamped to a floor (so a
 /// busy week still leaves room for some work) and a ceiling (so a quiet week
@@ -2589,20 +2713,11 @@ async fn resolve_usage_limits(state: &AppState, plan: &str) -> UsageLimits {
         "pro" => g.pro_weekly_usd,
         "max" => g.max_weekly_usd,
         _ => {
-            let active_free: i64 = sqlx::query_scalar(
-                r#"
-                SELECT COUNT(DISTINCT gr.user_id)
-                FROM gateway_requests gr
-                JOIN app_users au ON au.user_id = gr.user_id
-                WHERE au.tier = 'free'
-                  AND (au.free_pro_until IS NULL OR au.free_pro_until <= NOW())
-                  AND gr.created_at >= NOW() - INTERVAL '7 days'
-                "#,
-            )
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(1)
-            .max(1);
+            let active_free: i64 = sqlx::query_scalar(ACTIVE_FREE_USERS_SQL)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(1)
+                .max(1);
             (g.free_pool_weekly_usd / active_free as f64)
                 .clamp(g.free_user_weekly_min_usd, g.free_user_weekly_max_usd)
         }
@@ -2694,6 +2809,14 @@ async fn enforce_usage(
     if !is_root {
         return Ok(());
     }
+    enforce_concurrent_runs(state, user).await
+}
+
+/// Caps how many root runs one user can have open at once. Team calls run this
+/// too (they skip quota), so one looping user can't drain the shared NVIDIA limit.
+async fn enforce_concurrent_runs(state: &AppState, user: &AppUser) -> Result<(), (StatusCode, String)> {
+    let deny = |code: &str| (StatusCode::TOO_MANY_REQUESTS, code.to_string());
+    let internal = |_: StatusCode| (StatusCode::INTERNAL_SERVER_ERROR, "gateway_rate_limit_failed".to_string());
     let active_roots: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(DISTINCT run_id)
@@ -3279,21 +3402,40 @@ async fn ai_proxy(
         .and_then(|m| m.as_str())
         .unwrap_or("")
         .to_string();
-    let tier = hosted_tier(&requested_model).ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("unsupported_model: {requested_model}"),
-        )
-    })?;
+    // Team models skip the plan and allowance checks (they cost nothing) but
+    // only reach NVIDIA for accounts `team_gate` lets through.
+    let team = team_candidates(&requested_model);
+    let tier = match team {
+        Some(_) => &TEAM_TIER,
+        None => hosted_tier(&requested_model).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("unsupported_model: {requested_model}"),
+            )
+        })?,
+    };
     match &app_user {
+        _ if team.is_some() => {
+            team_gate(!state.gateway.nvidia_api_key.is_empty(), app_user.as_ref())?;
+            // Quota and spend don't apply to team calls, the concurrent-runs cap does.
+            if let (Some(user), RequestKind::Root) = (&app_user, request_kind) {
+                enforce_concurrent_runs(&state, user).await?;
+            }
+        }
         Some(user) => enforce_usage(&state, user, tier, request_kind).await?,
         None if plan_rank(tier.plan) > 0 => {
             return Err((StatusCode::FORBIDDEN, "model_requires_pro_tier".to_string()));
         }
         None => {}
     }
-    let (route, route_reason) =
-        choose_route(&state, tier, app_user.as_ref(), &run_id, request_kind, &body_json).await;
+    let (route, route_reason, candidates, provider) = match team.clone() {
+        Some(models) => ("team", serde_json::json!({ "reason": "team" }), models, nvidia_provider(&state.gateway, &provider)),
+        None => {
+            let (route, why) =
+                choose_route(&state, tier, app_user.as_ref(), &run_id, request_kind, &body_json).await;
+            (route.as_str(), why, route_models(&state.gateway, route), provider)
+        }
+    };
 
     let request_payload = redact_image_data(&body_json);
     let wants_stream = body_json.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3312,7 +3454,7 @@ async fn ai_proxy(
             .map(|a| a.len() as i32),
         run_trigger: header_str(&headers, "x-zwork-trigger"),
         model_tier: Some(tier.alias.to_string()),
-        route: Some(route.as_str().to_string()),
+        route: Some(route.to_string()),
     };
 
     let request_id = if let Some(user) = &app_user {
@@ -3330,11 +3472,10 @@ async fn ai_proxy(
         None
     };
 
-    let candidates = route_models(&state.gateway, route);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
-        "route": route.as_str(),
+        "route": route,
         "why": route_reason,
         "candidates": candidates,
     });
@@ -3351,6 +3492,9 @@ async fn ai_proxy(
         }
         let mut attempt_body = body_json.clone();
         prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
+        if team.is_some() {
+            strip_openrouter_fields(&mut attempt_body);
+        }
         if wants_stream {
             if let Some(obj) = attempt_body.as_object_mut() {
                 obj.insert("stream_options".to_string(), serde_json::json!({ "include_usage": true }));
@@ -3410,7 +3554,8 @@ async fn ai_proxy(
                             total = total.or(t);
                             cost = cost.or_else(|| usage_cost(json));
                         }
-                        let cost = cost.or_else(|| estimate_cost(&model_name, prompt, completion));
+                        // NVIDIA's API is free; never price it as the OpenRouter model of the same name.
+                        let cost = if provider_name == "NVIDIA" { Some(0.0) } else { cost.or_else(|| estimate_cost(&model_name, prompt, completion)) };
                         if let Some(req_id) = request_id {
                             mark_gateway_request_upstream(
                                 &state, req_id, &provider_name, &model_name,
@@ -3454,7 +3599,10 @@ async fn ai_proxy(
                 *response.status_mut() = status;
                 let h = response.headers_mut();
                 h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
-                h.insert(HeaderName::from_static("x-zwork-router-provider"), HeaderValue::from_static("OpenRouter"));
+                h.insert(
+                    HeaderName::from_static("x-zwork-router-provider"),
+                    HeaderValue::from_str(&provider.name).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
+                );
                 h.insert(
                     HeaderName::from_static("x-zwork-router-model"),
                     HeaderValue::from_str(tier.alias).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
@@ -4884,7 +5032,74 @@ async fn session_me(
     let user = resolve_app_user(&state, access)
         .await?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(Json(user))
+    Ok(Json(with_team_models(&state.gateway.nvidia_api_key, user)))
+}
+
+/// The signed-in account, or the status to refuse with.
+async fn signed_in_user(state: &AppState, headers: &HeaderMap) -> Result<AppUser, (StatusCode, String)> {
+    let access = ensure_gateway_access(state, headers)
+        .await
+        .map_err(|status| (status, "access_denied".to_string()))?;
+    resolve_app_user(state, access)
+        .await
+        .map_err(|status| (status, "user_lookup_failed".to_string()))?
+        .ok_or((StatusCode::UNAUTHORIZED, "not_signed_in".to_string()))
+}
+
+/// Redeem a single-use team code: the account gets team access, nothing else.
+async fn team_redeem(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CouponRedeemRequest>,
+) -> Result<Json<AppUser>, (StatusCode, String)> {
+    let user = signed_in_user(&state, &headers).await?;
+    let internal = |_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string());
+    let mut tx = state.db.begin().await.map_err(internal)?;
+    let used = sqlx::query(
+        r#"
+        UPDATE team_access_codes SET redeemed_by = $2, redeemed_at = NOW()
+        WHERE code_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()
+        "#,
+    )
+    .bind(hash_token(&body.code.trim().to_lowercase()))
+    .bind(&user.user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if used.rows_affected() != 1 {
+        return Err((StatusCode::FORBIDDEN, "invalid_access_code".to_string()));
+    }
+    let user: AppUser = sqlx::query_as(&format!(
+        "UPDATE app_users SET team_access_at = NOW(), updated_at = NOW() WHERE user_id = $1 RETURNING {APP_USER_COLUMNS}"
+    ))
+    .bind(&user.user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    audit_admin_action(&state, Some(&user.email), "team_access_redeem", Some(&user.user_id), None).await;
+    Ok(Json(with_team_models(&state.gateway.nvidia_api_key, user)))
+}
+
+/// Accept the notice shown before the first use of a team model.
+async fn team_accept(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AppUser>, (StatusCode, String)> {
+    let user = signed_in_user(&state, &headers).await?;
+    let user: AppUser = sqlx::query_as(&format!(
+        r#"
+        UPDATE app_users SET team_disclosure_at = COALESCE(team_disclosure_at, NOW()), updated_at = NOW()
+        WHERE user_id = $1 AND team_access_at IS NOT NULL
+        RETURNING {APP_USER_COLUMNS}
+        "#
+    ))
+    .bind(&user.user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string()))?
+    .ok_or((StatusCode::FORBIDDEN, "team_access_required".to_string()))?;
+    Ok(Json(with_team_models(&state.gateway.nvidia_api_key, user)))
 }
 
 async fn redeem_coupon(
@@ -5067,11 +5282,12 @@ async fn admin_list_users(
             u.stripe_customer_id,
             u.subscription_status,
             u.free_pro_until,
-            u.free_pro_note
+            u.free_pro_note,
+            u.team_access_at
         FROM app_users u
         LEFT JOIN gateway_requests g ON u.user_id = g.user_id
         GROUP BY u.user_id, u.email, u.name, u.tier, u.created_at, u.stripe_customer_id, u.subscription_status,
-                 u.free_pro_until, u.free_pro_note
+                 u.free_pro_until, u.free_pro_note, u.team_access_at
         ORDER BY u.created_at DESC
         "#
     )
@@ -5099,6 +5315,7 @@ async fn admin_list_users(
             app_version: row.get("app_version"),
             free_pro_until: row.get("free_pro_until"),
             free_pro_note: row.get("free_pro_note"),
+            team_access_at: row.get("team_access_at"),
         }
     })
     .collect();
@@ -5268,6 +5485,70 @@ async fn admin_update_user_tier(
     .await;
 
     Ok(Json(user))
+}
+
+#[derive(Serialize)]
+struct AdminTeamCode {
+    code: String,
+    expires_at: DateTime<Utc>,
+}
+
+/// Make a single-use code that gives one account team access. Shown once;
+/// only its hash is kept. Unused codes run out after a week.
+async fn admin_create_team_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AdminTeamCode>, StatusCode> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
+    let code = format!("team-{}", &Uuid::new_v4().simple().to_string()[..16]);
+    let expires_at = Utc::now() + chrono::Duration::days(7);
+    sqlx::query("INSERT INTO team_access_codes (code_hash, created_by, expires_at) VALUES ($1, $2, $3)")
+        .bind(hash_token(&code))
+        .bind(actor_email.as_deref())
+        .bind(expires_at)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "team_code_create",
+        None,
+        Some(serde_json::json!({ "code_hash": &hash_token(&code)[..12], "expires_at": expires_at })),
+    )
+    .await;
+    Ok(Json(AdminTeamCode { code, expires_at }))
+}
+
+/// Take team access away. They'd need a new code to get it back.
+async fn admin_revoke_team_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
+    let was: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"
+        WITH prev AS (SELECT user_id, team_access_at FROM app_users WHERE user_id = $1 FOR UPDATE)
+        UPDATE app_users u SET team_access_at = NULL, updated_at = NOW()
+        FROM prev WHERE u.user_id = prev.user_id
+        RETURNING prev.team_access_at
+        "#,
+    )
+    .bind(&user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "team_access_revoke",
+        Some(&user_id),
+        Some(serde_json::json!({ "had_access_since": was })),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -6289,6 +6570,7 @@ async fn admin_metrics_engagement(
                 app_version: row.get("app_version"),
                 free_pro_until: None,
                 free_pro_note: None,
+                team_access_at: None,
             }
         })
         .collect();
@@ -8552,6 +8834,12 @@ async fn main() {
                 .and_then(|v| v.trim().parse::<i64>().ok())
                 .unwrap_or(100),
             free_model_list: free_model_list(std::env::var("ROUTER_FREE_MODEL_LIST").ok().as_deref()),
+            nvidia_api_key: std::env::var("NVIDIA_API_KEY").unwrap_or_default().trim().to_string(),
+            nvidia_base_url: std::env::var("NVIDIA_BASE_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "https://integrate.api.nvidia.com/v1".to_string()),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
             dev_coupon_codes: std::env::var("DEV_COUPON_CODES")
@@ -8659,6 +8947,8 @@ async fn main() {
         // Admin password verification is credential-handling and must be
         // throttled to stop brute-force against ADMIN_PASSWORD.
         .route("/api/admin/verify-password", post(admin_verify_password))
+        // Team codes are guessable only by brute force; keep it slow.
+        .route("/api/team/redeem", post(team_redeem))
         .layer(GovernorLayer {
             config: auth_governor_conf,
         });
@@ -8741,6 +9031,7 @@ async fn main() {
         .route("/api/billing/checkout", post(billing_checkout))
         .route("/api/billing/portal", post(billing_portal))
         .route("/api/dev/redeem-coupon", post(redeem_coupon))
+        .route("/api/team/accept", post(team_accept))
         .route("/api/desktop/auth/start", get(desktop_auth_start))
         .route("/api/auth/desktop/google", get(desktop_google_auth_start))
         .route("/api/auth/callback/google", get(desktop_google_callback))
@@ -8777,6 +9068,8 @@ async fn main() {
             post(admin_grant_free_months).delete(admin_end_free_months),
         )
         .route("/api/admin/audit", get(admin_audit_list))
+        .route("/api/admin/team-codes", post(admin_create_team_code))
+        .route("/api/admin/users/:user_id/team-access", delete(admin_revoke_team_access))
         .route("/api/admin/log-reports/:code", get(log_reports::admin_get))
         // Composio proxy
         .route("/api/composio/status", get(composio_status))
@@ -8819,6 +9112,79 @@ async fn main() {
 #[cfg(test)]
 mod router_tests {
     use super::*;
+
+    fn team_user(access: bool, accepted: bool) -> AppUser {
+        AppUser {
+            user_id: "u1".into(),
+            email: "a@b.c".into(),
+            name: "A".into(),
+            tier: "free".into(),
+            coupon_code: None,
+            stripe_customer_id: None,
+            subscription_id: None,
+            subscription_status: None,
+            subscription_price_id: None,
+            subscription_current_period_end: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            team_access: access,
+            team_accepted: accepted,
+            team_models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn team_models_need_a_key_access_and_the_notice() {
+        let forbidden = |r: Result<(), (StatusCode, String)>, why: &str| {
+            assert_eq!(r.unwrap_err(), (StatusCode::FORBIDDEN, why.to_string()));
+        };
+        // No NVIDIA key on the server: off for everyone, even the team.
+        forbidden(team_gate(false, Some(&team_user(true, true))), "team_models_off");
+        // Signed out, never redeemed a code, or revoked (access cleared).
+        forbidden(team_gate(true, None), "team_access_required");
+        forbidden(team_gate(true, Some(&team_user(false, true))), "team_access_required");
+        // Access but the notice not accepted yet.
+        forbidden(team_gate(true, Some(&team_user(true, false))), "team_disclosure_required");
+        assert!(team_gate(true, Some(&team_user(true, true))).is_ok());
+    }
+
+    #[test]
+    fn team_only_traffic_does_not_count_as_a_free_pool_user() {
+        assert!(ACTIVE_FREE_USERS_SQL.contains("gr.route IS DISTINCT FROM 'team'"));
+    }
+
+    #[test]
+    fn team_models_are_listed_only_with_access_and_a_key() {
+        assert!(with_team_models("", team_user(true, true)).team_models.is_empty());
+        assert!(with_team_models("nv", team_user(false, false)).team_models.is_empty());
+        let listed = with_team_models("nv", team_user(true, false)).team_models;
+        assert_eq!(listed.len(), TEAM_MODELS.len());
+        assert!(listed.iter().all(|m| team_candidates(&m.id).is_some()));
+        // The session JSON the app reads.
+        let json = serde_json::to_value(with_team_models("nv", team_user(true, true))).unwrap();
+        assert_eq!(json["team_models"][0]["id"], "zwork-team-kimi");
+        assert_eq!(json["team_accepted"], true);
+    }
+
+    #[test]
+    fn team_ids_only_route_to_nvidia_through_the_team_path() {
+        // Not a hosted tier, so the Anthropic endpoint and the plan router
+        // refuse them; and nothing else is a team model.
+        for (id, _, _) in TEAM_MODELS {
+            assert!(hosted_tier(id).is_none());
+        }
+        assert!(team_candidates("zwork-auto").is_none());
+        assert!(team_candidates("moonshotai/kimi-k3.1-pro").is_none());
+        // The model asked for first, the other team models as failover.
+        let c = team_candidates("zwork-team-glm").unwrap();
+        assert_eq!(c[0], "z-ai/glm-5.3-flash");
+        assert_eq!(c.len(), TEAM_MODELS.len());
+        assert!(c.iter().all(|m| !m.contains(":floor") && !m.ends_with(":free")));
+        let mut body = serde_json::json!({ "model": "x" });
+        prepare_upstream_body(&mut body, "x", "run-1");
+        strip_openrouter_fields(&mut body);
+        assert!(body.get("session_id").is_none() && body.get("usage").is_none());
+    }
 
     #[test]
     fn stripe_renewal_keeps_a_hand_set_plan() {

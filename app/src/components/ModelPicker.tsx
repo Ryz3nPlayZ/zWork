@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, AlertCircle, Plus, Lock } from "lucide-react";
 import { cn } from "../lib/cn";
 import { MENU_PANEL, MENU_TRIGGER, menuPlacement, type MenuPlacement } from "../lib/menu";
 import { GlideGroup } from "./Glide";
 import { IS_WEB } from "../lib/api";
-import { fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
+import { acceptTeamNotice, fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
 import { useApp, EFFORTS } from "../lib/store";
+import { useConfirm } from "./page/Page";
 
 /**
  * Hosted tiers: how much of the allowance a message uses next to zWork's
@@ -18,6 +20,8 @@ const HOSTED_TIERS: Record<string, { multiplier: string; plan: 0 | 1 | 2 }> = {
   "zwork-apex": { multiplier: "30×", plan: 1 },
 };
 const PLAN_RANK = { free: 0, pro: 1, max: 2 } as const;
+/** Team-only models: listed by the cloud for zWork team accounts only. */
+const isTeam = (id: string) => id.startsWith("zwork-team-");
 const PLAN_NAME = ["Free", "Pro", "Max"] as const;
 
 export function ModelPicker() {
@@ -28,6 +32,35 @@ export function ModelPicker() {
   const effort = useApp((s) => s.effort);
   const setEffort = useApp((s) => s.setEffort);
   const plan = PLAN_RANK[useApp((s) => s.user?.tier) ?? "free"];
+  const teamAccepted = useApp((s) => !!s.user?.team_accepted);
+  const [confirmDialog, confirm] = useConfirm();
+
+  /** The first time someone picks a team model, they read and accept what it means. */
+  const pickTeam = async (id: string) => {
+    const ok = await confirm({
+      title: "Before you use team models",
+      body:
+        "These models are for the zWork team to test. They run on NVIDIA's free trial service, " +
+        "and NVIDIA may use what you send them to train its models, so don't send anything private. " +
+        "We'll only ask once.",
+      confirmLabel: "I understand",
+      variant: "primary",
+    });
+    if (!ok) return;
+    try {
+      await acceptTeamNotice();
+    } catch (e) {
+      await confirm({
+        title: "Couldn't save that",
+        body: `${e instanceof Error ? e.message : String(e)} Try again in a moment.`,
+        confirmLabel: "OK",
+        variant: "primary",
+      });
+      return;
+    }
+    useApp.setState((s) => ({ user: s.user && { ...s.user, team_accepted: true } }));
+    setModel(id);
+  };
 
   const [open, setOpen] = useState(false);
   // The side menu with the user's own models.
@@ -82,8 +115,8 @@ export function ModelPicker() {
   const effortLabel = EFFORTS.find((e) => e.id === effort)?.label ?? "Medium";
   // zWork's own models stay in the menu; the user's own models open to the side
   // so a long list doesn't push Effort off screen. The one in use stays visible.
-  const own = models.filter((m) => !HOSTED_TIERS[m.id]);
-  const main = models.filter((m) => HOSTED_TIERS[m.id] || m.id === model);
+  const own = models.filter((m) => !HOSTED_TIERS[m.id] && !isTeam(m.id));
+  const main = models.filter((m) => HOSTED_TIERS[m.id] || isTeam(m.id) || m.id === model);
 
   const row = (m: (typeof models)[number]) => {
     const selected = m.id === model;
@@ -105,8 +138,9 @@ export function ModelPicker() {
         onClick={() => {
           if (locked) { setOpen(false); setView("plan"); return; }
           if (disabled) return;
-          setModel(m.id);
           setOpen(false);
+          if (isTeam(m.id) && !teamAccepted) { void pickTeam(m.id); return; }
+          setModel(m.id);
         }}
         className={cn(
           "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
@@ -256,6 +290,8 @@ export function ModelPicker() {
           {own.map(row)}
         </GlideGroup>
       )}
+      {/* The composer sits in a transformed box, which would trap a fixed overlay inside it. */}
+      {confirmDialog && createPortal(confirmDialog, document.body)}
     </div>
   );
 }

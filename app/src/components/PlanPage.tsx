@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Check, ArrowUpRight } from "lucide-react";
 import { DistortionWave } from "distortion-waves";
-import { type CloudUser, createBillingCheckoutSession, createBillingPortalSession, redeemAccessCode, pollForPlanChange } from "../lib/cloud";
+import { type CloudUser, createBillingCheckoutSession, createBillingPortalSession, isTeamCode, redeemAccessCode, pollForPlanChange } from "../lib/cloud";
 import { cn } from "../lib/cn";
 import { needsLightweightRendering } from "../lib/platform";
 import type { BillingReturn } from "../lib/billingReturn";
@@ -105,6 +105,7 @@ export function PlanPage({
   const [error, setError] = useState("");
   const [couponCode, setCouponCode] = useState("");
   const [couponBusy, setCouponBusy] = useState(false);
+  const [couponDone, setCouponDone] = useState("");
   const [showCoupon, setShowCoupon] = useState(false);
   // The plan whose card has waved over to "Finish paying in your browser".
   const [checkoutTier, setCheckoutTier] = useState<string | null>(null);
@@ -116,9 +117,16 @@ export function PlanPage({
     setCouponBusy(true);
     setError("");
     try {
-      await redeemAccessCode(code);
+      const user = await redeemAccessCode(code);
       setCouponCode("");
-      window.location.reload();
+      if (!isTeamCode(code)) {
+        window.location.reload();
+        return;
+      }
+      // Team codes don't change the plan: show the new models without a reload.
+      onUserChanged?.(user);
+      setShowCoupon(false);
+      setCouponDone("Team models are now in your model menu.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid or expired code");
     } finally {
@@ -275,10 +283,13 @@ export function PlanPage({
 
         {/* Coupon — small text link */}
         <div className="mt-10 text-center">
+          {couponDone && !showCoupon && (
+            <p role="status" className="mb-2 text-[12.5px] text-ink">{couponDone}</p>
+          )}
           {!showCoupon ? (
             <button
               type="button"
-              onClick={() => setShowCoupon(true)}
+              onClick={() => { setShowCoupon(true); setCouponDone(""); }}
               className="text-[12px] text-ink-faint hover:text-ink-muted underline underline-offset-2 transition-colors"
             >
               Redeem access code

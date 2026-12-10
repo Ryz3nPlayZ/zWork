@@ -1844,6 +1844,12 @@ function routerErrorText(status: number, body: string): string {
       return "That model needs the Max plan.";
     case "too_many_active_runs":
       return "Another reply is still running. Wait for it to finish, then try again.";
+    case "team_access_required":
+      return "Your account doesn't have team access. Pick another model.";
+    case "team_disclosure_required":
+      return "Pick this team model again and accept its notice to use it.";
+    case "team_models_off":
+      return "Team models are turned off right now. Pick another model.";
     case "not_signed_in":
     case "gateway_access_denied":
       return "Your session expired. Sign in again.";

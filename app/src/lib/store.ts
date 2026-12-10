@@ -64,6 +64,41 @@ async function upsertHostedModels() {
     });
   }
 }
+/**
+ * Team-only models (zWork team accounts): the cloud lists them on the account
+ * only for people with team access. Register those with the engine and drop
+ * any that are no longer listed, so access taken away also leaves the menu.
+ * The cloud checks access on every call either way.
+ */
+export async function syncTeamModels(listed: { id: string; name: string }[]) {
+  const ids = new Set(listed.map((m) => m.id));
+  const saved = (await api.getSettings()).custom_models || [];
+  let changed = false;
+  for (const m of saved) {
+    if (m.id.startsWith("zwork-team-") && !ids.has(m.id)) {
+      await api.deleteCustomModel(m.id);
+      changed = true;
+    }
+  }
+  for (const m of listed) {
+    const have = saved.find((c) => c.id === m.id);
+    if (have && have.name === m.name) continue;
+    await api.upsertCustomModel({
+      id: m.id,
+      name: m.name,
+      shape: "openai",
+      credential: "zwork_router",
+      model_id: m.id,
+      base_url_override: ROUTER_BASE_URL,
+    });
+    changed = true;
+  }
+  if (!changed) return;
+  const { refreshProviders, refreshSettings, model, setModel } = useApp.getState();
+  if (model.startsWith("zwork-team-") && !ids.has(model)) setModel("zwork-auto");
+  await Promise.all([refreshProviders(), refreshSettings()]);
+}
+
 const ONBOARDING_DONE_KEY = "zwork:onboarding-completed";
 const LOGIN_START_KEY = "zwork:login-start-set";
 const SECURITY_PRESET_KEY = "zwork:security-preset";
@@ -686,6 +721,8 @@ export interface User {
   picture?: string;
   tier?: "free" | "pro" | "max";
   coupon_code?: string | null;
+  /** Accepted the one-time notice about the team-only models. */
+  team_accepted?: boolean;
 }
 
 interface AppState {

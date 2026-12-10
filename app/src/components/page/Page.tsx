@@ -689,7 +689,7 @@ export function useConfirm(): [ReactNode, (o: ConfirmOptions) => Promise<boolean
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="text-[14.5px] font-semibold text-ink">{pending.title}</h2>
-        {pending.body && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-muted">{pending.body}</p>}
+        {pending.body && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink">{pending.body}</p>}
         <div className="mt-5 flex justify-end gap-2">
           <Button onClick={() => close(false)}>Cancel</Button>
           <Button variant={pending.variant ?? "danger"} autoFocus onClick={() => close(true)}>
