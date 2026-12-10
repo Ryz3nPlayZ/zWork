@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Badge, SearchField, Segmented, type Tone } from "../page/Page";
 import { DataTable, TabStatus, TabToolbar, type ApiFetch, useAdminData } from "./shared";
-import { formatDate, formatRelative } from "./format";
+import { formatDate, formatDay, formatRelative } from "./format";
 
 interface AuditRow {
   id: string;
@@ -16,12 +16,16 @@ const ACTION_TONE: Record<string, Tone> = {
   admin_login: "info",
   admin_logout: "neutral",
   tier_change: "warning",
+  free_months_grant: "success",
+  free_months_end: "warning",
 };
 
 const ACTION_LABEL: Record<string, string> = {
   admin_login: "Signed in",
   admin_logout: "Signed out",
   tier_change: "Changed tier",
+  free_months_grant: "Gave free months",
+  free_months_end: "Ended free months",
 };
 
 const LIMIT = 200;
@@ -31,6 +35,9 @@ function describe(r: AuditRow): string {
   const m = r.metadata;
   if (!m) return "—";
   if (r.action === "tier_change") return `${String(m.from ?? "?")} → ${String(m.to ?? "?")}`;
+  if (r.action === "free_months_grant")
+    return `${String(m.months)} mo, Pro until ${formatDay(m.until as string)} · ${String(m.note ?? "")}`;
+  if (r.action === "free_months_end") return `was until ${formatDay(m.was_until as string)} · ${String(m.note ?? "")}`;
   const keys = Object.keys(m);
   if (keys.length === 0) return "—";
   return keys
