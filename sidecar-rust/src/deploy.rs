@@ -25,10 +25,16 @@ fn pick_free_port(preferred: &[u16]) -> u16 {
 }
 
 /// Poll localhost:port until it accepts a connection or the timeout expires.
+/// Tries IPv4 and IPv6: dev servers like Vite listen on `localhost`, which
+/// Node often resolves to `::1` only (Windows especially). Each try is capped:
+/// Windows takes about 2 s to refuse a closed localhost port.
 async fn wait_for_port(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
+    let open = |ip: std::net::IpAddr| {
+        std::net::TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(300)).is_ok()
+    };
     while Instant::now() < deadline {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if open(std::net::Ipv4Addr::LOCALHOST.into()) || open(std::net::Ipv6Addr::LOCALHOST.into()) {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -169,6 +175,15 @@ mod tests {
     fn npm_is_the_batch_file_on_windows() {
         assert_eq!(npm_program(true), "npm.cmd");
         assert_eq!(npm_program(false), "npm");
+    }
+
+    // A dev server listening on IPv6 localhost only still counts as started.
+    #[tokio::test]
+    async fn sees_a_server_on_ipv6_localhost() {
+        // Skipped on machines without IPv6; GitHub's runners have it.
+        let Ok(listener) = std::net::TcpListener::bind(("::1", 0)) else { return };
+        let port = listener.local_addr().unwrap().port();
+        assert!(wait_for_port(port, Duration::from_secs(2)).await);
     }
 
     // Runs in the Linux and Windows CI jobs: a folder with an index.html is
