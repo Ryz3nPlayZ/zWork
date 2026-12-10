@@ -8818,7 +8818,11 @@ async fn main() {
                 .unwrap_or(100),
             free_model_list: free_model_list(std::env::var("ROUTER_FREE_MODEL_LIST").ok().as_deref()),
             nvidia_api_key: std::env::var("NVIDIA_API_KEY").unwrap_or_default().trim().to_string(),
-            nvidia_base_url: env_or("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+            nvidia_base_url: std::env::var("NVIDIA_BASE_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "https://integrate.api.nvidia.com/v1".to_string()),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
             dev_coupon_codes: std::env::var("DEV_COUPON_CODES")

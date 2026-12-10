@@ -138,6 +138,38 @@ models read images; the run's next text-only call returns to `free`.
 Retired ids map to `zwork-auto`: `zwork-flash`, `zwork-pro`, `zwork-ultra`,
 `zwork-ultimate`, `zwork-vision`, and the upstream ids older installs pinned.
 
+### Team models (zWork team only)
+
+Stronger open models served by NVIDIA's free API (`integrate.api.nvidia.com`),
+for the zWork team to test. NVIDIA's free tier is for prototyping and may use
+prompts for training, so these never reach public users:
+
+- **Off without a key.** They exist only when `NVIDIA_API_KEY` is set on the
+  server. Unset (the default), no one sees them and team calls get
+  `403 team_models_off`. `NVIDIA_BASE_URL` overrides the endpoint (tests only).
+- **Access by single-use code.** An owner makes a code in the admin dashboard
+  (Users, "Make team code"; `POST /api/admin/team-codes`). It starts with
+  `team-`, works once, expires after 7 days, and only its SHA-256 hash is
+  stored (`team_access_codes`). A signed-in user enters it on the Plan page
+  (`POST /api/team/redeem`, rate-limited like sign-in), which sets
+  `app_users.team_access_at`. The code grants nothing else.
+- **One-time notice.** Before the first team call the app asks the user to
+  accept that the models are for testing and NVIDIA may train on what they
+  send; `POST /api/team/accept` stores `app_users.team_disclosure_at`. Calls
+  before that get `403 team_disclosure_required`.
+- **Revoke.** Owners remove access from the Users tab
+  (`DELETE /api/admin/users/:id/team-access`); the next call gets
+  `403 team_access_required`. Code creation, redemption and revocation are in
+  the audit log.
+- **Usage.** Team calls are logged in `gateway_requests` with route `team`,
+  tier `zwork-team`, provider `NVIDIA`, cost $0, and don't count toward the
+  user's quota. Leave route `team` out of finance and product analytics.
+
+The session (`/api/auth/session`) lists `team_models` for accounts with
+access. The ids are `zwork-team-kimi`, `-glm`, `-mistral`, `-minimax` and
+`-nemotron`; `TEAM_MODELS` in `cloud-src/api/src/main.rs` maps them to NVIDIA
+model ids.
+
 ## Web app (app.tryzwork.app)
 
 `app.tryzwork.app` is the **real desktop app** (`app/`) built for the web
@@ -247,6 +279,8 @@ STRIPE_PRICE_PRO_MONTHLY=price_...
 STRIPE_PRICE_PRO_ANNUAL=price_...
 
 OPENROUTER_API_KEY=...
+# Team-only models; leave unset to keep them off (see "Team models").
+NVIDIA_API_KEY=
 
 AUTH_INTERNAL_BASE=http://better_auth:3000/api/auth
 AUTH_SESSION_URL=http://better_auth:3000/api/auth/get-session
@@ -280,6 +314,7 @@ Notes:
 - Better Auth sends a verification **link**, not a numeric code
 - Stripe billing is only ready when `STRIPE_SECRET_KEY` and at least `STRIPE_PRICE_PRO_MONTHLY` are set
 - zWork Router is only ready when `OPENROUTER_API_KEY` is set
+- team models stay off until `NVIDIA_API_KEY` is set
 
 ## Deployment
 
