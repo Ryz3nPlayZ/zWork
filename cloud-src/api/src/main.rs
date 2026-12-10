@@ -161,6 +161,16 @@ struct GatewayConfig {
     /// Send runs with a new image to the Vision route (Gemini). Off: they
     /// stay on Flash, whose models read images too.
     vision_for_images: bool,
+    /// Free-plan runs go to OpenRouter's free models, with paid Flash as
+    /// failover. `ROUTER_FREE_MODELS=0` turns it off.
+    free_models: bool,
+    /// Free-route calls a user gets per UTC day before their runs go to
+    /// Flash (`ROUTER_FREE_PER_USER_DAILY`), so one user can't drain the
+    /// account's shared free limit.
+    free_per_user_daily: i64,
+    /// The free models, in try order (`ROUTER_FREE_MODEL_LIST`, comma
+    /// separated; default `FREE_MODELS`).
+    free_model_list: Vec<String>,
     /// How far past the budget a run already under way may go.
     continuation_headroom: f64,
     /// Dollars per usage unit shown in the app (≈ one typical Flash message).
@@ -313,6 +323,24 @@ const GPT_SOL: &str = "openai/gpt-6.2-sol:floor";
 const GPT_LUNA: &str = "openai/gpt-6-luna:floor";
 const GLM_FLASH: &str = "z-ai/glm-5.3-flash:floor";
 const CLAUDE_HAIKU: &str = "anthropic/claude-haiku-5.5:floor";
+/// OpenRouter free models, in try order. No charge, but one limit for the
+/// whole account (20 a minute; 1,000 a day once $10 of credits was bought),
+/// so paid Flash backs them up. `ROUTER_FREE_MODEL_LIST` overrides it.
+const FREE_MODELS: &[&str] = &[
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-31b-it:free",
+];
+
+fn free_model_list(env: Option<&str>) -> Vec<String> {
+    let (list, dropped): (Vec<String>, Vec<String>) =
+        env.unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).partition(|m| m.ends_with(":free"));
+    // A typo must never send free users to a paid model nobody bills them for.
+    if !dropped.is_empty() {
+        warn!("ROUTER_FREE_MODEL_LIST: ignoring {dropped:?}, only :free models are allowed");
+    }
+    if list.is_empty() { FREE_MODELS.iter().map(|m| m.to_string()).collect() } else { list }
+}
 
 /// Which model serves a run. Chosen on the run's first call and stored on
 /// every request (`gateway_requests.route`), so a run stays on one model and
@@ -332,6 +360,9 @@ enum Route {
     AbGlm,
     /// The `zwork-apex` tier.
     Apex,
+    /// Free-plan runs: OpenRouter's free models (see `route_models`), then
+    /// paid Flash.
+    Free,
 }
 
 impl Route {
@@ -344,6 +375,7 @@ impl Route {
             Route::AbHaiku => "ab-haiku",
             Route::AbGlm => "ab-glm",
             Route::Apex => "apex",
+            Route::Free => "free",
         }
     }
 
@@ -356,6 +388,7 @@ impl Route {
             "ab-haiku" => Route::AbHaiku,
             "ab-glm" => Route::AbGlm,
             "apex" => Route::Apex,
+            "free" => Route::Free,
             _ => return None,
         })
     }
@@ -370,6 +403,8 @@ impl Route {
             Route::AbHaiku => &[CLAUDE_HAIKU, DEEPSEEK_FLASH],
             Route::AbGlm => &[GLM_FLASH, DEEPSEEK_FLASH],
             Route::Apex => &[GPT_SOL],
+            // The paid fallback; `route_models` puts the free models first.
+            Route::Free => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
         }
     }
 }
@@ -620,6 +655,31 @@ async fn free_escalations_used(state: &AppState, user_id: &str) -> Result<i64, S
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// The user's free-route calls since midnight UTC (uses the user/created_at
+/// index). A failed lookup counts as 0: the free route costs us nothing.
+async fn free_calls_today(state: &AppState, user_id: &str) -> i64 {
+    let midnight = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap_or_default().and_utc();
+    sqlx::query_scalar("SELECT COUNT(*) FROM gateway_requests WHERE user_id = $1 AND created_at >= $2 AND route = 'free'")
+        .bind(user_id)
+        .bind(midnight)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0)
+}
+
+/// Whether a user still gets the free route today.
+fn free_route_allowed(used_today: i64, cap: i64) -> bool {
+    used_today < cap
+}
+
+/// The cheap route a run starts on. Signed-in free users run on the free
+/// models (unless `ROUTER_FREE_MODELS=0`); the public demo (no user) and
+/// paid plans stay on Flash. A call with an image in its newest messages
+/// also stays on Flash: we can't confirm the free models read images.
+fn base_route(signed_in: bool, paid: bool, free_models: bool, has_images: bool) -> Route {
+    if signed_in && !paid && free_models && !has_images { Route::Free } else { Route::Flash }
+}
+
 /// Pick the route for a request, and say why (stored with the request).
 ///
 /// - `zwork-apex` is always Sol.
@@ -652,6 +712,12 @@ async fn choose_route(
     let has_images = latest_has_images(body);
     let to_vision = has_images && state.gateway.vision_for_images;
     let paid = user.is_some_and(|u| plan_rank(&u.tier) > 0);
+    let mut base = base_route(user.is_some(), paid, state.gateway.free_models, has_images);
+    if let (Route::Free, Some(u)) = (base, user) {
+        if !free_route_allowed(free_calls_today(state, &u.user_id).await, state.gateway.free_per_user_daily) {
+            base = Route::Flash;
+        }
+    }
 
     let (prior, calls_in_run): (Option<String>, i64) = match user {
         Some(u) => sqlx::query_as(
@@ -670,7 +736,10 @@ async fn choose_route(
         .unwrap_or((None, 0)),
         None => (None, 0),
     };
-    let prior = prior.as_deref().and_then(Route::parse);
+    // Free and Flash runs follow `base`, so ROUTER_FREE_MODELS=0 or an upgrade
+    // mid-run moves a run to Flash, and a free run that went to Flash for a
+    // screenshot comes back to Free on its next text-only call.
+    let prior = prior.as_deref().and_then(Route::parse).map(|r| if matches!(r, Route::Free | Route::Flash) { base } else { r });
 
     let can_escalate = || async {
         match user {
@@ -703,13 +772,13 @@ async fn choose_route(
             .await
             .unwrap_or((None, 0, true));
             if should_hand_back(first.as_deref(), escalated_calls, handed_back, has_images, after) {
-                return (Route::Flash, serde_json::json!({ "reason": "handback", "escalated_calls": escalated_calls }));
+                return (base, serde_json::json!({ "reason": "handback", "escalated_calls": escalated_calls }));
             }
         }
         return (Route::Escalated, serde_json::json!({ "reason": "sticky" }));
     }
 
-    if let Some(route) = prior.or((kind == RequestKind::Continuation).then_some(Route::Flash)) {
+    if let Some(route) = prior.or((kind == RequestKind::Continuation).then_some(base)) {
         if has_tools {
             let signals = struggle_signals(body);
             if let Some(why) = should_escalate(&signals, calls_in_run, state.gateway.escalate_after_calls) {
@@ -721,7 +790,7 @@ async fn choose_route(
                 }
             }
         }
-        if to_vision && matches!(route, Route::Flash | Route::AbLuna | Route::AbHaiku | Route::AbGlm) {
+        if to_vision && matches!(route, Route::Flash | Route::Free | Route::AbLuna | Route::AbHaiku | Route::AbGlm) {
             return (Route::Vision, serde_json::json!({ "reason": "images", "from": route.as_str() }));
         }
         return (route, serde_json::json!({ "reason": "sticky" }));
@@ -738,12 +807,12 @@ async fn choose_route(
         if let Some(ab) = ab_route(run_id, if paid { state.gateway.router_ab_percent } else { 0 }) {
             return (ab, serde_json::json!({ "reason": "ab_test", "classifier_cost_usd": cost }));
         }
-        return (Route::Flash, serde_json::json!({ "reason": "classifier_easy", "classifier_cost_usd": cost }));
+        return (base, serde_json::json!({ "reason": "classifier_easy", "classifier_cost_usd": cost }));
     }
     if to_vision {
         return (Route::Vision, serde_json::json!({ "reason": "images" }));
     }
-    (Route::Flash, serde_json::json!({ "reason": "default" }))
+    (base, serde_json::json!({ "reason": "default" }))
 }
 
 /// The router's only upstream is OpenRouter. It is registered twice: the
@@ -775,6 +844,75 @@ fn load_gateway_providers() -> Vec<GatewayProvider> {
 /// fallback for callers that don't say which chat they are.
 fn cache_session_id(headers: &HeaderMap, run_id: &str) -> String {
     header_str(headers, "x-zwork-chat-id").unwrap_or_else(|| run_id.to_string())
+}
+
+/// A route's models in try order: a free run tries the free models first.
+fn route_models(gw: &GatewayConfig, route: Route) -> Vec<String> {
+    let free = if route == Route::Free { gw.free_model_list.clone() } else { Vec::new() };
+    free.into_iter().chain(route.candidates().iter().map(|m| m.to_string())).collect()
+}
+
+/// Key in `FREE_COOLDOWN` for OpenRouter's own account-wide free limit.
+const FREE_ROUTE: &str = "*";
+
+/// Free models (or `FREE_ROUTE`, all of them) that answered 429, and when to
+/// try again, so a used-up quota isn't hit on every call.
+/// shortcut: in memory, per process; each replica learns a 429 on its own and a restart forgets. Move to the DB if we run several replicas.
+static FREE_COOLDOWN: std::sync::Mutex<std::collections::BTreeMap<String, DateTime<Utc>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What a failed call to a free model puts on hold, and until when.
+/// - 404 (model gone) or a 429 with `error.metadata.provider_code` (or
+///   `provider_name`, the upstream provider is busy): that model, for 60s.
+/// - Any other 429 is OpenRouter's account limit, shared by every free model:
+///   all of them, until `X-RateLimit-Reset` (epoch ms), or 60s without it.
+fn free_hold(model: &str, status: StatusCode, reset: Option<&str>, body: &str, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    if !model.ends_with(":free") {
+        return None;
+    }
+    if status == StatusCode::NOT_FOUND {
+        return Some((model.to_string(), now + Duration::seconds(60)));
+    }
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    let meta = serde_json::from_str::<Value>(body).ok().and_then(|j| j.pointer("/error/metadata").cloned());
+    let from_provider = meta.is_some_and(|m| ["provider_code", "provider_name"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())));
+    if from_provider {
+        return Some((model.to_string(), now + Duration::seconds(60)));
+    }
+    let until = reset
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        // Seconds if it's too small to be milliseconds.
+        .and_then(|n| if n < 100_000_000_000 { n.checked_mul(1000) } else { Some(n) })
+        .and_then(DateTime::from_timestamp_millis)
+        .filter(|t| *t > now)
+        .unwrap_or(now + Duration::seconds(60));
+    Some((FREE_ROUTE.to_string(), until.min(now + Duration::days(1))))
+}
+
+/// `Some(until)` while a free model is on hold.
+fn free_on_hold(holds: &std::collections::BTreeMap<String, DateTime<Utc>>, model: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !model.ends_with(":free") {
+        return None;
+    }
+    [FREE_ROUTE, model].iter().filter_map(|k| holds.get(*k)).filter(|t| **t > now).max().copied()
+}
+
+/// Skip message for a free model on hold, for the request's failure list.
+fn free_skip(model: &str) -> Option<String> {
+    let holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    free_on_hold(&holds, model, Utc::now()).map(|t| format!("{model}: skipped, free quota used up until {}", t.to_rfc3339()))
+}
+
+/// Remember a 429 or 404 from a free model.
+fn note_free_failure(model: &str, status: StatusCode, reset: Option<&str>, body: &str) {
+    let now = Utc::now();
+    let Some((key, until)) = free_hold(model, status, reset, body, now) else { return };
+    warn!("free model {model} answered {status}; holding {key} until {until}");
+    let mut holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    holds.retain(|_, t| *t > now);
+    holds.insert(key, until);
 }
 
 /// Ask OpenRouter to report the billed cost in the response's `usage`, pass
@@ -2685,6 +2823,8 @@ fn estimate_cost(model: &str, input: Option<i64>, output: Option<i64>) -> Option
         "z-ai/glm-5.3" => (0.5625, 2.5),
         "google/gemini-3.8-flash" => (0.375, 1.875),
         "openai/gpt-6.2-sol" => (1.0, 5.0),
+        // Counted, at $0.
+        m if m.ends_with(":free") => (0.0, 0.0),
         _ => return None,
     };
     match (input, output) {
@@ -3190,7 +3330,7 @@ async fn ai_proxy(
         None
     };
 
-    let candidates = route.candidates();
+    let candidates = route_models(&state.gateway, route);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
@@ -3202,8 +3342,13 @@ async fn ai_proxy(
     let cache_session = cache_session_id(&headers, &run_id);
 
     for (attempt_index, model_name) in candidates.iter().enumerate() {
+        let model_name = model_name.as_str();
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
+        if let Some(skip) = free_skip(model_name) {
+            failures.push(skip);
+            continue;
+        }
         let mut attempt_body = body_json.clone();
         prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
         if wants_stream {
@@ -3229,7 +3374,10 @@ async fn ai_proxy(
             Err(e) => Some((None, "unreachable", format!("{}:{} unreachable: {}", provider.name, model_name, e))),
             Ok(resp) if !resp.status().is_success() => {
                 let status = resp.status();
-                let detail = resp.text().await.unwrap_or_default().chars().take(500).collect::<String>();
+                let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let text = resp.text().await.unwrap_or_default();
+                note_free_failure(model_name, status, reset.as_deref(), &text);
+                let detail = text.chars().take(500).collect::<String>();
                 Some((Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail)))
             }
             Ok(resp) => {
@@ -3644,7 +3792,7 @@ async fn ai_proxy_anthropic(
         None
     };
 
-    let candidates = route.candidates();
+    let candidates = route_models(&state.gateway, route);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
@@ -3656,8 +3804,13 @@ async fn ai_proxy_anthropic(
     let cache_session = cache_session_id(&headers, &run_id);
 
     for (attempt_index, model_name) in candidates.iter().enumerate() {
+        let model_name = model_name.as_str();
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
+        if let Some(skip) = free_skip(model_name) {
+            failures.push(skip);
+            continue;
+        }
         let mut attempt_body = body_json.clone();
         prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
         if let Some(obj) = attempt_body.as_object_mut() {
@@ -3685,7 +3838,10 @@ async fn ai_proxy_anthropic(
                     Err(e) => (None, "unreachable", format!("{}:{} unreachable: {}", provider.name, model_name, e)),
                     Ok(resp) => {
                         let status = resp.status();
-                        let detail = resp.text().await.unwrap_or_default().chars().take(500).collect::<String>();
+                        let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
+                        let text = resp.text().await.unwrap_or_default();
+                        note_free_failure(model_name, status, reset.as_deref(), &text);
+                        let detail = text.chars().take(500).collect::<String>();
                         tracing::warn!("Anthropic-shape upstream {}:{} returned {} {}", provider.name, model_name, status.as_u16(), detail);
                         (Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail))
                     }
@@ -8389,6 +8545,13 @@ async fn main() {
                 .unwrap_or(6),
             vision_for_images: std::env::var("ROUTER_VISION_FOR_IMAGES")
                 .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
+            free_models: !std::env::var("ROUTER_FREE_MODELS")
+                .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "no")),
+            free_per_user_daily: std::env::var("ROUTER_FREE_PER_USER_DAILY")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(100),
+            free_model_list: free_model_list(std::env::var("ROUTER_FREE_MODEL_LIST").ok().as_deref()),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
             dev_coupon_codes: std::env::var("DEV_COUPON_CODES")
@@ -8811,10 +8974,104 @@ mod router_tests {
             assert_eq!(Route::parse(route.as_str()), Some(route));
             assert!(route.candidates().iter().all(|m| m.ends_with(":floor")));
         }
+        // The free route falls back to the whole paid Flash lineup, so a
+        // spent free quota never fails the request.
+        assert_eq!(Route::parse("free"), Some(Route::Free));
+        assert_eq!(Route::Free.candidates(), Route::Flash.candidates());
         assert_eq!(Route::Flash.candidates(), [GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH]);
         assert_eq!(Route::AbHaiku.candidates()[0], CLAUDE_HAIKU);
         assert_eq!(Route::Escalated.candidates()[0], MIMO_PRO);
         assert_eq!(Route::Vision.candidates()[0], GEMINI_FLASH);
+    }
+
+    #[test]
+    fn free_model_list_defaults_and_env_override() {
+        assert_eq!(free_model_list(None), FREE_MODELS);
+        assert_eq!(free_model_list(Some(" ")), FREE_MODELS);
+        assert_eq!(free_model_list(Some("a:free, b:free,")), ["a:free", "b:free"]);
+        // Paid ids (typos included) are dropped; none left means the default.
+        assert_eq!(free_model_list(Some("a:free, z-ai/glm-5.3, b:fre")), ["a:free"]);
+        assert_eq!(free_model_list(Some("z-ai/glm-5.3")), FREE_MODELS);
+        assert!(FREE_MODELS.iter().all(|m| m.ends_with(":free")));
+        assert_eq!(FREE_MODELS[0], "nvidia/nemotron-3-ultra-550b-a55b:free");
+    }
+
+    #[test]
+    fn openrouter_429_holds_every_free_model_until_reset() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let reset_ms = (now + Duration::minutes(5)).timestamp_millis().to_string();
+        let body = r#"{"error":{"code":429,"message":"Rate limit exceeded: free-models-per-day"}}"#;
+        let hold = |reset: Option<&str>, body: &str| free_hold("a:free", StatusCode::TOO_MANY_REQUESTS, reset, body, now).unwrap();
+        let (key, until) = hold(Some(&reset_ms), body);
+        assert_eq!((key.as_str(), until), (FREE_ROUTE, now + Duration::minutes(5)));
+        // Seconds also read right; a missing or stale header holds for 60s.
+        let reset_s = (now + Duration::minutes(5)).timestamp().to_string();
+        assert_eq!(hold(Some(&reset_s), body).1, now + Duration::minutes(5));
+        assert_eq!(hold(None, body).1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("1"), "").1, now + Duration::seconds(60));
+        // Odd values can't overflow; they fall back to 60s or the 1-day cap.
+        assert_eq!(hold(Some(&i64::MIN.to_string()), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("-99999999999"), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some(&i64::MAX.to_string()), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("99999999999"), "").1, now + Duration::days(1));
+        // Other errors and paid models hold nothing.
+        assert!(free_hold("a:free", StatusCode::BAD_GATEWAY, None, "", now).is_none());
+        assert!(free_hold(DEEPSEEK_FLASH, StatusCode::TOO_MANY_REQUESTS, None, "", now).is_none());
+
+        let holds = std::collections::BTreeMap::from([(key, until)]);
+        assert_eq!(free_on_hold(&holds, "b:free", now), Some(until));
+        assert_eq!(free_on_hold(&holds, "b:free", until), None); // reset reached
+        assert_eq!(free_on_hold(&holds, DEEPSEEK_FLASH, now), None); // paid models never wait
+    }
+
+    #[test]
+    fn provider_429_holds_only_that_model_briefly() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let body = r#"{"error":{"code":429,"message":"Provider returned error","metadata":{"provider_code":429,"provider_name":"Chutes"}}}"#;
+        let (key, until) = free_hold("a:free", StatusCode::TOO_MANY_REQUESTS, Some("99999999999999"), body, now).unwrap();
+        assert_eq!((key.as_str(), until), ("a:free", now + Duration::seconds(60)));
+        // A free model that's gone (404) is held the same way.
+        assert_eq!(free_hold("a:free", StatusCode::NOT_FOUND, None, "", now), Some(("a:free".to_string(), now + Duration::seconds(60))));
+        let holds = std::collections::BTreeMap::from([(key, until)]);
+        assert!(free_on_hold(&holds, "a:free", now).is_some());
+        assert!(free_on_hold(&holds, "b:free", now).is_none());
+    }
+
+    #[test]
+    fn free_route_has_a_daily_cap_per_user() {
+        assert!(free_route_allowed(0, 100));
+        assert!(free_route_allowed(99, 100));
+        assert!(!free_route_allowed(100, 100));
+        assert!(!free_route_allowed(0, 0)); // cap 0: nobody gets the free route
+    }
+
+    #[test]
+    fn free_calls_are_counted_at_zero_cost() {
+        assert_eq!(estimate_cost("google/gemma-4-31b-it:free", Some(1000), Some(1000)), Some(0.0));
+    }
+
+    #[test]
+    fn free_plan_starts_on_free_models_unless_turned_off() {
+        assert_eq!(base_route(true, false, true, false), Route::Free);
+        assert_eq!(base_route(true, false, false, false), Route::Flash); // ROUTER_FREE_MODELS=0
+        assert_eq!(base_route(true, true, true, false), Route::Flash); // paid plan
+        assert_eq!(base_route(false, false, true, false), Route::Flash); // public demo
+    }
+
+    #[test]
+    fn free_plan_calls_with_a_new_image_go_to_flash() {
+        let screenshot = serde_json::json!({ "messages": [
+            { "role": "user", "content": "what's on my screen?" },
+            { "role": "assistant", "content": "", "tool_calls": [{ "id": "c1" }] },
+            { "role": "tool", "tool_call_id": "c1", "content": [{ "type": "image_url", "image_url": { "url": "data:image/png;base64,AA" } }] },
+        ]});
+        let mut later = screenshot.clone();
+        let msgs = later["messages"].as_array_mut().unwrap();
+        msgs.push(serde_json::json!({ "role": "assistant", "content": "It shows a spreadsheet." }));
+        msgs.push(serde_json::json!({ "role": "user", "content": "thanks" }));
+        assert_eq!(base_route(true, false, true, latest_has_images(&screenshot)), Route::Flash);
+        // Once the model has replied, the old screenshot no longer counts.
+        assert_eq!(base_route(true, false, true, latest_has_images(&later)), Route::Free);
     }
 
     #[test]
