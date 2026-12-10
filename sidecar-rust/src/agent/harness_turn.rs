@@ -112,6 +112,8 @@ struct TurnShared {
     /// whole chat file each time; on a slow disk the event mapper then falls
     /// so far behind that the end of a long reply missed the drain window.
     last_delta_persist: Mutex<Option<std::time::Instant>>,
+    /// Fires when the turn ends or is stopped, so its sub-agents stop too.
+    stop: AbortSignal,
 }
 
 /// How often streamed text is saved mid-reply; the reply's end always saves.
@@ -329,13 +331,17 @@ impl NativeTool {
         // A picture's card is rebuilt from its call when the chat is reopened.
         let image_input = (self.name == "generate_image").then(|| params.clone());
         let mut activity_id = Value::Null;
-        let mut stream = Box::pin(execute_tool(&self.name, params, &shared.chat_id));
+        let mut stream = Box::pin(execute_tool(&self.name, params, &shared.chat_id, &shared.stop));
         let mut result_txt = String::new();
         let mut result_ok = true;
         loop {
             let next = match signal {
                 Some(sig) => tokio::select! {
-                    _ = sig.cancelled() => return Err("Tool aborted".into()),
+                    _ = sig.cancelled() => {
+                        // The run is being stopped: a sub-agent this call started stops too.
+                        shared.stop.abort();
+                        return Err("Tool aborted".into());
+                    }
                     n = stream.next() => n,
                 },
                 None => stream.next().await,
@@ -713,6 +719,142 @@ impl LatestLine {
         self.last.clone_from(&line);
         Some(line)
     }
+}
+
+/// Whether any of the user's messages in this chat asks for that work. Sticky,
+/// so a chat's system prompt and tool list change at most once (when the work
+/// first comes up) instead of flipping with each message and missing the cache.
+fn chat_wants(chat: &chatstore::Chat, wants: fn(&str) -> bool) -> bool {
+    chat.messages.iter().any(|m| m.role == "user" && wants(&chatstore::content_to_text(&m.content)))
+}
+
+/// The start of every request in a chat: the system prompt and the built-in
+/// tool schemas. Providers cache a prompt by its exact leading bytes, so this
+/// must come out the same on every turn of a chat; what changes between turns
+/// (folder contents, Chrome status, the time) goes in the turn's own note.
+#[allow(clippy::too_many_arguments)]
+fn cached_prefix(
+    chat: &chatstore::Chat,
+    project_id: &str,
+    model_name: &str,
+    provider_name: &str,
+    cwd: &str,
+    plan_mode: bool,
+    auto_approve: bool,
+    connected_apps_block: &str,
+    mcp_block: &str,
+) -> (String, Vec<Value>) {
+    let include_academic = chat_wants(chat, crate::tools::wants_specialist_tools);
+    let include_finance =
+        chat.crew_id == crate::crewstore::FINANCE_ID || chat_wants(chat, crate::tools::wants_finance_tools);
+    let skills_list = crate::skills::format_for_system_prompt(include_academic);
+    let skills = crate::skills::list_skills();
+    let example_slug = skills.first().map(|s| s.slug.as_str()).unwrap_or("frontend-design");
+    let (project_name, project_md) = project_context(project_id);
+    let system_prompt = settings::build_system_prompt(
+        model_name,
+        provider_name,
+        &crate::server::display_name(),
+        std::env::consts::OS,
+        cwd,
+        &project_name,
+        &project_md,
+        plan_mode,
+        auto_approve,
+        &skills_list,
+        example_slug,
+        crate::cua::driver_available(),
+        include_academic,
+        connected_apps_block,
+    );
+    let context_files = crate::harness::context_files::load(std::path::Path::new(cwd));
+    let system_prompt = system_prompt
+        + &crate::harness::context_files::prompt_block(&context_files)
+        + mcp_block
+        + &crate::mail::prompt_block()
+        + &crate::notes::prompt_block()
+        + &crate::widgets::prompt_block();
+
+    let mut schemas = get_tool_schemas(plan_mode);
+    schemas.retain(|s| crate::tools::tool_in_turn(s["name"].as_str().unwrap_or(""), include_academic, include_finance));
+    // With memory off, save_memory only keeps a scheduled job's own notes.
+    if !crate::memory::ENABLED && crate::schedulestore::task_for_chat(&chat.id).is_none() {
+        schemas.retain(|s| s["name"] != "save_memory");
+    }
+    (system_prompt, schemas)
+}
+
+/// The project's name and its standing instructions (context.md and notes from
+/// earlier work), for the system prompt.
+fn project_context(project_id: &str) -> (String, String) {
+    if project_id.is_empty() {
+        return (String::new(), String::new());
+    }
+    let dir = crate::paths::project_dir(project_id);
+    let name = std::fs::read_to_string(dir.join("project.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default();
+    let mut ctx = std::fs::read_to_string(dir.join("context.md")).unwrap_or_default();
+    let memory = if crate::memory::ENABLED {
+        std::fs::read_to_string(dir.join("project_memory.md")).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if !memory.trim().is_empty() {
+        ctx.push_str("\n\n### Notes from earlier work in this project\n\n");
+        ctx.push_str(memory.trim());
+    }
+    (name, ctx)
+}
+
+/// The project's folder is where this chat works: relative paths start there,
+/// files it makes are saved there, and it sees what's in it. Its contents change
+/// as the chat works, so this rides in the turn's note, not the system prompt.
+fn project_folder_note(project_id: &str) -> Option<String> {
+    if project_id.is_empty() {
+        return None;
+    }
+    let folder = crate::server::project_folder_setting(project_id)?;
+    if !folder.is_dir() {
+        return Some(format!(
+            "### Project folder\n\nThis project's folder `{}` can't be found right now (moved, renamed or on a drive \
+             that isn't connected). Save files to the outputs folder as usual, and tell the user once that the project's \
+             folder is missing; they can point zWork at it again from the project page.",
+            folder.display()
+        ));
+    }
+    let mut note = format!(
+        "### Project folder\n\nThis project lives in `{f}`. It is your working folder: relative paths start there, \
+         and when the user mentions a file they usually mean one in it. Save the files you make for this project in \
+         this folder (not in the outputs folder) and write each file's full path. Read a file only when the request \
+         needs it (use extract_document for PDFs and Office files). Never delete, move or overwrite the user's own files \
+         here unless they ask.\n",
+        f = folder.display()
+    );
+    let (lines, total) = crate::server::project_folder_listing(&folder, 200);
+    if lines.is_empty() {
+        note.push_str("\nThe folder is empty.");
+    } else {
+        note.push_str("\nWhat's in it now, newest first:\n");
+        for line in &lines {
+            note.push_str(&format!("- {line}\n"));
+        }
+        if total > lines.len() {
+            note.push_str(&format!("- …and {} more\n", total - lines.len()));
+        }
+    }
+    Some(note.trim_end().to_string())
+}
+
+fn chrome_status_note(connected: bool) -> String {
+    let line = if connected {
+        "- Chrome: connected. `browser_*` tools drive the user's real Chrome, where they are signed in. Use them for signed-in sites, web apps and forms, and go to real URLs rather than guessing them."
+    } else {
+        "- Chrome: not connected, so `browser_*` tools will fail. Read public pages with `web_fetch`. If a task needs the user's signed-in browser, drive it with `desktop_*` tools or tell the user Chrome isn't connected to zWork."
+    };
+    format!("## Live environment status\n{line}")
 }
 
 /// System-prompt section for connected MCP servers: which are live and any
@@ -1399,6 +1541,8 @@ async fn drive_durable_attempts(
         }
         let exhausted = classify_provider_error_with_raw(&error_message, None) == ErrorClass::Transient;
         let friendly = friendly_upstream_error(&error_message, None, exhausted);
+        // The user sees plain words; keep the provider's own detail for debugging.
+        llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }
@@ -1978,7 +2122,8 @@ pub fn run_agent_turn(
 
     let run_chat_id = chat_id.clone();
     let turn_handle = tokio::spawn(async move {
-        let _guard = RunGuard(chat_id.clone());
+        let stop = AbortSignal::new();
+        let _guard = RunGuard(chat_id.clone(), stop.clone());
         let s = settings::load();
         // A fresh id per turn: the router counts a run's first call against
         // the quota, so reusing the chat id would make later turns free.
@@ -2061,19 +2206,16 @@ pub fn run_agent_turn(
             build_model(&resolved, &id, Some(&tag))
         };
 
-        // ── System prompt (unchanged from the legacy loop) ──────────────
-        let user_name = crate::server::display_name();
-        let os_name = std::env::consts::OS.to_string();
+        // ── System prompt + built-in tools: the cached prefix ───────────
         let cwd = turn_cwd(&project_id);
-        let include_academic = crate::tools::wants_specialist_tools(&user_message);
-        let skills_list = crate::skills::format_for_system_prompt(include_academic);
-        let skills = crate::skills::list_skills();
-        let example_slug = skills.first().map(|s| s.slug.as_str()).unwrap_or("frontend-design");
-        let include_desktop = crate::cua::driver_available();
 
         let crew_member = crate::crewstore::get(&chat.crew_id);
         let mut composio_schemas = crate::connectors::composio::all_tool_schemas().await;
         let mut composio_apps = crate::connectors::composio::connected_apps().await;
+        // Composio lists accounts and tools in no promised order; the apps block
+        // in the system prompt must not reshuffle between turns.
+        composio_schemas.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        composio_apps.sort();
         let all_connected_apps = composio_apps.clone();
         if let Some(member) = &crew_member {
             composio_schemas.retain(|schema| {
@@ -2087,99 +2229,23 @@ pub fn run_agent_turn(
         let connected_apps_block = crate::connectors::composio::build_connected_apps_block(&composio_schemas, &composio_apps);
         let mcp = crate::connectors::mcp::toolset().await;
 
-        let (project_name, project_md) = if !project_id.is_empty() {
-            let dir = crate::paths::project_dir(&project_id);
-            let name = std::fs::read_to_string(dir.join("project.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                .unwrap_or_default();
-            let mut ctx = std::fs::read_to_string(dir.join("context.md")).unwrap_or_default();
-            let memory = if crate::memory::ENABLED {
-                std::fs::read_to_string(dir.join("project_memory.md")).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            if !memory.trim().is_empty() {
-                ctx.push_str("\n\n### Notes from earlier work in this project\n\n");
-                ctx.push_str(memory.trim());
-            }
-            // The project's folder is where this chat works: relative paths start
-            // there, files it makes are saved there, and it sees what's in it.
-            match crate::server::project_folder_setting(&project_id) {
-                Some(folder) if folder.is_dir() => {
-                    let (lines, total) = crate::server::project_folder_listing(&folder, 200);
-                    ctx.push_str(&format!(
-                        "\n\n### Project folder\n\nThis project lives in `{f}`. It is your working folder: relative paths start there, \
-                         and when the user mentions a file they usually mean one in it. Save the files you make for this project in \
-                         this folder (not in the outputs folder) and write each file's full path. Read a file only when the request \
-                         needs it (use extract_document for PDFs and Office files). Never delete, move or overwrite the user's own files \
-                         here unless they ask.\n",
-                        f = folder.display()
-                    ));
-                    if lines.is_empty() {
-                        ctx.push_str("\nThe folder is empty.\n");
-                    } else {
-                        ctx.push_str("\nWhat's in it now, newest first:\n");
-                        for line in &lines {
-                            ctx.push_str(&format!("- {line}\n"));
-                        }
-                        if total > lines.len() {
-                            ctx.push_str(&format!("- …and {} more\n", total - lines.len()));
-                        }
-                    }
-                }
-                Some(folder) => {
-                    ctx.push_str(&format!(
-                        "\n\n### Project folder\n\nThis project's folder `{}` can't be found right now (moved, renamed or on a drive \
-                         that isn't connected). Save files to the outputs folder as usual, and tell the user once that the project's \
-                         folder is missing; they can point zWork at it again from the project page.\n",
-                        folder.display()
-                    ));
-                }
-                None => {}
-            }
-            (name, ctx)
-        } else {
-            (String::new(), String::new())
-        };
-
-        let system_prompt = settings::build_system_prompt(
+        let (system_prompt, builtin_schemas) = cached_prefix(
+            &chat,
+            &project_id,
             &resolved.real_model_id,
             &resolved.provider_display_name,
-            &user_name,
-            &os_name,
             &cwd,
-            &project_name,
-            &project_md,
             plan_mode,
             auto_approve,
-            &skills_list,
-            example_slug,
-            include_desktop,
-            include_academic,
             &connected_apps_block,
-        );
-        let context_files = crate::harness::context_files::load(std::path::Path::new(&cwd));
-        let system_prompt = system_prompt
-            + &crate::harness::context_files::prompt_block(&context_files)
-            + &mcp_prompt_block(&mcp)
-            + &crate::mail::prompt_block()
-            + &crate::notes::prompt_block()
-            + &crate::widgets::prompt_block();
-        let browser_connected = crate::browser_bridge::extension_connected().await;
-        let system_prompt = format!(
-            "{system_prompt}\n\n## Live environment status\n{}",
-            if browser_connected {
-                "- Chrome: connected. `browser_*` tools drive the user's real Chrome, where they are signed in. Use them for signed-in sites, web apps and forms, and go to real URLs rather than guessing them."
-            } else {
-                "- Chrome: not connected, so `browser_*` tools will fail. Read public pages with `web_fetch`. If a task needs the user's signed-in browser, drive it with `desktop_*` tools or tell the user Chrome isn't connected to zWork."
-            }
+            &mcp_prompt_block(&mcp),
         );
 
         // ── Per-turn extras → latest user message (system prompt stays
         // byte-stable for prompt caching) ───────────────────────────────
         let mut turn_extras: Vec<String> = Vec::new();
+        turn_extras.extend(project_folder_note(&project_id));
+        turn_extras.push(chrome_status_note(crate::browser_bridge::extension_connected().await));
         if let Some(member) = &crew_member {
             turn_extras.push(crate::crewstore::prompt_block(member));
         }
@@ -2264,16 +2330,11 @@ pub fn run_agent_turn(
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            stop: stop.clone(),
         });
 
         // ── Tools ───────────────────────────────────────────────────────
-        let mut schemas = get_tool_schemas(plan_mode);
-        let include_finance = chat.crew_id == crate::crewstore::FINANCE_ID || crate::tools::wants_finance_tools(&user_message);
-        schemas.retain(|s| crate::tools::tool_in_turn(s["name"].as_str().unwrap_or(""), include_academic, include_finance));
-        // With memory off, save_memory only keeps a scheduled job's own notes.
-        if !crate::memory::ENABLED && crate::schedulestore::task_for_chat(&chat.id).is_none() {
-            schemas.retain(|s| s["name"] != "save_memory");
-        }
+        let mut schemas = builtin_schemas;
         let use_app = UseAppTool::new(&composio_schemas, &shared);
         schemas.extend(composio_schemas);
         let mut tools: Vec<DynTool> = schemas
@@ -2455,12 +2516,14 @@ impl AgentTool for SubagentSpawnTool {
         &'a self,
         _id: &'a str,
         params: Value,
-        _signal: Option<&'a AbortSignal>,
+        signal: Option<&'a AbortSignal>,
         _on_update: AgentToolUpdateCallback,
     ) -> ToolFuture<'a> {
         let chat_id = self.chat_id.clone();
         let child_depth = self.child_depth;
         let tx = self.tx.clone();
+        // Stopping this sub-agent stops the child it spawned.
+        let stop = signal.cloned().unwrap_or_default();
         Box::pin(async move {
             let desc = params.get("description").and_then(|v| v.as_str()).unwrap_or("task").to_string();
             let model_id = params.get("model_id").and_then(|v| v.as_str())
@@ -2469,7 +2532,7 @@ impl AgentTool for SubagentSpawnTool {
                     let s = crate::settings::load();
                     if !s.default_model.is_empty() { s.default_model } else { "deepseek-flash".to_string() }
                 });
-            match spawn_subagent_at_depth(&chat_id, &chat_id, &desc, &model_id, child_depth, &tx).await {
+            match spawn_subagent_at_depth(&chat_id, &chat_id, &desc, &model_id, child_depth, &tx, stop).await {
                 Ok(result) => Ok(AgentToolResult::text(format!("Sub-agent completed the task. Result:\n\n{result}"))),
                 Err(e) => Err(format!("Sub-agent failed: {e}")),
             }
@@ -2552,6 +2615,7 @@ async fn spawn_subagent_durable(
     system: &str,
     stream_fn: StreamFn,
     tx: &mpsc::Sender<Value>,
+    stop: AbortSignal,
 ) -> Result<String, String> {
     use crate::harness::runtime::events::HarnessEvent;
     use crate::harness::runtime::harness::{Harness, HarnessOptions};
@@ -2628,7 +2692,25 @@ async fn spawn_subagent_durable(
         accumulated
     });
 
+    // Stop ends the sub-agent the way its turn cap does: a durable abort.
+    // Stop can fire before the run exists (during setup above), so wait for
+    // it; this task is aborted as soon as the prompt returns.
+    let stop_lane = lane.clone();
+    let stopper = tokio::spawn(async move {
+        stop.cancelled().await;
+        loop {
+            match stop_lane.current_operation_id() {
+                Ok(Some(operation_id)) => {
+                    let _ = stop_lane.request_operation_abort(&operation_id).await;
+                    break;
+                }
+                Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                Err(_) => break,
+            }
+        }
+    });
     let record = harness.prompt("main", vec![AgentMessage::user_text(task)]).await;
+    stopper.abort();
     let accumulated = match tokio::time::timeout(std::time::Duration::from_secs(10), mapper).await {
         Ok(joined) => joined.unwrap_or_default(),
         Err(_) => Arc::new(Mutex::new(String::new())),
@@ -2643,10 +2725,11 @@ async fn spawn_subagent_durable(
                 .ok()
                 .and_then(|r| r.error.map(|e| e.message))
                 .unwrap_or_else(|| "sub-agent failed".to_string());
+            // Plain words go back to the parent; the raw error stays in the trace.
+            llm_trace(chat_id, 0, "subagent_error", json!({ "task_id": task_id, "error": error }));
             if result.is_empty() {
                 Err(friendly_upstream_error(&error, None, true))
             } else {
-                llm_trace(chat_id, 0, "subagent_error", json!({ "task_id": task_id, "error": error }));
                 Ok(result)
             }
         }
@@ -2668,8 +2751,9 @@ pub async fn spawn_subagent(
     task: &str,
     model_id: &str,
     tx: &mpsc::Sender<Value>,
+    stop: AbortSignal,
 ) -> Result<String, String> {
-    spawn_subagent_at_depth(chat_id, parent_run_id, task, model_id, 0, tx).await
+    spawn_subagent_at_depth(chat_id, parent_run_id, task, model_id, 0, tx, stop).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2680,6 +2764,7 @@ pub async fn spawn_subagent_at_depth(
     model_id: &str,
     depth: u32,
     tx: &mpsc::Sender<Value>,
+    stop: AbortSignal,
 ) -> Result<String, String> {
     let task_id = format!("subagent_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let _ = tx.send(json!({ "type": "subagent_started", "task_id": task_id, "description": task })).await;
@@ -2736,7 +2821,7 @@ pub async fn spawn_subagent_at_depth(
     );
 
     let stream_fn: StreamFn = Arc::new(crate::harness::providers::stream);
-    match spawn_subagent_durable(chat_id, parent_run_id, &task_id, task, &model, &resolved.api_key, &tools, &system, stream_fn, tx).await {
+    match spawn_subagent_durable(chat_id, parent_run_id, &task_id, task, &model, &resolved.api_key, &tools, &system, stream_fn, tx, stop).await {
         Ok(result) => {
             log_agent_event(chat_id, parent_run_id, "subagent_done", json!({ "task_id": task_id, "chars": result.len(), "depth": depth }));
             let _ = tx.send(json!({ "type": "subagent_done", "task_id": task_id, "result": result })).await;
@@ -2994,6 +3079,7 @@ async fn resume_one_interrupted(
         usage: Mutex::new(Usage::empty()),
         lane: Mutex::new(None),
         last_delta_persist: Mutex::new(None),
+        stop: AbortSignal::new(),
     });
 
     // Toolset: the same menu a live turn builds (plan-mode read-only not
@@ -3366,6 +3452,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            stop: AbortSignal::new(),
         });
         // The app's side of the stream: reads until the sender is gone.
         let reader = tokio::spawn(async move {
@@ -3396,5 +3483,181 @@ mod tests {
             std::env::set_var("ZWORK_HOME", p);
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Two turns of one chat must send the same system prompt and tool list,
+    /// byte for byte, or every request misses the provider's prompt cache.
+    /// Between the turns the chat stops talking about research and a file
+    /// appears in the project folder; neither may move the prefix.
+    #[test]
+    fn two_turns_of_a_chat_share_the_cached_prefix() {
+        use super::{cached_prefix, chrome_status_note, project_folder_note};
+        use crate::chatstore;
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-prefix-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let folder = home.join("Bees project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            crate::paths::project_dir("p1").join("project.json"),
+            serde_json::json!({ "name": "Bees", "folder": folder }).to_string(),
+        )
+        .unwrap();
+
+        let chat = chatstore::create("t", "m", "p1");
+        let turn = |chat_id: &str| {
+            let chat = chatstore::get(chat_id).unwrap();
+            let (prompt, schemas) = cached_prefix(&chat, "p1", "m", "p", "/w", false, false, "", "");
+            let note = project_folder_note("p1").unwrap() + &chrome_status_note(false);
+            (format!("{prompt}{}", serde_json::Value::Array(schemas)), note)
+        };
+
+        chatstore::append_message(&chat.id, "user", serde_json::json!("Write a research paper on bees"));
+        let (first, first_note) = turn(&chat.id);
+        chatstore::append_message(&chat.id, "assistant", serde_json::json!("Done."));
+        std::fs::write(folder.join("bees.docx"), "x").unwrap();
+        chatstore::append_message(&chat.id, "user", serde_json::json!("Make it shorter"));
+        let (second, second_note) = turn(&chat.id);
+
+        let same = first == second;
+        let academic_kept = second.contains("\"search_papers\"");
+        let note_moved = !first_note.contains("bees.docx") && second_note.contains("bees.docx");
+        let listing_outside = !second.contains("bees.docx");
+        match prev {
+            Some(p) => std::env::set_var("ZWORK_HOME", p),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(same, "the cached prefix changed between turns ({} vs {} bytes)", first.len(), second.len());
+        assert!(academic_kept, "research tools should stay for the rest of the chat");
+        assert!(note_moved && listing_outside, "folder contents belong in the turn note");
+    }
+
+    /// Stop (or the scheduler's timeout) aborts the parent turn's task with
+    /// `watchdog::cancel_run`. A sub-agent it spawned runs in a task of its
+    /// own, so it must end with the parent instead of running to its cap.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn stopping_the_parent_ends_its_sub_agent() {
+        use crate::harness::agent_types::{AgentTool, AgentToolUpdateCallback, DynTool, ToolFuture};
+        use crate::harness::test_support::{model, scripted_stream, Script};
+        use crate::harness::types::AbortSignal;
+        use std::sync::Arc;
+
+        /// A tool that never finishes on its own, like a long download.
+        struct Hang;
+        impl AgentTool for Hang {
+            fn name(&self) -> &str { "hang" }
+            fn description(&self) -> &str { "Wait" }
+            fn parameters(&self) -> serde_json::Value { serde_json::json!({ "type": "object", "properties": {} }) }
+            fn execute<'a>(&'a self, _id: &'a str, _p: serde_json::Value, signal: Option<&'a AbortSignal>, _u: AgentToolUpdateCallback) -> ToolFuture<'a> {
+                Box::pin(async move {
+                    match signal {
+                        Some(s) => s.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                    Err("stopped".to_string())
+                })
+            }
+        }
+
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-sub-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        // The parent turn: holds the run guard, as `run_agent_turn` does.
+        let chat_id = format!("chat-sub-stop-{}", uuid::Uuid::new_v4().simple());
+        let stop = AbortSignal::new();
+        let guard_stop = stop.clone();
+        let guard_chat = chat_id.clone();
+        let parent = tokio::spawn(async move {
+            let _guard = super::RunGuard(guard_chat, guard_stop);
+            std::future::pending::<()>().await;
+        });
+        crate::watchdog::register_run(&chat_id, parent);
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(100);
+        let tools: Vec<DynTool> = vec![Arc::new(Hang)];
+        let stream = scripted_stream(
+            vec![Script::ToolCalls(vec![("c1".into(), "hang".into(), serde_json::json!({}))])],
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+        );
+        let m = model();
+        let sub_chat = chat_id.clone();
+        let sub = tokio::spawn(async move {
+            super::spawn_subagent_durable(&sub_chat, &sub_chat, "subagent_t", "wait", &m, "", &tools, "system", stream, &tx, stop).await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!sub.is_finished(), "the sub-agent is still working before Stop");
+        assert!(crate::watchdog::cancel_run(&chat_id));
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sub)
+            .await
+            .expect("the sub-agent ends once its parent is stopped")
+            .unwrap();
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Stop can land while the sub-agent is still setting up (opening its
+    /// session and lane), before its run exists. It must still end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_stop_during_sub_agent_setup_still_ends_it() {
+        use crate::harness::agent_types::{AgentTool, AgentToolUpdateCallback, DynTool, ToolFuture};
+        use crate::harness::test_support::{model, scripted_stream, Script};
+        use crate::harness::types::AbortSignal;
+        use std::sync::Arc;
+
+        struct Hang;
+        impl AgentTool for Hang {
+            fn name(&self) -> &str { "hang" }
+            fn description(&self) -> &str { "Wait" }
+            fn parameters(&self) -> serde_json::Value { serde_json::json!({ "type": "object", "properties": {} }) }
+            fn execute<'a>(&'a self, _id: &'a str, _p: serde_json::Value, signal: Option<&'a AbortSignal>, _u: AgentToolUpdateCallback) -> ToolFuture<'a> {
+                Box::pin(async move {
+                    match signal {
+                        Some(s) => s.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                    Err("stopped".to_string())
+                })
+            }
+        }
+
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-sub-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        // Stop has already fired by the time the sub-agent opens its lane.
+        let chat_id = format!("chat-sub-early-{}", uuid::Uuid::new_v4().simple());
+        let stop = AbortSignal::new();
+        stop.abort();
+        let (tx, _rx) = tokio::sync::mpsc::channel(100);
+        let tools: Vec<DynTool> = vec![Arc::new(Hang)];
+        let stream = scripted_stream(
+            vec![Script::ToolCalls(vec![("c1".into(), "hang".into(), serde_json::json!({}))])],
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+        );
+        let m = model();
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::spawn_subagent_durable(&chat_id, &chat_id, "subagent_e", "wait", &m, "", &tools, "system", stream, &tx, stop),
+        )
+        .await;
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(ended.is_ok(), "a sub-agent stopped during setup ends instead of running on");
     }
 }

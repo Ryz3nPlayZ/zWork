@@ -230,13 +230,20 @@ mod tests {
 
     #[test]
     fn bare_names_find_the_outputs_folder() {
-        // The outputs folder sits under ZWORK_HOME, which other tests move.
+        // The outputs folder sits under ZWORK_HOME, which other tests move; use our own, not the real one.
         let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let name = format!("zwork-test-{}.txt", std::process::id());
-        let f = crate::paths::workspace_outputs_dir().join(&name);
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-fileopen-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let name = "zwork-test-report.txt";
+        let f = crate::paths::workspace_outputs_dir().join(name);
         std::fs::write(&f, "x").unwrap();
-        let (got, want) = (resolve(&name), f.canonicalize().ok());
-        let _ = std::fs::remove_file(&f);
-        assert!(want.is_some() && got == want);
+        let (got, want) = (resolve(name), f.canonicalize().ok());
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(want.is_some() && got == want, "{got:?} != {want:?}");
     }
 }
