@@ -217,6 +217,9 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     let says = |words: &[&str]| words.iter().any(|w| all.contains(w));
     let status = |codes: &[&str]| codes.iter().any(|c| has_status(&all, c));
     let tries = if retries_exhausted { ", even after a few tries" } else { "" };
+    // zWork's cloud router failed on its side: the key, the credit and the
+    // network are zWork's, not the person's, so those hints don't apply.
+    let via_router = all.contains("router_upstreams_failed");
 
     // The user's own ChatGPT plan (codes from OpenAI and chatgpt.rs).
     if says(&["subscription_sharing_usage_limit_exceeded"]) {
@@ -238,7 +241,7 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
         return "You've used this period's allowance. It refills over the next few hours; upgrading raises it.".to_string();
     }
     // Out of credit. z.ai sends this as a 429, so it must come before "busy".
-    if crate::harness::retry::is_provider_limit_error(&all) {
+    if !via_router && crate::harness::retry::is_provider_limit_error(&all) {
         return "Your account with this AI service is out of credit, or this model isn't in your plan. \
                 Add credit with the service, or pick another model in Settings → Models."
             .to_string();
@@ -248,10 +251,10 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     }
     // The router wraps a provider's 400/401/403 in its own 502, so these come
     // before the "having trouble" fallback below.
-    if status(&["401"]) || says(&["unauthorized", "invalid api key", "invalid_api_key", "authentication"]) {
+    if !via_router && (status(&["401"]) || says(&["unauthorized", "invalid api key", "invalid_api_key", "authentication"])) {
         return "The AI service didn't accept your key. Check it in Settings → Models.".to_string();
     }
-    if status(&["403"]) || says(&["forbidden", "permission_denied"]) {
+    if !via_router && (status(&["403"]) || says(&["forbidden", "permission_denied"])) {
         return "Your key or plan doesn't include this model. Pick another model in Settings → Models.".to_string();
     }
     if status(&["413"]) || says(&["context_length", "context length", "maximum context", "prompt is too long", "too_large"]) {
@@ -270,7 +273,7 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     if status(&["504"]) || says(&["timed out", "timeout"]) {
         return format!("The AI service took too long to answer{tries}. Try again in a moment.");
     }
-    if says(&["connect", "error sending request", "dns", "network"]) {
+    if !via_router && says(&["connect", "error sending request", "dns", "network"]) {
         return "zWork couldn't reach the AI service. Check your internet connection, then try again.".to_string();
     }
     format!("The AI service ran into a problem{tries}. Try again in a few minutes, or pick another model in Settings → Models.")
@@ -593,6 +596,27 @@ mod tests {
             assert!(!got.split(|c: char| !c.is_ascii_digit()).any(|n| n.len() == 3), "status code in: {got}");
         }
         assert!(friendly_upstream_error("503 Service Unavailable", None, true).contains("after a few tries"));
+    }
+
+    /// When zWork's own router fails, the person isn't told to check their key,
+    /// credit or internet: none of those are theirs to fix.
+    #[test]
+    fn router_failures_are_not_blamed_on_the_person() {
+        let cases: &[(&str, &str)] = &[
+            ("OpenRouter:z-ai/glm-4.7-flash unreachable: error sending request for url (https://openrouter.ai/api/v1/chat/completions)", "ran into a problem"),
+            (r#"DeepSeek:deepseek-v4-flash 402 {"error":{"message":"Insufficient Balance"}}"#, "ran into a problem"),
+            (r#"DeepSeek:deepseek-v4-flash 401 {"error":{"message":"invalid api key","type":"authentication_error"}}"#, "ran into a problem"),
+            (r#"OpenRouter:z-ai/glm-4.7-flash 403 {"error":{"message":"forbidden"}}"#, "ran into a problem"),
+            (r#"OpenRouter:a 402 {"error":{"message":"Insufficient Balance"}} | OpenRouter:b 429 {"error":{"message":"Rate limit exceeded"}}"#, "busy"),
+        ];
+        for (failures, want) in cases {
+            let raw = format!("router_upstreams_failed: {failures}");
+            let got = friendly_upstream_error("upstream HTTP 502 Bad Gateway", Some(&raw), false);
+            assert!(got.contains(want), "{failures} -> {got}");
+            for blame in ["internet", "credit", "your key"] {
+                assert!(!got.contains(blame), "{failures} -> {got}");
+            }
+        }
     }
 
     #[test]
