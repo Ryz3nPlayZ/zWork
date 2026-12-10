@@ -2645,10 +2645,11 @@ async fn spawn_subagent_durable(
                 .ok()
                 .and_then(|r| r.error.map(|e| e.message))
                 .unwrap_or_else(|| "sub-agent failed".to_string());
+            // Plain words go back to the parent; the raw error stays in the trace.
+            llm_trace(chat_id, 0, "subagent_error", json!({ "task_id": task_id, "error": error }));
             if result.is_empty() {
                 Err(friendly_upstream_error(&error, None, true))
             } else {
-                llm_trace(chat_id, 0, "subagent_error", json!({ "task_id": task_id, "error": error }));
                 Ok(result)
             }
         }
