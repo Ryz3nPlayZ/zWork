@@ -29,7 +29,14 @@ export interface AdminUser {
   runs_30d: number;
   scheduled_runs_30d: number;
   app_version: string | null;
+  /** Free months of Pro: when they end (a past date means over) and why. `tier` doesn't count them. */
+  free_pro_until: string | null;
+  free_pro_note: string | null;
 }
+
+export type FreeMonths = Pick<AdminUser, "free_pro_until" | "free_pro_note">;
+
+export const hasFreeMonths = (u: FreeMonths) => !!u.free_pro_until && Date.parse(u.free_pro_until) > Date.now();
 
 const TIERS = ["free", "pro", "max"] as const;
 
@@ -37,11 +44,14 @@ export function UsersTab({
   apiFetch,
   refreshKey,
   setTier,
+  setFreeMonths,
 }: {
   apiFetch: ApiFetch;
   refreshKey: number;
   /** PUTs the new tier; throws on failure. */
   setTier: (userId: string, tier: string) => Promise<void>;
+  /** Gives free months of Pro, or ends them when `months` is null; throws on failure. */
+  setFreeMonths: (userId: string, months: number | null, note: string) => Promise<FreeMonths>;
 }) {
   const { data, loading, error, reload, setData } = useAdminData<AdminUser[]>(apiFetch, "/api/admin/users", refreshKey);
   const [q, setQ] = useState("");
@@ -118,10 +128,31 @@ export function UsersTab({
         empty={users.length === 0 ? "No users yet." : "No users match."}
         exportName="users"
         limit={100}
-        expand={(u) => <UserActivityPanel u={u} apiFetch={apiFetch} refreshKey={refreshKey} />}
+        expand={(u) => (
+          <UserActivityPanel
+            u={u}
+            apiFetch={apiFetch}
+            refreshKey={refreshKey}
+            setFreeMonths={async (months, note) => {
+              const next = await setFreeMonths(u.user_id, months, note);
+              setData((rows) => rows && rows.map((r) => (r.user_id === u.user_id ? { ...r, ...next } : r)));
+            }}
+          />
+        )}
         columns={[
           { key: "email", label: "User", render: (u) => <UserCell name={u.name} email={u.email} /> },
-          { key: "tier", label: "Tier", render: (u) => <TierBadge tier={u.tier} /> },
+          {
+            key: "tier",
+            label: "Tier",
+            render: (u) => (
+              <span className="inline-flex items-center gap-1.5">
+                <TierBadge tier={u.tier} />
+                {hasFreeMonths(u) && u.tier === "free" && (
+                  <span className="whitespace-nowrap text-[11px] text-ink-muted">Pro free until {formatDay(u.free_pro_until)}</span>
+                )}
+              </span>
+            ),
+          },
           { key: "total_requests", label: "Requests", numeric: true, render: (u) => formatNumber(u.total_requests) },
           {
             key: "tokens",
