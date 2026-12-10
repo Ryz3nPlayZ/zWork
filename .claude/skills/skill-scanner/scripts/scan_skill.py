@@ -56,7 +56,7 @@ OBFUSCATION_PATTERNS: list[tuple[str, str]] = [
     ("Unicode Tag characters", "Tags block (U+E0000-E007F) can encode invisible ASCII text readable by LLMs"),
 ]
 
-SECRET_PATTERNS: list[tuple[str, str, str]] = [
+KEY_PATTERNS: list[tuple[str, str, str]] = [
     # (pattern, description, severity)
     (r"(?i)AKIA[0-9A-Z]{16}", "AWS Access Key ID", "critical"),
     (r"(?i)aws.{0,20}secret.{0,20}['\"][0-9a-zA-Z/+]{40}['\"]", "AWS Secret Access Key", "critical"),
@@ -297,13 +297,13 @@ def check_obfuscation(content: str, filepath: str) -> list[dict[str, Any]]:
     return findings
 
 
-def check_secrets(content: str, filepath: str) -> list[dict[str, Any]]:
+def check_leaked_keys(content: str, filepath: str) -> list[dict[str, Any]]:
     """Detect hardcoded secrets."""
     findings: list[dict[str, Any]] = []
     lines = content.split("\n")
 
     for line_num, line in enumerate(lines, 1):
-        for pattern, description, severity in SECRET_PATTERNS:
+        for pattern, description, severity in KEY_PATTERNS:
             if re.search(pattern, line):
                 # Mask the actual secret in evidence (zWork fix: the upstream line printed it)
                 evidence = re.sub(pattern, "[redacted]", line.strip())[:200]
@@ -560,7 +560,7 @@ def scan_skill(skill_dir: Path) -> dict[str, Any]:
     all_findings.extend(check_obfuscation(content, "SKILL.md"))
 
     # 4. Secret detection in SKILL.md
-    all_findings.extend(check_secrets(content, "SKILL.md"))
+    all_findings.extend(check_leaked_keys(content, "SKILL.md"))
 
     # 5. URL extraction from SKILL.md
     all_urls.extend(extract_urls(content, "SKILL.md"))
@@ -577,7 +577,7 @@ def scan_skill(skill_dir: Path) -> dict[str, Any]:
                 rel_path = f"references/{ref_file.name}"
                 all_findings.extend(check_prompt_injection(ref_content, rel_path))
                 all_findings.extend(check_obfuscation(ref_content, rel_path))
-                all_findings.extend(check_secrets(ref_content, rel_path))
+                all_findings.extend(check_leaked_keys(ref_content, rel_path))
                 all_urls.extend(extract_urls(ref_content, rel_path))
 
     # 7. Scan scripts
@@ -593,7 +593,7 @@ def scan_skill(skill_dir: Path) -> dict[str, Any]:
                 except OSError:
                     continue
                 rel_path = f"scripts/{script_file.name}"
-                all_findings.extend(check_secrets(script_content, rel_path))
+                all_findings.extend(check_leaked_keys(script_content, rel_path))
                 all_findings.extend(check_obfuscation(script_content, rel_path))
                 all_urls.extend(extract_urls(script_content, rel_path))
 
