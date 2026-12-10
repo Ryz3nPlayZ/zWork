@@ -373,6 +373,23 @@ The previous lead ran on the owner's Mac. From the cloud you can't:
 When a task needs one of these, do everything up to that point, then give the
 owner one short, exact step to run, or wait for his machine.
 
+The previous lead's own notes are in `docs/handoff-notes/`, copied as they
+were with private details removed. Read them when a topic needs more depth
+than this handbook gives. Some things were deliberately left behind:
+
+- **Secrets:** API keys, the logo.dev key, the ssh key, model tokens. If a
+  cloud task needs one, ask the owner to add it as a secret in the cloud
+  environment. Ask for it by name, never for the value in chat.
+- **Chat transcripts** of past sessions. Everything durable from them is in
+  this handbook and the notes.
+- **The owner's other personal skills** (over a hundred). Only the ones these
+  rules use are in `.claude/skills/`. If the owner names one that isn't
+  there, ask him to add it to the repo.
+- **His uncommitted local work** (`landing-v2/`, edits under `site/`). It
+  exists only on his Mac until he commits it.
+- **Personal setup** with no effect on the work: sound hooks, theme, status
+  line, and which model his local sessions run on.
+
 ## 11. Open threads on 2026-12-09
 
 Check the current state before acting: things move.
