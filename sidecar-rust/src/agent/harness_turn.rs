@@ -1405,6 +1405,8 @@ async fn drive_durable_attempts(
         }
         let exhausted = classify_provider_error_with_raw(&error_message, None) == ErrorClass::Transient;
         let friendly = friendly_upstream_error(&error_message, None, exhausted);
+        // The user sees plain words; keep the provider's own detail for debugging.
+        llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }
@@ -2672,10 +2674,11 @@ async fn spawn_subagent_durable(
                 .ok()
                 .and_then(|r| r.error.map(|e| e.message))
                 .unwrap_or_else(|| "sub-agent failed".to_string());
+            // Plain words go back to the parent; the raw error stays in the trace.
+            llm_trace(chat_id, 0, "subagent_error", json!({ "task_id": task_id, "error": error }));
             if result.is_empty() {
                 Err(friendly_upstream_error(&error, None, true))
             } else {
-                llm_trace(chat_id, 0, "subagent_error", json!({ "task_id": task_id, "error": error }));
                 Ok(result)
             }
         }

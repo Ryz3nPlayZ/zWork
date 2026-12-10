@@ -209,182 +209,82 @@ pub fn classify_provider_error_with_raw(message: &str, raw: Option<&str>) -> Err
     ErrorClass::Permanent
 }
 
-/// Translate a raw provider error (status line + optional response body) into a
-/// message the user can actually act on.
-///
-/// The streaming layer surfaces errors as a bare `"upstream HTTP 502 Bad
-/// Gateway"` — the `raw` body (e.g. the router's `router_upstreams_failed`) is
-/// captured separately and, without this helper, never reaches the UI. This
-/// recognizes the known router/provider error codes and returns clear text;
-/// unknown errors fall through to the original message so nothing is hidden.
+/// Turn a failed model call into words a person can act on: what happened and
+/// what to do next. Never the status code, the provider's JSON or router
+/// jargon; the raw error stays in the chat's trace for debugging.
 pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhausted: bool) -> String {
-    let lower = message.to_ascii_lowercase();
-    let raw_lower = raw.unwrap_or("").to_ascii_lowercase();
-
-    // The zWork router wraps EVERY per-provider failure as a 502
-    // `router_upstreams_failed: <failures>` — including permanent client-side
-    // errors like a 400 invalid_request_error or 401 auth failure. Before
-    // claiming "all providers unavailable", inspect the wrapped failure body
-    // for a permanent upstream status: if DeepSeek returned 400/401/403, that
-    // is the real cause and retrying will not help. The router's 502 envelope
-    // is a transport detail, not the user-facing truth.
-    if raw_lower.contains("router_upstreams_failed") {
-        // Permanent upstream errors embedded inside the router's 502 envelope.
-        // Format: `router_upstreams_failed: ProviderName:model 400 {error...}`
-        // or `... 401 {error...}` / `... 403 {error...}`.
-        if raw_lower.contains("400")
-            || raw_lower.contains("invalid_request_error")
-            || raw_lower.contains("bad request")
-        {
-            // Surface the actual provider message — it is specific and
-            // actionable (e.g. "messages.4: tool_use ids found without
-            // tool_result blocks immediately after"). Trim the router
-            // envelope prefix so the user sees the real cause, not the
-            // transport wrapper.
-            let detail = extract_upstream_detail(raw).unwrap_or_default();
-            return format!(
-                "The model provider rejected the request as invalid{}{}. {}",
-                if retries_exhausted { " after retries" } else { "" },
-                if detail.is_empty() { String::new() } else { format!(": {}", detail) },
-                "This is a request-shape problem, not a transient outage — retrying won't help. Try starting a new chat or rephrasing."
-            );
-        }
-        if raw_lower.contains("401")
-            || raw_lower.contains("unauthorized")
-            || raw_lower.contains("gateway_access_denied")
-        {
-            return "Authentication failed — the model provider rejected the API key. Check your API key in Settings.".to_string();
-        }
-        if raw_lower.contains("403") || raw_lower.contains("forbidden") {
-            return "Access denied by the model provider. Your key may not have access to the requested model.".to_string();
-        }
-
-        // Genuine all-upstreams-failed: no permanent status embedded, so this
-        // really is a cloud-side outage (every provider returned a transient
-        // error or was unreachable).
-        let detail = raw
-            .map(|r| {
-                let t = r.trim();
-                if t.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({t})")
-                }
-            })
-            .unwrap_or_default();
-        return format!(
-            "All model providers are currently unavailable{}{}. The cloud router \
-             reported that every upstream failed. This is usually temporary — \
-             please try again in a few minutes.",
-            detail,
-            if retries_exhausted {
-                " after multiple retries"
-            } else {
-                ""
-            }
-        );
-    }
+    let all = format!("{message} {}", raw.unwrap_or("")).to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|w| all.contains(w));
+    let status = |codes: &[&str]| codes.iter().any(|c| has_status(&all, c));
+    let tries = if retries_exhausted { ", even after a few tries" } else { "" };
+    // zWork's cloud router failed on its side: the key, the credit and the
+    // network are zWork's, not the person's, so those hints don't apply.
+    let via_router = all.contains("router_upstreams_failed");
 
     // The user's own ChatGPT plan (codes from OpenAI and chatgpt.rs).
-    let says = |code: &str| lower.contains(code) || raw_lower.contains(code);
-    if says("subscription_sharing_usage_limit_exceeded") {
+    if says(&["subscription_sharing_usage_limit_exceeded"]) {
         return "You've reached your ChatGPT plan's usage limit. Check it at \
                 https://chatgpt.com/settings/usage, or pick another model."
             .to_string();
     }
-    if says("subscription_sharing_user_not_eligible") {
+    if says(&["subscription_sharing_user_not_eligible"]) {
         return "Your ChatGPT account can't be used in other apps. Pick another model.".to_string();
     }
-    if says("subscription_sharing_usage_unavailable") {
+    if says(&["subscription_sharing_usage_unavailable"]) {
         return "ChatGPT can't check your plan right now. Try again in a few minutes.".to_string();
     }
-    if says("chatgpt_plan_signed_out") {
+    if says(&["chatgpt_plan_signed_out"]) {
         return "Your ChatGPT plan was disconnected. Reconnect it in Settings → Models.".to_string();
     }
-
-    // Generic gateway/proxy failures (504 Gateway Timeout, 500 Internal).
-    if lower.contains("504") || lower.contains("gateway timeout") {
-        return format!(
-            "The model provider timed out responding{}. Please try again.",
-            if retries_exhausted { " after multiple retries" } else { "" }
-        );
-    }
-
     // zWork's own allowance (the router's 429). Same words as the app's.
-    if lower.contains("root_request_quota_exceeded") || raw_lower.contains("root_request_quota_exceeded") {
+    if says(&["root_request_quota_exceeded"]) {
         return "You've used this period's allowance. It refills over the next few hours; upgrading raises it.".to_string();
     }
-
-    // Out of credit / model not in the plan. z.ai sends this as a 429, so it
-    // must be caught before the rate-limit branch or it reads as "wait".
-    if crate::harness::retry::is_provider_limit_error(message)
-        || raw.is_some_and(crate::harness::retry::is_provider_limit_error)
-    {
-        return "The model provider says your account has no credit left for this model \
-                (or it isn't in your plan). Add credit or a plan with the provider, or pick \
-                another model in Settings."
+    // Out of credit. z.ai sends this as a 429, so it must come before "busy".
+    if !via_router && crate::harness::retry::is_provider_limit_error(&all) {
+        return "Your account with this AI service is out of credit, or this model isn't in your plan. \
+                Add credit with the service, or pick another model in Settings → Models."
             .to_string();
     }
-
-    // 429 rate limit — surfaced as permanent after retries are exhausted.
-    if lower.contains("429") || lower.contains("rate limit") || lower.contains("too many requests") {
-        return "You've hit the model provider's rate limit. Please wait a moment and try again.".to_string();
+    if says(&["gateway_access_denied", "not_signed_in"]) {
+        return "Your session expired. Sign in again.".to_string();
     }
-
-    // 401/403 auth — the router key or provider key is rejected.
-    if lower.contains("401") || lower.contains("unauthorized") || lower.contains("gateway_access_denied") {
-        return "Authentication failed — your model provider key or cloud token was rejected. Check your API key in Settings.".to_string();
+    // The router wraps a provider's 400/401/403 in its own 502, so these come
+    // before the "having trouble" fallback below.
+    if !via_router && (status(&["401"]) || says(&["unauthorized", "invalid api key", "invalid_api_key", "authentication"])) {
+        return "The AI service didn't accept your key. Check it in Settings → Models.".to_string();
     }
-    if lower.contains("403") || lower.contains("forbidden") {
-        return "Access denied by the model provider. Your key may not have access to the requested model.".to_string();
+    if !via_router && (status(&["403"]) || says(&["forbidden", "permission_denied"])) {
+        return "Your key or plan doesn't include this model. Pick another model in Settings → Models.".to_string();
     }
-
-    // Connection-level failures (DNS, TLS, refused).
-    if lower.contains("connect failed") || lower.contains("connection") {
-        return format!(
-            "Couldn't reach the model provider{}. Check your internet connection and try again.",
-            if retries_exhausted { " after multiple retries" } else { "" }
-        );
+    if status(&["413"]) || says(&["context_length", "context length", "maximum context", "prompt is too long", "too_large"]) {
+        return "This chat has grown too long for the model. Start a new chat to keep going.".to_string();
     }
-
-    // Fall through: surface the original message + body if we have one, so
-    // nothing is hidden. The original already carries the status code.
-    match raw {
-        Some(body) if !body.trim().is_empty() && body.trim() != message => {
-            format!("{message} — {}", body.trim())
-        }
-        _ => message.to_string(),
+    if status(&["400", "422"]) || says(&["bad request", "invalid_request"]) {
+        return "The AI service couldn't handle this message. Try again, and if it keeps happening, start a new chat \
+                or pick another model."
+            .to_string();
     }
+    if status(&["429", "503", "529"])
+        || says(&["rate limit", "rate_limit", "too many requests", "overloaded", "high demand", "unavailable", "retry delay"])
+    {
+        return format!("The AI service is busy right now{tries}. Wait a minute, then try again.");
+    }
+    if status(&["504"]) || says(&["timed out", "timeout"]) {
+        return format!("The AI service took too long to answer{tries}. Try again in a moment.");
+    }
+    if !via_router && says(&["connect", "error sending request", "dns", "network"]) {
+        return "zWork couldn't reach the AI service. Check your internet connection, then try again.".to_string();
+    }
+    format!("The AI service ran into a problem{tries}. Try again in a few minutes, or pick another model in Settings → Models.")
 }
 
-/// Extract the human-readable detail from a router-wrapped failure body.
-///
-/// The router envelope looks like:
-///   `router_upstreams_failed: ProviderName:model_id 400 {"error":{"message":"..."}}`
-/// The user does not need the `router_upstreams_failed:` prefix or the
-/// `ProviderName:model_id 400 ` routing prefix — only the provider's actual
-/// error message. This strips the envelope and returns the JSON `message`
-/// field when present (the actionable part), falling back to the trimmed body
-/// after the prefix when the JSON shape is unexpected.
-fn extract_upstream_detail(raw: Option<&str>) -> Option<String> {
-    let body = raw?.trim();
-    // Strip the `router_upstreams_failed:` envelope prefix.
-    let after_prefix = match body.find("router_upstreams_failed:") {
-        Some(idx) => body[idx + "router_upstreams_failed:".len()..].trim(),
-        None => body,
-    };
-    // The remaining text is `ProviderName:model_id <status> {json}`. Find the
-    // first `{` — everything from there is the provider's JSON error body.
-    let json_start = after_prefix.find('{')?;
-    let json_str = &after_prefix[json_start..];
-    let parsed: serde_json::Value = serde_json::from_str(json_str).ok()?;
-    // Anthropic / OpenAI error shape: {"error":{"message":"..."}}
-    parsed
-        .get("error")
-        .and_then(|e| e.get("message"))
-        .and_then(|m| m.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| Some(json_str.trim_end_matches('}').to_string()))
+/// Whether `code` appears on its own in `text`, not inside a longer number or
+/// id ("4000 tokens", "req_4291").
+fn has_status(text: &str, code: &str) -> bool {
+    let edge = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric());
+    text.match_indices(code)
+        .any(|(i, _)| edge(text[..i].chars().next_back()) && edge(text[i + code.len()..].chars().next()))
 }
 
 /// Per-turn note on sidebar documents. It offers the option and never picks a
@@ -668,16 +568,66 @@ impl DoomLoopDetector {
 mod tests {
     use super::*;
 
+    /// Real failures as the providers and the router send them. Each must read
+    /// as plain words with a next step: no status code, JSON or router jargon.
     #[test]
-    fn zai_out_of_credit_429_is_not_called_a_rate_limit() {
-        let msg = friendly_upstream_error(
-            r#"429 Too Many Requests: {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#,
-            None,
-            true,
-        );
-        assert!(msg.contains("no credit"), "got: {msg}");
-        let throttle = friendly_upstream_error("429 Too Many Requests: slow down", None, true);
-        assert!(throttle.contains("rate limit"), "got: {throttle}");
+    fn provider_errors_read_as_plain_words() {
+        let router_400 = "502 Bad Gateway: router_upstreams_failed: DeepSeek:deepseek-v4-flash 400 \
+            {\"error\":{\"message\":\"messages.4: `tool_use` ids were found without `tool_result` blocks\",\
+            \"type\":\"invalid_request_error\"}}";
+        let cases: &[(&str, Option<&str>, &str)] = &[
+            (router_400, None, "couldn't handle this message"),
+            ("upstream HTTP 502 Bad Gateway", Some("router_upstreams_failed: DeepSeek:deepseek-v4-flash 400 {\"error\":{}}"), "couldn't handle this message"),
+            ("502 Bad Gateway: router_upstreams_failed: DeepSeek:deepseek-v4-flash unreachable", None, "ran into a problem"),
+            ("upstream HTTP 502 Bad Gateway", Some("router_upstreams_failed: "), "ran into a problem"),
+            ("upstream HTTP 401 Unauthorized", Some("gateway_access_denied"), "Sign in again"),
+            ("401 Unauthorized: {\"error\":{\"message\":\"Incorrect API key provided\",\"type\":\"invalid_request_error\"}}", None, "didn't accept your key"),
+            ("403 Forbidden: {\"error\":{\"message\":\"not allowed\"}}", None, "doesn't include this model"),
+            ("429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", None, "busy"),
+            ("529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", None, "busy"),
+            (r#"429 Too Many Requests: {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#, None, "out of credit"),
+            ("400 Bad Request: {\"error\":{\"message\":\"This model's maximum context length is 128000 tokens\",\"code\":\"context_length_exceeded\"}}", None, "too long for the model"),
+            ("upstream HTTP 504 Gateway Timeout", None, "took too long"),
+            ("error sending request for url (https://api.example.com/v1/chat/completions)", None, "internet connection"),
+            ("upstream HTTP 418 I'm a teapot", Some("{\"short\":\"and stout\"}"), "ran into a problem"),
+            ("Provider stream ended without a terminal event", None, "ran into a problem"),
+        ];
+        for (message, raw, want) in cases {
+            let got = friendly_upstream_error(message, *raw, false);
+            assert!(got.contains(want), "{message} -> {got}");
+            assert!(!got.contains('{') && !got.contains("router") && !got.contains("upstream") && !got.contains("invalid_request"), "jargon in: {got}");
+            assert!(!got.split(|c: char| !c.is_ascii_digit()).any(|n| n.len() == 3), "status code in: {got}");
+        }
+        assert!(friendly_upstream_error("503 Service Unavailable", None, true).contains("after a few tries"));
+    }
+
+    /// When zWork's own router fails, the person isn't told to check their key,
+    /// credit or internet: none of those are theirs to fix.
+    #[test]
+    fn router_failures_are_not_blamed_on_the_person() {
+        let cases: &[(&str, &str)] = &[
+            ("OpenRouter:z-ai/glm-4.7-flash unreachable: error sending request for url (https://openrouter.ai/api/v1/chat/completions)", "ran into a problem"),
+            (r#"DeepSeek:deepseek-v4-flash 402 {"error":{"message":"Insufficient Balance"}}"#, "ran into a problem"),
+            (r#"DeepSeek:deepseek-v4-flash 401 {"error":{"message":"invalid api key","type":"authentication_error"}}"#, "ran into a problem"),
+            (r#"OpenRouter:z-ai/glm-4.7-flash 403 {"error":{"message":"forbidden"}}"#, "ran into a problem"),
+            (r#"OpenRouter:a 402 {"error":{"message":"Insufficient Balance"}} | OpenRouter:b 429 {"error":{"message":"Rate limit exceeded"}}"#, "busy"),
+        ];
+        for (failures, want) in cases {
+            let raw = format!("router_upstreams_failed: {failures}");
+            let got = friendly_upstream_error("upstream HTTP 502 Bad Gateway", Some(&raw), false);
+            assert!(got.contains(want), "{failures} -> {got}");
+            for blame in ["internet", "credit", "your key"] {
+                assert!(!got.contains(blame), "{failures} -> {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn status_codes_count_only_on_their_own() {
+        assert!(has_status("http 400 bad request", "400"));
+        assert!(has_status("deepseek:model 400 {", "400"));
+        assert!(!has_status("used 4000 tokens", "400"));
+        assert!(!has_status("req_4291abc", "429"));
     }
     use serde_json::json;
 
@@ -753,60 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn test_friendly_upstream_error_router_upstreams_failed() {
-        // The actual reported case: 502 + router_upstreams_failed body.
-        let msg = friendly_upstream_error(
-            "upstream HTTP 502 Bad Gateway",
-            Some("router_upstreams_failed: "),
-            true,
-        );
-        assert!(
-            msg.contains("All model providers are currently unavailable"),
-            "router 502 should be friendly, got: {msg}"
-        );
-        assert!(
-            msg.contains("after multiple retries"),
-            "retries_exhausted should be reflected, got: {msg}"
-        );
-    }
-
-    #[test]
-    fn test_friendly_upstream_error_504_timeout() {
-        let msg = friendly_upstream_error(
-            "upstream HTTP 504 Gateway Timeout",
-            None,
-            false,
-        );
-        assert!(msg.contains("timed out"), "504 should mention timeout, got: {msg}");
-    }
-
-    #[test]
-    fn test_friendly_upstream_error_401_auth() {
-        // The 401 gateway_access_denied seen in the trace log.
-        let msg = friendly_upstream_error(
-            "upstream HTTP 401 Unauthorized",
-            Some("gateway_access_denied"),
-            false,
-        );
-        assert!(
-            msg.contains("Authentication failed"),
-            "401 should be auth-friendly, got: {msg}"
-        );
-    }
-
-    #[test]
-    fn test_friendly_upstream_error_unknown_falls_through() {
-        // Unknown errors keep their original message + body so nothing is hidden.
-        let msg = friendly_upstream_error(
-            "upstream HTTP 418 I'm a teapot",
-            Some("short and stout"),
-            false,
-        );
-        assert!(msg.contains("418"), "fallthrough should keep status: {msg}");
-        assert!(msg.contains("short and stout"), "fallthrough should keep body: {msg}");
-    }
-
-    #[test]
     fn test_classify_router_wrapped_400_is_permanent() {
         // The actual bug: the router wraps DeepSeek's 400 invalid_request_error
         // as a 502 envelope. The bare message ("upstream HTTP 502 Bad Gateway")
@@ -836,58 +732,6 @@ mod tests {
             ErrorClass::Transient,
             "router-wrapped transient failures should still retry"
         );
-    }
-
-    #[test]
-    fn test_friendly_upstream_error_router_wrapped_400() {
-        // The exact error from the bug report: the user should see the real
-        // cause (the 400 invalid_request_error), NOT "all providers unavailable".
-        let raw = "router_upstreams_failed: DeepSeek:deepseek-v4-flash 400 \
-            {\"error\":{\"message\":\"messages.4: `tool_use` ids were found without \
-            `tool_result` blocks immediately after: call_00_XeMcWVdzAiMldkyzZIXy5135. \
-            Each `tool_use` block must have a corresponding `tool_result` block in \
-            the next message.\",\"type\":\"invalid_request_error\",\"param\":null,\
-            \"code\":\"invalid_request_error\"}}";
-        let msg = friendly_upstream_error("upstream HTTP 502 Bad Gateway", Some(raw), true);
-        assert!(
-            !msg.contains("All model providers are currently unavailable"),
-            "router-wrapped 400 must not claim providers are down, got: {msg}"
-        );
-        assert!(
-            msg.contains("rejected the request as invalid"),
-            "router-wrapped 400 should explain it's a request problem, got: {msg}"
-        );
-        assert!(
-            msg.contains("tool_use"),
-            "router-wrapped 400 should surface the actual provider message, got: {msg}"
-        );
-        assert!(
-            msg.contains("retrying won't help"),
-            "router-wrapped 400 should tell user not to retry, got: {msg}"
-        );
-    }
-
-    #[test]
-    fn test_extract_upstream_detail() {
-        // Full envelope with Anthropic-style error JSON.
-        let raw = "router_upstreams_failed: DeepSeek:deepseek-v4-flash 400 \
-            {\"error\":{\"message\":\"messages.4: tool_use ids missing\",\"type\":\"invalid_request_error\"}}";
-        let detail = extract_upstream_detail(Some(raw));
-        assert_eq!(
-            detail.as_deref(),
-            Some("messages.4: tool_use ids missing"),
-            "should extract the actionable provider message, got: {detail:?}"
-        );
-        // Empty envelope.
-        assert_eq!(extract_upstream_detail(Some("router_upstreams_failed: ")), None);
-        // No envelope prefix at all — fall back to JSON parse of the whole body.
-        let raw_no_prefix = "{\"error\":{\"message\":\"bad input\"}}";
-        assert_eq!(
-            extract_upstream_detail(Some(raw_no_prefix)).as_deref(),
-            Some("bad input")
-        );
-        // Not JSON at all.
-        assert_eq!(extract_upstream_detail(Some("not json")), None);
     }
 
     #[test]
