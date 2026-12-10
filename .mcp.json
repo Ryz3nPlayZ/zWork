@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@0.0.86", "--headless", "--isolated"]
+    },
+    "chrome-devtools": {
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.16.0", "--headless", "--isolated", "--no-usage-statistics"]
+    },
+    "playwright-test": {
+      "command": "npm",
+      "args": ["exec", "--prefix", "app", "--", "playwright", "run-test-mcp-server", "--headless", "-c", "app/playwright.config.ts"]
+    }
+  }
+}

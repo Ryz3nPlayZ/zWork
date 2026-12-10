@@ -141,18 +141,29 @@ merge, with the owner judging feel afterwards. What the lead adds:
 
 ### Skills by job
 
-These are in `.claude/skills/`, so cloud sessions have them too.
+Skills are in `.claude/skills/`; plugins are switched on in
+`.claude/settings.json` and the browser tools are in `.mcp.json`, so cloud
+sessions get them from the repo. The bar they all serve is `CONSTRAINTS.md`.
 
 | Job | Skill |
 | --- | --- |
-| Any code | `ponytail` (full mode): the smallest complete change, with a check |
-| Code review | `ponytail-review`, or `code-review` (standards plus spec) |
-| Hard bugs, slowdowns | `diagnosing-bugs` |
-| New or reshaped UI | `frontend-design` (plugin) + `zwork-taste` + `design.md`. zWork must still look like zWork |
-| Open creative choices: names, concepts, visual ideas | `antialgorithm`. **Never for code**: it trades correctness for novelty |
-| UI copy, or a "does this read as AI-made" pass | `antislop`, plus `antislop-copywriting` / `antislop-ui` |
+| Any code | `ponytail` (full mode): the smallest complete change, with a check. With it, `principle-type-system-discipline` and `principle-boundary-discipline` |
+| New behavior or a bug fix | `tdd`: one failing test, then the code. Seams come from the Linear issue |
+| Hard bugs, slowdowns | `diagnosing-bugs`, `principle-fix-root-causes` |
+| Before saying done | `zwork-verify`, `principle-prove-it-works` |
+| New or reshaped UI | `hallmark` (plugin) + `zwork-taste` + `design.md`; `emil-design-eng` for interaction polish. House rules win; zWork must still look like zWork |
+| Motion review | `review-animations` |
+| Code review, every PR, by an agent that didn't write it | `ponytail-review`, `spec-review` (the diff against its Linear issue), and the `pr-review-toolkit` plugin's agents (silent failures, test gaps, type design) |
+| Risky changes: agent loop, tools, shell or file access, auth, payments | `interrogate` (two adversaries, proven findings only) and `differential-review` (plugin) |
+| Security while writing | `security-and-hardening` |
+| Security audits | `claude-security` (plugin) for the whole codebase, `rust-review` (plugin) for Rust, `agentic-actions-auditor` (plugin) for `.github/workflows`, `supply-chain-risk-auditor` (plugin) before adding a dependency |
+| How strong the tests are | `property-based-testing` (plugin) for parsers and anything with invariants; `mutation-testing` (plugin) now and then, it is slow |
+| Browser checks | Playwright MCP to drive the app in a browser, Chrome DevTools MCP for performance traces, network and console, and the `playwright-test-planner` and `playwright-test-generator` agents to write e2e tests. None of these drives the real desktop window |
+| Red CI or review comments on a PR | `iterate-pr` |
+| The quality bar itself | `constraint-driven-development` and `CONSTRAINTS.md` |
+| A new skill | `skill-creator` (plugin); run `skill-scanner` on any outside skill before committing it |
 | PR bodies | `pr` |
-| Proving a change works | `zwork-verify` |
+| Copy and marketing only, never code | `antislop` (+ `antislop-copywriting` / `antislop-ui`) for UI text and marketing copy; `antialgorithm` for names, concepts and visual ideas. Neither is a default for coding agents |
 
 ## 5. The quality bar
 

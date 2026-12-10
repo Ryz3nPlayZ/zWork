@@ -89,14 +89,17 @@ does the last pass on UI and how it feels. The full loop is in
 
 - **Reuse agents.** Send follow-up work to the agent or session that already
   has the context (and a warm prompt cache) before starting a new one.
-- **Skills by job:**
-  - Writing or changing code: `ponytail` (smallest complete change, with a check).
-  - Designing new screens or reshaping existing ones: `frontend-design` plus the
+- **Skills by job** (full table in `docs/COORDINATOR.md`):
+  - Writing or changing code: `ponytail` (smallest complete change, with a check)
+    and `tdd` (failing test first).
+  - Designing new screens or reshaping existing ones: `hallmark` plus the
     house `zwork-taste` rules; zWork must still look like zWork.
-  - Open creative choices (names, copy, concepts, visual ideas): `antialgorithm`.
-    Not for code: it trades correctness for novelty.
-  - Copy and UI text, or a final "does this read as generic AI" pass: `antislop`
-    (with `antislop-copywriting` / `antislop-ui` as fits).
+  - Reviewing: `ponytail-review`, `spec-review`, and `interrogate` for risky
+    changes.
+  - Copy and marketing only, never code: `antislop` for UI text and copy,
+    `antialgorithm` for names, concepts and visual ideas.
+- **The bar is `CONSTRAINTS.md`**: the floor CI checks on every PR and the five
+  merge blockers.
 - **UI goes to the owner.** Every PR that changes what users see gets a Linear
   issue in team `THE`, assigned to the owner, labelled `UI review`, with the PR
   link, what changed, where to look, and screenshots if taken. The PR body

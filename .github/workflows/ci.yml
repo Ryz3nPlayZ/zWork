@@ -45,6 +45,33 @@ jobs:
         working-directory: ./app
         run: npm run build
 
+  guards:
+    # Pull requests only: checks what the PR adds, so problems already on main
+    # don't block it (CONSTRAINTS.md).
+    name: Guards (secrets, new dependencies, lowered bar)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Skipped or deleted tests, new suppressions, loosened CONSTRAINTS.md.
+      - name: Floor guard
+        run: node scripts/floor-guard.mjs --base origin/${{ github.base_ref }}
+      - name: Secrets in the PR's commits
+        if: ${{ !cancelled() }}
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: New dependencies with known vulnerabilities
+        if: ${{ !cancelled() }}
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
   e2e:
     # Real UI in Chromium against the real backend and a fake model: send a
     # message, tool call, file chip, long answer, settings/theme, offline and
@@ -135,6 +162,11 @@ jobs:
       - name: Run cargo test
         working-directory: ./sidecar-rust
         run: cargo test
+      # Default clippy fails only on its correctness lints (likely bugs), so
+      # today's 125 style warnings don't block (CONSTRAINTS.md).
+      - name: Clippy (correctness)
+        working-directory: ./sidecar-rust
+        run: cargo clippy --all-targets
 
   sidecar-windows:
     # The sidecar runs PowerShell, taskkill and Windows paths there; the
@@ -185,7 +217,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/res/binaries"
           curl -fsSL https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.5.7/cua-driver-rs-0.5.7-windows-x86_64-binary.zip -o "$RUNNER_TEMP/cua.zip"
-          unzip -o "$RUNNER_TEMP/cua.zip" -d "$RUNNER_TEMP/res/binaries"
+          # The Windows runner image of Dec 7 2026 dropped unzip; Python is set up above.
+          python -m zipfile -e "$RUNNER_TEMP/cua.zip" "$RUNNER_TEMP/res/binaries"
           ZWORK_RESOURCES="$RUNNER_TEMP/res" cargo test -- --ignored --nocapture real_driver
       # Git Bash puts GNU tar first on PATH, which the installer must not pick up.
       - name: Managed Python/Node runtime from scratch
@@ -213,6 +246,9 @@ jobs:
       - name: cargo test
         working-directory: ./cloud-src/api
         run: cargo test
+      - name: Clippy (correctness)
+        working-directory: ./cloud-src/api
+        run: cargo clippy --all-targets
 
   tauri-check:
     name: Tauri app cargo check
