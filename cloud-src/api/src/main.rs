@@ -2690,6 +2690,18 @@ struct UsageLimits {
     weekly_usd: f64,
 }
 
+/// Free users active this week, who share the weekly pool. Team-only traffic
+/// (route `team`, $0, outside quota) doesn't make someone a pool user.
+const ACTIVE_FREE_USERS_SQL: &str = r#"
+    SELECT COUNT(DISTINCT gr.user_id)
+    FROM gateway_requests gr
+    JOIN app_users au ON au.user_id = gr.user_id
+    WHERE au.tier = 'free'
+      AND (au.free_pro_until IS NULL OR au.free_pro_until <= NOW())
+      AND gr.created_at >= NOW() - INTERVAL '7 days'
+      AND gr.route IS DISTINCT FROM 'team'
+    "#;
+
 /// Pro and Max get a fixed weekly budget. Free users split one weekly pool
 /// evenly across the free users active this week, clamped to a floor (so a
 /// busy week still leaves room for some work) and a ceiling (so a quiet week
@@ -2701,20 +2713,11 @@ async fn resolve_usage_limits(state: &AppState, plan: &str) -> UsageLimits {
         "pro" => g.pro_weekly_usd,
         "max" => g.max_weekly_usd,
         _ => {
-            let active_free: i64 = sqlx::query_scalar(
-                r#"
-                SELECT COUNT(DISTINCT gr.user_id)
-                FROM gateway_requests gr
-                JOIN app_users au ON au.user_id = gr.user_id
-                WHERE au.tier = 'free'
-                  AND (au.free_pro_until IS NULL OR au.free_pro_until <= NOW())
-                  AND gr.created_at >= NOW() - INTERVAL '7 days'
-                "#,
-            )
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(1)
-            .max(1);
+            let active_free: i64 = sqlx::query_scalar(ACTIVE_FREE_USERS_SQL)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(1)
+                .max(1);
             (g.free_pool_weekly_usd / active_free as f64)
                 .clamp(g.free_user_weekly_min_usd, g.free_user_weekly_max_usd)
         }
@@ -2806,6 +2809,14 @@ async fn enforce_usage(
     if !is_root {
         return Ok(());
     }
+    enforce_concurrent_runs(state, user).await
+}
+
+/// Caps how many root runs one user can have open at once. Team calls run this
+/// too (they skip quota), so one looping user can't drain the shared NVIDIA limit.
+async fn enforce_concurrent_runs(state: &AppState, user: &AppUser) -> Result<(), (StatusCode, String)> {
+    let deny = |code: &str| (StatusCode::TOO_MANY_REQUESTS, code.to_string());
+    let internal = |_: StatusCode| (StatusCode::INTERNAL_SERVER_ERROR, "gateway_rate_limit_failed".to_string());
     let active_roots: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(DISTINCT run_id)
@@ -3404,7 +3415,13 @@ async fn ai_proxy(
         })?,
     };
     match &app_user {
-        _ if team.is_some() => team_gate(!state.gateway.nvidia_api_key.is_empty(), app_user.as_ref())?,
+        _ if team.is_some() => {
+            team_gate(!state.gateway.nvidia_api_key.is_empty(), app_user.as_ref())?;
+            // Quota and spend don't apply to team calls, the concurrent-runs cap does.
+            if let (Some(user), RequestKind::Root) = (&app_user, request_kind) {
+                enforce_concurrent_runs(&state, user).await?;
+            }
+        }
         Some(user) => enforce_usage(&state, user, tier, request_kind).await?,
         None if plan_rank(tier.plan) > 0 => {
             return Err((StatusCode::FORBIDDEN, "model_requires_pro_tier".to_string()));
@@ -9129,6 +9146,11 @@ mod router_tests {
         // Access but the notice not accepted yet.
         forbidden(team_gate(true, Some(&team_user(true, false))), "team_disclosure_required");
         assert!(team_gate(true, Some(&team_user(true, true))).is_ok());
+    }
+
+    #[test]
+    fn team_only_traffic_does_not_count_as_a_free_pool_user() {
+        assert!(ACTIVE_FREE_USERS_SQL.contains("gr.route IS DISTINCT FROM 'team'"));
     }
 
     #[test]
