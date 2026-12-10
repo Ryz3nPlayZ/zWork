@@ -55,6 +55,8 @@ fn capture_panic(info: &panic::PanicHookInfo<'_>) {
     // without that env var it returns a disabled frame, which is still more
     // useful than nothing (it records *that* a backtrace was requested).
     let backtrace = format!("{}", Backtrace::force_capture());
+    // Only the panic text and where in zWork's code it happened.
+    crate::error_reports::report_crash(&msg, &location);
 
     let record = serde_json::json!({
         "ts": chrono::Utc::now().to_rfc3339(),

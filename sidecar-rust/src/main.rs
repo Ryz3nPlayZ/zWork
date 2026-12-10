@@ -137,6 +137,7 @@ mod office;
 mod runtime;
 mod fileopen;
 mod logs_report;
+mod error_reports;
 mod mail;
 mod notes;
 mod widgets;

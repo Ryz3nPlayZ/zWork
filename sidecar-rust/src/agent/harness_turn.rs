@@ -1543,6 +1543,7 @@ async fn drive_durable_attempts(
         let friendly = friendly_upstream_error(&error_message, None, exhausted);
         // The user sees plain words; keep the provider's own detail for debugging.
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
+        crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }

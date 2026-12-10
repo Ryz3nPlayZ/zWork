@@ -640,6 +640,7 @@ pub struct SettingsPatch {
     pub default_model: Option<String>,
     pub use_claude_code_config: Option<bool>,
     pub telemetry_enabled: Option<bool>,
+    pub error_reports_enabled: Option<bool>,
     pub telegram_chat_id: Option<String>,
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
@@ -677,6 +678,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(te) = patch.telemetry_enabled {
         s.telemetry_enabled = te;
     }
+    if let Some(on) = patch.error_reports_enabled {
+        s.error_reports_enabled = on;
+    }
     if let Some(chat_id) = patch.telegram_chat_id {
         s.telegram_chat_id = chat_id;
     }
@@ -703,6 +707,7 @@ pub struct SettingsPublic {
     pub default_model: String,
     pub use_claude_code_config: bool,
     pub telemetry_enabled: bool,
+    pub error_reports_enabled: bool,
     pub api_keys: HashMap<String, String>,
     pub provider_config: HashMap<String, HashMap<String, String>>,
     pub custom_models: Vec<settings::CustomModel>,

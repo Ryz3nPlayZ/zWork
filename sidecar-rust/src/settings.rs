@@ -48,6 +48,9 @@ pub struct Settings {
     pub telemetry_enabled: bool,
     #[serde(default)]
     pub telemetry_install_id: String,
+    /// Send a scrubbed report when something breaks (Settings → Privacy).
+    #[serde(default = "default_true")]
+    pub error_reports_enabled: bool,
     #[serde(default)]
     pub custom_models: Vec<CustomModel>,
     #[serde(default)]
@@ -153,6 +156,7 @@ impl Default for Settings {
             use_claude_code_config: true,
             telemetry_enabled: true,
             telemetry_install_id: String::new(),
+            error_reports_enabled: true,
             custom_models: Vec::new(),
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
@@ -200,7 +204,7 @@ pub fn load() -> Settings {
 }
 
 pub fn save(settings: &mut Settings) {
-    if settings.telemetry_enabled && settings.telemetry_install_id.is_empty() {
+    if (settings.telemetry_enabled || settings.error_reports_enabled) && settings.telemetry_install_id.is_empty() {
         settings.telemetry_install_id = Uuid::new_v4().simple().to_string();
     }
 
@@ -248,6 +252,7 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
         default_model: s.default_model.clone(),
         use_claude_code_config: s.use_claude_code_config,
         telemetry_enabled: s.telemetry_enabled,
+        error_reports_enabled: s.error_reports_enabled,
         api_keys: s.api_keys.iter()
             .filter(|(_, v)| !v.is_empty())
             .map(|(k, v)| (k.clone(), mask(v)))

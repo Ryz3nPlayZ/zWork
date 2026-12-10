@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 mod admin_insights;
 mod log_reports;
+mod error_reports;
 
 #[derive(Clone)]
 struct AppState {
@@ -2171,6 +2172,7 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
     .await?;
 
     log_reports::ensure_table(db).await?;
+    error_reports::ensure_table(db).await?;
 
     Ok(())
 }
@@ -9003,6 +9005,30 @@ async fn main() {
             config: log_governor_conf,
         });
 
+    // Error reports the app sends on its own: no sign-in, so cap them per IP
+    // too (one every 6 seconds, 5 at once) on top of the per-install cap.
+    let error_governor_conf = Arc::new(
+        GovernorConfigBuilder::default()
+            .per_second(6)
+            .burst_size(5)
+            .key_extractor(SmartIpKeyExtractor)
+            .finish()
+            .expect("valid error report governor config"),
+    );
+    let error_governor_limiter = error_governor_conf.limiter().clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            error_governor_limiter.retain_recent();
+        }
+    });
+    let error_report_routes = Router::new()
+        .route("/api/errors/report", post(error_reports::submit))
+        .layer(GovernorLayer {
+            config: error_governor_conf,
+        });
+
     // Snapshot GitHub release downloads hourly so the admin downloads chart
     // has a daily series even on days nobody opens the dashboard.
     let snapshot_state = state.clone();
@@ -9071,6 +9097,7 @@ async fn main() {
         .route("/api/admin/team-codes", post(admin_create_team_code))
         .route("/api/admin/users/:user_id/team-access", delete(admin_revoke_team_access))
         .route("/api/admin/log-reports/:code", get(log_reports::admin_get))
+        .route("/api/admin/errors", get(error_reports::admin_list))
         // Composio proxy
         .route("/api/composio/status", get(composio_status))
         .route("/api/composio/accounts", get(composio_accounts))
@@ -9096,6 +9123,7 @@ async fn main() {
         .merge(auth_routes)
         .merge(demo_routes)
         .merge(log_report_routes)
+        .merge(error_report_routes)
         .layer(cors)
         .layer(
             TraceLayer::new_for_http()
