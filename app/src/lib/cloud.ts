@@ -106,6 +106,11 @@ export interface CloudUser {
   subscription_current_period_end?: string | null;
   created_at: string;
   updated_at: string;
+  /** Team-only models (zWork team accounts, and only while the server has them on). */
+  team_access?: boolean;
+  /** Whether the user accepted the one-time notice about the team models. */
+  team_accepted?: boolean;
+  team_models?: { id: string; name: string }[];
 }
 
 export interface AnalyticsDay {
@@ -185,7 +190,9 @@ function friendlyCloudError(status: number, statusText: string, body: string) {
             ? "Verify your email before signing in."
       : normalized === "invalid_access_code"
         ? "That access code is not valid on this server."
-        : normalized === "not_signed_in"
+        : normalized === "team_access_required"
+        ? "Your account doesn't have team access."
+      : normalized === "not_signed_in"
           ? "Your session expired. Sign in again."
           : normalized === "access_denied"
             ? "Your account does not have access to this route yet."
@@ -343,11 +350,21 @@ export async function logoutCloudSession() {
   }
 }
 
+/** Team codes ("team-…") unlock the team models; any other code is a plan code. */
+export function isTeamCode(code: string) {
+  return /^team-/i.test(code.trim());
+}
+
 export async function redeemAccessCode(code: string) {
-  return cloudFetch<CloudUser>("/api/dev/redeem-coupon", {
+  return cloudFetch<CloudUser>(isTeamCode(code) ? "/api/team/redeem" : "/api/dev/redeem-coupon", {
     method: "POST",
     body: JSON.stringify({ code }),
   });
+}
+
+/** Records that the user read and accepted the notice about the team models. */
+export async function acceptTeamNotice() {
+  return cloudFetch<CloudUser>("/api/team/accept", { method: "POST" });
 }
 
 export async function fetchAnalyticsSummary() {
