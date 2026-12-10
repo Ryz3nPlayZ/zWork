@@ -39,3 +39,7 @@ encoding_rs = "0.8"
 # to touch the macOS Keychain at all — see src/secretstore.rs for why, and do
 # not re-add it without a stable Developer ID signature and a re-test for
 # password-prompt storms.
+
+[dev-dependencies]
+# Paused clock, so the scheduled-run time cap can be tested without waiting.
+tokio = { version = "1.38", features = ["test-util"] }

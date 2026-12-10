@@ -607,6 +607,99 @@ mod tests {
             .with_timezone(&chrono::Local);
         assert_eq!(dt.weekday().num_days_from_monday(), 0, "should be a Monday");
     }
+
+    /// Runs `f` on a paused-clock runtime with a scratch ZWORK_HOME, so the
+    /// 20-minute cap passes instantly and the inbox starts empty.
+    fn in_scratch_home(f: impl std::future::Future<Output = ()>) {
+        let _env = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ZWORK_HOME");
+        let home = std::env::temp_dir().join(format!("zwork-sched-test-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("ZWORK_HOME", &home);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(f);
+        let _ = std::fs::remove_dir_all(&home);
+        match prev {
+            Some(p) => std::env::set_var("ZWORK_HOME", p),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+    }
+
+    type Events = std::pin::Pin<Box<dyn Stream<Item = Result<Value, Infallible>> + Send>>;
+
+    /// A turn that sends `events` and then never closes its stream.
+    fn never_closes(events: Vec<Value>) -> Events {
+        Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)).chain(futures_util::stream::pending()))
+    }
+
+    fn inbox_for(task_id: &str) -> Vec<crate::inboxstore::InboxItem> {
+        crate::inboxstore::get_all(false).into_iter().filter(|i| i.task_id.as_deref() == Some(task_id)).collect()
+    }
+
+    #[test]
+    fn stream_that_never_closes_is_stopped_released_and_reported() {
+        in_scratch_home(async {
+            let task = ScheduledTask { id: "sched-hang".into(), ..mk_task(Some(60), None, None) };
+            let t = task.clone();
+            tokio::spawn(async move {
+                let _running = claim(&t.id).unwrap();
+                report_run(&t, "chat-hang", never_closes(vec![serde_json::json!({ "type": "delta", "text": "Working…" })]), 0).await;
+            })
+            .await
+            .unwrap();
+
+            assert!(!running_ids().await.contains(&task.id), "task must be released");
+            let items = inbox_for(&task.id);
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].kind, "error");
+            assert_eq!(items[0].title, "“test” took too long");
+        });
+    }
+
+    #[test]
+    fn end_event_alone_finishes_the_run() {
+        in_scratch_home(async {
+            let task = ScheduledTask { id: "sched-end".into(), ..mk_task(Some(60), None, None) };
+            let t = task.clone();
+            let started = tokio::time::Instant::now();
+            let events = vec![
+                serde_json::json!({ "type": "delta", "text": "Three new emails, none urgent." }),
+                serde_json::json!({ "type": "done" }),
+                serde_json::json!({ "type": "end" }),
+            ];
+            tokio::spawn(async move {
+                let _running = claim(&t.id).unwrap();
+                report_run(&t, "chat-end", never_closes(events), 0).await;
+            })
+            .await
+            .unwrap();
+
+            assert!(started.elapsed() < RUN_CAP, "must finish at the end event, not at the cap");
+            assert!(!running_ids().await.contains(&task.id));
+            let items = inbox_for(&task.id);
+            assert_eq!(items.len(), 1);
+            assert_eq!((items[0].kind.as_str(), items[0].title.as_str()), ("summary", "“test” finished"));
+            assert_eq!(items[0].body, "Three new emails, none urgent.");
+        });
+    }
+
+    #[test]
+    fn aborted_run_releases_the_task() {
+        in_scratch_home(async {
+            let run = tokio::spawn(async {
+                let _running = claim("sched-abort").unwrap();
+                std::future::pending::<()>().await;
+            });
+            tokio::task::yield_now().await;
+            assert!(running_ids().await.contains("sched-abort"));
+            run.abort();
+            let _ = run.await;
+            assert!(!running_ids().await.contains("sched-abort"));
+        });
+    }
 }
 
 #[cfg(test)]
