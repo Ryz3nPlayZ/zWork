@@ -770,15 +770,22 @@ fn load_gateway_providers() -> Vec<GatewayProvider> {
     ]
 }
 
+/// The sticky-routing key: the chat, so turn two lands on the provider that
+/// cached turn one's prefix. A run id changes every turn; it is only the
+/// fallback for callers that don't say which chat they are.
+fn cache_session_id(headers: &HeaderMap, run_id: &str) -> String {
+    header_str(headers, "x-zwork-chat-id").unwrap_or_else(|| run_id.to_string())
+}
+
 /// Ask OpenRouter to report the billed cost in the response's `usage`, pass
 /// the effort level through as its unified `reasoning` parameter, and send
-/// the run id as `session_id` so every call of a run goes to the same
+/// `session` as `session_id` so every call of a chat goes to the same
 /// provider and reuses its prompt cache.
-fn prepare_upstream_body(body: &mut Value, model: &str, run_id: &str) {
+fn prepare_upstream_body(body: &mut Value, model: &str, session: &str) {
     let Some(obj) = body.as_object_mut() else { return };
     obj.insert("model".to_string(), Value::String(model.to_string()));
-    if !run_id.is_empty() && !obj.contains_key("session_id") {
-        obj.insert("session_id".to_string(), Value::String(run_id.chars().take(256).collect()));
+    if !session.is_empty() && !obj.contains_key("session_id") {
+        obj.insert("session_id".to_string(), Value::String(session.chars().take(256).collect()));
     }
     obj.insert("usage".to_string(), serde_json::json!({ "include": true }));
     // Effort may arrive as OpenAI's `reasoning_effort`; OpenRouter's own
@@ -3173,12 +3180,13 @@ async fn ai_proxy(
         "candidates": candidates,
     });
     let mut failures: Vec<String> = Vec::new();
+    let cache_session = cache_session_id(&headers, &run_id);
 
     for (attempt_index, model_name) in candidates.iter().enumerate() {
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
         let mut attempt_body = body_json.clone();
-        prepare_upstream_body(&mut attempt_body, model_name, &run_id);
+        prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
         if wants_stream {
             if let Some(obj) = attempt_body.as_object_mut() {
                 obj.insert("stream_options".to_string(), serde_json::json!({ "include_usage": true }));
@@ -3626,12 +3634,13 @@ async fn ai_proxy_anthropic(
         "candidates": candidates,
     });
     let mut failures: Vec<String> = Vec::new();
+    let cache_session = cache_session_id(&headers, &run_id);
 
     for (attempt_index, model_name) in candidates.iter().enumerate() {
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
         let mut attempt_body = body_json.clone();
-        prepare_upstream_body(&mut attempt_body, model_name, &run_id);
+        prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
         if let Some(obj) = attempt_body.as_object_mut() {
             obj.insert("stream".to_string(), Value::Bool(true));
         }
@@ -8725,6 +8734,15 @@ mod router_tests {
         assert_eq!(should_escalate(&struggle_signals(&healthy), 3, 40), None);
         assert_eq!(should_escalate(&struggle_signals(&healthy), 40, 40), Some("long_run"));
         assert_eq!(should_escalate(&struggle_signals(&healthy), 400, 0), None);
+    }
+
+    #[test]
+    fn cache_session_follows_the_chat_not_the_run() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(cache_session_id(&headers, "run-1"), "run-1");
+        headers.insert("x-zwork-chat-id", "chat-9".parse().unwrap());
+        assert_eq!(cache_session_id(&headers, "run-1"), "chat-9");
+        assert_eq!(cache_session_id(&headers, "run-2"), "chat-9");
     }
 
     #[test]
