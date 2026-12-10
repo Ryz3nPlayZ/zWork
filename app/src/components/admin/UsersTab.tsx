@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { SearchField, Segmented, useConfirm } from "../page/Page";
+import { Badge, Button, SearchField, Segmented, useConfirm } from "../page/Page";
 import {
   DataTable,
   ErrorBox,
@@ -32,6 +32,8 @@ export interface AdminUser {
   /** Free months of Pro: when they end (a past date means over) and why. `tier` doesn't count them. */
   free_pro_until: string | null;
   free_pro_note: string | null;
+  /** When they got the team-only models, or null. */
+  team_access_at: string | null;
 }
 
 export type FreeMonths = Pick<AdminUser, "free_pro_until" | "free_pro_note">;
@@ -45,6 +47,8 @@ export function UsersTab({
   refreshKey,
   setTier,
   setFreeMonths,
+  makeTeamCode,
+  removeTeamAccess,
 }: {
   apiFetch: ApiFetch;
   refreshKey: number;
@@ -52,12 +56,18 @@ export function UsersTab({
   setTier: (userId: string, tier: string) => Promise<void>;
   /** Gives free months of Pro, or ends them when `months` is null; throws on failure. */
   setFreeMonths: (userId: string, months: number | null, note: string) => Promise<FreeMonths>;
+  /** Makes a single-use code for the team-only models. */
+  makeTeamCode: () => Promise<{ code: string; expires_at: string }>;
+  /** Takes the team-only models away from a user; throws on failure. */
+  removeTeamAccess: (userId: string) => Promise<void>;
 }) {
   const { data, loading, error, reload, setData } = useAdminData<AdminUser[]>(apiFetch, "/api/admin/users", refreshKey);
   const [q, setQ] = useState("");
   const [tier, setTierFilter] = useState("all");
   const [saveError, setSaveError] = useState("");
   const [confirmDialog, confirm] = useConfirm();
+  const [teamCode, setTeamCode] = useState<{ code: string; expires_at: string } | null>(null);
+  const [codeBusy, setCodeBusy] = useState(false);
 
   const users = data ?? [];
   const counts = useMemo(() => {
@@ -103,11 +113,48 @@ export function UsersTab({
     }
   }
 
+  async function newTeamCode() {
+    setCodeBusy(true);
+    setSaveError("");
+    try {
+      setTeamCode(await makeTeamCode());
+    } catch (e) {
+      setSaveError(`Couldn't make a team code: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCodeBusy(false);
+    }
+  }
+
+  async function takeTeamAccess(u: AdminUser) {
+    const ok = await confirm({
+      title: `Remove team access for ${u.email}?`,
+      body: "They lose the team-only models right away. It is recorded in the audit log.",
+      confirmLabel: "Remove access",
+    });
+    if (!ok) return;
+    setSaveError("");
+    try {
+      await removeTeamAccess(u.user_id);
+      setData((rows) => rows && rows.map((r) => (r.user_id === u.user_id ? { ...r, team_access_at: null } : r)));
+    } catch (e) {
+      setSaveError(`Couldn't remove ${u.email}'s team access: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   if (!data) return <TabStatus loading={loading} error={error} onRetry={reload} />;
 
   return (
     <div className="space-y-4">
-      <TabToolbar right={<SearchField value={q} onChange={setQ} placeholder="Search name, email, user or Stripe id" />}>
+      <TabToolbar
+        right={
+          <>
+            <SearchField value={q} onChange={setQ} placeholder="Search name, email, user or Stripe id" />
+            <Button onClick={() => void newTeamCode()} disabled={codeBusy}>
+              {codeBusy ? "Making code…" : "Make team code"}
+            </Button>
+          </>
+        }
+      >
         <Segmented
           label="Tier"
           value={tier}
@@ -120,6 +167,19 @@ export function UsersTab({
       </TabToolbar>
 
       {saveError && <ErrorBox message={saveError} />}
+
+      {teamCode && (
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper-raised px-4 py-3 text-[12.5px] text-ink">
+          <span className="min-w-0 flex-1">
+            Team code: <code className="select-all rounded-md bg-paper-sunken px-1.5 py-0.5 font-mono text-ink">{teamCode.code}</code>
+            <span className="ml-2 text-ink-muted">
+              One person can use it, until {formatDay(teamCode.expires_at)}. It won't be shown again.
+            </span>
+          </span>
+          <Button onClick={() => void navigator.clipboard?.writeText(teamCode.code)}>Copy</Button>
+          <Button onClick={() => setTeamCode(null)}>Done</Button>
+        </div>
+      )}
 
       <DataTable
         rows={filtered}
@@ -152,6 +212,29 @@ export function UsersTab({
                 )}
               </span>
             ),
+          },
+          {
+            key: "team_access_at",
+            label: "Team",
+            value: (u) => (u.team_access_at ? Date.parse(u.team_access_at) : null),
+            render: (u) =>
+              u.team_access_at ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <Badge tone="info">team</Badge>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void takeTeamAccess(u);
+                    }}
+                    className="press ring-focus rounded-md px-1 text-[11.5px] text-ink-muted underline underline-offset-2 hover:text-ink"
+                  >
+                    Remove
+                  </button>
+                </span>
+              ) : (
+                <span className="text-ink-faint">—</span>
+              ),
           },
           { key: "total_requests", label: "Requests", numeric: true, render: (u) => formatNumber(u.total_requests) },
           {

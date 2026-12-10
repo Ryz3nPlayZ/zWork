@@ -162,6 +162,29 @@ export function AdminPage({ standalone = false }: { standalone?: boolean }) {
     [token, signOutLocal],
   );
 
+  /** Makes a single-use team code. The server keeps only its hash, so this is the one time it's shown. */
+  const makeTeamCode = useCallback(async (): Promise<{ code: string; expires_at: string }> => {
+    const res = await fetch(`${API_BASE}/api/admin/team-codes`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) signOutLocal();
+    if (!res.ok) throw new Error(await errorText(res));
+    return res.json();
+  }, [token, signOutLocal]);
+
+  const removeTeamAccess = useCallback(
+    async (userId: string) => {
+      const res = await fetch(`${API_BASE}/api/admin/users/${encodeURIComponent(userId)}/team-access`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) signOutLocal();
+      if (!res.ok) throw new Error(await errorText(res));
+    },
+    [token, signOutLocal],
+  );
+
   const setTab = useCallback((t: Tab) => {
     setTabState(t);
     // replaceState so tab switches don't pile up in history, but a reload or
@@ -383,7 +406,7 @@ export function AdminPage({ standalone = false }: { standalone?: boolean }) {
             {tab === "revenue" && <RevenueTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "growth" && <GrowthTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "jobs" && <JobsTab apiFetch={apiFetch} refreshKey={refreshKey} />}
-            {tab === "users" && <UsersTab apiFetch={apiFetch} refreshKey={refreshKey} setTier={setTier} setFreeMonths={setFreeMonths} />}
+            {tab === "users" && <UsersTab apiFetch={apiFetch} refreshKey={refreshKey} setTier={setTier} setFreeMonths={setFreeMonths} makeTeamCode={makeTeamCode} removeTeamAccess={removeTeamAccess} />}
             {tab === "usage" && <UsageTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "models" && <ModelsTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "engagement" && <EngagementTab apiFetch={apiFetch} refreshKey={refreshKey} />}
