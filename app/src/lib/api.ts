@@ -1848,7 +1848,8 @@ function routerErrorText(status: number, body: string): string {
     case "gateway_access_denied":
       return "Your session expired. Sign in again.";
     default:
-      return `${status}: ${code || "Request failed"}`;
+      console.warn("router refused the request", status, code);
+      return "The AI service couldn't answer just now. Try again in a moment.";
   }
 }
 
@@ -2147,7 +2148,8 @@ async function streamChatDemo(
         friendly = "The demo isn't available right now. Grab the desktop app at tryzwork.app.";
         break;
       default:
-        friendly = text || `Something went wrong (HTTP ${resp.status}).`;
+        console.warn("demo request failed", resp.status, text);
+        friendly = "The demo couldn't answer just now. Try again in a moment.";
     }
     onEvent({ type: "error", text: friendly });
     onEvent({ type: "end" });
@@ -2334,7 +2336,8 @@ export async function streamChat(
     });
     if (!resp.ok || !resp.body) {
       const text = await resp.text().catch(() => "");
-      onEvent({ type: "error", text: `${resp.status}: ${text}` });
+      console.warn("chat stream refused", resp.status, text);
+      onEvent({ type: "error", text: "zWork couldn't start this reply. Try again in a moment." });
       return;
     }
     const reader = resp.body.getReader();
@@ -2466,7 +2469,7 @@ export async function streamChat(
       onEvent({ type: "connection_lost" });
       if (IS_TAURI && !sawEvent && !attemptedRecovery) {
         attemptedRecovery = true;
-        onEvent({ type: "status", text: "Restarting local backend" });
+        onEvent({ type: "status", text: "Reconnecting" });
         await invokeBackendCommand("restart_backend");
         await api.waitForBackend(30).catch(() => {});
         continue;
@@ -2486,13 +2489,10 @@ export async function streamChat(
       }
 
       if (retryCount >= 5) {
-        const detail =
-          error instanceof Error && error.message
-            ? error.message
-            : String(error || "unknown error");
+        console.warn("chat stream lost after retries", error);
         onEvent({
           type: "error",
-          text: `Lost connection to the local backend. ${detail}`,
+          text: "zWork lost track of this reply. Try again, and restart zWork if it keeps happening.",
         });
         onEvent({ type: "end" });
         return;

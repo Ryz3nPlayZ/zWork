@@ -54,3 +54,17 @@ test("lays out a long answer with a list, table and code", async ({ page }, test
   expect(overflow, "page scrolls sideways").toBeLessThanOrEqual(0);
   await shot(page, testInfo, "long-answer");
 });
+
+test("a model error reads as plain words, and the next message still works", async ({ page }, testInfo) => {
+  await send(page, "[e2e:bad-request] Summarise this.");
+  const banner = page.getByText(/couldn't handle this message/);
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  // None of the provider's raw reply reaches the person.
+  const text = (await banner.textContent()) ?? "";
+  expect(text).not.toMatch(/[{}]|\b400\b|invalid_request|tool_use/);
+  await waitForTurnEnd(page);
+  await shot(page, testInfo, "plain-model-error");
+  // A failed reply does not leave the chat stuck.
+  await send(page, "Are you there now?");
+  await expect(page.getByText(REPLIES.hello)).toBeVisible({ timeout: 30_000 });
+});

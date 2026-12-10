@@ -10,6 +10,8 @@
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
 //                zWork note says the user connected it, answers cardConnected
+//   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
+//                test can check the user sees plain words instead
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -146,6 +148,10 @@ export function startFakeModel(port = 0) {
         return json(200, { id: "e2e", object: "chat.completion", choices: [
           { index: 0, message: { role: "assistant", content: "E2E chat" }, finish_reason: "stop" }],
           usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+      }
+      if (lastUserText(parsed.messages || []).includes("[e2e:bad-request]")) {
+        return json(400, { error: { message: "messages.4: `tool_use` ids were found without `tool_result` blocks",
+          type: "invalid_request_error" } });
       }
       stream(res, p);
     });
