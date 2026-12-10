@@ -344,6 +344,8 @@ async fn report_run(
     let mut posted_to_inbox = false;
     let mut had_error = false;
     let mut error_text = String::new();
+    // Stop and a crashed turn both close the stream without `done`.
+    let mut finished = false;
     let drain = async {
         while let Some(ev) = stream.next().await {
             let val = ev.unwrap_or_default();
@@ -376,7 +378,10 @@ async fn report_run(
                     }
                 }
                 // The turn is over; don't wait for the stream to close.
-                Some("done" | "end") => break,
+                Some("done" | "end") => {
+                    finished = true;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -396,7 +401,7 @@ async fn report_run(
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
             title: format!("“{}” took too long", task_title),
-            body: Some(TOOK_TOO_LONG.to_string()),
+            body: Some(took_too_long()),
             ..Default::default()
         });
     } else if had_error {
@@ -407,6 +412,15 @@ async fn report_run(
             kind: Some("error".to_string()),
             title: format!("“{}” hit an error", task_title),
             body: Some(body),
+            ..Default::default()
+        });
+    } else if !finished {
+        crate::inboxstore::create(crate::inboxstore::CreateParams {
+            task_id: Some(task_id.clone()),
+            chat_id: Some(chat_id.to_string()),
+            kind: Some("error".to_string()),
+            title: format!("“{}” stopped before it finished", task_title),
+            body: Some(STOPPED_EARLY.to_string()),
             ..Default::default()
         });
     } else {
@@ -453,7 +467,14 @@ async fn report_run(
     );
 }
 
-const TOOK_TOO_LONG: &str = "It was still going after 20 minutes, so zWork stopped it. It will try again at the next scheduled time. Open the conversation to see what it got done.";
+fn took_too_long() -> String {
+    format!(
+        "It was still going after {} minutes, so zWork stopped it. It will try again at the next scheduled time. Open the conversation to see what it got done.",
+        RUN_CAP.as_secs() / 60
+    )
+}
+
+const STOPPED_EARLY: &str = "It stopped partway through. Open the conversation to see what it got done. It will run again at the next scheduled time.";
 
 /// The inbox is read by non-technical users: say what happened and what
 /// happens next, not the raw error. The full text stays in the transcript.
@@ -656,6 +677,34 @@ mod tests {
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].kind, "error");
             assert_eq!(items[0].title, "“test” took too long");
+            assert_eq!(items[0].body, took_too_long());
+            assert!(items[0].body.contains(&format!("after {} minutes", RUN_CAP.as_secs() / 60)));
+        });
+    }
+
+    /// Stop (or a crashed turn) closes the stream with no `done`: the inbox
+    /// must not call the partial text a finished result.
+    #[test]
+    fn run_that_ends_without_done_is_reported_as_stopped() {
+        in_scratch_home(async {
+            let task = ScheduledTask { id: "sched-stop".into(), ..mk_task(Some(60), None, None) };
+            let t = task.clone();
+            let events: Events = Box::pin(futures_util::stream::iter(
+                vec![serde_json::json!({ "type": "delta", "text": "Checked two of your five" })].into_iter().map(Ok),
+            ));
+            tokio::spawn(async move {
+                let _running = claim(&t.id).unwrap();
+                report_run(&t, "chat-stop", events, 0).await;
+            })
+            .await
+            .unwrap();
+
+            assert!(!running_ids().await.contains(&task.id));
+            let items = inbox_for(&task.id);
+            assert_eq!(items.len(), 1);
+            assert_eq!((items[0].kind.as_str(), items[0].title.as_str()), ("error", "“test” stopped before it finished"));
+            assert_eq!(items[0].chat_id.as_deref(), Some("chat-stop"));
+            assert!(items[0].body.contains("Open the conversation"));
         });
     }
 
