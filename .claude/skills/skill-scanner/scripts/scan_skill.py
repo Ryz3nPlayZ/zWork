@@ -305,8 +305,8 @@ def check_secrets(content: str, filepath: str) -> list[dict[str, Any]]:
     for line_num, line in enumerate(lines, 1):
         for pattern, description, severity in SECRET_PATTERNS:
             if re.search(pattern, line):
-                # Mask the actual secret in evidence
-                evidence = line.strip()[:200]
+                # Mask the actual secret in evidence (zWork fix: the upstream line printed it)
+                evidence = re.sub(pattern, "[redacted]", line.strip())[:200]
                 findings.append({
                     "type": "Secret Detected",
                     "severity": severity,
