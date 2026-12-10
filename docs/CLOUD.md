@@ -77,7 +77,7 @@ only moves up, with one exception: the hand-back below.
 | Route | Model | When |
 |---|---|---|
 | `flash` | `z-ai/glm-5.3-flash`, then `deepseek/deepseek-v4.1-flash-1017`, then `deepseek/deepseek-v4.1-flash` | the default |
-| `free` | `nvidia/nemotron-3-ultra-550b-a55b:free`, then `meta/muse-ember-1.1:free`, then `google/gemma-4-31b-it:free`, then the three `flash` models | instead of `flash` for signed-in free-plan users, unless `ROUTER_FREE_MODELS=0` |
+| `free` | `nvidia/nemotron-3-ultra-550b-a55b:free`, then `meta/muse-ember-1.1:free`, then `google/gemma-4-31b-it:free`, then the three `flash` models | instead of `flash` for signed-in free-plan users, unless `ROUTER_FREE_MODELS=0` or the user has used `ROUTER_FREE_PER_USER_DAILY` free calls today |
 | `vision` | `google/gemini-3.8-flash` | only with `ROUTER_VISION_FOR_IMAGES=1`: a new image in the latest messages |
 | `escalated` | `xiaomi/mimo-v2.6-pro` | see below |
 | `ab-luna`, `ab-haiku`, `ab-glm` | `openai/gpt-6-luna`, `anthropic/claude-haiku-5.5`, `z-ai/glm-5.3-flash` | `ROUTER_AB_PERCENT` of paid runs (0 by default), by run id, split three ways, to compare cost and completion with `flash` |
@@ -122,10 +122,14 @@ model, so free users end up on paid `flash` rather than seeing an error. A 429
 is remembered in memory, per API process: one from OpenRouter itself (the
 account limit) puts every free model on hold until its `X-RateLimit-Reset`
 (60s if the header is missing); one from the upstream provider
-(`error.metadata.provider_code`) holds only that model for 60s. Held models are
+(`error.metadata.provider_code`) or a 404 holds only that model for 60s. Held models are
 skipped and listed in the request's failures. Free calls are logged like any
 other (route `free`, cost $0). `ROUTER_FREE_MODEL_LIST` (comma separated)
-replaces the model list without a code change. `ROUTER_FREE_MODELS=0` turns the
+replaces the model list without a code change; ids that don't end in `:free`
+are dropped with a warning. Each user gets `ROUTER_FREE_PER_USER_DAILY`
+(default 100) free-route calls per UTC day, counted from `gateway_requests`
+rows with route `free`; after that their runs go to `flash` under the normal
+quota, so one user can't drain the account's shared limit. `ROUTER_FREE_MODELS=0` turns the
 `free` route off, runs already under way included. A hand-back from
 `escalated` returns a free user to `free`. A call with an image in its newest
 messages (a screenshot) goes to `flash` instead, since we can't confirm the free
@@ -262,6 +266,7 @@ ROUTER_ESCALATE_AFTER_CALLS=60
 ROUTER_ESCALATED_HANDBACK_CALLS=6
 ROUTER_VISION_FOR_IMAGES=0
 ROUTER_FREE_MODELS=1
+ROUTER_FREE_PER_USER_DAILY=100
 MAX_CONCURRENT_ROOT_RUNS=3
 DEV_COUPON_CODES=zwork-dev-pro
 

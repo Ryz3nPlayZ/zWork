@@ -164,6 +164,10 @@ struct GatewayConfig {
     /// Free-plan runs go to OpenRouter's free models, with paid Flash as
     /// failover. `ROUTER_FREE_MODELS=0` turns it off.
     free_models: bool,
+    /// Free-route calls a user gets per UTC day before their runs go to
+    /// Flash (`ROUTER_FREE_PER_USER_DAILY`), so one user can't drain the
+    /// account's shared free limit.
+    free_per_user_daily: i64,
     /// The free models, in try order (`ROUTER_FREE_MODEL_LIST`, comma
     /// separated; default `FREE_MODELS`).
     free_model_list: Vec<String>,
@@ -329,7 +333,12 @@ const FREE_MODELS: &[&str] = &[
 ];
 
 fn free_model_list(env: Option<&str>) -> Vec<String> {
-    let list: Vec<String> = env.unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect();
+    let (list, dropped): (Vec<String>, Vec<String>) =
+        env.unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).partition(|m| m.ends_with(":free"));
+    // A typo must never send free users to a paid model nobody bills them for.
+    if !dropped.is_empty() {
+        warn!("ROUTER_FREE_MODEL_LIST: ignoring {dropped:?}, only :free models are allowed");
+    }
     if list.is_empty() { FREE_MODELS.iter().map(|m| m.to_string()).collect() } else { list }
 }
 
@@ -646,6 +655,23 @@ async fn free_escalations_used(state: &AppState, user_id: &str) -> Result<i64, S
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// The user's free-route calls since midnight UTC (uses the user/created_at
+/// index). A failed lookup counts as 0: the free route costs us nothing.
+async fn free_calls_today(state: &AppState, user_id: &str) -> i64 {
+    let midnight = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap_or_default().and_utc();
+    sqlx::query_scalar("SELECT COUNT(*) FROM gateway_requests WHERE user_id = $1 AND created_at >= $2 AND route = 'free'")
+        .bind(user_id)
+        .bind(midnight)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0)
+}
+
+/// Whether a user still gets the free route today.
+fn free_route_allowed(used_today: i64, cap: i64) -> bool {
+    used_today < cap
+}
+
 /// The cheap route a run starts on. Signed-in free users run on the free
 /// models (unless `ROUTER_FREE_MODELS=0`); the public demo (no user) and
 /// paid plans stay on Flash. A call with an image in its newest messages
@@ -686,7 +712,12 @@ async fn choose_route(
     let has_images = latest_has_images(body);
     let to_vision = has_images && state.gateway.vision_for_images;
     let paid = user.is_some_and(|u| plan_rank(&u.tier) > 0);
-    let base = base_route(user.is_some(), paid, state.gateway.free_models, has_images);
+    let mut base = base_route(user.is_some(), paid, state.gateway.free_models, has_images);
+    if let (Route::Free, Some(u)) = (base, user) {
+        if !free_route_allowed(free_calls_today(state, &u.user_id).await, state.gateway.free_per_user_daily) {
+            base = Route::Flash;
+        }
+    }
 
     let (prior, calls_in_run): (Option<String>, i64) = match user {
         Some(u) => sqlx::query_as(
@@ -830,24 +861,34 @@ const FREE_ROUTE: &str = "*";
 static FREE_COOLDOWN: std::sync::Mutex<std::collections::BTreeMap<String, DateTime<Utc>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// What a 429 from a free model puts on hold, and until when. With
-/// `error.metadata.provider_code` (or `provider_name`) the upstream provider
-/// is busy: skip that model for 60s. Otherwise it's OpenRouter's account
-/// limit, shared by every free model: skip them all until `X-RateLimit-Reset`
-/// (epoch ms), or 60s when the header is missing.
-fn free_cooldown_after_429(model: &str, reset: Option<&str>, body: &str, now: DateTime<Utc>) -> (String, DateTime<Utc>) {
+/// What a failed call to a free model puts on hold, and until when.
+/// - 404 (model gone) or a 429 with `error.metadata.provider_code` (or
+///   `provider_name`, the upstream provider is busy): that model, for 60s.
+/// - Any other 429 is OpenRouter's account limit, shared by every free model:
+///   all of them, until `X-RateLimit-Reset` (epoch ms), or 60s without it.
+fn free_hold(model: &str, status: StatusCode, reset: Option<&str>, body: &str, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    if !model.ends_with(":free") {
+        return None;
+    }
+    if status == StatusCode::NOT_FOUND {
+        return Some((model.to_string(), now + Duration::seconds(60)));
+    }
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
     let meta = serde_json::from_str::<Value>(body).ok().and_then(|j| j.pointer("/error/metadata").cloned());
     let from_provider = meta.is_some_and(|m| ["provider_code", "provider_name"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())));
     if from_provider {
-        return (model.to_string(), now + Duration::seconds(60));
+        return Some((model.to_string(), now + Duration::seconds(60)));
     }
     let until = reset
         .and_then(|v| v.trim().parse::<i64>().ok())
         // Seconds if it's too small to be milliseconds.
-        .and_then(|n| DateTime::from_timestamp_millis(if n < 100_000_000_000 { n * 1000 } else { n }))
+        .and_then(|n| if n < 100_000_000_000 { n.checked_mul(1000) } else { Some(n) })
+        .and_then(DateTime::from_timestamp_millis)
         .filter(|t| *t > now)
         .unwrap_or(now + Duration::seconds(60));
-    (FREE_ROUTE.to_string(), until.min(now + Duration::days(1)))
+    Some((FREE_ROUTE.to_string(), until.min(now + Duration::days(1))))
 }
 
 /// `Some(until)` while a free model is on hold.
@@ -864,14 +905,11 @@ fn free_skip(model: &str) -> Option<String> {
     free_on_hold(&holds, model, Utc::now()).map(|t| format!("{model}: skipped, free quota used up until {}", t.to_rfc3339()))
 }
 
-/// Remember a 429 from a free model.
-fn note_free_429(model: &str, status: StatusCode, reset: Option<&str>, body: &str) {
-    if status != StatusCode::TOO_MANY_REQUESTS || !model.ends_with(":free") {
-        return;
-    }
+/// Remember a 429 or 404 from a free model.
+fn note_free_failure(model: &str, status: StatusCode, reset: Option<&str>, body: &str) {
     let now = Utc::now();
-    let (key, until) = free_cooldown_after_429(model, reset, body, now);
-    warn!("free model {model} answered 429; holding {key} until {until}");
+    let Some((key, until)) = free_hold(model, status, reset, body, now) else { return };
+    warn!("free model {model} answered {status}; holding {key} until {until}");
     let mut holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
     holds.retain(|_, t| *t > now);
     holds.insert(key, until);
@@ -3338,7 +3376,7 @@ async fn ai_proxy(
                 let status = resp.status();
                 let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
                 let text = resp.text().await.unwrap_or_default();
-                note_free_429(model_name, status, reset.as_deref(), &text);
+                note_free_failure(model_name, status, reset.as_deref(), &text);
                 let detail = text.chars().take(500).collect::<String>();
                 Some((Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail)))
             }
@@ -3802,7 +3840,7 @@ async fn ai_proxy_anthropic(
                         let status = resp.status();
                         let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
                         let text = resp.text().await.unwrap_or_default();
-                        note_free_429(model_name, status, reset.as_deref(), &text);
+                        note_free_failure(model_name, status, reset.as_deref(), &text);
                         let detail = text.chars().take(500).collect::<String>();
                         tracing::warn!("Anthropic-shape upstream {}:{} returned {} {}", provider.name, model_name, status.as_u16(), detail);
                         (Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail))
@@ -8509,6 +8547,10 @@ async fn main() {
                 .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
             free_models: !std::env::var("ROUTER_FREE_MODELS")
                 .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "no")),
+            free_per_user_daily: std::env::var("ROUTER_FREE_PER_USER_DAILY")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(100),
             free_model_list: free_model_list(std::env::var("ROUTER_FREE_MODEL_LIST").ok().as_deref()),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
@@ -8947,6 +8989,9 @@ mod router_tests {
         assert_eq!(free_model_list(None), FREE_MODELS);
         assert_eq!(free_model_list(Some(" ")), FREE_MODELS);
         assert_eq!(free_model_list(Some("a:free, b:free,")), ["a:free", "b:free"]);
+        // Paid ids (typos included) are dropped; none left means the default.
+        assert_eq!(free_model_list(Some("a:free, z-ai/glm-5.3, b:fre")), ["a:free"]);
+        assert_eq!(free_model_list(Some("z-ai/glm-5.3")), FREE_MODELS);
         assert!(FREE_MODELS.iter().all(|m| m.ends_with(":free")));
         assert_eq!(FREE_MODELS[0], "nvidia/nemotron-3-ultra-550b-a55b:free");
     }
@@ -8956,13 +9001,22 @@ mod router_tests {
         let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         let reset_ms = (now + Duration::minutes(5)).timestamp_millis().to_string();
         let body = r#"{"error":{"code":429,"message":"Rate limit exceeded: free-models-per-day"}}"#;
-        let (key, until) = free_cooldown_after_429("a:free", Some(&reset_ms), body, now);
+        let hold = |reset: Option<&str>, body: &str| free_hold("a:free", StatusCode::TOO_MANY_REQUESTS, reset, body, now).unwrap();
+        let (key, until) = hold(Some(&reset_ms), body);
         assert_eq!((key.as_str(), until), (FREE_ROUTE, now + Duration::minutes(5)));
         // Seconds also read right; a missing or stale header holds for 60s.
         let reset_s = (now + Duration::minutes(5)).timestamp().to_string();
-        assert_eq!(free_cooldown_after_429("a:free", Some(&reset_s), body, now).1, now + Duration::minutes(5));
-        assert_eq!(free_cooldown_after_429("a:free", None, body, now).1, now + Duration::seconds(60));
-        assert_eq!(free_cooldown_after_429("a:free", Some("1"), "", now).1, now + Duration::seconds(60));
+        assert_eq!(hold(Some(&reset_s), body).1, now + Duration::minutes(5));
+        assert_eq!(hold(None, body).1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("1"), "").1, now + Duration::seconds(60));
+        // Odd values can't overflow; they fall back to 60s or the 1-day cap.
+        assert_eq!(hold(Some(&i64::MIN.to_string()), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("-99999999999"), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some(&i64::MAX.to_string()), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("99999999999"), "").1, now + Duration::days(1));
+        // Other errors and paid models hold nothing.
+        assert!(free_hold("a:free", StatusCode::BAD_GATEWAY, None, "", now).is_none());
+        assert!(free_hold(DEEPSEEK_FLASH, StatusCode::TOO_MANY_REQUESTS, None, "", now).is_none());
 
         let holds = std::collections::BTreeMap::from([(key, until)]);
         assert_eq!(free_on_hold(&holds, "b:free", now), Some(until));
@@ -8974,11 +9028,21 @@ mod router_tests {
     fn provider_429_holds_only_that_model_briefly() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         let body = r#"{"error":{"code":429,"message":"Provider returned error","metadata":{"provider_code":429,"provider_name":"Chutes"}}}"#;
-        let (key, until) = free_cooldown_after_429("a:free", Some("99999999999999"), body, now);
+        let (key, until) = free_hold("a:free", StatusCode::TOO_MANY_REQUESTS, Some("99999999999999"), body, now).unwrap();
         assert_eq!((key.as_str(), until), ("a:free", now + Duration::seconds(60)));
+        // A free model that's gone (404) is held the same way.
+        assert_eq!(free_hold("a:free", StatusCode::NOT_FOUND, None, "", now), Some(("a:free".to_string(), now + Duration::seconds(60))));
         let holds = std::collections::BTreeMap::from([(key, until)]);
         assert!(free_on_hold(&holds, "a:free", now).is_some());
         assert!(free_on_hold(&holds, "b:free", now).is_none());
+    }
+
+    #[test]
+    fn free_route_has_a_daily_cap_per_user() {
+        assert!(free_route_allowed(0, 100));
+        assert!(free_route_allowed(99, 100));
+        assert!(!free_route_allowed(100, 100));
+        assert!(!free_route_allowed(0, 0)); // cap 0: nobody gets the free route
     }
 
     #[test]
