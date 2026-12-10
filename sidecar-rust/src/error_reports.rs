@@ -38,6 +38,8 @@ fn path_and_file_patterns() -> &'static [Regex] {
     static P: OnceLock<Vec<Regex>> = OnceLock::new();
     P.get_or_init(|| {
         [
+            // Email addresses, before file names eat their domain.
+            r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+",
             // Paths: /a/b, ~/a, C:\a\b.
             r#"(?:[A-Za-z]:\\|~/|/)[^\s"'<>|]*[/\\][^\s"'<>|]*"#,
             // File names: word.ext.
@@ -57,6 +59,40 @@ pub fn scrub(message: &str, secrets: &[String], home: Option<&str>) -> String {
         out = re.replace_all(&out, "[removed]").into_owned();
     }
     out.chars().take(MAX_MESSAGE_CHARS).collect()
+}
+
+/// Error types and codes providers send that say what failed without
+/// quoting anyone's text. Anything else in an error body is dropped.
+const KNOWN_CODES: &[&str] = &[
+    "invalid_request_error", "authentication_error", "permission_error", "not_found_error",
+    "rate_limit_error", "rate_limit_exceeded", "overloaded_error", "api_error", "server_error",
+    "insufficient_quota", "context_length_exceeded", "model_not_found", "invalid_api_key",
+    "content_filter", "content_policy_violation", "tool_use_failed", "timeout", "service_unavailable",
+];
+
+/// A provider error cut to what's safe to send: the text before the body
+/// (usually "429 Too Many Requests") and the known error codes in it. Error
+/// bodies can quote the model's output or the user's input, so the rest of
+/// the body never leaves.
+pub fn provider_summary(message: &str) -> String {
+    let head = message.split(['{', '"', '\'', '`']).next().unwrap_or("").trim().trim_end_matches(':').trim();
+    let lower = message.to_ascii_lowercase();
+    let codes: Vec<&str> = KNOWN_CODES.iter().copied().filter(|c| lower.contains(c)).collect();
+    if codes.is_empty() {
+        head.to_string()
+    } else {
+        format!("{head} [{}]", codes.join(", "))
+    }
+}
+
+/// A panic message with anything in quotes or backticks taken out: Rust
+/// panics quote the values involved, which can be the user's text. From a
+/// quote that never closes, everything after it goes.
+pub fn crash_summary(message: &str) -> String {
+    static Q: OnceLock<Regex> = OnceLock::new();
+    let quoted = Q.get_or_init(|| Regex::new(r#"(?s)`[^`]*`|"[^"]*"|'[^']*'"#).expect("valid pattern"));
+    let out = quoted.replace_all(message, "…");
+    out.split(['`', '"', '\'']).next().unwrap_or("").trim().to_string()
 }
 
 /// Per-install throttle: `PER_HOUR` reports an hour, one per error per hour.
@@ -94,14 +130,14 @@ fn throttle() -> &'static Mutex<Throttle> {
 /// Send a report in the background, if the user allows it and the throttle
 /// does. Never blocks and never fails the caller.
 pub fn report(kind: &str, provider: &str, message: &str) {
-    send(kind, provider, message, "");
+    send(kind, provider, &provider_summary(message), "");
 }
 
 /// A panic: its text (scrubbed) and the place in zWork's code, which holds
 /// nothing of the user's.
 pub fn report_crash(message: &str, location: &str) {
     let place = location.rsplit_once("src/").map_or(location, |(_, p)| p);
-    send("crash", "", message, &format!(" at {place}"));
+    send("crash", "", &crash_summary(message), &format!(" at {place}"));
 }
 
 fn send(kind: &str, provider: &str, message: &str, suffix: &str) {
@@ -110,7 +146,9 @@ fn send(kind: &str, provider: &str, message: &str, suffix: &str) {
     // Debug builds (local runs, the e2e suite) only send when asked to, so
     // testing doesn't fill the real error list.
     let debug_quiet = cfg!(debug_assertions) && std::env::var("ZWORK_ERROR_REPORTS").as_deref() != Ok("1");
-    if !settings.error_reports_enabled || cfg!(test) || debug_quiet {
+    // CI (the benchmark runs a release build against real providers) never reports.
+    let in_ci = std::env::var_os("CI").is_some();
+    if !settings.error_reports_enabled || cfg!(test) || debug_quiet || in_ci {
         return;
     }
     if settings.telemetry_install_id.is_empty() {
@@ -153,6 +191,28 @@ mod tests {
         }
         assert!(out.starts_with("401 bad key"));
         assert!(scrub(&"x".repeat(1000), &[], None).len() <= MAX_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn emails_are_removed() {
+        let out = scrub("account ana@example.com is over quota", &[], None);
+        assert!(!out.contains("ana") && !out.contains("example"), "{out}");
+    }
+
+    #[test]
+    fn crashes_drop_quoted_text() {
+        let panic = "byte index 5 is not a char boundary; it is inside 'é' (bytes 4..6) of `hello wörld, my secret plan`";
+        assert_eq!(crash_summary(panic), "byte index 5 is not a char boundary; it is inside … (bytes 4..6) of …");
+        assert_eq!(crash_summary("bad value `never closed and private"), "bad value");
+    }
+
+    #[test]
+    fn provider_errors_keep_status_and_known_codes_only() {
+        let groq = r#"400 Bad Request: {"error":{"message":"Failed to call a function","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"Dear Ana, about your divorce"}}"#;
+        assert_eq!(provider_summary(groq), "400 Bad Request [invalid_request_error, tool_use_failed]");
+        let quoted = "content blocked: the input 'my private words' was flagged";
+        assert_eq!(provider_summary(quoted), "content blocked: the input");
+        assert_eq!(provider_summary("429 Too Many Requests"), "429 Too Many Requests");
     }
 
     #[test]

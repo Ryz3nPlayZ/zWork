@@ -322,7 +322,7 @@ export function HealthTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refres
                       {e.linear_url.match(/[A-Z]+-\d+/)?.[0] ?? "Open"}
                     </a>
                   ) : (
-                    <span className="text-ink-faint">Not filed</span>
+                    <span className="text-ink-muted">Not filed</span>
                   ),
               },
             ]}

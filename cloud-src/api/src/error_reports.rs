@@ -30,6 +30,16 @@ const KINDS: &[&str] = &["rate_limit", "provider_error", "run_stopped", "crash"]
 const INSTALL_PER_HOUR: u32 = 30;
 /// App versions kept per kind, newest last.
 const MAX_VERSIONS: i32 = 20;
+/// New kinds of error the server takes per day. Past this, reports count
+/// into one "other" row, so a flood of made-up errors can't fill the table
+/// or Linear.
+const NEW_KINDS_PER_DAY: i64 = 50;
+/// A kind is filed in Linear once this many installs have reported it, so
+/// one install alone can't open issues.
+const INSTALLS_TO_FILE: usize = 2;
+/// Hashed install ids kept per kind (only "at least two" matters).
+const MAX_INSTALLS: i32 = 5;
+const OVERFLOW_FINGERPRINT: &str = "other";
 
 pub async fn ensure_table(db: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -45,7 +55,8 @@ pub async fn ensure_table(db: &PgPool) -> Result<(), sqlx::Error> {
             last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             linear_issue_id TEXT,
             linear_url TEXT,
-            linear_synced_at TIMESTAMPTZ
+            linear_synced_at TIMESTAMPTZ,
+            installs TEXT[] NOT NULL DEFAULT '{}'
         );
         "#,
     )
@@ -68,6 +79,26 @@ pub struct ErrorReport {
     app_version: String,
     #[serde(default)]
     install_id: String,
+}
+
+/// Only letters, digits, spaces and `._-`: provider names and versions end
+/// up in Linear markdown.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| c.is_ascii_alphanumeric() || " ._-".contains(*c)).collect::<String>().trim().to_string()
+}
+
+/// The message on one line with no backticks, so it can't break out of the
+/// code block in the Linear issue.
+fn one_line(text: &str) -> String {
+    text.replace(['`', '\n', '\r'], " ").trim().to_string()
+}
+
+fn over_new_kind_cap(new_kinds_today: i64) -> bool {
+    new_kinds_today >= NEW_KINDS_PER_DAY
+}
+
+fn ready_to_file(installs: usize) -> bool {
+    installs >= INSTALLS_TO_FILE
 }
 
 /// The message with ids and numbers taken out, so "429 after 1200ms (req
@@ -150,34 +181,66 @@ pub async fn submit(State(state): State<AppState>, Json(r): Json<ErrorReport>) -
     if !allowed {
         return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "too many reports" })));
     }
-    let fp = fingerprint(&r.kind, &r.provider, &r.message);
+    let (mut kind, mut provider, mut message) = (r.kind.clone(), plain(&r.provider), one_line(&r.message));
+    let version = plain(&r.app_version);
+    let install = hex::encode(&Sha256::digest(install.as_bytes())[..6]);
+    let mut fp = fingerprint(&kind, &provider, &message);
+    let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM error_kinds WHERE fingerprint = $1)")
+        .bind(&fp)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(false);
+    if !known {
+        // A new kind: drop kinds nobody has hit in 30 days, then check the daily cap.
+        let _ = sqlx::query("DELETE FROM error_kinds WHERE last_seen < NOW() - INTERVAL '30 days'").execute(&state.db).await;
+        let today: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM error_kinds WHERE first_seen > NOW() - INTERVAL '1 day'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(i64::MAX);
+        if over_new_kind_cap(today) {
+            fp = OVERFLOW_FINGERPRINT.to_string();
+            kind = "other".into();
+            provider = String::new();
+            message = "New kinds of error over the daily cap".into();
+        }
+    }
     let stored = sqlx::query(
         r#"
-        INSERT INTO error_kinds (fingerprint, kind, provider, message, app_versions)
-        VALUES ($1, $2, $3, $4, CASE WHEN $5 = '' THEN '{}'::TEXT[] ELSE ARRAY[$5] END)
+        INSERT INTO error_kinds (fingerprint, kind, provider, message, app_versions, installs)
+        VALUES ($1, $2, $3, $4, CASE WHEN $5 = '' THEN '{}'::TEXT[] ELSE ARRAY[$5] END, ARRAY[$7])
         ON CONFLICT (fingerprint) DO UPDATE SET
             count = error_kinds.count + 1,
             last_seen = NOW(),
-            message = EXCLUDED.message,
+            installs = CASE
+                WHEN $7 = ANY(error_kinds.installs) OR cardinality(error_kinds.installs) >= $8 THEN error_kinds.installs
+                ELSE error_kinds.installs || $7
+            END,
             app_versions = CASE
                 WHEN $5 = '' OR $5 = ANY(error_kinds.app_versions) THEN error_kinds.app_versions
                 ELSE (error_kinds.app_versions || $5)[GREATEST(1, cardinality(error_kinds.app_versions) + 2 - $6):]
             END
+        RETURNING installs
         "#,
     )
     .bind(&fp)
-    .bind(&r.kind)
-    .bind(r.provider.trim())
-    .bind(r.message.trim())
-    .bind(r.app_version.trim())
+    .bind(&kind)
+    .bind(&provider)
+    .bind(&message)
+    .bind(&version)
     .bind(MAX_VERSIONS)
-    .execute(&state.db)
+    .bind(&install)
+    .bind(MAX_INSTALLS)
+    .fetch_one(&state.db)
     .await;
-    if let Err(e) = stored {
-        tracing::error!("error report insert failed: {e}");
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "could not save the report" })));
-    }
-    if let Some(key) = filing_key(std::env::var("LINEAR_API_KEY").ok()) {
+    let installs: Vec<String> = match stored {
+        Ok(row) => row.get("installs"),
+        Err(e) => {
+            tracing::error!("error report insert failed: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "could not save the report" })));
+        }
+    };
+    let key = filing_key(std::env::var("LINEAR_API_KEY").ok());
+    if let (Some(key), true) = (key, ready_to_file(installs.len()) && fp != OVERFLOW_FINGERPRINT) {
         let state = state.clone();
         tokio::spawn(async move { file_in_linear(&state, &fp, &key).await });
     }
@@ -367,6 +430,21 @@ mod tests {
         assert!(check(&r("crash", 10)).is_ok());
         assert!(check(&r("anything", 10)).is_err());
         assert!(check(&r("crash", 601)).is_err());
+    }
+
+    #[test]
+    fn markdown_cant_break_out() {
+        assert_eq!(plain("Open`Router\n## hi](x)"), "OpenRouter hix");
+        let line = one_line("a ```\n# injected\r\nb");
+        assert!(!line.contains(['`', '\n', '\r']), "{line}");
+    }
+
+    #[test]
+    fn floods_are_capped_and_one_install_never_files() {
+        assert!(!over_new_kind_cap(NEW_KINDS_PER_DAY - 1));
+        assert!(over_new_kind_cap(NEW_KINDS_PER_DAY));
+        assert!(!ready_to_file(1));
+        assert!(ready_to_file(2));
     }
 
     #[test]

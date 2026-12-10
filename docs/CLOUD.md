@@ -328,18 +328,27 @@ approval are never reported. It is on by default; Settings > Privacy > "Send
 error reports" turns it off (`error_reports_enabled`).
 
 - **What is sent:** kind, provider name, the error message, app version, OS and
-  the install id. The app scrubs the message with the Send logs scrubber (saved
-  keys, the home folder, key-shaped text) and also removes paths and file
-  names, and cuts it to 300 characters. Debug builds only send with
-  `ZWORK_ERROR_REPORTS=1`.
+  the install id. For provider errors the message is only the text before the
+  error body (e.g. `429 Too Many Requests`) plus known error codes
+  (`invalid_request_error`, ...), since bodies can quote model output or
+  input. For crashes it is the panic text with anything in quotes or
+  backticks removed, plus the code location. Then the Send logs scrubber
+  (saved keys, the home folder, key-shaped text), and emails, paths and file
+  names are removed; 300 characters at most. Debug builds only send with
+  `ZWORK_ERROR_REPORTS=1`, and nothing is sent when `CI` is set (the
+  benchmark workflow).
 - **Limits:** the app sends at most 10 an hour and the same error once an
   hour. The API takes 30 an hour per install and caps each IP.
 - **Grouping:** `POST /api/errors/report` (no sign-in) keys each report by a
   fingerprint: kind + provider + the message lowercased with ids and numbers
   stripped. One row per fingerprint in `error_kinds` keeps a count, the last
-  20 app versions, first and last seen.
+  20 app versions, first and last seen, and up to 5 hashed install ids. The
+  first message stays; later reports can't change it. Provider and version
+  keep only `[A-Za-z0-9 ._-]`; backticks and newlines leave the message.
+- **Flood limits:** at most 50 new kinds a day; past that, reports count into
+  one `other` row (never filed). Kinds not seen in 30 days are deleted.
 - **Linear:** with `LINEAR_API_KEY` set, a new kind opens an issue in team
-  `LINEAR_TEAM_KEY` (default `THE`) and later reports update its count and
+  `LINEAR_TEAM_KEY` (default `THE`) once at least 2 installs reported it, and later reports update its count and
   versions, at most once an hour. Without the key nothing is filed. The key is
   a server secret: never in the repo or logs.
 - **Admin:** `GET /api/admin/errors` lists kinds seen in the last 7 days; the
