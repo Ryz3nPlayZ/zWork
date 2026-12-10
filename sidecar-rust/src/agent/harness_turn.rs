@@ -1399,6 +1399,8 @@ async fn drive_durable_attempts(
         }
         let exhausted = classify_provider_error_with_raw(&error_message, None) == ErrorClass::Transient;
         let friendly = friendly_upstream_error(&error_message, None, exhausted);
+        // The user sees plain words; keep the provider's own detail for debugging.
+        llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }
