@@ -2203,6 +2203,10 @@ pub fn run_agent_turn(
         let crew_member = crate::crewstore::get(&chat.crew_id);
         let mut composio_schemas = crate::connectors::composio::all_tool_schemas().await;
         let mut composio_apps = crate::connectors::composio::connected_apps().await;
+        // Composio lists accounts and tools in no promised order; the apps block
+        // in the system prompt must not reshuffle between turns.
+        composio_schemas.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        composio_apps.sort();
         let all_connected_apps = composio_apps.clone();
         if let Some(member) = &crew_member {
             composio_schemas.retain(|schema| {
