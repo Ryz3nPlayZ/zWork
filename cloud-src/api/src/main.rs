@@ -397,7 +397,8 @@ impl Route {
             Route::AbHaiku => &[CLAUDE_HAIKU, DEEPSEEK_FLASH],
             Route::AbGlm => &[GLM_FLASH, DEEPSEEK_FLASH],
             Route::Apex => &[GPT_SOL],
-            Route::Free => &[PARTICLE_FREE, ERNIE_FREE, GLM_FLASH, DEEPSEEK_FLASH],
+            // Fails over to the whole Flash route.
+            Route::Free => &[PARTICLE_FREE, ERNIE_FREE, GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
             Route::NvidiaTest => &[NV_NEMOTRON_ULTRA, NV_MINIMAX, NV_KIMI, GLM_FLASH],
         }
     }
@@ -649,6 +650,13 @@ async fn free_escalations_used(state: &AppState, user_id: &str) -> Result<i64, S
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// The cheap route a run starts on. Signed-in free users run on the free
+/// models (unless `ROUTER_FREE_MODELS=0`); the public demo (no user) and
+/// paid plans stay on Flash.
+fn base_route(signed_in: bool, paid: bool, free_models: bool) -> Route {
+    if signed_in && !paid && free_models { Route::Free } else { Route::Flash }
+}
+
 /// Pick the route for a request, and say why (stored with the request).
 ///
 /// - `zwork-apex` is always Sol.
@@ -675,7 +683,8 @@ async fn choose_route(
     if tier.alias == "zwork-apex" {
         return (Route::Apex, serde_json::json!({ "reason": "apex" }));
     }
-    if tier.alias == "zwork-nvidia-test" {
+    // Off until NVIDIA_API_KEY is set: without it the tier routes like zwork-auto.
+    if tier.alias == "zwork-nvidia-test" && !state.gateway.nvidia_api_key.is_empty() {
         return (Route::NvidiaTest, serde_json::json!({ "reason": "nvidia_test" }));
     }
     let has_tools = request_has_tools(body);
@@ -684,9 +693,7 @@ async fn choose_route(
     let has_images = latest_has_images(body);
     let to_vision = has_images && state.gateway.vision_for_images;
     let paid = user.is_some_and(|u| plan_rank(&u.tier) > 0);
-    // Signed-in free users run on the free models; the public demo (no user)
-    // and paid plans stay on Flash.
-    let base = if user.is_some() && !paid && state.gateway.free_models { Route::Free } else { Route::Flash };
+    let base = base_route(user.is_some(), paid, state.gateway.free_models);
 
     let (prior, calls_in_run): (Option<String>, i64) = match user {
         Some(u) => sqlx::query_as(
@@ -705,7 +712,9 @@ async fn choose_route(
         .unwrap_or((None, 0)),
         None => (None, 0),
     };
-    let prior = prior.as_deref().and_then(Route::parse);
+    // A run started on Free follows `base`, so ROUTER_FREE_MODELS=0 or an
+    // upgrade mid-run moves it to Flash.
+    let prior = prior.as_deref().and_then(Route::parse).map(|r| if r == Route::Free { base } else { r });
 
     let can_escalate = || async {
         match user {
@@ -8701,10 +8710,20 @@ mod router_tests {
             assert!(route.candidates().last().unwrap().ends_with(":floor"));
         }
         assert_eq!(Route::Free.candidates()[..2], [PARTICLE_FREE, ERNIE_FREE]);
+        assert!(Route::Free.candidates()[..2].iter().all(|m| m.ends_with(":free")));
+        assert_eq!(Route::Free.candidates()[2..], *Route::Flash.candidates());
         assert_eq!(Route::Flash.candidates(), [GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH]);
         assert_eq!(Route::AbHaiku.candidates()[0], CLAUDE_HAIKU);
         assert_eq!(Route::Escalated.candidates()[0], MIMO_PRO);
         assert_eq!(Route::Vision.candidates()[0], GEMINI_FLASH);
+    }
+
+    #[test]
+    fn free_plan_starts_on_free_models_unless_turned_off() {
+        assert_eq!(base_route(true, false, true), Route::Free);
+        assert_eq!(base_route(true, false, false), Route::Flash); // ROUTER_FREE_MODELS=0
+        assert_eq!(base_route(true, true, true), Route::Flash); // paid plan
+        assert_eq!(base_route(false, false, true), Route::Flash); // public demo
     }
 
     #[test]
