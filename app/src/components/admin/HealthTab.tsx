@@ -59,6 +59,25 @@ interface ProviderHealth {
   last_model_id: string | null;
   observed_at: string | null;
 }
+interface ErrorKind {
+  fingerprint: string;
+  kind: string;
+  provider: string;
+  message: string;
+  count: number;
+  app_versions: string[];
+  first_seen: string;
+  last_seen: string;
+  linear_url: string | null;
+}
+
+const ERROR_KIND_LABEL: Record<string, string> = {
+  rate_limit: "Rate limit",
+  provider_error: "Provider error",
+  run_stopped: "Run stopped",
+  crash: "Crash",
+};
+
 interface HealthOverview {
   window_days: number;
   total_requests: number;
@@ -94,6 +113,7 @@ export function HealthTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refres
   const [days, setDays] = useState(7);
   const health = useAdminData<HealthOverview>(apiFetch, `/api/admin/metrics/health?days=${days}`, refreshKey);
   const providers = useAdminData<ProviderHealth[]>(apiFetch, `/api/admin/metrics/providers?days=${days}`, refreshKey);
+  const appErrors = useAdminData<{ kinds: ErrorKind[]; filing: boolean }>(apiFetch, "/api/admin/errors", refreshKey);
   const h = health.data;
 
   const toolbar = (
@@ -254,6 +274,59 @@ export function HealthTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refres
               <ProviderCard key={p.provider_name} p={p} />
             ))}
           </div>
+        )}
+      </div>
+
+      <div>
+        <SectionHeading title="Errors from the app" count={appErrors.data?.kinds.length} className="mt-2" />
+        <p className="-mt-1 mb-3 text-[12.5px] text-ink-muted">
+          Last 7 days, grouped by kind.{" "}
+          {appErrors.data && !appErrors.data.filing && "Filing to Linear is off until LINEAR_API_KEY is set on the server."}
+        </p>
+        {!appErrors.data ? (
+          <TabStatus loading={appErrors.loading} error={appErrors.error} onRetry={appErrors.reload} />
+        ) : (
+          <DataTable
+            rows={appErrors.data.kinds}
+            rowKey={(e) => e.fingerprint}
+            defaultSort={{ key: "last_seen", dir: "desc" }}
+            empty="No errors reported in the last 7 days."
+            exportName="app-errors-7d"
+            columns={[
+              { key: "kind", label: "Kind", render: (e) => ERROR_KIND_LABEL[e.kind] ?? e.kind },
+              { key: "provider", label: "Provider", render: (e) => e.provider || "—" },
+              {
+                key: "message",
+                label: "Message",
+                render: (e) => (
+                  <span className="block max-w-[28rem] truncate font-mono text-[12px]" title={e.message}>
+                    {e.message}
+                  </span>
+                ),
+              },
+              { key: "count", label: "Reports", numeric: true, render: (e) => formatNumber(e.count) },
+              {
+                key: "app_versions",
+                label: "Versions",
+                value: (e) => e.app_versions.join(" "),
+                render: (e) => e.app_versions.join(", ") || "—",
+              },
+              { key: "last_seen", label: "Last seen", render: (e) => formatRelative(e.last_seen) },
+              {
+                key: "linear_url",
+                label: "Issue",
+                noSort: true,
+                render: (e) =>
+                  e.linear_url ? (
+                    <a className="underline hover:text-ink" href={e.linear_url} target="_blank" rel="noreferrer">
+                      {e.linear_url.match(/[A-Z]+-\d+/)?.[0] ?? "Open"}
+                    </a>
+                  ) : (
+                    <span className="text-ink-faint">Not filed</span>
+                  ),
+              },
+            ]}
+          />
         )}
       </div>
     </div>

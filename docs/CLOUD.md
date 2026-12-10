@@ -281,6 +281,9 @@ STRIPE_PRICE_PRO_ANNUAL=price_...
 OPENROUTER_API_KEY=...
 # Team-only models; leave unset to keep them off (see "Team models").
 NVIDIA_API_KEY=
+# Files app error reports in Linear; leave unset to only store them (see "Error reports").
+LINEAR_API_KEY=
+LINEAR_TEAM_KEY=THE
 
 AUTH_INTERNAL_BASE=http://better_auth:3000/api/auth
 AUTH_SESSION_URL=http://better_auth:3000/api/auth/get-session
@@ -315,6 +318,32 @@ Notes:
 - Stripe billing is only ready when `STRIPE_SECRET_KEY` and at least `STRIPE_PRICE_PRO_MONTHLY` are set
 - zWork Router is only ready when `OPENROUTER_API_KEY` is set
 - team models stay off until `NVIDIA_API_KEY` is set
+- error reports are stored and grouped without `LINEAR_API_KEY`, but not filed in Linear
+
+## Error reports
+
+The desktop app reports unexpected errors on its own: a run that fails (rate
+limit, provider error, a run that stops) and crashes. Stop and a cancelled
+approval are never reported. It is on by default; Settings > Privacy > "Send
+error reports" turns it off (`error_reports_enabled`).
+
+- **What is sent:** kind, provider name, the error message, app version, OS and
+  the install id. The app scrubs the message with the Send logs scrubber (saved
+  keys, the home folder, key-shaped text) and also removes paths and file
+  names, and cuts it to 300 characters. Debug builds only send with
+  `ZWORK_ERROR_REPORTS=1`.
+- **Limits:** the app sends at most 10 an hour and the same error once an
+  hour. The API takes 30 an hour per install and caps each IP.
+- **Grouping:** `POST /api/errors/report` (no sign-in) keys each report by a
+  fingerprint: kind + provider + the message lowercased with ids and numbers
+  stripped. One row per fingerprint in `error_kinds` keeps a count, the last
+  20 app versions, first and last seen.
+- **Linear:** with `LINEAR_API_KEY` set, a new kind opens an issue in team
+  `LINEAR_TEAM_KEY` (default `THE`) and later reports update its count and
+  versions, at most once an hour. Without the key nothing is filed. The key is
+  a server secret: never in the repo or logs.
+- **Admin:** `GET /api/admin/errors` lists kinds seen in the last 7 days; the
+  Health tab shows them with a link to the Linear issue.
 
 ## Deployment
 
@@ -417,6 +446,7 @@ All gated by `ensure_owner_or_service`. Endpoints with a window take `?days=N`
 | `GET /api/admin/metrics/finance` | 365 | Upstream spend vs revenue: window and previous window, month-to-date with projection, last month, spend by tier (free/pro/max) and paying vs not, daily spend by tier, spend by model, top spenders, paying users who cost more than they pay, and how much traffic is unpriced |
 | `GET /api/admin/metrics/downloads` | | GitHub release downloads (installers by platform and release, update bundles, update checks), stars/forks/issues, daily deltas from `release_download_snapshots`, app versions and OSes seen by the gateway in the last 7 days |
 | `GET /api/admin/metrics/funnel` | 365 | Signup → first request → active on 3+ days → subscribed for users who signed up in the window, median hours to first request, and weekly retention for the last 8 signup cohorts |
+| `GET /api/admin/errors` | 7 | Error kinds the app reported (see "Error reports"): count, app versions, last seen, Linear link |
 | `GET /api/admin/metrics/status` | | Every public host probed from the server (expected status per host), database size and largest tables, and which integrations and providers are configured |
 | `GET /api/admin/metrics/jobs` | 365 | Runs, requests, users and spend by trigger (`schedule`, `chat`, `background`, `untagged`), runs per day by trigger, users with a scheduled run per week, top schedulers, and the last 24 hours' telemetry gaps (no version, no OS, no trigger, share stored as continuations) |
 | `GET /api/admin/users` | | Full user table with usage + subscription summary, 30-day runs and scheduled runs, the latest app version seen, and free months of Pro (`free_pro_until`, `free_pro_note`). `tier` here is the stored plan, without free months |

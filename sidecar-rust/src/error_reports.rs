@@ -106,9 +106,17 @@ pub fn report_crash(message: &str, location: &str) {
 
 fn send(kind: &str, provider: &str, message: &str, suffix: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-    let settings = crate::settings::load();
-    if !settings.error_reports_enabled || cfg!(test) {
+    let mut settings = crate::settings::load();
+    // Debug builds (local runs, the e2e suite) only send when asked to, so
+    // testing doesn't fill the real error list.
+    let debug_quiet = cfg!(debug_assertions) && std::env::var("ZWORK_ERROR_REPORTS").as_deref() != Ok("1");
+    if !settings.error_reports_enabled || cfg!(test) || debug_quiet {
         return;
+    }
+    if settings.telemetry_install_id.is_empty() {
+        // Settings saved before error reports existed have no install id yet;
+        // saving makes one, so the cloud can cap reports per install.
+        crate::settings::save(&mut settings);
     }
     let mut secrets: Vec<String> = settings.api_keys.values().cloned().collect();
     secrets.extend(std::env::var("ZWORK_SIDECAR_TOKEN").ok());
