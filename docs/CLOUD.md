@@ -120,7 +120,9 @@ cost is kept out of the free pool.
 that limit is spent included) moves on to the next model, so free users end up
 on paid `flash` rather than seeing an error. `ROUTER_FREE_MODELS=0` turns the
 `free` route off, runs already under way included. A hand-back from
-`escalated` returns a free user to `free`.
+`escalated` returns a free user to `free`. A call with an image in its newest
+messages (a screenshot) goes to `flash` instead, since we can't confirm the free
+models read images; the run's next text-only call returns to `free`.
 
 Retired ids map to `zwork-auto`: `zwork-flash`, `zwork-pro`, `zwork-ultra`,
 `zwork-ultimate`, `zwork-vision`, and the upstream ids older installs pinned.

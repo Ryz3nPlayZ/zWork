@@ -652,9 +652,10 @@ async fn free_escalations_used(state: &AppState, user_id: &str) -> Result<i64, S
 
 /// The cheap route a run starts on. Signed-in free users run on the free
 /// models (unless `ROUTER_FREE_MODELS=0`); the public demo (no user) and
-/// paid plans stay on Flash.
-fn base_route(signed_in: bool, paid: bool, free_models: bool) -> Route {
-    if signed_in && !paid && free_models { Route::Free } else { Route::Flash }
+/// paid plans stay on Flash. A call with an image in its newest messages
+/// also stays on Flash: we can't confirm the free models read images.
+fn base_route(signed_in: bool, paid: bool, free_models: bool, has_images: bool) -> Route {
+    if signed_in && !paid && free_models && !has_images { Route::Free } else { Route::Flash }
 }
 
 /// Pick the route for a request, and say why (stored with the request).
@@ -693,7 +694,7 @@ async fn choose_route(
     let has_images = latest_has_images(body);
     let to_vision = has_images && state.gateway.vision_for_images;
     let paid = user.is_some_and(|u| plan_rank(&u.tier) > 0);
-    let base = base_route(user.is_some(), paid, state.gateway.free_models);
+    let base = base_route(user.is_some(), paid, state.gateway.free_models, has_images);
 
     let (prior, calls_in_run): (Option<String>, i64) = match user {
         Some(u) => sqlx::query_as(
@@ -712,9 +713,10 @@ async fn choose_route(
         .unwrap_or((None, 0)),
         None => (None, 0),
     };
-    // A run started on Free follows `base`, so ROUTER_FREE_MODELS=0 or an
-    // upgrade mid-run moves it to Flash.
-    let prior = prior.as_deref().and_then(Route::parse).map(|r| if r == Route::Free { base } else { r });
+    // Free and Flash runs follow `base`, so ROUTER_FREE_MODELS=0 or an upgrade
+    // mid-run moves a run to Flash, and a free run that went to Flash for a
+    // screenshot comes back to Free on its next text-only call.
+    let prior = prior.as_deref().and_then(Route::parse).map(|r| if matches!(r, Route::Free | Route::Flash) { base } else { r });
 
     let can_escalate = || async {
         match user {
@@ -8720,10 +8722,26 @@ mod router_tests {
 
     #[test]
     fn free_plan_starts_on_free_models_unless_turned_off() {
-        assert_eq!(base_route(true, false, true), Route::Free);
-        assert_eq!(base_route(true, false, false), Route::Flash); // ROUTER_FREE_MODELS=0
-        assert_eq!(base_route(true, true, true), Route::Flash); // paid plan
-        assert_eq!(base_route(false, false, true), Route::Flash); // public demo
+        assert_eq!(base_route(true, false, true, false), Route::Free);
+        assert_eq!(base_route(true, false, false, false), Route::Flash); // ROUTER_FREE_MODELS=0
+        assert_eq!(base_route(true, true, true, false), Route::Flash); // paid plan
+        assert_eq!(base_route(false, false, true, false), Route::Flash); // public demo
+    }
+
+    #[test]
+    fn free_plan_calls_with_a_new_image_go_to_flash() {
+        let screenshot = serde_json::json!({ "messages": [
+            { "role": "user", "content": "what's on my screen?" },
+            { "role": "assistant", "content": "", "tool_calls": [{ "id": "c1" }] },
+            { "role": "tool", "tool_call_id": "c1", "content": [{ "type": "image_url", "image_url": { "url": "data:image/png;base64,AA" } }] },
+        ]});
+        let mut later = screenshot.clone();
+        let msgs = later["messages"].as_array_mut().unwrap();
+        msgs.push(serde_json::json!({ "role": "assistant", "content": "It shows a spreadsheet." }));
+        msgs.push(serde_json::json!({ "role": "user", "content": "thanks" }));
+        assert_eq!(base_route(true, false, true, latest_has_images(&screenshot)), Route::Flash);
+        // Once the model has replied, the old screenshot no longer counts.
+        assert_eq!(base_route(true, false, true, latest_has_images(&later)), Route::Free);
     }
 
     #[test]
