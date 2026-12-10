@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Badge, Button, SearchField, Segmented, useConfirm } from "../page/Page";
 import {
   DataTable,
@@ -147,12 +148,12 @@ export function UsersTab({
     <div className="space-y-4">
       <TabToolbar
         right={
-          <>
+          <div className="flex items-center gap-2">
             <SearchField value={q} onChange={setQ} placeholder="Search name, email, user or Stripe id" />
-            <Button onClick={() => void newTeamCode()} disabled={codeBusy}>
+            <Button className="shrink-0" onClick={() => void newTeamCode()} disabled={codeBusy}>
               {codeBusy ? "Making code…" : "Make team code"}
             </Button>
-          </>
+          </div>
         }
       >
         <Segmented
@@ -305,7 +306,8 @@ export function UsersTab({
           },
         ]}
       />
-      {confirmDialog}
+      {/* Portaled so the overlay covers the whole window, not just the page box. */}
+      {confirmDialog && createPortal(confirmDialog, document.body)}
     </div>
   );
 }
