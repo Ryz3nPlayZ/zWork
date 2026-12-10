@@ -3364,6 +3364,7 @@ mod tests {
             assert_eq!(router_real_model(retired), "zwork-auto");
         }
         assert_eq!(router_real_model("something-else"), "zwork-auto");
+        assert_eq!(router_real_model("zwork-team-kimi"), "zwork-team-kimi", "team ids reach the cloud as-is");
     }
 
     #[test]

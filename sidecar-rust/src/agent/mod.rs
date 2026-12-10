@@ -42,8 +42,12 @@ fn log_agent_event(chat_id: &str, run_id: &str, event: &str, payload: Value) {
 /// the zWork Cloud Router serves: `zwork-apex`, or the auto router, which
 /// picks the upstream model for each run itself. Retired tier ids and the
 /// upstream ids older installs pinned all mean auto; unknown ids fall back to
-/// it WITH a log line.
+/// it WITH a log line. Team-only ids (`zwork-team-*`) pass through: the
+/// cloud decides who may use them.
 fn router_real_model(model_id: &str) -> String {
+    if model_id.starts_with("zwork-team-") {
+        return model_id.to_string();
+    }
     match model_id {
         "zwork-apex" => "zwork-apex",
         "zwork-auto" | "zwork-flash" | "zwork-pro" | "zwork-ultra" | "zwork-ultimate" | "zwork-vision"

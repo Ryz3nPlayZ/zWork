@@ -505,6 +505,7 @@ pub async fn get_providers() -> impl IntoResponse {
             // Keyed on the lineup slot, not the upstream model it's pinned to.
             let blurb = match m.id.as_str() {
                 "zwork-apex" => "Smartest",
+                id if id.starts_with("zwork-team-") => "Team only · for testing",
                 _ => "Picks the right model for each task",
             };
             if cred.is_some() { blurb.to_string() } else { format!("{blurb} · sign in to zWork to use") }
