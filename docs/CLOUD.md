@@ -60,7 +60,7 @@ flowchart TD
 
 Clients see two hosted models, and the gateway (`choose_route` in
 `cloud-src/api/src/main.rs`) decides what serves them. Every upstream is an
-OpenRouter id with `:floor` routing.
+OpenRouter id with `:floor` routing, except the free models (`:free`).
 
 | App id | Name | Plans | Served by |
 |---|---|---|---|
@@ -77,6 +77,7 @@ only moves up, with one exception: the hand-back below.
 | Route | Model | When |
 |---|---|---|
 | `flash` | `z-ai/glm-5.3-flash`, then `deepseek/deepseek-v4.1-flash-1017`, then `deepseek/deepseek-v4.1-flash` | the default |
+| `free` | `particle-ai/particle-1:free`, then `baidu/ernie-5.5-flash-preview:free`, then the three `flash` models | instead of `flash` for signed-in free-plan users, unless `ROUTER_FREE_MODELS=0` |
 | `vision` | `google/gemini-3.8-flash` | only with `ROUTER_VISION_FOR_IMAGES=1`: a new image in the latest messages |
 | `escalated` | `xiaomi/mimo-v2.6-pro` | see below |
 | `ab-luna`, `ab-haiku`, `ab-glm` | `openai/gpt-6-luna`, `anthropic/claude-haiku-5.5`, `z-ai/glm-5.3-flash` | `ROUTER_AB_PERCENT` of paid runs (0 by default), by run id, split three ways, to compare cost and completion with `flash` |
@@ -113,6 +114,13 @@ Only requests that carry `tools` are classified or escalated, so plain chat
 (the web app included) always stays on `flash`. Paid plans escalate freely. A
 free user gets `FREE_ESCALATIONS_30D` escalated runs per 30 days, and their
 cost is kept out of the free pool.
+
+**Free models.** OpenRouter's free models cost nothing but share one limit of
+1,000 requests a day across the whole account; any failed call (the 429 when
+that limit is spent included) moves on to the next model, so free users end up
+on paid `flash` rather than seeing an error. `ROUTER_FREE_MODELS=0` turns the
+`free` route off, runs already under way included. A hand-back from
+`escalated` returns a free user to `free`.
 
 Retired ids map to `zwork-auto`: `zwork-flash`, `zwork-pro`, `zwork-ultra`,
 `zwork-ultimate`, `zwork-vision`, and the upstream ids older installs pinned.
@@ -244,6 +252,8 @@ ROUTER_AB_PERCENT=0
 ROUTER_ESCALATE_AFTER_CALLS=60
 ROUTER_ESCALATED_HANDBACK_CALLS=6
 ROUTER_VISION_FOR_IMAGES=0
+ROUTER_FREE_MODELS=1
+NVIDIA_API_KEY=
 MAX_CONCURRENT_ROOT_RUNS=3
 DEV_COUPON_CODES=zwork-dev-pro
 
@@ -257,6 +267,7 @@ Notes:
 - Better Auth sends a verification **link**, not a numeric code
 - Stripe billing is only ready when `STRIPE_SECRET_KEY` and at least `STRIPE_PRICE_PRO_MONTHLY` are set
 - zWork Router is only ready when `OPENROUTER_API_KEY` is set
+- `NVIDIA_API_KEY` is only for the hidden `zwork-nvidia-test` tier (Pro and Max, in no model list); leave it empty and that tier routes like `zwork-auto`
 
 ## Deployment
 
