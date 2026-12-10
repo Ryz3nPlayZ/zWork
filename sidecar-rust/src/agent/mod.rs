@@ -544,15 +544,18 @@ pub async fn spawn_subagent(
     task: &str,
     model_id: &str,
     tx: &mpsc::Sender<Value>,
+    stop: crate::harness::types::AbortSignal,
 ) -> Result<String, String> {
-    harness_turn::spawn_subagent(chat_id, parent_run_id, task, model_id, tx).await
+    harness_turn::spawn_subagent(chat_id, parent_run_id, task, model_id, tx, stop).await
 }
 
 /// RAII guard that unregisters a chat's run from the watchdog when the agent
-/// turn ends (normally or via panic), preventing stale handles.
-struct RunGuard(String);
+/// turn ends (normally, via panic, or aborted by Stop or the scheduler's
+/// timeout), preventing stale handles, and stops the turn's sub-agents.
+struct RunGuard(String, crate::harness::types::AbortSignal);
 impl Drop for RunGuard {
     fn drop(&mut self) {
+        self.1.abort();
         crate::watchdog::unregister_run(&self.0);
         // Clear per-run approved commands so they don't leak into the next run.
         clear_approved_commands(&self.0);

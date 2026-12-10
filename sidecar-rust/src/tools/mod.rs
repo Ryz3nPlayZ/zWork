@@ -866,10 +866,13 @@ pub fn execute_tool(
     name: &str,
     params: Value,
     chat_id: &str,
+    // Fires when the turn ends or is stopped; a running sub-agent stops with it.
+    stop: &crate::harness::types::AbortSignal,
 ) -> impl Stream<Item = Result<Value, Infallible>> {
     let (tx, rx) = mpsc::channel(100);
     let name = name.to_string();
     let chat_id = chat_id.to_string();
+    let stop = stop.clone();
     
     tokio::spawn(async move {
         let tool_id = format!("tool_{}_{}", name, uuid::Uuid::new_v4().simple());
@@ -1168,7 +1171,7 @@ pub fn execute_tool(
                         let s = crate::settings::load();
                         if !s.default_model.is_empty() { s.default_model } else { "deepseek-flash".to_string() }
                     });
-                match crate::agent::spawn_subagent(&chat_id, &chat_id, &desc, &model_id, &tx).await {
+                match crate::agent::spawn_subagent(&chat_id, &chat_id, &desc, &model_id, &tx, stop.clone()).await {
                     Ok(result) => Ok(format!("Sub-agent completed the task. Result:\n\n{}", result)),
                     Err(e) => Err(format!("Sub-agent failed: {}", e)),
                 }
