@@ -25,7 +25,7 @@ import { RevenueTab } from "./admin/RevenueTab";
 import { EngagementTab } from "./admin/EngagementTab";
 import { LiveTab } from "./admin/LiveTab";
 import { AuditTab } from "./admin/AuditTab";
-import { UsersTab } from "./admin/UsersTab";
+import { UsersTab, type FreeMonths } from "./admin/UsersTab";
 import { ModelsTab, UsageTab } from "./admin/UsageTab";
 import { OverviewTab } from "./admin/OverviewTab";
 import { FinanceTab } from "./admin/FinanceTab";
@@ -143,6 +143,21 @@ export function AdminPage({ standalone = false }: { standalone?: boolean }) {
       });
       if (res.status === 401) signOutLocal();
       if (!res.ok) throw new Error(await errorText(res));
+    },
+    [token, signOutLocal],
+  );
+
+  /** Gives `months` free months of Pro, or ends them now when `months` is null. */
+  const setFreeMonths = useCallback(
+    async (userId: string, months: number | null, note: string): Promise<FreeMonths> => {
+      const res = await fetch(`${API_BASE}/api/admin/users/${encodeURIComponent(userId)}/free-months`, {
+        method: months === null ? "DELETE" : "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: months === null ? undefined : JSON.stringify({ months, note }),
+      });
+      if (res.status === 401) signOutLocal();
+      if (!res.ok) throw new Error(await errorText(res));
+      return res.json();
     },
     [token, signOutLocal],
   );
@@ -368,7 +383,7 @@ export function AdminPage({ standalone = false }: { standalone?: boolean }) {
             {tab === "revenue" && <RevenueTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "growth" && <GrowthTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "jobs" && <JobsTab apiFetch={apiFetch} refreshKey={refreshKey} />}
-            {tab === "users" && <UsersTab apiFetch={apiFetch} refreshKey={refreshKey} setTier={setTier} />}
+            {tab === "users" && <UsersTab apiFetch={apiFetch} refreshKey={refreshKey} setTier={setTier} setFreeMonths={setFreeMonths} />}
             {tab === "usage" && <UsageTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "models" && <ModelsTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "engagement" && <EngagementTab apiFetch={apiFetch} refreshKey={refreshKey} />}

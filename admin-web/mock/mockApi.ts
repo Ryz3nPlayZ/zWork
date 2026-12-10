@@ -41,7 +41,7 @@ const round = (n: number, d = 2) => Number(n.toFixed(d));
 
 function users() {
   const r = rng(7);
-  return Array.from({ length: 64 }, (_, i) => {
+  const list = Array.from({ length: 64 }, (_, i) => {
     const first = FIRST[i % FIRST.length];
     const last = LAST[(i * 5) % LAST.length];
     const tier = r() < 0.72 ? "free" : r() < 0.75 ? "pro" : "max";
@@ -71,8 +71,14 @@ function users() {
       runs_30d: runs,
       scheduled_runs_30d: scheduled,
       app_version: requests ? (r() < 0.6 ? "0.6.0" : r() < 0.7 ? "0.5.3" : "0.5.2") : null,
+      free_pro_until: null as string | null,
+      free_pro_note: null as string | null,
     };
   });
+  // One Free user has free months of Pro running.
+  const comped = list.find((u) => u.tier === "free");
+  if (comped) Object.assign(comped, { free_pro_until: iso(Date.now() + 40 * DAY), free_pro_note: "Beta tester, thanks for the bug reports" });
+  return list;
 }
 
 // The router started tagging runs (x-zwork-trigger) five days ago; older
@@ -698,6 +704,7 @@ function overview() {
 }
 
 const tierOverrides = new Map<string, string>();
+const freeMonths = new Map<string, { free_pro_until: string | null; free_pro_note: string | null }>();
 const audit: Record<string, unknown>[] = [
   { id: "a1", actor_email: "owner@example.com", action: "admin_login", target_user_id: null, metadata: { ip: "203.0.113.7" }, created_at: iso(Date.now() - 3 * 3600_000) },
   { id: "a2", actor_email: "owner@example.com", action: "tier_change", target_user_id: "usr_0000000000", metadata: { from: "free", to: "pro" }, created_at: iso(Date.now() - 2 * DAY) },
@@ -755,7 +762,27 @@ export function mockAdminApi(): Plugin {
         if (path === "/api/admin/usage/by-model") return send(res, 200, usageByModel(Math.min(days, 365)));
         if (path === "/api/admin/audit") return send(res, 200, audit);
         if (path === "/api/admin/users") {
-          return send(res, 200, users().map((u) => ({ ...u, tier: tierOverrides.get(u.user_id) ?? u.tier })));
+          return send(res, 200, users().map((u) => ({ ...u, tier: tierOverrides.get(u.user_id) ?? u.tier, ...freeMonths.get(u.user_id) })));
+        }
+        const free = path.match(/^\/api\/admin\/users\/([^/]+)\/free-months$/);
+        if (free && (req.method === "POST" || req.method === "DELETE")) {
+          const id = decodeURIComponent(free[1]);
+          const u = users().find((x) => x.user_id === id);
+          if (!u) return send(res, 404, { error: "user not found" });
+          const prev = freeMonths.get(id) ?? { free_pro_until: u.free_pro_until, free_pro_note: u.free_pro_note };
+          if (req.method === "DELETE") {
+            freeMonths.set(id, { free_pro_until: null, free_pro_note: null });
+            audit.unshift({ id: `a${Date.now()}`, actor_email: "owner@example.com", action: "free_months_end", target_user_id: id, metadata: { was_until: prev.free_pro_until, note: prev.free_pro_note }, created_at: iso(Date.now()) });
+            return send(res, 200, freeMonths.get(id));
+          }
+          const { months, note } = await readJson(req);
+          if (typeof months !== "number" || months < 1 || months > 24) return send(res, 400, { error: "months must be 1 to 24" });
+          if (typeof note !== "string" || !note.trim()) return send(res, 400, { error: "a note of up to 200 characters is required" });
+          const from = prev.free_pro_until && Date.parse(prev.free_pro_until) > Date.now() ? new Date(prev.free_pro_until) : new Date();
+          from.setMonth(from.getMonth() + months);
+          freeMonths.set(id, { free_pro_until: from.toISOString(), free_pro_note: note.trim() });
+          audit.unshift({ id: `a${Date.now()}`, actor_email: "owner@example.com", action: "free_months_grant", target_user_id: id, metadata: { months, note: note.trim(), previous_until: prev.free_pro_until, until: from.toISOString() }, created_at: iso(Date.now()) });
+          return send(res, 200, freeMonths.get(id));
         }
         const tier = path.match(/^\/api\/admin\/users\/([^/]+)\/tier$/);
         if (tier && req.method === "PUT") {

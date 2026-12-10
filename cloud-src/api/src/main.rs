@@ -1208,6 +1208,9 @@ struct AdminUserRow {
     scheduled_runs_30d: i64,
     /// App version of the user's latest tagged request.
     app_version: Option<String>,
+    /// Free months of Pro an admin gave: when they end (past = over) and why.
+    free_pro_until: Option<DateTime<Utc>>,
+    free_pro_note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1438,6 +1441,19 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
         r#"
         ALTER TABLE app_users
         ADD COLUMN IF NOT EXISTS admin_tier TEXT CHECK (admin_tier IN ('free', 'pro', 'max'));
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // Free months of Pro an admin gave. Kept apart from `tier` so Stripe
+    // events never touch them, and read as Pro only while `free_pro_until`
+    // is in the future (see APP_USER_COLUMNS), so they end on their own.
+    sqlx::query(
+        r#"
+        ALTER TABLE app_users
+        ADD COLUMN IF NOT EXISTS free_pro_until TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS free_pro_note TEXT;
         "#,
     )
     .execute(db)
@@ -2051,18 +2067,15 @@ async fn session_user_from_cookie(state: &AppState, headers: &HeaderMap) -> Opti
 }
 
 async fn app_user_from_desktop_token(state: &AppState, token: &str) -> Option<AppUser> {
-    let user = sqlx::query_as::<_, AppUser>(
+    let user = sqlx::query_as::<_, AppUser>(&format!(
         r#"
-        SELECT u.user_id, u.email, u.name, u.tier, u.coupon_code,
-               u.stripe_customer_id, u.subscription_id, u.subscription_status,
-               u.subscription_price_id, u.subscription_current_period_end,
-               u.created_at, u.updated_at
-        FROM desktop_access_tokens t
-        JOIN app_users u ON u.user_id = t.user_id
-        WHERE t.token = $1
-          AND t.expires_at > NOW()
-        "#,
-    )
+        SELECT {APP_USER_COLUMNS} FROM app_users
+        WHERE user_id = (
+            SELECT user_id FROM desktop_access_tokens
+            WHERE token = $1 AND expires_at > NOW()
+        )
+        "#
+    ))
     .bind(token)
     .fetch_optional(&state.db)
     .await
@@ -2162,7 +2175,12 @@ fn run_id_from_headers(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
-const APP_USER_COLUMNS: &str = "user_id, email, name, tier, coupon_code, \
+/// Every read of a person's plan goes through these columns. `tier` here
+/// counts free months of Pro while they run (`plan_with_free_months` spells
+/// the rule out for the tests); the stored `tier` is what they pay for or an
+/// admin pinned.
+const APP_USER_COLUMNS: &str = "user_id, email, name, \
+     CASE WHEN tier = 'free' AND free_pro_until > NOW() THEN 'pro' ELSE tier END AS tier, coupon_code, \
      stripe_customer_id, subscription_id, subscription_status, \
      subscription_price_id, subscription_current_period_end, created_at, updated_at";
 
@@ -2539,6 +2557,7 @@ async fn resolve_usage_limits(state: &AppState, plan: &str) -> UsageLimits {
                 FROM gateway_requests gr
                 JOIN app_users au ON au.user_id = gr.user_id
                 WHERE au.tier = 'free'
+                  AND (au.free_pro_until IS NULL OR au.free_pro_until <= NOW())
                   AND gr.created_at >= NOW() - INTERVAL '7 days'
                 "#,
             )
@@ -4310,6 +4329,30 @@ fn effective_plan(admin_tier: Option<&str>, paid_tier: &str) -> String {
     }
 }
 
+/// When free months of Pro end after giving `months` more: counted from the
+/// current end while some are still running, else from now.
+fn free_months_end(
+    current_end: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    months: u32,
+) -> Option<DateTime<Utc>> {
+    current_end
+        .filter(|end| *end > now)
+        .unwrap_or(now)
+        .checked_add_months(chrono::Months::new(months))
+}
+
+/// The plan the app sees: free months lift Free to Pro until they end and
+/// never touch a paid or pinned plan. `tier` is the stored one (what Stripe
+/// and admins set). APP_USER_COLUMNS is what runs; this spells it out for the tests.
+#[cfg(test)]
+fn plan_with_free_months(tier: &str, free_pro_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match free_pro_until {
+        Some(end) if end > now && tier == "free" => "pro".to_string(),
+        _ => tier.to_string(),
+    }
+}
+
 /// Whether a Stripe subscription event may change an account. An account
 /// tracks one subscription. While that one is live, events for any other
 /// subscription leave the account alone, unless the other one is live and
@@ -4837,19 +4880,16 @@ async fn redeem_coupon(
         return Err((StatusCode::FORBIDDEN, "invalid_access_code".to_string()));
     }
 
-    let user = sqlx::query_as::<_, AppUser>(
+    let user = sqlx::query_as::<_, AppUser>(&format!(
         r#"
         UPDATE app_users
         SET tier = CASE WHEN tier = 'max' THEN 'max' ELSE 'pro' END,
             coupon_code = $2,
             updated_at = NOW()
         WHERE user_id = $1
-        RETURNING user_id, email, name, tier, coupon_code,
-                  stripe_customer_id, subscription_id, subscription_status,
-                  subscription_price_id, subscription_current_period_end,
-                  created_at, updated_at
-        "#,
-    )
+        RETURNING {APP_USER_COLUMNS}
+        "#
+    ))
     .bind(&user.user_id)
     .bind(code)
     .fetch_one(&state.db)
@@ -4987,10 +5027,13 @@ async fn admin_list_users(
             COUNT(DISTINCT g.run_id) FILTER (WHERE g.created_at > NOW() - INTERVAL '30 days' AND g.run_trigger = 'schedule')::bigint as scheduled_runs_30d,
             (ARRAY_AGG(g.app_version ORDER BY g.created_at DESC) FILTER (WHERE COALESCE(g.app_version, '') <> ''))[1] as app_version,
             u.stripe_customer_id,
-            u.subscription_status
+            u.subscription_status,
+            u.free_pro_until,
+            u.free_pro_note
         FROM app_users u
         LEFT JOIN gateway_requests g ON u.user_id = g.user_id
-        GROUP BY u.user_id, u.email, u.name, u.tier, u.created_at, u.stripe_customer_id, u.subscription_status
+        GROUP BY u.user_id, u.email, u.name, u.tier, u.created_at, u.stripe_customer_id, u.subscription_status,
+                 u.free_pro_until, u.free_pro_note
         ORDER BY u.created_at DESC
         "#
     )
@@ -5016,6 +5059,8 @@ async fn admin_list_users(
             runs_30d: row.get("runs_30d"),
             scheduled_runs_30d: row.get("scheduled_runs_30d"),
             app_version: row.get("app_version"),
+            free_pro_until: row.get("free_pro_until"),
+            free_pro_note: row.get("free_pro_note"),
         }
     })
     .collect();
@@ -5185,6 +5230,118 @@ async fn admin_update_user_tier(
     .await;
 
     Ok(Json(user))
+}
+
+#[derive(Deserialize)]
+struct AdminFreeMonthsRequest {
+    months: u32,
+    note: String,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct AdminFreeMonths {
+    free_pro_until: Option<DateTime<Utc>>,
+    free_pro_note: Option<String>,
+}
+
+/// Give someone free months of Pro, added after any they still have. They
+/// end on their own (see APP_USER_COLUMNS); Stripe events never touch them.
+async fn admin_grant_free_months(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+    Json(body): Json<AdminFreeMonthsRequest>,
+) -> Result<Json<AdminFreeMonths>, (StatusCode, String)> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers)
+        .await
+        .map_err(|status| (status, "forbidden".to_string()))?;
+    let note = body.note.trim();
+    if !(1..=24).contains(&body.months) {
+        return Err((StatusCode::BAD_REQUEST, "months must be 1 to 24".to_string()));
+    }
+    if note.is_empty() || note.chars().count() > 200 {
+        return Err((StatusCode::BAD_REQUEST, "a note of up to 200 characters is required".to_string()));
+    }
+    let internal = |_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string());
+
+    let mut tx = state.db.begin().await.map_err(internal)?;
+    let current: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT free_pro_until FROM app_users WHERE user_id = $1 FOR UPDATE")
+            .bind(&user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?
+            .ok_or((StatusCode::NOT_FOUND, "user not found".to_string()))?;
+    let until = free_months_end(current, Utc::now(), body.months)
+        .ok_or((StatusCode::BAD_REQUEST, "date out of range".to_string()))?;
+    let grant: AdminFreeMonths = sqlx::query_as(
+        r#"
+        UPDATE app_users SET free_pro_until = $2, free_pro_note = $3, updated_at = NOW()
+        WHERE user_id = $1
+        RETURNING free_pro_until, free_pro_note
+        "#,
+    )
+    .bind(&user_id)
+    .bind(until)
+    .bind(note)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "free_months_grant",
+        Some(&user_id),
+        Some(serde_json::json!({
+            "months": body.months,
+            "note": note,
+            "previous_until": current,
+            "until": until,
+        })),
+    )
+    .await;
+
+    Ok(Json(grant))
+}
+
+/// End someone's free months of Pro now. They go back to what they pay for.
+async fn admin_end_free_months(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Result<Json<AdminFreeMonths>, StatusCode> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
+    let ended: AdminFreeMonths = sqlx::query_as(
+        r#"
+        WITH prev AS (
+            SELECT user_id, free_pro_until, free_pro_note FROM app_users WHERE user_id = $1 FOR UPDATE
+        )
+        UPDATE app_users u SET free_pro_until = NULL, free_pro_note = NULL, updated_at = NOW()
+        FROM prev WHERE u.user_id = prev.user_id
+        RETURNING prev.free_pro_until, prev.free_pro_note
+        "#,
+    )
+    .bind(&user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "free_months_end",
+        Some(&user_id),
+        Some(serde_json::json!({
+            "was_until": ended.free_pro_until,
+            "note": ended.free_pro_note,
+        })),
+    )
+    .await;
+
+    Ok(Json(AdminFreeMonths { free_pro_until: None, free_pro_note: None }))
 }
 
 // ── Admin: operational health metrics ─────────────────────────────────────
@@ -6092,6 +6249,8 @@ async fn admin_metrics_engagement(
                 runs_30d: row.get("runs"),
                 scheduled_runs_30d: row.get("scheduled_runs"),
                 app_version: row.get("app_version"),
+                free_pro_until: None,
+                free_pro_note: None,
             }
         })
         .collect();
@@ -8571,6 +8730,10 @@ async fn main() {
             "/api/admin/users/:user_id/tier",
             put(admin_update_user_tier),
         )
+        .route(
+            "/api/admin/users/:user_id/free-months",
+            post(admin_grant_free_months).delete(admin_end_free_months),
+        )
         .route("/api/admin/audit", get(admin_audit_list))
         .route("/api/admin/log-reports/:code", get(log_reports::admin_get))
         // Composio proxy
@@ -8627,6 +8790,41 @@ mod router_tests {
         assert_eq!(effective_plan(Some("free"), "pro"), "pro");
         // A comp outlives a cancelled subscription.
         assert_eq!(effective_plan(Some("pro"), "free"), "pro");
+    }
+
+    #[test]
+    fn free_months_of_pro() {
+        let day = chrono::Duration::days(1);
+        let now = DateTime::parse_from_rfc3339("2026-01-31T12:00:00Z").unwrap().with_timezone(&Utc);
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+
+        // Grant: months from now (month ends clamp, Jan 31 + 1 = Feb 28).
+        let until = free_months_end(None, now, 1).unwrap();
+        assert_eq!(until, at("2026-02-28T12:00:00Z"));
+        assert_eq!(plan_with_free_months("free", Some(until), now), "pro");
+
+        // Extend: from the current end, not from now.
+        assert_eq!(free_months_end(Some(at("2026-05-01T00:00:00Z")), now, 2), Some(at("2026-07-01T00:00:00Z")));
+        // An old grant that already ended: from now again.
+        assert_eq!(free_months_end(Some(now - day), now, 2), Some(at("2026-03-31T12:00:00Z")));
+
+        // Expiry: back to what they pay for, no cron needed.
+        assert_eq!(plan_with_free_months("free", Some(until), until), "free");
+        assert_eq!(plan_with_free_months("pro", Some(now - day), now), "pro");
+
+        // Never lowers a paid or pinned plan.
+        assert_eq!(plan_with_free_months("max", Some(until), now), "max");
+        assert_eq!(plan_with_free_months("pro", Some(until), now), "pro");
+
+        // Stripe renewal or cancellation rewrites only `tier`; the grant holds
+        // until its end, then they get what the subscription pays for.
+        for stripe in ["free", "pro"] {
+            let tier = effective_plan(None, stripe);
+            assert_eq!(plan_with_free_months(&tier, Some(until), now), "pro");
+            assert_eq!(plan_with_free_months(&tier, Some(until), until + day), stripe);
+        }
+        let max = effective_plan(None, "max");
+        assert_eq!(plan_with_free_months(&max, Some(until), now), "max");
     }
 
     #[test]

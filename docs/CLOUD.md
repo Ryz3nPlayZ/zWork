@@ -379,11 +379,13 @@ All gated by `ensure_owner_or_service`. Endpoints with a window take `?days=N`
 | `GET /api/admin/metrics/funnel` | 365 | Signup → first request → active on 3+ days → subscribed for users who signed up in the window, median hours to first request, and weekly retention for the last 8 signup cohorts |
 | `GET /api/admin/metrics/status` | | Every public host probed from the server (expected status per host), database size and largest tables, and which integrations and providers are configured |
 | `GET /api/admin/metrics/jobs` | 365 | Runs, requests, users and spend by trigger (`schedule`, `chat`, `background`, `untagged`), runs per day by trigger, users with a scheduled run per week, top schedulers, and the last 24 hours' telemetry gaps (no version, no OS, no trigger, share stored as continuations) |
-| `GET /api/admin/users` | | Full user table with usage + subscription summary, 30-day runs and scheduled runs, and the latest app version seen |
+| `GET /api/admin/users` | | Full user table with usage + subscription summary, 30-day runs and scheduled runs, the latest app version seen, and free months of Pro (`free_pro_until`, `free_pro_note`). `tier` here is the stored plan, without free months |
 | `GET /api/admin/users/:user_id/activity` | 365 | One user's requests, runs and spend per day, models, triggers, builds (version × OS) and the 15 most recent runs |
 | `GET /api/admin/usage/by-time` | 365 | Daily request/token rollup, newest first |
 | `GET /api/admin/usage/by-model` | 365 | Per-model request/token rollup for the window |
 | `PUT /api/admin/users/:user_id/tier` | | Change a user's tier (`free`, `pro`, `max`; audited). zWork only: it does not touch Stripe. The chosen plan is pinned (`admin_tier`): Stripe events never put the person below it, and never below what they pay for; `auto` unpins it. Stripe's own plan changes are audited too (actor `stripe_webhook`) |
+| `POST /api/admin/users/:user_id/free-months` | | Give free months of Pro: `{ "months": 1-24, "note": "why" }` (note required, up to 200 characters). Added after any free months still running, else from now. Stored apart from `tier` (`free_pro_until`, `free_pro_note`), so Stripe events never touch it; every read of the plan lifts Free to Pro only while `free_pro_until` is in the future, so it ends on its own and never lowers a paid plan. Audited as `free_months_grant` |
+| `DELETE /api/admin/users/:user_id/free-months` | | End free months now; the person falls back to what they pay for. Audited as `free_months_end` with the note |
 | `GET /api/admin/audit?limit=200` | | Recent admin actions (limit 1–1000) |
 
 When you add or change an endpoint, update the matching handler in
