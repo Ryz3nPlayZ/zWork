@@ -8,6 +8,12 @@
   },
   "permissions": {
     "allow": [
+      "Bash",
+      "Edit",
+      "Write",
+      "mcp__Linear",
+      "mcp__claude-code-remote",
+      "mcp__claude-code-remote__*",
       "mcp__linear",
       "mcp__claude_ai_Linear",
       "mcp__Linear__*",
