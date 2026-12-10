@@ -161,13 +161,12 @@ struct GatewayConfig {
     /// Send runs with a new image to the Vision route (Gemini). Off: they
     /// stay on Flash, whose models read images too.
     vision_for_images: bool,
-    /// Free-plan runs go to OpenRouter's free models (Particle, then ERNIE),
-    /// with paid Flash as failover. `ROUTER_FREE_MODELS=0` turns it off.
+    /// Free-plan runs go to OpenRouter's free models, with paid Flash as
+    /// failover. `ROUTER_FREE_MODELS=0` turns it off.
     free_models: bool,
-    /// NVIDIA's API (build.nvidia.com), used only by the hidden
-    /// `zwork-nvidia-test` tier. Empty key: those calls fall through to Flash.
-    nvidia_api_key: String,
-    nvidia_base_url: String,
+    /// The free models, in try order (`ROUTER_FREE_MODEL_LIST`, comma
+    /// separated; default `FREE_MODELS`).
+    free_model_list: Vec<String>,
     /// How far past the budget a run already under way may go.
     continuation_headroom: f64,
     /// Dollars per usage unit shown in the app (≈ one typical Flash message).
@@ -287,8 +286,6 @@ struct HostedTier {
 const HOSTED_TIERS: &[HostedTier] = &[
     HostedTier { alias: "zwork-auto", plan: "free" },
     HostedTier { alias: "zwork-apex", plan: "pro" },
-    // Hidden test tier: NVIDIA-hosted models. Not in any model list.
-    HostedTier { alias: "zwork-nvidia-test", plan: "pro" },
 ];
 
 /// Map a requested model id to its tier. Every retired tier id, and the
@@ -301,7 +298,6 @@ fn hosted_tier(model: &str) -> Option<&'static HostedTier> {
         | "z-ai/glm-5.3-flash" | "gemma4:31b" | "llama-3.2-90b-vision"
         | "meta-llama/llama-4-scout-17b-16e-instruct" => "zwork-auto",
         "zwork-apex" => "zwork-apex",
-        "zwork-nvidia-test" => "zwork-nvidia-test",
         _ => return None,
     };
     HOSTED_TIERS.iter().find(|t| t.alias == alias)
@@ -323,15 +319,19 @@ const GPT_SOL: &str = "openai/gpt-6.2-sol:floor";
 const GPT_LUNA: &str = "openai/gpt-6-luna:floor";
 const GLM_FLASH: &str = "z-ai/glm-5.3-flash:floor";
 const CLAUDE_HAIKU: &str = "anthropic/claude-haiku-5.5:floor";
-/// OpenRouter free models: no charge, but one shared limit of 1,000
-/// requests a day for the whole account, so paid Flash backs them up.
-const PARTICLE_FREE: &str = "particle-ai/particle-1:free";
-const ERNIE_FREE: &str = "baidu/ernie-5.5-flash-preview:free";
-/// Models served by NVIDIA's API instead of OpenRouter (see `upstream_for`).
-const NVIDIA_PREFIX: &str = "nvidia-api:";
-const NV_NEMOTRON_ULTRA: &str = "nvidia-api:nvidia/nemotron-3-ultra-550b-a55b";
-const NV_MINIMAX: &str = "nvidia-api:minimaxai/minimax-m3.1-flash";
-const NV_KIMI: &str = "nvidia-api:moonshotai/kimi-k3.1-pro";
+/// OpenRouter free models, in try order. No charge, but one limit for the
+/// whole account (20 a minute; 1,000 a day once $10 of credits was bought),
+/// so paid Flash backs them up. `ROUTER_FREE_MODEL_LIST` overrides it.
+const FREE_MODELS: &[&str] = &[
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-31b-it:free",
+];
+
+fn free_model_list(env: Option<&str>) -> Vec<String> {
+    let list: Vec<String> = env.unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect();
+    if list.is_empty() { FREE_MODELS.iter().map(|m| m.to_string()).collect() } else { list }
+}
 
 /// Which model serves a run. Chosen on the run's first call and stored on
 /// every request (`gateway_requests.route`), so a run stays on one model and
@@ -351,10 +351,9 @@ enum Route {
     AbGlm,
     /// The `zwork-apex` tier.
     Apex,
-    /// Free-plan runs: OpenRouter's free models, then paid Flash.
+    /// Free-plan runs: OpenRouter's free models (see `route_models`), then
+    /// paid Flash.
     Free,
-    /// The hidden `zwork-nvidia-test` tier.
-    NvidiaTest,
 }
 
 impl Route {
@@ -368,7 +367,6 @@ impl Route {
             Route::AbGlm => "ab-glm",
             Route::Apex => "apex",
             Route::Free => "free",
-            Route::NvidiaTest => "nvidia-test",
         }
     }
 
@@ -382,7 +380,6 @@ impl Route {
             "ab-glm" => Route::AbGlm,
             "apex" => Route::Apex,
             "free" => Route::Free,
-            "nvidia-test" => Route::NvidiaTest,
             _ => return None,
         })
     }
@@ -397,9 +394,8 @@ impl Route {
             Route::AbHaiku => &[CLAUDE_HAIKU, DEEPSEEK_FLASH],
             Route::AbGlm => &[GLM_FLASH, DEEPSEEK_FLASH],
             Route::Apex => &[GPT_SOL],
-            // Fails over to the whole Flash route.
-            Route::Free => &[PARTICLE_FREE, ERNIE_FREE, GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
-            Route::NvidiaTest => &[NV_NEMOTRON_ULTRA, NV_MINIMAX, NV_KIMI, GLM_FLASH],
+            // The paid fallback; `route_models` puts the free models first.
+            Route::Free => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
         }
     }
 }
@@ -684,10 +680,6 @@ async fn choose_route(
     if tier.alias == "zwork-apex" {
         return (Route::Apex, serde_json::json!({ "reason": "apex" }));
     }
-    // Off until NVIDIA_API_KEY is set: without it the tier routes like zwork-auto.
-    if tier.alias == "zwork-nvidia-test" && !state.gateway.nvidia_api_key.is_empty() {
-        return (Route::NvidiaTest, serde_json::json!({ "reason": "nvidia_test" }));
-    }
     let has_tools = request_has_tools(body);
     // Every Flash model reads images, so a screenshot only moves a run to
     // the Vision route when `ROUTER_VISION_FOR_IMAGES` is on.
@@ -816,47 +808,73 @@ fn load_gateway_providers() -> Vec<GatewayProvider> {
     ]
 }
 
-/// Where a candidate model is served. `nvidia-api:` models go to NVIDIA's
-/// API with its own key (OpenAI shape only); `None` skips the candidate when
-/// that isn't possible. Everything else goes to OpenRouter.
-fn upstream_for<'a>(gw: &GatewayConfig, openrouter: &GatewayProvider, model: &'a str) -> Option<(GatewayProvider, &'a str)> {
-    upstream_for_keys(&gw.nvidia_api_key, &gw.nvidia_base_url, openrouter, model)
-}
-
-fn upstream_for_keys<'a>(
-    nvidia_key: &str,
-    nvidia_base: &str,
-    openrouter: &GatewayProvider,
-    model: &'a str,
-) -> Option<(GatewayProvider, &'a str)> {
-    match model.strip_prefix(NVIDIA_PREFIX) {
-        None => Some((openrouter.clone(), model)),
-        Some(_) if nvidia_key.is_empty() || openrouter.protocol != GatewayProtocol::OpenAi => None,
-        Some(m) => Some((
-            GatewayProvider {
-                name: "NVIDIA".to_string(),
-                base_url: nvidia_base.to_string(),
-                api_key: nvidia_key.to_string(),
-                ..openrouter.clone()
-            },
-            m,
-        )),
-    }
-}
-
-/// NVIDIA rejects OpenRouter's own request fields with a 400.
-fn strip_openrouter_fields(body: &mut Value) {
-    if let Some(obj) = body.as_object_mut() {
-        obj.remove("session_id");
-        obj.remove("usage");
-    }
-}
-
 /// The sticky-routing key: the chat, so turn two lands on the provider that
 /// cached turn one's prefix. A run id changes every turn; it is only the
 /// fallback for callers that don't say which chat they are.
 fn cache_session_id(headers: &HeaderMap, run_id: &str) -> String {
     header_str(headers, "x-zwork-chat-id").unwrap_or_else(|| run_id.to_string())
+}
+
+/// A route's models in try order: a free run tries the free models first.
+fn route_models(gw: &GatewayConfig, route: Route) -> Vec<String> {
+    let free = if route == Route::Free { gw.free_model_list.clone() } else { Vec::new() };
+    free.into_iter().chain(route.candidates().iter().map(|m| m.to_string())).collect()
+}
+
+/// Key in `FREE_COOLDOWN` for OpenRouter's own account-wide free limit.
+const FREE_ROUTE: &str = "*";
+
+/// Free models (or `FREE_ROUTE`, all of them) that answered 429, and when to
+/// try again, so a used-up quota isn't hit on every call.
+/// shortcut: in memory, per process; each replica learns a 429 on its own and a restart forgets. Move to the DB if we run several replicas.
+static FREE_COOLDOWN: std::sync::Mutex<std::collections::BTreeMap<String, DateTime<Utc>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What a 429 from a free model puts on hold, and until when. With
+/// `error.metadata.provider_code` (or `provider_name`) the upstream provider
+/// is busy: skip that model for 60s. Otherwise it's OpenRouter's account
+/// limit, shared by every free model: skip them all until `X-RateLimit-Reset`
+/// (epoch ms), or 60s when the header is missing.
+fn free_cooldown_after_429(model: &str, reset: Option<&str>, body: &str, now: DateTime<Utc>) -> (String, DateTime<Utc>) {
+    let meta = serde_json::from_str::<Value>(body).ok().and_then(|j| j.pointer("/error/metadata").cloned());
+    let from_provider = meta.is_some_and(|m| ["provider_code", "provider_name"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())));
+    if from_provider {
+        return (model.to_string(), now + Duration::seconds(60));
+    }
+    let until = reset
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        // Seconds if it's too small to be milliseconds.
+        .and_then(|n| DateTime::from_timestamp_millis(if n < 100_000_000_000 { n * 1000 } else { n }))
+        .filter(|t| *t > now)
+        .unwrap_or(now + Duration::seconds(60));
+    (FREE_ROUTE.to_string(), until.min(now + Duration::days(1)))
+}
+
+/// `Some(until)` while a free model is on hold.
+fn free_on_hold(holds: &std::collections::BTreeMap<String, DateTime<Utc>>, model: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !model.ends_with(":free") {
+        return None;
+    }
+    [FREE_ROUTE, model].iter().filter_map(|k| holds.get(*k)).filter(|t| **t > now).max().copied()
+}
+
+/// Skip message for a free model on hold, for the request's failure list.
+fn free_skip(model: &str) -> Option<String> {
+    let holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    free_on_hold(&holds, model, Utc::now()).map(|t| format!("{model}: skipped, free quota used up until {}", t.to_rfc3339()))
+}
+
+/// Remember a 429 from a free model.
+fn note_free_429(model: &str, status: StatusCode, reset: Option<&str>, body: &str) {
+    if status != StatusCode::TOO_MANY_REQUESTS || !model.ends_with(":free") {
+        return;
+    }
+    let now = Utc::now();
+    let (key, until) = free_cooldown_after_429(model, reset, body, now);
+    warn!("free model {model} answered 429; holding {key} until {until}");
+    let mut holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    holds.retain(|_, t| *t > now);
+    holds.insert(key, until);
 }
 
 /// Ask OpenRouter to report the billed cost in the response's `usage`, pass
@@ -2748,6 +2766,8 @@ fn estimate_cost(model: &str, input: Option<i64>, output: Option<i64>) -> Option
         "z-ai/glm-5.3" => (0.5625, 2.5),
         "google/gemini-3.8-flash" => (0.375, 1.875),
         "openai/gpt-6.2-sol" => (1.0, 5.0),
+        // Counted, at $0.
+        m if m.ends_with(":free") => (0.0, 0.0),
         _ => return None,
     };
     match (input, output) {
@@ -3253,7 +3273,7 @@ async fn ai_proxy(
         None
     };
 
-    let candidates = route.candidates();
+    let candidates = route_models(&state.gateway, route);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
@@ -3264,18 +3284,16 @@ async fn ai_proxy(
     let mut failures: Vec<String> = Vec::new();
     let cache_session = cache_session_id(&headers, &run_id);
 
-    for (attempt_index, candidate) in candidates.iter().enumerate() {
+    for (attempt_index, model_name) in candidates.iter().enumerate() {
+        let model_name = model_name.as_str();
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
-        let Some((provider, model_name)) = upstream_for(&state.gateway, &provider, candidate) else {
-            failures.push(format!("{candidate}: upstream not configured for this request"));
+        if let Some(skip) = free_skip(model_name) {
+            failures.push(skip);
             continue;
-        };
+        }
         let mut attempt_body = body_json.clone();
         prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
-        if provider.name == "NVIDIA" {
-            strip_openrouter_fields(&mut attempt_body);
-        }
         if wants_stream {
             if let Some(obj) = attempt_body.as_object_mut() {
                 obj.insert("stream_options".to_string(), serde_json::json!({ "include_usage": true }));
@@ -3299,7 +3317,10 @@ async fn ai_proxy(
             Err(e) => Some((None, "unreachable", format!("{}:{} unreachable: {}", provider.name, model_name, e))),
             Ok(resp) if !resp.status().is_success() => {
                 let status = resp.status();
-                let detail = resp.text().await.unwrap_or_default().chars().take(500).collect::<String>();
+                let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let text = resp.text().await.unwrap_or_default();
+                note_free_429(model_name, status, reset.as_deref(), &text);
+                let detail = text.chars().take(500).collect::<String>();
                 Some((Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail)))
             }
             Ok(resp) => {
@@ -3714,7 +3735,7 @@ async fn ai_proxy_anthropic(
         None
     };
 
-    let candidates = route.candidates();
+    let candidates = route_models(&state.gateway, route);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
@@ -3725,18 +3746,16 @@ async fn ai_proxy_anthropic(
     let mut failures: Vec<String> = Vec::new();
     let cache_session = cache_session_id(&headers, &run_id);
 
-    for (attempt_index, candidate) in candidates.iter().enumerate() {
+    for (attempt_index, model_name) in candidates.iter().enumerate() {
+        let model_name = model_name.as_str();
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
-        let Some((provider, model_name)) = upstream_for(&state.gateway, &provider, candidate) else {
-            failures.push(format!("{candidate}: upstream not configured for this request"));
+        if let Some(skip) = free_skip(model_name) {
+            failures.push(skip);
             continue;
-        };
+        }
         let mut attempt_body = body_json.clone();
         prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
-        if provider.name == "NVIDIA" {
-            strip_openrouter_fields(&mut attempt_body);
-        }
         if let Some(obj) = attempt_body.as_object_mut() {
             obj.insert("stream".to_string(), Value::Bool(true));
         }
@@ -3762,7 +3781,10 @@ async fn ai_proxy_anthropic(
                     Err(e) => (None, "unreachable", format!("{}:{} unreachable: {}", provider.name, model_name, e)),
                     Ok(resp) => {
                         let status = resp.status();
-                        let detail = resp.text().await.unwrap_or_default().chars().take(500).collect::<String>();
+                        let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
+                        let text = resp.text().await.unwrap_or_default();
+                        note_free_429(model_name, status, reset.as_deref(), &text);
+                        let detail = text.chars().take(500).collect::<String>();
                         tracing::warn!("Anthropic-shape upstream {}:{} returned {} {}", provider.name, model_name, status.as_u16(), detail);
                         (Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail))
                     }
@@ -8328,8 +8350,7 @@ async fn main() {
                 .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
             free_models: !std::env::var("ROUTER_FREE_MODELS")
                 .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "no")),
-            nvidia_api_key: std::env::var("NVIDIA_API_KEY").unwrap_or_default().trim().to_string(),
-            nvidia_base_url: env_or("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+            free_model_list: free_model_list(std::env::var("ROUTER_FREE_MODEL_LIST").ok().as_deref()),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
             dev_coupon_codes: std::env::var("DEV_COUPON_CODES")
@@ -8709,24 +8730,62 @@ mod router_tests {
         }
         assert_eq!(hosted_tier("zwork-apex").unwrap().plan, "pro");
         assert!(hosted_tier("gpt-4o").is_none());
-        assert_eq!(hosted_tier("zwork-nvidia-test").unwrap().plan, "pro");
         for route in [Route::Flash, Route::Vision, Route::Escalated, Route::AbLuna, Route::AbHaiku, Route::AbGlm, Route::Apex] {
             assert_eq!(Route::parse(route.as_str()), Some(route));
             assert!(route.candidates().iter().all(|m| m.ends_with(":floor")));
         }
-        // Free and NVIDIA routes end on paid Flash, so a spent free quota
-        // or a missing NVIDIA key never fails the request.
-        for route in [Route::Free, Route::NvidiaTest] {
-            assert_eq!(Route::parse(route.as_str()), Some(route));
-            assert!(route.candidates().last().unwrap().ends_with(":floor"));
-        }
-        assert_eq!(Route::Free.candidates()[..2], [PARTICLE_FREE, ERNIE_FREE]);
-        assert!(Route::Free.candidates()[..2].iter().all(|m| m.ends_with(":free")));
-        assert_eq!(Route::Free.candidates()[2..], *Route::Flash.candidates());
+        // The free route falls back to the whole paid Flash lineup, so a
+        // spent free quota never fails the request.
+        assert_eq!(Route::parse("free"), Some(Route::Free));
+        assert_eq!(Route::Free.candidates(), Route::Flash.candidates());
         assert_eq!(Route::Flash.candidates(), [GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH]);
         assert_eq!(Route::AbHaiku.candidates()[0], CLAUDE_HAIKU);
         assert_eq!(Route::Escalated.candidates()[0], MIMO_PRO);
         assert_eq!(Route::Vision.candidates()[0], GEMINI_FLASH);
+    }
+
+    #[test]
+    fn free_model_list_defaults_and_env_override() {
+        assert_eq!(free_model_list(None), FREE_MODELS);
+        assert_eq!(free_model_list(Some(" ")), FREE_MODELS);
+        assert_eq!(free_model_list(Some("a:free, b:free,")), ["a:free", "b:free"]);
+        assert!(FREE_MODELS.iter().all(|m| m.ends_with(":free")));
+        assert_eq!(FREE_MODELS[0], "nvidia/nemotron-3-ultra-550b-a55b:free");
+    }
+
+    #[test]
+    fn openrouter_429_holds_every_free_model_until_reset() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let reset_ms = (now + Duration::minutes(5)).timestamp_millis().to_string();
+        let body = r#"{"error":{"code":429,"message":"Rate limit exceeded: free-models-per-day"}}"#;
+        let (key, until) = free_cooldown_after_429("a:free", Some(&reset_ms), body, now);
+        assert_eq!((key.as_str(), until), (FREE_ROUTE, now + Duration::minutes(5)));
+        // Seconds also read right; a missing or stale header holds for 60s.
+        let reset_s = (now + Duration::minutes(5)).timestamp().to_string();
+        assert_eq!(free_cooldown_after_429("a:free", Some(&reset_s), body, now).1, now + Duration::minutes(5));
+        assert_eq!(free_cooldown_after_429("a:free", None, body, now).1, now + Duration::seconds(60));
+        assert_eq!(free_cooldown_after_429("a:free", Some("1"), "", now).1, now + Duration::seconds(60));
+
+        let holds = std::collections::BTreeMap::from([(key, until)]);
+        assert_eq!(free_on_hold(&holds, "b:free", now), Some(until));
+        assert_eq!(free_on_hold(&holds, "b:free", until), None); // reset reached
+        assert_eq!(free_on_hold(&holds, DEEPSEEK_FLASH, now), None); // paid models never wait
+    }
+
+    #[test]
+    fn provider_429_holds_only_that_model_briefly() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let body = r#"{"error":{"code":429,"message":"Provider returned error","metadata":{"provider_code":429,"provider_name":"Chutes"}}}"#;
+        let (key, until) = free_cooldown_after_429("a:free", Some("99999999999999"), body, now);
+        assert_eq!((key.as_str(), until), ("a:free", now + Duration::seconds(60)));
+        let holds = std::collections::BTreeMap::from([(key, until)]);
+        assert!(free_on_hold(&holds, "a:free", now).is_some());
+        assert!(free_on_hold(&holds, "b:free", now).is_none());
+    }
+
+    #[test]
+    fn free_calls_are_counted_at_zero_cost() {
+        assert_eq!(estimate_cost("google/gemma-4-31b-it:free", Some(1000), Some(1000)), Some(0.0));
     }
 
     #[test]
@@ -8751,29 +8810,6 @@ mod router_tests {
         assert_eq!(base_route(true, false, true, latest_has_images(&screenshot)), Route::Flash);
         // Once the model has replied, the old screenshot no longer counts.
         assert_eq!(base_route(true, false, true, latest_has_images(&later)), Route::Free);
-    }
-
-    #[test]
-    fn nvidia_models_go_to_nvidia_only_with_a_key() {
-        let or = GatewayProvider {
-            name: "OpenRouter".into(),
-            base_url: "https://openrouter.ai/api/v1".into(),
-            api_key: "or".into(),
-            primary_model: String::new(),
-            fallback_model: String::new(),
-            protocol: GatewayProtocol::OpenAi,
-        };
-        let (p, m) = upstream_for_keys("nv", "https://nv/v1", &or, NV_NEMOTRON_ULTRA).unwrap();
-        assert_eq!((p.name.as_str(), p.api_key.as_str(), m), ("NVIDIA", "nv", "nvidia/nemotron-3-ultra-550b-a55b"));
-        assert!(upstream_for_keys("", "https://nv/v1", &or, NV_KIMI).is_none());
-        let anthropic = GatewayProvider { protocol: GatewayProtocol::Anthropic, ..or.clone() };
-        assert!(upstream_for_keys("nv", "https://nv/v1", &anthropic, NV_KIMI).is_none());
-        let (p, m) = upstream_for_keys("nv", "https://nv/v1", &or, PARTICLE_FREE).unwrap();
-        assert_eq!((p.name.as_str(), m), ("OpenRouter", PARTICLE_FREE));
-        let mut body = serde_json::json!({ "model": "x" });
-        prepare_upstream_body(&mut body, "x", "run-1");
-        strip_openrouter_fields(&mut body);
-        assert!(body.get("session_id").is_none() && body.get("usage").is_none());
     }
 
     #[test]
