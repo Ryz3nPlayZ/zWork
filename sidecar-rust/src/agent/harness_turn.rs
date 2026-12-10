@@ -2640,11 +2640,20 @@ async fn spawn_subagent_durable(
     });
 
     // Stop ends the sub-agent the way its turn cap does: a durable abort.
+    // Stop can fire before the run exists (during setup above), so wait for
+    // it; this task is aborted as soon as the prompt returns.
     let stop_lane = lane.clone();
     let stopper = tokio::spawn(async move {
         stop.cancelled().await;
-        if let Some(operation_id) = stop_lane.current_operation_id().ok().flatten() {
-            let _ = stop_lane.request_operation_abort(&operation_id).await;
+        loop {
+            match stop_lane.current_operation_id() {
+                Ok(Some(operation_id)) => {
+                    let _ = stop_lane.request_operation_abort(&operation_id).await;
+                    break;
+                }
+                Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                Err(_) => break,
+            }
         }
     });
     let record = harness.prompt("main", vec![AgentMessage::user_text(task)]).await;
@@ -3491,5 +3500,61 @@ mod tests {
             std::env::set_var("ZWORK_HOME", p);
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Stop can land while the sub-agent is still setting up (opening its
+    /// session and lane), before its run exists. It must still end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_stop_during_sub_agent_setup_still_ends_it() {
+        use crate::harness::agent_types::{AgentTool, AgentToolUpdateCallback, DynTool, ToolFuture};
+        use crate::harness::test_support::{model, scripted_stream, Script};
+        use crate::harness::types::AbortSignal;
+        use std::sync::Arc;
+
+        struct Hang;
+        impl AgentTool for Hang {
+            fn name(&self) -> &str { "hang" }
+            fn description(&self) -> &str { "Wait" }
+            fn parameters(&self) -> serde_json::Value { serde_json::json!({ "type": "object", "properties": {} }) }
+            fn execute<'a>(&'a self, _id: &'a str, _p: serde_json::Value, signal: Option<&'a AbortSignal>, _u: AgentToolUpdateCallback) -> ToolFuture<'a> {
+                Box::pin(async move {
+                    match signal {
+                        Some(s) => s.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                    Err("stopped".to_string())
+                })
+            }
+        }
+
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-sub-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        // Stop has already fired by the time the sub-agent opens its lane.
+        let chat_id = format!("chat-sub-early-{}", uuid::Uuid::new_v4().simple());
+        let stop = AbortSignal::new();
+        stop.abort();
+        let (tx, _rx) = tokio::sync::mpsc::channel(100);
+        let tools: Vec<DynTool> = vec![Arc::new(Hang)];
+        let stream = scripted_stream(
+            vec![Script::ToolCalls(vec![("c1".into(), "hang".into(), serde_json::json!({}))])],
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+        );
+        let m = model();
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::spawn_subagent_durable(&chat_id, &chat_id, "subagent_e", "wait", &m, "", &tools, "system", stream, &tx, stop),
+        )
+        .await;
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(ended.is_ok(), "a sub-agent stopped during setup ends instead of running on");
     }
 }
