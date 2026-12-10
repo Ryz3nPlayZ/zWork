@@ -11,9 +11,9 @@ be checked before it reaches the owner.
 | --- | --- | --- |
 | Lead | The main Claude session | Turns requests into phases, assigns work, merges, keeps the task list and Linear current, reports back |
 | Planner | One high-effort session per large feature | Writes the phase plan as a doc PR (`docs/plans/…`): goal, phases, files, risks, how each phase is checked |
-| Builder | A session or subagent per independent piece, in its own worktree | Implements one phase on its own branch; `ponytail` rules |
-| Tester | Subagent, usually the builder's own follow-up | Runs `tsc`, unit tests, `taste-lint`, e2e, and drives the real UI on port 8788 |
-| Reviewer | A fresh subagent (`ponytail-review` or `code-review`) | Reads the diff against main and the spec; reports bugs, not style |
+| Builder | A session or subagent per independent piece, in its own worktree | Implements one phase on its own branch with `ponytail` and `tdd` |
+| Tester | Subagent, usually the builder's own follow-up | Runs `tsc`, unit tests, `taste-lint`, e2e, and drives the real UI on port 8788 (`zwork-verify`, Playwright agents) |
+| Reviewer | A fresh subagent that didn't write the code (`ponytail-review`, `spec-review`, `pr-review-toolkit`; `interrogate` for risky changes) | Reads the diff against main and the Linear issue; reports bugs backed by a failing test or repro, not style |
 | Owner | Zemu | Checks UI and feel from the Linear `UI review` queue; approves deploys, tags and releases |
 
 ## The loop for one piece of work
@@ -29,7 +29,8 @@ be checked before it reaches the owner.
 5. **Open the PR** with: what changed for the user, what was checked, what was
    not, risks. If users can see the change, file the Linear `UI review` issue
    and link it from the PR.
-6. **Merge** once CI is green and the review is clean. UI review by the owner
+6. **Merge** once CI is green and none of the merge blockers in
+   `CONSTRAINTS.md` holds. UI review by the owner
    happens after merge and comes back as new issues; it does not block merging
    unless the owner says so for that PR.
 7. **Never without the owner's yes:** production deploys, production data
@@ -49,14 +50,8 @@ be checked before it reaches the owner.
 
 ## Skills by job
 
-| Job | Skill |
-| --- | --- |
-| Any code | `ponytail` |
-| New or reshaped UI | `frontend-design` + `zwork-taste` (house rules in `design.md`) |
-| Open creative choices: names, copy, concepts | `antialgorithm` (never for code) |
-| UI copy, final generic-AI check | `antislop`, `antislop-copywriting`, `antislop-ui` |
-| Code review | `ponytail-review` or `code-review` |
-| Hard bugs | `diagnosing-bugs` |
+The table is in `docs/COORDINATOR.md` (section 4, Skills by job). The bar is
+`CONSTRAINTS.md`.
 
 ## The owner's review queue
 
