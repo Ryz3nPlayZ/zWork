@@ -3,7 +3,25 @@
     "commit": "",
     "pr": ""
   },
+  "enabledMcpjsonServers": ["playwright", "chrome-devtools", "playwright-test"],
+  "extraKnownMarketplaces": {
+    "trailofbits": {
+      "source": { "source": "github", "repo": "trailofbits/skills" }
+    },
+    "hallmark": {
+      "source": { "source": "github", "repo": "Nutlope/hallmark" }
+    }
+  },
   "enabledPlugins": {
-    "frontend-design@claude-plugins-official": true
+    "pr-review-toolkit@claude-plugins-official": true,
+    "claude-security@claude-plugins-official": true,
+    "skill-creator@claude-plugins-official": true,
+    "differential-review@trailofbits": true,
+    "rust-review@trailofbits": true,
+    "agentic-actions-auditor@trailofbits": true,
+    "supply-chain-risk-auditor@trailofbits": true,
+    "property-based-testing@trailofbits": true,
+    "mutation-testing@trailofbits": true,
+    "hallmark@hallmark": true
   }
 }
