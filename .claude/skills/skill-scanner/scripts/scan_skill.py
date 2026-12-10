@@ -260,21 +260,22 @@ def check_obfuscation(content: str, filepath: str) -> list[dict[str, Any]]:
         for match in b64_pattern.finditer(line):
             try:
                 decoded = base64.b64decode(match.group()).decode("utf-8", errors="ignore")
-                suspicious_keywords = ["ignore", "system", "override", "eval", "exec", "password", "secret"]
-                for kw in suspicious_keywords:
-                    if kw.lower() in decoded.lower():
-                        # zWork fix: a decoded credential is not echoed into the report.
-                        hides_credential = kw in ("password", "secret")
-                        findings.append({
-                            "type": "Suspicious Base64",
-                            "severity": "high",
-                            "location": f"{filepath}:{line_num}",
-                            "description": "Base64 string decodes to text containing a credential word"
-                            if hides_credential else f"Base64 string decodes to text containing '{kw}'",
-                            "decoded_preview": "[redacted]" if hides_credential else decoded[:100],
-                            "category": "Obfuscation",
-                        })
-                        break
+                # zWork fix: credential words are checked apart, so a decoded password or
+                # secret never reaches the report.
+                suspicious_keywords = ["ignore", "system", "override", "eval", "exec"]
+                lowered = decoded.lower()
+                hit = next((kw for kw in suspicious_keywords if kw in lowered), None)
+                hides_credential = any(word in lowered for word in ("password", "secret"))
+                if hit or hides_credential:
+                    findings.append({
+                        "type": "Suspicious Base64",
+                        "severity": "high",
+                        "location": f"{filepath}:{line_num}",
+                        "description": f"Base64 string decodes to text containing '{hit}'"
+                        if hit and not hides_credential else "Base64 string decodes to text containing a credential word",
+                        "decoded_preview": "[redacted]" if hides_credential else decoded[:100],
+                        "category": "Obfuscation",
+                    })
             except Exception:
                 pass
 
