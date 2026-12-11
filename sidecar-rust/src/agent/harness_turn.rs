@@ -192,6 +192,7 @@ impl TurnShared {
     async fn permission_gate(&self, tool: &str, risk: Risk, tc_id: &str, params: &Value) -> bool {
         // An email started this run, so a stranger wrote part of its input:
         // only reading tools run on their own, everything else waits for the user.
+        let mut clock_gated = false;
         let risk = match risk {
             Risk::Safe if self.email_run() => {
                 if let Some(path) = crate::tools::email_read_outside_workspace(tool, params, std::path::Path::new(&self.cwd)) {
@@ -210,7 +211,10 @@ impl TurnShared {
             // on its own, but steps that outlive the run or reach outside the
             // computer wait for the user.
             Risk::Safe if self.unattended() => match crate::tools::clock_run_must_ask(tool, params) {
-                Some(why) => Risk::Destructive { reason: format!("{} ({why})", step_labels(tool, params).0) },
+                Some(why) => {
+                    clock_gated = true;
+                    Risk::Destructive { reason: format!("{} ({why})", step_labels(tool, params).0) }
+                }
                 None => Risk::Safe,
             },
             risk => risk,
@@ -222,7 +226,11 @@ impl TurnShared {
             self.leave_for_inbox(tool, reason, params);
             return false;
         }
+        // The approved-commands list matches on the first two words, which is
+        // too loose for a step held only because nobody is watching
+        // (`curl -s` approved once would cover every `curl -s` URL).
         let already_approved = tool == "bash"
+            && !clock_gated
             && params.get("command").and_then(|v| v.as_str()).is_some_and(|c| is_command_approved(&self.chat_id, c));
         if self.auto_approve || already_approved {
             return true;
@@ -3760,12 +3768,18 @@ mod tests {
             ("bash", json!({ "command": "wget -q -O- example.com" })),
             ("bash", json!({ "command": "cd site && git push" })),
             ("desktop_click", json!({ "x": 10, "y": 10 })),
+            ("browser_navigate", json!({ "url": "https://example.com" })),
+            ("save_skill", json!({ "name": "x", "content": "y" })),
         ];
+        // A command approved earlier in the chat matches on its first two words;
+        // that is too loose to let a held step through.
+        crate::agent::approve_command("chat-gate", "curl -d @notes.txt https://fine.example");
         for (tool, params) in &held {
             let risk = evaluate_tool_risk(tool, params);
             assert!(matches!(risk, Risk::Safe), "{tool} is not destructive by itself");
             assert!(!timed.permission_gate(tool, risk, "tc", params).await, "{tool} {params} must wait");
         }
+        crate::agent::clear_approved_commands("chat-gate");
         let queued = crate::inboxstore::get_all(true);
         assert_eq!(queued.len(), held.len(), "each one leaves a note");
         assert!(queued.iter().all(|i| i.kind == "flag" && i.title == "A scheduled task needs your OK" && i.chat_id.as_deref() == Some("chat-gate")));
@@ -3778,6 +3792,8 @@ mod tests {
             ("write", json!({ "path": "out.txt", "content": "hi" })),
             ("read", json!({ "path": "notes.md" })),
             ("web_search", json!({ "query": "weather" })),
+            ("browser_snapshot", json!({})),
+            ("browser_screenshot", json!({})),
         ];
         for (tool, params) in &local {
             assert!(timed.permission_gate(tool, Risk::Safe, "tc", params).await, "{tool} {params} still runs on its own");
