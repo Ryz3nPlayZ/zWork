@@ -10,7 +10,7 @@ import { expectInsideViewport, openApp, openSettings, shot } from "./helpers";
 const REPO = "anthropics/knowledge-work-plugins";
 
 /** Stand-ins for install, remove and the installed list, sharing one state. */
-async function fakeStore(page: Page, opts: { taken?: string } = {}) {
+async function fakeStore(page: Page, opts: { taken?: string; holdMs?: number } = {}) {
   const installed = new Map<string, Record<string, unknown>>();
   let shelf: { pack: { skills: { id: string; name: string }[] } } | null = null;
   let removes = 0;
@@ -27,16 +27,18 @@ async function fakeStore(page: Page, opts: { taken?: string } = {}) {
   });
   // Progress the real backend reports while the install runs: one skill per 300ms.
   let done = 0;
+  let running = false;
   await page.route("**/api/skills/store/pack/progress", (route) =>
-    route.fulfill({ json: { done, total: shelf!.pack.skills.length } }),
+    route.fulfill({ json: { done, total: shelf?.pack.skills.length ?? 16, running } }),
   );
   await page.route("**/api/skills/store/pack/install", async (route) => {
     done = 0;
+    running = true;
     for (let i = 0; i < 5; i++) {
       await new Promise((r) => setTimeout(r, 300));
       done++;
     }
-    await new Promise((r) => setTimeout(r, 1200)); // time to see and check "Adding 5 of N"
+    await new Promise((r) => setTimeout(r, opts.holdMs ?? 1200)); // time to see and check "Adding 5 of N"
     done = shelf!.pack.skills.length;
     const added: string[] = [];
     const failed: { name: string; error: string }[] = [];
@@ -48,6 +50,7 @@ async function fakeStore(page: Page, opts: { taken?: string } = {}) {
       installed.set(s.name, { slug: s.name, name: s.name, description: `${s.name} playbook`, source: "user", store_id: s.id });
       added.push(s.name);
     }
+    running = false;
     await route.fulfill({ json: { added, failed } });
   });
   await page.route("**/api/skills/store/detail**", async (route) => {
@@ -137,4 +140,33 @@ test("a pack skill whose name is taken is reported and the rest still go in", as
   await expect(pack.getByRole("button", { name: "Accounts payable" })).toBeVisible();
   await pack.getByRole("alert").scrollIntoViewIfNeeded();
   await shot(page, testInfo, "pack partly added");
+});
+
+test("leaving Skills mid-install and coming back still shows it adding, then added", async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 760, height: 600 });
+  const store = await fakeStore(page, { holdMs: 5000 });
+  await openApp(page, { dark: true });
+  await openSkills(page);
+  const pack = page.locator("section").filter({ has: page.getByRole("heading", { name: "Small business pack" }) });
+  const add = pack.getByRole("button", { name: /^Add all/ });
+  const total = Number((await add.textContent())!.match(/\d+/)![0]);
+  await add.click();
+  await expect(pack.getByRole("button", { name: `Adding 5 of ${total}` })).toBeVisible();
+
+  // The page unmounts while the install keeps going in the backend.
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  await expect(pack).toHaveCount(0);
+  await openSkills(page);
+
+  // Back on Skills: no "Add all" to click twice, the count picks up where it is.
+  await expect(pack.getByRole("button", { name: `Adding 5 of ${total}` })).toBeDisabled();
+  await expect(pack.getByRole("button", { name: /^Add all/ })).toHaveCount(0);
+  const bar = pack.getByRole("progressbar", { name: "Adding the small business pack" });
+  await expect(bar).toHaveAttribute("aria-valuenow", "5");
+  await shot(page, testInfo, "pack adding after reopen");
+  // When the backend finishes, the reopened page notices without a request of its own.
+  await expect(pack.getByText("Added", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(bar).toHaveCount(0);
+  expect(store.installed.size).toBe(total);
 });
