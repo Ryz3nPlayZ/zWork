@@ -42,12 +42,13 @@ fn value_text(params: &Value) -> String {
 
 /// `put(cell, value)` for the Excel writes. Text that reads as a number is
 /// stored as one, so SUM and friends count it: 1,200 / -4.5 / $1,200.50 /
-/// 12.5%. Currency and percent get a matching number format. These stay
-/// text: leading zeros (ZIP codes, IDs), a leading + (phone numbers), more
-/// than Excel's 15 digits, dates, anything else. "=..." stays a formula.
+/// 12.5% / 12.50. Currency, percent, thousands separators and typed decimal
+/// places get a matching number format. These stay text: leading zeros (ZIP
+/// codes, IDs), a leading + or 12+ bare digits (phone and account numbers),
+/// dates, anything else. "=..." stays a formula.
 const EXCEL_PUT: &str = r##"
 import re
-NUM = re.compile(r'(-?)([$€£]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(%?)')
+NUM = re.compile(r'([-−]?)([$€£]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(%?)')
 def as_number(x):
     m = NUM.fullmatch(x.strip())
     if not m:
@@ -56,14 +57,21 @@ def as_number(x):
     digits, frac = whole.replace(',', ''), frac or ''
     if (len(digits) > 1 and digits[0] == '0') or len(digits) + max(len(frac) - 1, 0) > 15 or (cur and pct):
         return x, None
+    # A long bare number is a phone, account or order number, not an amount
+    # (and General format would show it as 4.47E+11).
+    if len(whole) >= 12 and not (cur or pct or frac or ',' in whole):
+        return x, None
     n = float(digits + frac) if frac or pct else int(digits)
-    if sign == '-':
+    if sign:
         n = -n
     dp = '.' + '0' * (len(frac) - 1) if len(frac) > 1 else ''
     if pct:
         return round(n / 100, 15), '0' + dp + '%'
     if cur:
         return n, '"' + cur + '"#,##0' + dp
+    # Keep typed decimals: 12.50 stays 12.50, version 1.10 stays 1.10.
+    if len(frac) > 2:
+        return n, ('#,##0' if ',' in whole else '0') + dp
     return n, ('#,##0' + dp) if ',' in whole else None
 def put(c, x):
     v, fmt = as_number(x) if isinstance(x, str) else (x, None)
@@ -246,7 +254,7 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
                  \x20   data = json.loads(data)\n\
                  min_col, min_row, _, _ = range_boundaries({c} + ':' + {c})\n\
                  for ri, row in enumerate(data):\n\
-                 \x20   for ci, val in enumerate(row):\n\
+                 \x20   for ci, val in enumerate(row if isinstance(row, list) else [row]):\n\
                  \x20       put(ws.cell(row=min_row+ri, column=min_col+ci), val)\n\
                  wb.save({p})\n\
                  print(f'Wrote {{len(data)}} row(s) starting at ' + {c})\n",
@@ -441,9 +449,10 @@ wb.save(P)
         execute(&cell("B4", json!("=B3*2"))).await.unwrap();
         // The model sends the range as a JSON string, as the schema says.
         let range = json!({"type": "excel", "action": "write-range", "path": path_s, "cell": "D1",
-            "value": r#"[["02134", "$1,200.50", "12.5%", "1,200", "2026-03-01", "-4.5", "1234567890123456"]]"#});
-        assert_eq!(execute(&range).await.as_deref(), Ok("Wrote 1 row(s) starting at D1"));
-        let fill = json!({"type": "excel", "action": "fill-cell", "path": path_s, "find": "Food", "cell": "E", "value": "75"});
+            "value": r#"[["02134", "$1,200.50", "12.5%", "1,200", "2026-03-01", "-4.5", "1234567890123456"],
+                ["1.10", "12.50", "447700900123", "−4.5"], "a lone value"]"#});
+        assert_eq!(execute(&range).await.as_deref(), Ok("Wrote 3 row(s) starting at D1"));
+        let fill = json!({"type": "excel", "action": "fill-cell", "path": path_s, "find": "Food", "cell": "K", "value": "75"});
         assert_eq!(execute(&fill).await.as_deref(), Ok("Wrote cell"));
 
         let check = format!(
@@ -454,7 +463,7 @@ from openpyxl import load_workbook
 ws = load_workbook(P).active
 # What Excel's SUM sees: numbers count, text is skipped.
 print(sum(c.value for c in (ws['B1'], ws['B2']) if c.data_type == 'n'))
-for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'E2']:
+for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'D2', 'E2', 'F2', 'G2', 'D3', 'K2']:
     c = ws[ref]
     print(ref, repr(c.value), c.data_type, c.number_format)
 "#
@@ -476,7 +485,13 @@ for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'E2']:
                 "H1 '2026-03-01' s General",
                 "I1 -4.5 n General",
                 "J1 '1234567890123456' s General",
-                "E2 75 n General",
+                // Typed decimals keep their places; a long bare number stays an ID.
+                "D2 1.1 n 0.00",
+                "E2 12.5 n 0.00",
+                "F2 '447700900123' s General",
+                "G2 -4.5 n General",
+                "D3 'a lone value' s General",
+                "K2 75 n General",
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
