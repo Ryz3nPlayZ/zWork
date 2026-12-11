@@ -120,10 +120,11 @@ for s in d.sections:
             parts.append(hf._element)
 
 # Line breaks in the replacement become paragraphs. They go in as a marker
-# first, so a soft line break already in the text is left alone.
-NL = '\ue000'
+# first, so a soft line break already in the text is left alone. The marker
+# is a private-use character the document doesn't already contain.
+used = set(F + R).union(*(set(''.join(part.xpath('.//text()'))) for part in parts))
+NL = next(chr(c) for c in range(0xE000, 0xF900) if chr(c) not in used)
 R = R.replace('\n', NL)
-RUNISH = (qn('w:r'), qn('w:hyperlink'), qn('w:fldSimple'), qn('w:ins'), qn('w:del'), qn('w:smartTag'))
 
 def split_lines(p):
     while True:
@@ -139,12 +140,13 @@ def split_lines(p):
         # A section break belongs to the last paragraph, not to every piece.
         for sect in p._p.xpath('./w:pPr/w:sectPr'):
             sect.getparent().remove(sect)
+        # Split by position: whatever sits after the run (content controls,
+        # bookmarks, fields) moves to the new paragraph, so nothing is doubled.
         for el in kids[at + 1:]:
-            if el.tag in RUNISH:
-                p._p.remove(el)
+            p._p.remove(el)
         runs[k].text = head
         for el in list(new)[:at]:
-            if el.tag in RUNISH:
+            if el.tag != qn('w:pPr'):
                 new.remove(el)
         p = Paragraph(new, None)
         p.runs[0].text = tail
@@ -669,6 +671,62 @@ print(len(d.sections), '' in d.element.xml)
             "[[('Next: ', False, False), ('hire', True, False)], [('launch', True, False)], [('review', True, False), (' (owner)', False, True)]]"
         );
         assert_eq!(lines[2], "1 False");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn word_replace_split_keeps_bookmarks_controls_and_private_chars_once() {
+        if !has_module("docx").await {
+            eprintln!("skipped: python-docx not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Form.docx");
+        let path_s = path.to_string_lossy().to_string();
+        // Para 1: a bookmark around TBD, then a content control after it.
+        // Para 2: the user's own U+E000 character (an icon font glyph).
+        let build = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
+d = Document()
+p = d.add_paragraph()
+p.add_run('Owner: ')
+p._p.append(parse_xml('<w:bookmarkStart %s w:id="7" w:name="owner"/>' % nsdecls('w')))
+p.add_run('TBD')
+p._p.append(parse_xml('<w:bookmarkEnd %s w:id="7"/>' % nsdecls('w')))
+p._p.append(parse_xml('<w:sdt %s><w:sdtContent><w:r><w:t>[date]</w:t></w:r></w:sdtContent></w:sdt>' % nsdecls('w')))
+p.add_run(' end')
+d.add_paragraph('icon  here TBD')
+d.save(P)
+"#
+        );
+        let (_, err, ok) = run_python(&build).await;
+        assert!(ok, "{err}");
+        let out = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "TBD", "replace": "Ana\nBo"})).await;
+        assert_eq!(out.as_deref(), Ok("Replaced 2 occurrence(s)"));
+
+        let check = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+from docx.oxml.ns import qn
+d = Document(P)
+body = d.element.body
+print([''.join(p.xpath('.//w:t/text()')) for p in body.iter(qn('w:p'))])
+print(len(body.findall('.//' + qn('w:sdt'))), [b.get(qn('w:id')) for b in body.iter(qn('w:bookmarkStart'))], [b.get(qn('w:id')) for b in body.iter(qn('w:bookmarkEnd'))])
+"#
+        );
+        let (got, err, ok) = run_python(&check).await;
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines[0], "['Owner: Ana', 'Bo[date] end', 'icon \\ue000 here Ana', 'Bo']");
+        assert_eq!(lines[1], "1 ['7'] ['7']");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
