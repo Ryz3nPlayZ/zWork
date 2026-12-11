@@ -692,6 +692,17 @@ async fn run_parallel(
         let slots = Arc::clone(&slots);
         let job = tokio::spawn(async move {
             let _slot = slots.acquire_owned().await.expect("tool slots never close");
+            // Stopped while this call waited for a slot: end it as aborted
+            // without running it, as run_sequential does.
+            let stopped = matches!(
+                lane.operation_snapshot().map(|op| op.state.scope().control.clone()),
+                Some(Control::CancelRequested { .. })
+            );
+            if call.status == ToolCallStatus::Planned && stopped {
+                let tool_call = tool_call_for(&sources, &call)?.clone();
+                let outcome = aborted_outcome(&tool_call);
+                return publish_tool_outcome(&lane, &drive, &call, &tool_call, outcome, recovery).await;
+            }
             if call.status == ToolCallStatus::Planned {
                 start_tool_invocation(&lane, &drive, &sources, &call, &tools, recovery).await
             } else {

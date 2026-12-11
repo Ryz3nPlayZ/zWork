@@ -708,6 +708,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_during_a_parallel_batch_never_starts_the_waiting_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let names: Vec<&'static str> = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"].to_vec();
+        let batch: Vec<(&'static str, bool)> = names.iter().map(|name| (*name, true)).collect();
+        let (lane, _events) = test_lane();
+        install_batch_stream(&lane, &batch).await;
+        // Every call holds its slot until Stop, so 8 run and 3 wait.
+        let started = Arc::new(AtomicUsize::new(0));
+        {
+            let handle = lane.config_handle();
+            let mut config = handle.write().unwrap();
+            config.tools = Arc::new(
+                names
+                    .iter()
+                    .map(|name| {
+                        let started = Arc::clone(&started);
+                        Arc::new(crate::harness::runtime::tool_exec::RuntimeTool {
+                            declaration: crate::harness::types::Tool {
+                                name: name.to_string(),
+                                description: "waits for stop".into(),
+                                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                            },
+                            replay: crate::harness::runtime::tool_exec::ReplayPolicy::Safe,
+                            read_only: true,
+                            execute: Arc::new(move |execution| {
+                                let started = Arc::clone(&started);
+                                Box::pin(async move {
+                                    started.fetch_add(1, Ordering::SeqCst);
+                                    tokio::select! {
+                                        _ = execution.signal.cancelled() => {}
+                                        _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                                    }
+                                    Ok(crate::harness::agent_types::AgentToolResult::text("ran"))
+                                })
+                            }),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        let operation_id = accept(&lane, "look around").await;
+        let driving = tokio::spawn({
+            let (lane, operation_id) = (Arc::clone(&lane), operation_id.clone());
+            async move { lane.drive(&operation_id, false).await }
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while started.load(Ordering::SeqCst) < crate::harness::runtime::drive::tools::MAX_PARALLEL_TOOLS {
+            assert!(tokio::time::Instant::now() < deadline, "the first 8 calls never started");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        lane.request_operation_abort(&operation_id).await.unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), driving)
+            .await
+            .expect("Stop settles the run")
+            .unwrap()
+            .unwrap();
+        match outcome {
+            DriveOutcome::Settled { outcome } => assert_eq!(outcome.status, TerminalStatus::Aborted),
+            other => panic!("expected aborted run, got {other:?}"),
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 8, "a waiting call ran after Stop");
+        let results: Vec<(String, String)> = lane
+            .find_entries(BranchScan { oldest_first: true, ..Default::default() })
+            .unwrap()
+            .iter()
+            .filter_map(|entry| match entry.as_message() {
+                Some(AgentMessage::Llm(crate::harness::types::Message::ToolResult(r))) => {
+                    let text = r
+                        .content
+                        .iter()
+                        .filter_map(|c| match c {
+                            crate::harness::types::UserContent::Text(t) => Some(t.text.clone()),
+                            _ => None,
+                        })
+                        .collect::<String>();
+                    Some((r.tool_call_id.clone(), text))
+                }
+                _ => None,
+            })
+            .collect();
+        for id in ["call-8", "call-9", "call-10"] {
+            let (_, text) = results.iter().find(|(call, _)| call == id).unwrap_or_else(|| panic!("{id} has no result"));
+            assert!(text.contains("cancelled"), "{id} should end as aborted, got {text:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn tool_calls_execute_and_complete_the_run() {
         let (lane, mut events) = test_lane();
         install_tool_call_stream(&lane, "bash").await;

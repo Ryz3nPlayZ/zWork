@@ -1103,7 +1103,7 @@ impl AgentTool for GatedTool {
 /// loop path); the adapter only supplies the durable wrapper: declaration,
 /// replay policy, and an executor over the runtime's gate signal and update
 /// callback.
-fn runtime_tool_from(tool: DynTool) -> std::sync::Arc<crate::harness::runtime::tool_exec::RuntimeTool> {
+fn runtime_tool_from(tool: DynTool, chat_id: &str) -> std::sync::Arc<crate::harness::runtime::tool_exec::RuntimeTool> {
     use crate::harness::runtime::tool_exec::{RuntimeTool, ToolExecution};
     let declaration = crate::harness::types::Tool {
         name: tool.name().to_string(),
@@ -1133,8 +1133,16 @@ fn runtime_tool_from(tool: DynTool) -> std::sync::Arc<crate::harness::runtime::t
             })
         })
     };
-    let read_only = is_read_only_tool(&declaration.name);
+    let read_only = runs_in_parallel(chat_id, &declaration.name);
     Arc::new(RuntimeTool { declaration, replay, execute, read_only })
+}
+
+/// A read-only tool that won't ask this chat first. Web search in a
+/// side-panel chat asks (browser_scope.rs), and the panel shows one prompt at
+/// a time, so those calls stay in sequence.
+fn runs_in_parallel(chat_id: &str, name: &str) -> bool {
+    is_read_only_tool(name)
+        && !matches!(crate::browser_scope::check(chat_id, name, &mut json!({})), Some(Risk::Destructive { .. }))
 }
 
 /// Tools that only look at data, so several of them in one turn can run at
@@ -1371,7 +1379,7 @@ async fn run_durable_once(
     if std::env::var("ZWORK_PARALLEL_TOOLS").map(|v| v.trim() == "1").unwrap_or(false) {
         config.tool_execution = crate::harness::session::types::ToolExecutionMode::Parallel;
     }
-    config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone())).collect());
+    config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone(), &shared.chat_id)).collect());
     // Connector actions start off (use_app turns them on); a retry after
     // overflow keeps whatever the previous attempt turned on.
     let previous_lane = shared.lane.lock_unpoisoned().clone();
@@ -2701,7 +2709,7 @@ async fn spawn_subagent_durable(
         ..Default::default()
     };
     config.retry_policy = RetryPolicySnapshot { enabled: true, max_retries: 2, base_delay_ms: 2_000, ..Default::default() };
-    config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone())).collect());
+    config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone(), chat_id)).collect());
 
     let (harness, _open) = Harness::create(
         session,
@@ -3197,7 +3205,7 @@ async fn resume_one_interrupted(
     // CompactionEntry, reloads stop re-compacting); pre-run and the
     // post-failure overflow retry stay bridge-level.
     config.compaction = hcompaction::CompactionSettings::default();
-    config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone())).collect());
+    config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone(), &chat_id)).collect());
 
     let (harness, _open) = match Harness::create(
         session,
@@ -3307,6 +3315,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn side_panel_web_search_waits_its_turn_until_allowed() {
+        use crate::browser_scope::{grant, set, ScopeRequest, ScopeTab};
+        let chat = "parallel-scope-test";
+        assert!(runs_in_parallel(chat, "web_search"));
+        set(chat, &ScopeRequest { home: ScopeTab { id: 1, title: "Home".into(), url: "https://a.com".into() }, context: vec![] });
+        assert!(!runs_in_parallel(chat, "web_search"));
+        assert!(!runs_in_parallel(chat, "search_papers"));
+        assert!(runs_in_parallel(chat, "read"));
+        grant(chat, "web_search", &json!({}));
+        assert!(runs_in_parallel(chat, "web_search"));
+    }
 
     #[test]
     fn only_tools_that_just_look_run_in_parallel() {
