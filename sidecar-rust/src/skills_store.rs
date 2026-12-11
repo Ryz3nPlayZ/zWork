@@ -79,12 +79,20 @@ const PACK_SHARED: &[&str] = &[
     "connector-call-shapes.md",
     "connector-neutrality.md",
     "currency-and-locale.md",
+    "gmail-inbox-traps.md",
     "personal-data.md",
     "quickbooks-report-traps.md",
     "tenant-scope.md",
     "untrusted-content.md",
     "voice-profile.md",
+    "reference/artifact-example.html",
 ];
+/// The pack's license (the repo's LICENSE; its skills don't all say).
+const PACK_LICENSE: &str = "Apache-2.0";
+/// No shared note is near this; it stops a bad answer from filling the disk.
+const MAX_NOTE_BYTES: usize = 256 * 1024;
+/// Skills added at once when adding the pack.
+const PACK_PARALLEL: usize = 4;
 
 fn pack_id(name: &str) -> String {
     format!("{PACK_REPO}/{name}")
@@ -166,23 +174,32 @@ pub fn office_shelf() -> Value {
     })
 }
 
+/// One shared note, size-capped.
+async fn fetch_note(name: String) -> Result<(String, String), String> {
+    let resp = client()
+        .get(format!("{PACK_SHARED_URL}/{name}"))
+        .send()
+        .await
+        .map_err(|_| "skills_unreachable".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
+    }
+    if resp.content_length().is_some_and(|n| n as usize > MAX_NOTE_BYTES) {
+        return Err("skill_too_large".to_string());
+    }
+    let text = resp.text().await.map_err(|_| "skills_invalid_response".to_string())?;
+    if text.len() > MAX_NOTE_BYTES {
+        return Err("skill_too_large".to_string());
+    }
+    Ok((format!("shared/{name}"), text))
+}
+
 /// The pack's shared notes, fetched once per run of the app.
 async fn pack_shared() -> Result<Vec<(String, String)>, String> {
     if let Some(v) = cached(&DOWNLOAD_CACHE, PACK_SHARED_URL, DOWNLOAD_TTL) {
         return serde_json::from_value(v).map_err(|_| "skills_invalid_response".to_string());
     }
-    let mut out = Vec::new();
-    for name in PACK_SHARED {
-        let resp = client()
-            .get(format!("{PACK_SHARED_URL}/{name}"))
-            .send()
-            .await
-            .map_err(|_| "skills_unreachable".to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
-        }
-        out.push((format!("shared/{name}"), resp.text().await.map_err(|_| "skills_invalid_response".to_string())?));
-    }
+    let out: Vec<(String, String)> = futures_util::future::try_join_all(PACK_SHARED.iter().map(|n| fetch_note(n.to_string()))).await?;
     remember(&DOWNLOAD_CACHE, PACK_SHARED_URL, &json!(out));
     Ok(out)
 }
@@ -202,16 +219,27 @@ fn with_shared(files: Vec<(String, String)>, shared: &[(String, String)]) -> Vec
     out
 }
 
+async fn install_named(name: String) -> (String, Result<Value, String>) {
+    let r = install(&pack_id(&name)).await;
+    (name, r)
+}
+
 /// Add every skill in the pack. One that can't be added (a skill of yours
 /// already has its name, or skills.sh didn't answer) is reported and the
 /// rest still go in.
 pub async fn install_pack() -> Result<Value, String> {
     pack_shared().await?;
+    use futures_util::StreamExt;
+    let results: Vec<_> = futures_util::stream::iter(OFFICE_PACK.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+        .map(install_named)
+        .buffered(PACK_PARALLEL)
+        .collect()
+        .await;
     let mut added = Vec::new();
     let mut failed = Vec::new();
-    for name in OFFICE_PACK {
-        match install(&pack_id(name)).await {
-            Ok(_) => added.push(*name),
+    for (name, result) in results {
+        match result {
+            Ok(_) => added.push(name),
             Err(e) => failed.push(json!({ "name": name, "error": e })),
         }
     }
@@ -540,8 +568,12 @@ pub fn store_id(skill_md: &Path) -> Option<String> {
 pub async fn install(id: &str) -> Result<Value, String> {
     let v = download(id).await?;
     let mut c = check(id, &v)?;
+    let mut upstream = None;
     if in_pack(id) {
         c.files = with_shared(c.files, &pack_shared().await?);
+        c.license.get_or_insert_with(|| PACK_LICENSE.to_string());
+        let name = id.rsplit('/').next().unwrap_or_default();
+        upstream = Some(format!("https://github.com/{PACK_REPO}/tree/5e504ae/small-business/skills/{name}"));
     }
     if let Some(existing) = crate::skills::list_skills().into_iter().find(|s| s.name == c.name) {
         if existing.source != "user" || store_id(&existing.path).is_none() {
@@ -571,6 +603,10 @@ pub async fn install(id: &str) -> Result<Value, String> {
             "license": c.license,
             "added_at": chrono::Utc::now().to_rfc3339(),
         });
+        let mut note = note;
+        if let Some(u) = &upstream {
+            note["upstream"] = json!(u);
+        }
         std::fs::write(staging.join(SOURCE_FILE), serde_json::to_vec_pretty(&note).unwrap_or_default())?;
         if dest.exists() {
             std::fs::remove_dir_all(&dest)?;

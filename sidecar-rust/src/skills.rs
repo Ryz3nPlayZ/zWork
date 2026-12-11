@@ -215,11 +215,12 @@ fn render_listing(skills: &[SkillMeta]) -> String {
     // Each entry is just enough to pick a skill by; `read_skill` loads the playbook.
     const PROMPT_DESCRIPTION_CHARS: usize = 150;
     let ours = |s: &&SkillMeta| matches!(s.source.as_str(), "user" | "project" | "bundled");
-    let own: Vec<&SkillMeta> = skills.iter().filter(ours).collect();
+    // zWork's own skills come first and are never cut; the cap is on the user's.
+    let bundled = skills.iter().filter(|s| s.source == "bundled");
+    let own: Vec<&SkillMeta> = skills.iter().filter(|s| ours(s) && s.source != "bundled").collect();
     let other: Vec<&SkillMeta> = skills.iter().filter(|s| !ours(s)).collect();
-    let mut lines: Vec<String> = own
-        .iter()
-        .take(LIMIT)
+    let mut lines: Vec<String> = bundled
+        .chain(own.iter().copied().take(LIMIT))
         .map(|s| format!("- `{}` — {}", s.slug, clip(&s.description, PROMPT_DESCRIPTION_CHARS)))
         .collect();
     if own.len() > LIMIT {
@@ -281,6 +282,27 @@ mod tests {
         assert!(out.starts_with("- `xlsx` — xlsx playbook"), "{out}");
         assert!(out.contains("`a-dev-00`") && out.contains("and 30 more"), "{out}");
         assert!(!out.contains("a-dev-00` —"), "other apps' skills carry no description");
+    }
+
+    #[test]
+    fn bundled_skills_survive_the_listing_cap() {
+        let meta = |slug: &str, source: &str| SkillMeta {
+            slug: slug.into(),
+            name: slug.into(),
+            description: format!("{slug} playbook"),
+            path: PathBuf::new(),
+            source: source.into(),
+        };
+        // Sorted A-Z like list_skills: 70 user skills sort ahead of the bundled ones.
+        let mut skills: Vec<SkillMeta> = (0..70).map(|i| meta(&format!("a-pack-{i:02}"), "user")).collect();
+        skills.extend(["docx", "pptx", "xlsx"].map(|s| meta(s, "bundled")));
+        skills.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let out = render_listing(&skills);
+        for s in ["docx", "pptx", "xlsx"] {
+            assert!(out.contains(&format!("- `{s}` — {s} playbook")), "{s} was cut: {out}");
+        }
+        assert!(out.contains("`a-pack-59`") && !out.contains("`a-pack-60`"), "{out}");
+        assert!(out.contains("…and 10 more"), "{out}");
     }
 
     fn long_body() -> String {

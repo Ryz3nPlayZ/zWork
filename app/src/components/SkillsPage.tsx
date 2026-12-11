@@ -510,7 +510,7 @@ function PackSection({
               <button
                 type="button"
                 onClick={() => onOpen(s)}
-                className="press ring-focus rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-soft transition-colors duration-150 ease-out hover:bg-state-hover hover:text-ink"
+                className="press ring-focus rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-soft transition-colors duration-150 ease-snap hover:bg-state-hover hover:text-ink"
               >
                 {packTitle(s.name)}
               </button>
