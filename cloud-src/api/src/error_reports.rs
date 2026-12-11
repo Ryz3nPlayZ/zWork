@@ -62,6 +62,10 @@ pub async fn ensure_table(db: &PgPool) -> Result<(), sqlx::Error> {
     )
     .execute(db)
     .await?;
+    // Databases that ran the first version of this table lack `installs`.
+    sqlx::query("ALTER TABLE error_kinds ADD COLUMN IF NOT EXISTS installs TEXT[] NOT NULL DEFAULT '{}';")
+        .execute(db)
+        .await?;
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_error_kinds_last_seen ON error_kinds(last_seen DESC);")
         .execute(db)
         .await?;
