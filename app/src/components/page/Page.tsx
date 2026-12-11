@@ -712,12 +712,16 @@ export function useConfirm(): [ReactNode, (o: ConfirmOptions) => Promise<boolean
 
   useEffect(() => {
     if (!pending) return;
+    // Escape closes only the confirm, even when it sits over a Dialog: catch it
+    // first (capture phase) and stop it there. Enter is left to the focused
+    // button, so Enter on Cancel cancels.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close(false);
-      if (e.key === "Enter") close(true);
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      close(false);
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
   }, [pending, close]);
 
   const node = pending ? <ConfirmPanel {...pending} close={close} /> : null;
