@@ -167,6 +167,10 @@ pub fn is_read_only_action(prefixed_name: &str) -> bool {
     const WRITES: &[&str] = &[
         "SEND", "REPLY", "FORWARD", "CREATE", "ADD", "INSERT", "UPDATE", "EDIT", "MODIFY", "PATCH", "SET",
         "REPLACE", "DELETE", "REMOVE", "TRASH", "ARCHIVE", "MOVE", "POST", "SHARE", "INVITE", "UPLOAD",
+        "MARK", "MERGE", "RUN", "EXECUTE", "SUBMIT", "APPROVE", "TRIGGER", "STAR", "ASSIGN",
+        "PUBLISH", "CANCEL", "CLOSE", "COPY", "IMPORT", "EXPORT", "SYNC", "ENABLE", "DISABLE",
+        "ACCEPT", "DECLINE", "REJECT", "RESTORE", "UNDO", "PIN", "LOCK", "UNLOCK", "TRANSFER", "PAY",
+        "SAVE",
     ];
     let slug = prefixed_name.strip_prefix(TOOL_PREFIX).unwrap_or(prefixed_name);
     let words: Vec<&str> = slug.split('_').collect();
@@ -1576,6 +1580,10 @@ mod tests {
             "composio__NOTION_CREATE_PAGE",
             "composio__GOOGLEDRIVE_FIND_AND_REPLACE",
             "composio__HUBSPOT_SOMETHING_NEW",
+            // A read word doesn't clear an action that also changes something.
+            "composio__GMAIL_MARK_MESSAGE_AS_READ",
+            "composio__GITHUB_FIND_AND_MERGE_PULL_REQUEST",
+            "composio__ZAPIER_LOOKUP_AND_TRIGGER_ZAP",
         ] {
             assert!(!is_read_only_action(write), "{write}");
         }

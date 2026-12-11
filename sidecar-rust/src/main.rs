@@ -122,6 +122,7 @@ mod crewstore;
 mod finance;
 mod inboxstore;
 mod scheduler;
+mod email_triggers;
 mod server;
 mod chatgpt;
 mod cua;

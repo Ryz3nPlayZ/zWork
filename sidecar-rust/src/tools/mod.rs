@@ -74,6 +74,35 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
     }
 }
 
+/// The tools a run started by an email may use without the user: ones that
+/// only read, plus posting its own report to the inbox. The email was written
+/// by a stranger, so anything that writes, runs a command, remembers, plans a
+/// job or reaches out (a URL can carry data away) waits for the user's OK.
+pub fn email_run_may_use(name: &str) -> bool {
+    const READ_ONLY: &[&str] = &[
+        "read", "ls", "find", "grep", "search_mail", "read_mail", "search_notes", "read_note",
+        "search_chats", "read_skill", "extract_document", "web_search", "update_todos", "post_to_inbox",
+    ];
+    READ_ONLY.contains(&name)
+        || (name.starts_with(crate::connectors::composio::TOOL_PREFIX)
+            && crate::connectors::composio::is_read_only_action(name))
+}
+
+/// For a run an email started: where a `read`/`ls`/`find`/`grep` call would
+/// look, when that is outside the zWork workspace. Links are followed, so a
+/// link in the workspace can't point the read at `~/.ssh`.
+pub fn email_read_outside_workspace(name: &str, params: &Value, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !matches!(name, "read" | "ls" | "find" | "grep") {
+        return None;
+    }
+    let path = params.get("path").and_then(|v| v.as_str()).filter(|p| !p.trim().is_empty()).unwrap_or(".");
+    let asked = crate::harness::tools::path_utils::resolve_to_cwd(path, cwd);
+    let real = asked.canonicalize().unwrap_or_else(|_| asked.clone());
+    let root = crate::paths::workspace_root();
+    let inside = real.starts_with(&root) || root.canonicalize().is_ok_and(|r| real.starts_with(r));
+    (!inside).then_some(asked)
+}
+
 fn tab_id(params: &Value) -> Option<u32> {
     params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32)
 }
@@ -783,7 +812,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "manage_schedules",
-            "description": "Create, list, update, or delete recurring scheduled tasks. A scheduled task runs the agent automatically on a schedule (every N minutes, or daily at a specific time on specific weekdays) and posts findings to the user's inbox. Use this when the user wants to AUTOMATE something on a recurring basis (e.g. 'every morning check my email for invoices'). Free-tier users are limited to 3 enabled tasks and a 15-minute minimum interval.",
+            "description": "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour (mail held over 24h is dropped), and only read and report on their own. A From address can be faked: a match doesn't prove who sent it. Free tier: 3 enabled jobs, 15-minute minimum interval.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -794,6 +823,9 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                     "interval_minutes": { "type": "integer", "description": "Run every N minutes. Mutually exclusive with daily_time. Minimum 15." },
                     "daily_time": { "type": "string", "description": "Run daily at HH:MM (24h, local time). Mutually exclusive with interval_minutes." },
                     "daily_weekdays": { "type": "array", "items": { "type": "integer" }, "description": "Weekdays to run (0=Sun..6=Sat). Omit for every day." },
+                    "trigger_type": { "type": "string", "enum": ["time", "email"], "description": "'time' (default) runs on interval_minutes or daily_time. 'email' runs when matching mail arrives; set email_from and/or email_subject_contains and leave out the time fields." },
+                    "email_from": { "type": "string", "description": "Email trigger: the sender's address (ana@acme.com) or domain (acme.com, which also covers its subdomains). Case-insensitive." },
+                    "email_subject_contains": { "type": "string", "description": "Email trigger: words the subject must contain. Case-insensitive." },
                     "enabled": { "type": "boolean", "description": "Whether the task is active (for update). Defaults to true on create." }
                 },
                 "required": ["action"]
@@ -1527,39 +1559,50 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 .get("daily_time")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-
-            // Exactly one trigger kind.
-            match (interval, daily_time.as_ref()) {
-                (Some(_), Some(_)) => {
-                    return Err(
-                        "Specify either interval_minutes OR daily_time, not both".to_string()
-                    );
+            let text = |k: &str| params.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            let (email_from, email_subject) = (text("email_from"), text("email_subject_contains"));
+            let trigger = text("trigger_type").unwrap_or_else(|| "time".to_string());
+            if trigger == "email" {
+                if interval.is_some() || daily_time.is_some() {
+                    return Err("An email job runs when mail arrives: leave out interval_minutes and daily_time".to_string());
                 }
-                (None, None) => {
-                    return Err(
-                        "A schedule is required: set interval_minutes or daily_time".to_string()
-                    );
+                crate::schedulestore::check_email_filter(&email_from, &email_subject)?;
+            } else if trigger != "time" {
+                return Err(format!("Unknown trigger_type '{trigger}': use 'time' or 'email'"));
+            } else {
+                // Exactly one trigger kind.
+                match (interval, daily_time.as_ref()) {
+                    (Some(_), Some(_)) => {
+                        return Err(
+                            "Specify either interval_minutes OR daily_time, not both".to_string()
+                        );
+                    }
+                    (None, None) => {
+                        return Err(
+                            "A schedule is required: set interval_minutes or daily_time".to_string()
+                        );
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
 
-            // Enforce min interval floor (all tiers — bounds worst-case cost).
-            if let Some(m) = interval {
-                if m < SCHED_MIN_INTERVAL_MINUTES {
-                    return Err(format!(
-                        "The minimum interval is {} minutes. Got {}.",
-                        SCHED_MIN_INTERVAL_MINUTES, m
-                    ));
+                // Enforce min interval floor (all tiers — bounds worst-case cost).
+                if let Some(m) = interval {
+                    if m < SCHED_MIN_INTERVAL_MINUTES {
+                        return Err(format!(
+                            "The minimum interval is {} minutes. Got {}.",
+                            SCHED_MIN_INTERVAL_MINUTES, m
+                        ));
+                    }
                 }
-            }
 
-            // Validate daily_time format.
-            if let Some(t) = daily_time.as_ref() {
-                if !valid_hhmm(t) {
-                    return Err(format!(
-                        "daily_time must be HH:MM (24h). Got '{}'.",
-                        t
-                    ));
+                // Validate daily_time format.
+                if let Some(t) = daily_time.as_ref() {
+                    if !valid_hhmm(t) {
+                        return Err(format!(
+                            "daily_time must be HH:MM (24h). Got '{}'.",
+                            t
+                        ));
+                    }
                 }
             }
 
@@ -1588,7 +1631,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
             let task = crate::schedulestore::create(crate::schedulestore::CreateParams {
                 title: title.to_string(),
                 prompt: prompt.to_string(),
-                trigger_type: Some("time".to_string()),
+                trigger_type: Some(trigger),
                 interval_minutes: interval,
                 daily_time,
                 daily_weekdays,
@@ -1596,13 +1639,15 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 notify_channel: Some("inbox".to_string()),
                 model: None,
                 crew_id: None,
+                email_from,
+                email_subject_contains: email_subject,
             });
 
             Ok(format!(
                 "Created scheduled task '{}' (id={}). It will run {}.",
                 task.title,
                 task.id,
-                describe_schedule(&task.interval_minutes, &task.daily_time, &task.daily_weekdays)
+                describe_task(&task)
             ))
         }
         "update" => {
@@ -1612,6 +1657,8 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
             }
             let existing = crate::schedulestore::get(task_id)
                 .ok_or_else(|| format!("Scheduled task '{}' not found", task_id))?;
+            let text = |k: &str| params.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            let trigger = text("trigger_type").unwrap_or_else(|| existing.trigger_type.clone());
 
             let interval = params
                 .get("interval_minutes")
@@ -1634,7 +1681,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .or(existing.daily_time.clone());
-            if new_interval.is_some() && new_daily_time.is_some() {
+            if trigger == "time" && new_interval.is_some() && new_daily_time.is_some() {
                 return Err(
                     "Specify either interval_minutes OR daily_time, not both".to_string()
                 );
@@ -1659,7 +1706,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 crate::schedulestore::UpdateParams {
                     title: params.get("title").and_then(|v| v.as_str()).map(|s| s.to_string()),
                     prompt: params.get("prompt").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                    trigger_type: None,
+                    trigger_type: text("trigger_type"),
                     interval_minutes: interval.map(Some),
                     daily_time: params
                         .get("daily_time")
@@ -1671,9 +1718,10 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                     notify_channel: None,
                     model: None,
                     crew_id: None,
+                    email_from: text("email_from").map(Some),
+                    email_subject_contains: text("email_subject_contains").map(Some),
                 },
-            )
-            .ok_or_else(|| format!("Scheduled task '{}' not found", task_id))?;
+            )?;
 
             // Re-stamp next_run_at since the trigger likely changed. Use 0 as
             // "from" so the next tick picks it up immediately if due.
@@ -1684,7 +1732,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
             let _ = crate::schedulestore::set_run_state(
                 task_id,
                 updated.last_run_at.unwrap_or(0),
-                now + 1000, // schedule on the next tick
+                (updated.trigger_type == "time").then_some(now + 1000), // schedule on the next tick
                 &updated.last_chat_id.clone().unwrap_or_default(),
             );
 
@@ -1692,7 +1740,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 "Updated scheduled task '{}' (id={}). Now runs {}.",
                 updated.title,
                 updated.id,
-                describe_schedule(&new_interval, &new_daily_time, &updated.daily_weekdays)
+                describe_task(&updated)
             ))
         }
         "delete" => {
@@ -1738,8 +1786,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                     enabled: Some(enable),
                     ..Default::default()
                 },
-            )
-            .ok_or_else(|| format!("Scheduled task '{}' not found", task_id))?;
+            )?;
 
             Ok(format!(
                 "Scheduled task '{}' is now {}.",
@@ -1765,6 +1812,23 @@ fn valid_hhmm(s: &str) -> bool {
         Err(_) => return false,
     };
     h < 24 && m < 60
+}
+
+fn describe_task(t: &crate::schedulestore::ScheduledTask) -> String {
+    if t.trigger_type != "email" {
+        return describe_schedule(&t.interval_minutes, &t.daily_time, &t.daily_weekdays);
+    }
+    let mut parts = Vec::new();
+    if let Some(f) = &t.email_from {
+        parts.push(format!("from {f}"));
+    }
+    if let Some(s) = &t.email_subject_contains {
+        parts.push(format!("with '{s}' in the subject"));
+    }
+    format!(
+        "each time a new email {} arrives (while zWork is open and Gmail is connected; mail already in the inbox doesn't count)",
+        parts.join(" and ")
+    )
 }
 
 fn describe_schedule(

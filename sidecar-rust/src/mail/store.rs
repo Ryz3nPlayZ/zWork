@@ -298,9 +298,18 @@ pub fn thread(thread_id: &str) -> Vec<Message> {
 
 /// Messages since `since_ms`, newest first. Used by the Today heuristics.
 pub fn since(since_ms: i64, limit: usize) -> Vec<Message> {
+    since_cols(MESSAGE_COLS, since_ms, limit)
+}
+
+/// [`since`] with every `body` left empty, for scans that only need headers.
+pub fn since_without_body(since_ms: i64, limit: usize) -> Vec<Message> {
+    since_cols(&MESSAGE_COLS.replace(" body,", " '' AS body,"), since_ms, limit)
+}
+
+fn since_cols(cols: &str, since_ms: i64, limit: usize) -> Vec<Message> {
     let Ok(conn) = open() else { return Vec::new() };
     let Ok(mut stmt) = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLS} FROM messages WHERE date_ms >= ?1 ORDER BY date_ms DESC LIMIT ?2"
+        "SELECT {cols} FROM messages WHERE date_ms >= ?1 ORDER BY date_ms DESC LIMIT ?2"
     )) else {
         return Vec::new();
     };

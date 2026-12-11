@@ -20,16 +20,32 @@ fn uid() -> String {
 
 /// A user-configured recurring task. The scheduler loop fires it on its
 /// schedule and posts findings to the inbox.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct ScheduledTask {
     pub id: String,
     pub title: String,
     /// The objective sent to the agent as the user message on each run.
     pub prompt: String,
-    /// v1 only supports `"time"`. Reserved for future `"event"` triggers
-    /// (e.g. "when an email from X arrives").
+    /// `"time"` (interval or daily) or `"email"` (runs when matching mail
+    /// arrives in the on-device Gmail cache; see `email_triggers`).
     #[serde(default = "default_trigger_time")]
     pub trigger_type: String,
+    /// Email trigger: an address (`ana@acme.com`) or a domain (`acme.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_from: Option<String>,
+    /// Email trigger: words the subject must contain (case-insensitive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_subject_contains: Option<String>,
+    /// Email trigger: mail received before this (epoch-ms) never fires it, so
+    /// what was already in the mailbox when the trigger was set is left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_since: Option<u64>,
+    /// Email trigger: message ids that already started a run (fire at most once).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub email_seen: Vec<String>,
+    /// Email trigger: start times of runs in the last hour (the flood cap).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub email_runs: Vec<u64>,
     /// Every N minutes. Mutually exclusive with `daily_time`.
     #[serde(default)]
     pub interval_minutes: Option<u32>,
@@ -93,6 +109,15 @@ fn save_data(data: &ScheduleStoreData) {
     }
 }
 
+/// Held across every load-modify-save (each `let mut data`), so two writers
+/// (the scheduler, a chat tool, the app) can't both load, change and save and
+/// lose one of the changes.
+static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // ─── CRUD ─────────────────────────────────────────────────────────────────────
 
 pub fn get_all() -> Vec<ScheduledTask> {
@@ -120,9 +145,12 @@ pub struct CreateParams {
     pub notify_channel: Option<String>,
     pub model: Option<String>,
     pub crew_id: Option<String>,
+    pub email_from: Option<String>,
+    pub email_subject_contains: Option<String>,
 }
 
 pub fn create(p: CreateParams) -> ScheduledTask {
+    let _write = write_lock();
     let mut data = load_data();
     let now = now_ms();
     let mut task = ScheduledTask {
@@ -142,7 +170,13 @@ pub fn create(p: CreateParams) -> ScheduledTask {
         last_run_at: None,
         next_run_at: None,
         last_chat_id: None,
+        ..Default::default()
     };
+    if task.trigger_type == "email" {
+        task.email_from = clean(p.email_from);
+        task.email_subject_contains = clean(p.email_subject_contains);
+        task.email_since = Some(now);
+    }
     // Without a next run the scheduler never picks the task up.
     if task.enabled {
         task.next_run_at = crate::scheduler::compute_next_run(&task, now);
@@ -164,14 +198,18 @@ pub struct UpdateParams {
     pub notify_channel: Option<String>,
     pub model: Option<Option<String>>,
     pub crew_id: Option<String>,
+    pub email_from: Option<Option<String>>,
+    pub email_subject_contains: Option<Option<String>>,
 }
 
 /// Update a scheduled task. The `Option<Option<T>>` fields let callers
 /// distinguish "leave unchanged" (`None`) from "clear this field"
 /// (`Some(None)`), which matters for switching between interval and daily.
-pub fn update(task_id: &str, p: UpdateParams) -> Option<ScheduledTask> {
+/// Errors if the task is missing or the edit leaves it without a valid trigger.
+pub fn update(task_id: &str, p: UpdateParams) -> Result<ScheduledTask, String> {
+    let _write = write_lock();
     let mut data = load_data();
-    let task = data.tasks.iter_mut().find(|t| t.id == task_id)?;
+    let task = data.tasks.iter_mut().find(|t| t.id == task_id).ok_or("Scheduled task not found")?;
     let before = task.clone();
     if let Some(t) = p.title { task.title = t; }
     if let Some(pr) = p.prompt { task.prompt = pr; }
@@ -183,7 +221,30 @@ pub fn update(task_id: &str, p: UpdateParams) -> Option<ScheduledTask> {
     if let Some(nc) = p.notify_channel { task.notify_channel = nc; }
     if let Some(m) = p.model { task.model = m; }
     if let Some(id) = p.crew_id { task.crew_id = id; }
+    if let Some(f) = p.email_from { task.email_from = clean(f); }
+    if let Some(s) = p.email_subject_contains { task.email_subject_contains = clean(s); }
     let now = now_ms();
+    if task.trigger_type == "email" {
+        // An email job has no clock.
+        task.interval_minutes = None;
+        task.daily_time = None;
+        task.daily_weekdays = None;
+        check_email_filter(&task.email_from, &task.email_subject_contains)?;
+        // A new or changed filter starts from now: mail already there never fires it.
+        if before.trigger_type != "email"
+            || before.email_from != task.email_from
+            || before.email_subject_contains != task.email_subject_contains
+        {
+            task.email_since = Some(now);
+            task.email_seen.clear();
+        }
+    } else if task.trigger_type == "time" {
+        if task.interval_minutes.is_none() && task.daily_time.is_none() {
+            return Err("A schedule is required: set interval_minutes or daily_time".into());
+        }
+    } else {
+        return Err(format!("Unknown trigger_type '{}': use \"time\" or \"email\"", task.trigger_type));
+    }
     // A new time or switching the task on starts the clock from now; a paused
     // task has no next run. Renaming or rewording leaves the next run alone.
     if timing_changed(&before, task) || before.enabled != task.enabled {
@@ -192,7 +253,32 @@ pub fn update(task_id: &str, p: UpdateParams) -> Option<ScheduledTask> {
     task.updated_at = now;
     let result = task.clone();
     save_data(&data);
-    Some(result)
+    Ok(result)
+}
+
+/// Trimmed, with empty meaning unset.
+fn clean(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// An email trigger needs a sender and/or subject words, and nothing that could
+/// match every message by accident.
+pub fn check_email_filter(from: &Option<String>, subject: &Option<String>) -> Result<(), String> {
+    let from = from.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let subject = subject.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if from.is_none() && subject.is_none() {
+        return Err("An email trigger needs email_from (an address or domain) and/or email_subject_contains".into());
+    }
+    if let Some(f) = from {
+        let domain = f.rsplit('@').next().unwrap_or("");
+        if f.len() > 200 || f.contains(char::is_whitespace) || !domain.contains('.') || f.matches('@').count() > 1 {
+            return Err(format!("email_from must be an address like ana@acme.com or a domain like acme.com. Got '{f}'."));
+        }
+    }
+    if subject.is_some_and(|s| s.chars().count() > 200) {
+        return Err("email_subject_contains is too long (200 characters at most)".into());
+    }
+    Ok(())
 }
 
 /// Whether an edit changed when the task runs. The app sends every timing
@@ -213,13 +299,14 @@ fn timing_changed(before: &ScheduledTask, after: &ScheduledTask) -> bool {
 pub fn set_run_state(
     task_id: &str,
     last_run_at: u64,
-    next_run_at: u64,
+    next_run_at: Option<u64>,
     last_chat_id: &str,
 ) -> Option<ScheduledTask> {
+    let _write = write_lock();
     let mut data = load_data();
     let task = data.tasks.iter_mut().find(|t| t.id == task_id)?;
     task.last_run_at = Some(last_run_at);
-    task.next_run_at = Some(next_run_at);
+    task.next_run_at = next_run_at;
     task.last_chat_id = Some(last_chat_id.to_string());
     task.updated_at = now_ms();
     let result = task.clone();
@@ -227,10 +314,28 @@ pub fn set_run_state(
     Some(result)
 }
 
+/// Record that these messages started a run of an email task, as soon as the
+/// run has claimed the task, so a crash or restart can't fire them again.
+pub fn note_email_run(task_id: &str, message_ids: &[String], now: u64) {
+    let _write = write_lock();
+    let mut data = load_data();
+    if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
+        task.email_seen.extend(message_ids.iter().cloned());
+        // shortcut: keeps the newest 1000 ids, enough for the 24h look-back unless
+        // over 1000 matching mails arrive in a day; then store dates with the ids.
+        let excess = task.email_seen.len().saturating_sub(1000);
+        task.email_seen.drain(..excess);
+        task.email_runs.retain(|t| now.saturating_sub(*t) < 3_600_000);
+        task.email_runs.push(now);
+        save_data(&data);
+    }
+}
+
 /// Note a run's chat as soon as it starts, so anything the run posts to the
 /// inbox can be traced to its task. Saving it only at the end left a task's
 /// first run with no task and later runs pointing at the previous one.
 pub fn set_last_chat(task_id: &str, chat_id: &str) {
+    let _write = write_lock();
     let mut data = load_data();
     if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
         task.last_chat_id = Some(chat_id.to_string());
@@ -244,6 +349,7 @@ pub fn task_for_chat(chat_id: &str) -> Option<String> {
 }
 
 pub fn delete(task_id: &str) -> bool {
+    let _write = write_lock();
     let mut data = load_data();
     let before = data.tasks.len();
     data.tasks.retain(|t| t.id != task_id);
@@ -277,6 +383,7 @@ mod tests {
             last_run_at: None,
             next_run_at: None,
             last_chat_id: None,
+            ..Default::default()
         }
     }
 
@@ -294,5 +401,29 @@ mod tests {
         assert!(timing_changed(&a, &task(None, Some("10:00"), Some(vec![1]))));
         assert!(timing_changed(&a, &task(None, Some("09:00"), Some(vec![1, 2]))));
         assert!(timing_changed(&a, &task(Some(120), None, None)));
+    }
+
+    #[test]
+    fn schedules_saved_before_email_triggers_still_load() {
+        let old = r#"{"tasks":[{"id":"a","title":"Daily","prompt":"p","trigger_type":"time",
+            "daily_time":"09:00","enabled":true,"created_at":1,"updated_at":2,"next_run_at":3}]}"#;
+        let data: ScheduleStoreData = serde_json::from_str(old).unwrap();
+        let t = &data.tasks[0];
+        assert_eq!((t.trigger_type.as_str(), t.daily_time.as_deref()), ("time", Some("09:00")));
+        assert!(t.email_from.is_none() && t.email_seen.is_empty() && t.email_since.is_none());
+        // And a time task doesn't grow empty email fields on save.
+        assert!(!serde_json::to_string(t).unwrap().contains("email"));
+    }
+
+    #[test]
+    fn email_filter_needs_a_sender_or_subject() {
+        assert!(check_email_filter(&None, &None).is_err());
+        assert!(check_email_filter(&Some("  ".into()), &Some("".into())).is_err());
+        assert!(check_email_filter(&Some("ana@acme.com".into()), &None).is_ok());
+        assert!(check_email_filter(&Some("acme.com".into()), &None).is_ok());
+        assert!(check_email_filter(&Some("@acme.com".into()), &None).is_ok());
+        assert!(check_email_filter(&None, &Some("Rent".into())).is_ok());
+        assert!(check_email_filter(&Some("my landlord".into()), &None).is_err());
+        assert!(check_email_filter(&Some("acme".into()), &None).is_err());
     }
 }

@@ -410,7 +410,16 @@ export interface ScheduledTask {
   title: string;
   /** The objective sent to the agent on each run. */
   prompt: string;
-  trigger_type: string; // "time" for v1
+  /**
+   * "time" runs on the clock; "email" runs when matching mail arrives (while
+   * zWork is open, at most 4 runs an hour; mail held back past 24h is dropped).
+   * An email run only reads and reports; anything else waits in the inbox.
+   */
+  trigger_type: "time" | "email";
+  /** Email jobs: a sender address or domain. From can be faked, so a match is not proof of the sender. */
+  email_from?: string | null;
+  /** Email jobs: words the subject must contain. */
+  email_subject_contains?: string | null;
   interval_minutes: number | null;
   daily_time: string | null; // "HH:MM"
   daily_weekdays: number[] | null; // 0=Sun..6=Sat
@@ -1075,6 +1084,9 @@ export const api = {
     enabled?: boolean;
     model?: string;
     crew_id?: string;
+    trigger_type?: "time" | "email";
+    email_from?: string;
+    email_subject_contains?: string;
   }) =>
     localFetch("/api/schedules", {
       method: "POST",
@@ -1093,6 +1105,9 @@ export const api = {
       enabled?: boolean;
       model?: string | null;
       crew_id?: string;
+      trigger_type?: "time" | "email";
+      email_from?: string | null;
+      email_subject_contains?: string | null;
     },
   ) =>
     localFetch(`/api/schedules/${id}`, {
