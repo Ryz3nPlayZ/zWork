@@ -1,7 +1,11 @@
 // A file the agent made opens inside zWork for a quick look, instead of
 // leaving the app. Real UI + real backend, fake model.
 import { expect, test } from "./test";
+import type { Page } from "@playwright/test";
 import { expectInsideViewport, openApp, send, shot, waitForTurnEnd } from "./helpers";
+
+/** Waits for the dialog's open animation, so the screenshot shows it at rest. */
+const settled = (page: Page) => page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
 
 test("a Markdown file opens in a preview, and Escape closes it", async ({ page }, testInfo) => {
   await openApp(page);
@@ -43,4 +47,55 @@ test("a CSV file shows as a table, on screen in a short dark window", async ({ p
   await expect(table.getByRole("row")).toHaveCount(3);
   await expectInsideViewport(page, dialog, "file preview");
   await shot(page, testInfo, "preview-table-dark-short");
+});
+
+test("a web page runs in a sandbox that can't reach the app", async ({ page }, testInfo) => {
+  await openApp(page);
+  await send(page, "[e2e:html] Make a page with the weekly numbers.");
+  await expect(page.getByText(/for you to look at/)).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  const chip = page.getByTitle("Open e2e-page.html");
+  await chip.click();
+
+  const dialog = page.getByRole("dialog", { name: "e2e-page.html" });
+  await expect(dialog).toBeVisible();
+  const frame = dialog.frameLocator('iframe[title="e2e-page.html"]');
+  // The page's own script ran: it wrote the heading.
+  await expect(frame.getByRole("heading", { name: "Weekly numbers, drawn by a script" })).toBeVisible();
+  // ...and it couldn't reach the app's page, its storage or the network.
+  await expect(frame.getByText("app:blocked storage:blocked network:blocked")).toBeVisible();
+  await expect(dialog.locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(dialog.getByRole("button", { name: "Open", exact: true })).toBeVisible();
+  await expectInsideViewport(page, dialog, "web page preview");
+  await settled(page);
+  await shot(page, testInfo, "preview-html");
+
+  // The page URL works without the app's token, but only as a sandboxed page.
+  const src = await dialog.locator("iframe").getAttribute("src");
+  expect(src).toMatch(/\/api\/files\/page\/[0-9a-f]{32}$/);
+  expect(src).not.toMatch(/token/i);
+  const res = await page.request.get(src!);
+  expect(res.status()).toBe(200);
+  expect(res.headers()["content-security-policy"]).toContain("sandbox allow-scripts");
+  expect(res.headers()["content-security-policy"]).toContain("connect-src 'none'");
+  // A made-up id gets nothing.
+  expect((await page.request.get(src!.replace(/[0-9a-f]{32}$/, "0".repeat(32)))).status()).toBe(404);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("a web page keeps its own white page in the dark theme, on screen in a short window", async ({ page }, testInfo) => {
+  await openApp(page, { dark: true });
+  await page.setViewportSize({ width: 1000, height: 560 });
+  await send(page, "[e2e:html] Make a page with the weekly numbers.");
+  await expect(page.getByText(/for you to look at/)).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await page.getByTitle("Open e2e-page.html").click();
+  const dialog = page.getByRole("dialog", { name: "e2e-page.html" });
+  const frame = dialog.frameLocator('iframe[title="e2e-page.html"]');
+  await expect(frame.getByRole("heading", { name: "Weekly numbers, drawn by a script" })).toBeVisible();
+  await expectInsideViewport(page, dialog, "web page preview");
+  await settled(page);
+  await shot(page, testInfo, "preview-html-dark-short");
 });

@@ -903,6 +903,18 @@ export const api = {
     return r.blob();
   },
 
+  /** A web page zWork made, as a URL an iframe can load without the token (see fileopen.rs). */
+  htmlPageUrl: async (path: string) => {
+    const r = await localFetch("/api/files/page", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    if (!r.ok) throw new Error("That page isn't there anymore. It may have been moved or deleted.");
+    const { id } = (await r.json()) as { id: string };
+    return u(`/api/files/page/${id}`);
+  },
+
   statFiles: (paths: string[]) =>
     localFetch("/api/files/stat", {
       method: "POST",
