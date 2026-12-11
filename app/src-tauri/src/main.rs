@@ -40,8 +40,12 @@ impl BackendChild {
         child.pid()
     }
 
-    fn shutdown(self) {
+    /// Force-stops the backend (SIGKILL on macOS and Linux). Logs `why` first,
+    /// so a signal 9 in backend.log with no line before it came from outside
+    /// zWork (macOS ending it for memory, or a force quit).
+    fn shutdown(self, why: &str) {
         let BackendChild::Packaged(child) = self;
+        append_log(&format!("Stopping backend pid={} ({why})", child.pid()));
         // Windows: killing the backend alone leaves its connectors (node),
         // shell commands and the desktop driver running; take the tree.
         #[cfg(windows)]
@@ -391,7 +395,7 @@ fn kill_stale_on_port(port: u16) {
         c.arg("-c").arg(format!(
             "for pid in $(fuser {port_str}/tcp 2>/dev/null); do \
                ps -p \"$pid\" -o comm= 2>/dev/null | grep -q zwork-backend \
-                 && kill -9 \"$pid\" 2>/dev/null; \
+                 && kill -9 \"$pid\" 2>/dev/null && echo \"$pid\"; \
              done; true"
         ));
         c
@@ -401,13 +405,19 @@ fn kill_stale_on_port(port: u16) {
         c.arg("-c").arg(format!(
             "for pid in $(lsof -ti :{port_str} 2>/dev/null); do \
                ps -p \"$pid\" -o comm= 2>/dev/null | grep -q zwork-backend \
-                 && kill -9 \"$pid\" 2>/dev/null; \
+                 && kill -9 \"$pid\" 2>/dev/null && echo \"$pid\"; \
              done; true"
         ));
         c
     };
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    let _ = cmd.spawn().and_then(|mut child| child.wait());
+    cmd.stdin(Stdio::null()).stderr(Stdio::null());
+    if let Ok(out) = cmd.output() {
+        let pids = String::from_utf8_lossy(&out.stdout);
+        let pids: Vec<&str> = pids.split_whitespace().collect();
+        if !pids.is_empty() && !cfg!(windows) {
+            append_log(&format!("Stopped leftover backend pid={} on port {port}", pids.join(",")));
+        }
+    }
     // Brief pause so the kernel releases the port before we bind.
     std::thread::sleep(Duration::from_millis(300));
 }
@@ -481,11 +491,7 @@ fn ensure_backend_running(
     }
 
     if let Some(child) = guard.child.take() {
-        append_log(&format!(
-            "Backend health check failed; stopping stale pid={}",
-            child.pid()
-        ));
-        child.shutdown();
+        child.shutdown("health check failed");
     }
     // Kill any orphan processes on the port before spawning a new one.
     kill_stale_on_port(8787);
@@ -758,7 +764,7 @@ async fn restart_backend(app: tauri::AppHandle) -> Result<bool, String> {
             .lock()
             .map_err(|_| "backend state lock poisoned".to_string())?;
         if let Some(child) = guard.child.take() {
-            child.shutdown();
+            child.shutdown("the window lost its connection and asked for a restart");
         }
         // Give the killed process a moment to release the port.
         std::thread::sleep(Duration::from_millis(300));
@@ -1444,7 +1450,7 @@ fn main() {
             if let Some(backend) = app_handle.try_state::<Backend>() {
                 if let Ok(mut guard) = backend.0.lock() {
                     if let Some(child) = guard.child.take() {
-                        child.shutdown();
+                        child.shutdown("zWork is quitting");
                         eprintln!("[zwork] backend stopped");
                     }
                 }
