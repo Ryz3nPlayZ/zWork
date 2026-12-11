@@ -50,6 +50,7 @@ fn router_real_model(model_id: &str) -> String {
     }
     match model_id {
         "zwork-apex" => "zwork-apex",
+        "zwork-free" => "zwork-free",
         "zwork-auto" | "zwork-flash" | "zwork-pro" | "zwork-ultra" | "zwork-ultimate" | "zwork-vision"
         | "deepseek-flash" | "deepseek-v4-flash" | "deepseek/deepseek-v4-flash-0731" | "deepseek-v4-pro"
         | "deepseek-v4.1-flash" | "z-ai/glm-5.3-flash" | "deepseek/deepseek-v4.1-flash" => "zwork-auto",
@@ -243,6 +244,24 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     // zWork's own allowance (the router's 429). Same words as the app's.
     if says(&["root_request_quota_exceeded"]) {
         return "You've used this period's allowance. It refills over the next few hours; upgrading raises it.".to_string();
+    }
+    // zWork free never falls back to a billed model; the router says why it
+    // couldn't run instead. Before the generic 429/503 "busy" below.
+    if says(&["free_daily_limit_reached"]) {
+        return "You've reached today's limit for zWork free. It resets at midnight UTC. \
+                To keep going now, pick zWork, which uses your allowance."
+            .to_string();
+    }
+    if says(&["free_models_busy"]) {
+        return "The free models are busy right now. Wait a minute and try again, \
+                or pick zWork, which uses your allowance."
+            .to_string();
+    }
+    if says(&["free_models_off"]) {
+        return "zWork free is turned off right now. Pick zWork instead.".to_string();
+    }
+    if says(&["free_model_no_images"]) {
+        return "zWork free can't look at images. Pick zWork to work with images.".to_string();
     }
     // Team models (the router's 403s for them). Before the generic 403 below.
     if says(&["team_access_required"]) {
@@ -600,6 +619,10 @@ mod tests {
             ("upstream HTTP 403 Forbidden", Some("team_access_required"), "doesn't have team access"),
             ("upstream HTTP 403 Forbidden", Some("team_disclosure_required"), "accept its notice"),
             ("upstream HTTP 403 Forbidden", Some("team_models_off"), "turned off right now"),
+            ("upstream HTTP 429 Too Many Requests", Some("free_daily_limit_reached"), "today's limit for zWork free"),
+            ("upstream HTTP 503 Service Unavailable", Some("free_models_busy"), "free models are busy"),
+            ("upstream HTTP 503 Service Unavailable", Some("free_models_off"), "zWork free is turned off"),
+            ("upstream HTTP 400 Bad Request", Some("free_model_no_images"), "can't look at images"),
             ("429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", None, "busy"),
             ("529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", None, "busy"),
             (r#"429 Too Many Requests: {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#, None, "out of credit"),
