@@ -20,8 +20,27 @@ pub fn deferred(tools: &[Arc<McpTool>]) -> Vec<Arc<McpTool>> {
     tools.iter().filter(|t| count(&t.server) > ALWAYS_ON_MAX).cloned().collect()
 }
 
+/// Breaks camelCase into words: "listEvents" -> "list Events",
+/// "getHTTPResponse" -> "get HTTP Response". snake_case splits on '_' below.
+fn split_camel(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
+    split_camel(text)
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() > 1)
         .map(|w| {
             let w = w.to_lowercase();
@@ -112,5 +131,18 @@ mod tests {
         assert_eq!(names("is Sam free on Friday"), vec!["get_free_busy"]);
         assert!(names("weather in Paris").is_empty());
         assert_eq!(rank(&tools, "calendar event", 10).len(), 3);
+    }
+
+    #[test]
+    fn camel_case_names_match_plain_words() {
+        assert_eq!(words("getHTTPResponse"), vec!["get", "http", "response"]);
+        assert_eq!(words("list_events v2Items"), vec!["list", "event", "v2", "item"]);
+        let tools = vec![
+            tool("cal", "createEvent", ""),
+            tool("cal", "listEvents", ""),
+            tool("cal", "listCalendars", ""),
+        ];
+        let found = rank(&tools, "list events", 3);
+        assert_eq!(found[0].remote_name, "listEvents");
     }
 }
