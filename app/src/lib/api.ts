@@ -1582,7 +1582,7 @@ export const api = {
       j<{ added: string[]; failed: { name: string; error: string }[] }>(r),
     ),
   skillStorePackProgress: () =>
-    localFetch("/api/skills/store/pack/progress").then((r) => j<{ done: number; total: number }>(r)),
+    localFetch("/api/skills/store/pack/progress").then((r) => j<{ done: number; total: number; running: boolean }>(r)),
   skillStoreRemove: (name: string) =>
     localFetch("/api/skills/store/remove", {
       method: "POST",
