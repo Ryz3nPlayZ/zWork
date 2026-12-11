@@ -233,17 +233,31 @@ fn html_page_csp(own: &str) -> String {
     )
 }
 
-/// A page's folder, `/api/files/page/<id>/`, on the local backend at any
-/// port, for its CSP. Not `'self'`: a sandboxed page has no origin of its own,
-/// and the path keeps it to this one page's files. Any port and both names,
-/// because in development the page comes through the Vite server instead.
-fn page_folder_source(id: &str) -> String {
-    format!("http://127.0.0.1:*/api/files/page/{id}/ http://localhost:*/api/files/page/{id}/")
+/// A page's folder, `http://<host>/api/files/page/<id>/`, for its CSP. Not
+/// `'self'`: a sandboxed page has no origin of its own, and the path keeps it
+/// to this one page's files. `<host>` is the address the iframe loaded the
+/// page from: the request's Host, or in development the Vite server's, which
+/// its proxy passes on as X-Forwarded-Host (`xfwd` in vite.config.ts). Only
+/// `127.0.0.1:<port>` or `localhost:<port>`; anything else gets no source, so
+/// the page shows without its folder's files.
+fn page_folder_source(id: &str, headers: &axum::http::HeaderMap) -> String {
+    let loopback = |v: &axum::http::HeaderValue| {
+        let host = v.to_str().ok()?;
+        let (name, port) = host.split_once(':')?;
+        let ok = matches!(name, "127.0.0.1" | "localhost") && !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| host.to_string())
+    };
+    let forwarded = headers.get("x-forwarded-host");
+    let host = match forwarded {
+        Some(v) => loopback(v),
+        None => headers.get(axum::http::header::HOST).and_then(loopback),
+    };
+    host.map(|h| format!("http://{h}/api/files/page/{id}/")).unwrap_or_default()
 }
 
-fn page_headers(content_type: &'static str, id: &str) -> Vec<(axum::http::HeaderName, axum::http::HeaderValue)> {
+fn page_headers(content_type: &'static str, id: &str, req: &axum::http::HeaderMap) -> Vec<(axum::http::HeaderName, axum::http::HeaderValue)> {
     use axum::http::{header, HeaderValue};
-    let csp = html_page_csp(&page_folder_source(id));
+    let csp = html_page_csp(&page_folder_source(id, req));
     vec![
         (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
         (header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&csp).unwrap_or(HeaderValue::from_static("sandbox"))),
@@ -289,11 +303,11 @@ fn page_for(id: &str) -> Option<PathBuf> {
 /// files the app named through `html_page_id`, read fresh each time. The app
 /// loads it as `/api/files/page/<id>/`, so links like `./style.css` land on
 /// `html_page_file` below.
-pub async fn html_page(axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
+pub async fn html_page(axum::extract::Path(id): axum::extract::Path<String>, req: axum::http::HeaderMap) -> axum::response::Response {
     let Some(p) = page_for(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    read_response(read_capped(p).await, page_headers("text/html; charset=utf-8", &id))
+    read_response(read_capped(p).await, page_headers("text/html; charset=utf-8", &id, &req))
 }
 
 /// A file a page links to, at `/api/files/page/<id>/<path>`: only inside the
@@ -301,6 +315,7 @@ pub async fn html_page(axum::extract::Path(id): axum::extract::Path<String>) -> 
 /// with the page's CSP.
 pub async fn html_page_file(
     axum::extract::Path((id, rel)): axum::extract::Path<(String, String)>,
+    req: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let found = page_for(&id)
         .and_then(|page| page_file(&page, &rel))
@@ -309,12 +324,15 @@ pub async fn html_page_file(
     let Some((f, mime)) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    read_response(read_capped(f).await, page_headers(mime, &id))
+    read_response(read_capped(f).await, page_headers(mime, &id, &req))
 }
 
 /// `rel` (already percent-decoded by the router) inside the folder that holds
 /// `page`. No `..`, no hidden files or folders, no drive letters, and after
-/// symlinks are followed the file must still be inside that folder.
+/// symlinks are followed the file must still be inside that folder, under no
+/// hidden name (a link into `.hidden/`, or a Windows short name like
+/// `SECRET~1` for `.secret`). A page at the workspace root gets only the
+/// files beside it, not the workspace's folders (uploads and the rest).
 fn page_file(page: &Path, rel: &str) -> Option<PathBuf> {
     let dir = page.parent()?.canonicalize().ok()?;
     let mut p = dir.clone();
@@ -326,7 +344,11 @@ fn page_file(page: &Path, rel: &str) -> Option<PathBuf> {
         }
     }
     let p = p.canonicalize().ok()?;
-    (p.is_file() && p.starts_with(&dir)).then_some(p)
+    let inside = p.strip_prefix(&dir).ok()?;
+    let hidden = inside.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+    let at_root = crate::paths::workspace_root().canonicalize().is_ok_and(|root| root == dir);
+    let too_deep = at_root && inside.components().count() > 1;
+    (p.is_file() && !hidden && !too_deep).then_some(p)
 }
 
 /// What a page may load from its folder, by extension.
@@ -503,6 +525,7 @@ mod tests {
             std::os::unix::fs::symlink(home.join("settings.json"), site.join("out.css")).unwrap();
             std::os::unix::fs::symlink(home.join("workspace"), site.join("up")).unwrap();
             std::os::unix::fs::symlink(site.join("style.css"), site.join("alias.css")).unwrap();
+            std::os::unix::fs::symlink(site.join(".hidden/b.css"), site.join("ok.css")).unwrap();
         }
         let page = site.join("page.html").canonicalize().unwrap();
         (home, page)
@@ -527,15 +550,66 @@ mod tests {
             assert_eq!(page_file(&page, "out.css"), None);
             assert_eq!(page_file(&page, "up/secret.txt"), None);
             assert_eq!(page_file(&page, "alias.css"), Some(dir.join("style.css")));
+            // A plain name that leads into a hidden folder is refused too.
+            assert_eq!(page_file(&page, "ok.css"), None);
         }
         let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
+    fn a_page_at_the_workspace_root_gets_only_the_files_beside_it() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let (home, _) = page_fixture();
+        std::env::set_var("ZWORK_HOME", &home);
+        let ws = home.join("workspace");
+        std::fs::create_dir_all(ws.join("uploads")).unwrap();
+        std::fs::write(ws.join("uploads/passport.png"), "png").unwrap();
+        std::fs::write(ws.join("report.html"), "<img src=uploads/passport.png>").unwrap();
+        std::fs::write(ws.join("chart.png"), "png").unwrap();
+        let page = ws.join("report.html").canonicalize().unwrap();
+        let root = page.parent().unwrap().to_path_buf();
+
+        let (beside, nested, sub_page) = (
+            page_file(&page, "chart.png"),
+            [page_file(&page, "uploads/passport.png"), page_file(&page, "site/style.css")],
+            page_file(&home.join("workspace/site/page.html"), "img/a.png"),
+        );
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(beside, Some(root.join("chart.png")));
+        assert_eq!(nested, [None, None]);
+        // A page in a folder of its own still gets that folder's subfolders.
+        assert!(sub_page.is_some_and(|p| p.ends_with("site/img/a.png")));
+    }
+
+    #[test]
     fn the_csp_names_only_this_pages_folder() {
-        let csp = html_page_csp(&page_folder_source("abc"));
-        assert!(csp.contains("style-src 'unsafe-inline' https: http://127.0.0.1:*/api/files/page/abc/ http://localhost:*/api/files/page/abc/;"), "{csp}");
+        use axum::http::{HeaderMap, HeaderValue};
+        let req = |pairs: &[(&'static str, &'static str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.insert(*k, HeaderValue::from_static(v));
+            }
+            h
+        };
+        let csp = html_page_csp(&page_folder_source("abc", &req(&[("host", "127.0.0.1:8799")])));
+        assert!(csp.contains("style-src 'unsafe-inline' https: http://127.0.0.1:8799/api/files/page/abc/;"), "{csp}");
         assert!(csp.contains("connect-src 'none'") && csp.contains("sandbox allow-scripts") && !csp.contains("'self';"));
+        // Through the Vite dev proxy the iframe's address arrives as X-Forwarded-Host.
+        let dev = req(&[("host", "127.0.0.1:8799"), ("x-forwarded-host", "localhost:1499")]);
+        assert_eq!(page_folder_source("abc", &dev), "http://localhost:1499/api/files/page/abc/");
+        // Anything but loopback with a numeric port gets no source at all.
+        for bad in [
+            req(&[("host", "evil.com:80")]), req(&[("host", "127.0.0.1")]), req(&[("host", "localhost:*")]),
+            req(&[("host", "127.0.0.1:8799 https:")]), req(&[("host", "127.0.0.1:8799"), ("x-forwarded-host", "evil.com:1")]),
+            req(&[("host", "localhost:123456")]), HeaderMap::new(),
+        ] {
+            assert_eq!(page_folder_source("abc", &bad), "", "{bad:?}");
+        }
     }
 
     /// Sends a raw request, so the path reaches the router exactly as written
@@ -571,7 +645,7 @@ mod tests {
         let base = format!("/api/files/page/{id}");
         let (status, page_res) = raw_get(addr, &format!("{base}/")).await;
         assert_eq!(status, 200);
-        assert!(page_res.contains(&format!("script-src 'unsafe-inline' https: http://127.0.0.1:*{base}/ ")), "{page_res}");
+        assert!(page_res.contains(&format!("script-src 'unsafe-inline' https: http://{addr}{base}/;")), "{page_res}");
         let (status, css) = raw_get(addr, &format!("{base}/style.css")).await;
         assert_eq!(status, 200);
         assert!(!css.contains("octet-stream") && css.contains("text/css") && css.contains("connect-src 'none'") && css.ends_with("h1{color:green}"), "{css}");
