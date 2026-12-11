@@ -427,9 +427,18 @@ function PackSection({
 }) {
   const [busy, setBusy] = useState<"adding" | "removing" | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const total = pack.skills.length;
   const have = new Set(added.map((s) => s.name));
   const missing = total - pack.skills.filter((s) => have.has(s.name)).length;
+
+  // The install is one request; ask the backend how far it got while it runs.
+  useEffect(() => {
+    if (busy !== "adding") return setProgress(null);
+    const t = setInterval(() => void api.skillStorePackProgress().then(setProgress, () => {}), 500);
+    return () => clearInterval(t);
+  }, [busy]);
+  const adding = progress && progress.done > 0 ? `Adding ${Math.min(progress.done, progress.total)} of ${progress.total}` : "Adding";
 
   async function addAll() {
     setBusy("adding");
@@ -472,7 +481,7 @@ function PackSection({
   if (added.length === 0) {
     action = (
       <Button variant="primary" disabled={!!busy} onClick={() => void addAll()} icon={busy ? spinner : <Plus />}>
-        {busy ? "Adding" : `Add all ${total}`}
+        <span className="tabular-nums">{busy ? adding : `Add all ${total}`}</span>
       </Button>
     );
   } else {
@@ -482,7 +491,7 @@ function PackSection({
           <Badge tone="success">Added</Badge>
         ) : (
           <Button disabled={!!busy} onClick={() => void addAll()} icon={busy === "adding" ? spinner : <Plus />}>
-            {busy === "adding" ? "Adding" : `Add the other ${missing}`}
+            <span className="tabular-nums">{busy === "adding" ? adding : `Add the other ${missing}`}</span>
           </Button>
         )}
         <Button disabled={!!busy} onClick={() => void removeAll()} icon={busy === "removing" ? spinner : undefined}>
@@ -494,7 +503,22 @@ function PackSection({
 
   return (
     <section className="mb-8" aria-labelledby="pack-title">
-      <div className="rounded-2xl border border-line bg-paper-raised p-5">
+      <div className="relative overflow-hidden rounded-2xl border border-line bg-paper-raised p-5">
+        {busy === "adding" && (
+          <div
+            className="absolute inset-x-0 top-0 h-1 bg-ink/[0.08]"
+            role="progressbar"
+            aria-label={`Adding the ${pack.title.toLowerCase()}`}
+            aria-valuemin={0}
+            aria-valuemax={progress?.total ?? total}
+            aria-valuenow={progress?.done ?? 0}
+          >
+            <div
+              className="h-full origin-left bg-accent transition-transform duration-300 ease-smooth motion-reduce:transition-none"
+              style={{ transform: `scaleX(${progress ? Math.min(progress.done / progress.total, 1) : 0})` }}
+            />
+          </div>
+        )}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 max-w-[60ch]">
             <h2 id="pack-title" className="text-[15px] font-semibold text-ink">{pack.title}</h2>

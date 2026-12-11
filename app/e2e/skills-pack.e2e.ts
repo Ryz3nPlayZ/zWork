@@ -25,8 +25,19 @@ async function fakeStore(page: Page, opts: { taken?: string } = {}) {
     body.skills = [...body.skills, ...installed.values()];
     await route.fulfill({ response: res, json: body });
   });
+  // Progress the real backend reports while the install runs: one skill per 300ms.
+  let done = 0;
+  await page.route("**/api/skills/store/pack/progress", (route) =>
+    route.fulfill({ json: { done, total: shelf!.pack.skills.length } }),
+  );
   await page.route("**/api/skills/store/pack/install", async (route) => {
-    await new Promise((r) => setTimeout(r, 400)); // the real one takes a few seconds
+    done = 0;
+    for (let i = 0; i < 5; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      done++;
+    }
+    await new Promise((r) => setTimeout(r, 1200)); // time to see and check "Adding 5 of N"
+    done = shelf!.pack.skills.length;
     const added: string[] = [];
     const failed: { name: string; error: string }[] = [];
     for (const s of shelf!.pack.skills) {
@@ -85,6 +96,10 @@ for (const dark of [false, true]) {
 
     await add.click();
     await expect(pack.getByRole("button", { name: "Adding" })).toBeDisabled();
+    // One request adds the whole pack; the button counts up while it runs.
+    await expect(pack.getByRole("button", { name: `Adding 5 of ${total}` })).toBeVisible();
+    await expect(pack.getByRole("progressbar", { name: "Adding the small business pack" })).toHaveAttribute("aria-valuenow", "5");
+    await shot(page, testInfo, "pack adding");
     await expect(pack.getByText("Added", { exact: true })).toBeVisible();
     expect(store.installed.size).toBe(total);
     // The pack's skills stay in the pack instead of filling "Added by you".

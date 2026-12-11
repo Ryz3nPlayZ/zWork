@@ -254,6 +254,7 @@ async fn run() {
         .route("/api/skills/store/detail", get(server::skills_store_detail))
         .route("/api/skills/store/install", post(server::skills_store_install))
         .route("/api/skills/store/pack/install", post(server::skills_store_install_pack))
+        .route("/api/skills/store/pack/progress", get(server::skills_store_pack_progress))
         .route("/api/skills/store/remove", post(server::skills_store_remove))
         .route("/api/commands", get(server::list_commands))
         .route("/api/projects", get(server::list_projects).post(server::create_project))

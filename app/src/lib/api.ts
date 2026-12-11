@@ -1579,6 +1579,8 @@ export const api = {
     localFetch("/api/skills/store/pack/install", { method: "POST" }).then((r) =>
       j<{ added: string[]; failed: { name: string; error: string }[] }>(r),
     ),
+  skillStorePackProgress: () =>
+    localFetch("/api/skills/store/pack/progress").then((r) => j<{ done: number; total: number }>(r)),
   skillStoreRemove: (name: string) =>
     localFetch("/api/skills/store/remove", {
       method: "POST",
