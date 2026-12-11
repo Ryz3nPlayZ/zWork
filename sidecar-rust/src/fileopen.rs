@@ -156,26 +156,124 @@ fn preview_mime(p: &Path) -> Option<&'static str> {
 /// Bigger files open in their app instead.
 const PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
+/// A file zWork made that the preview may show: inside zWork's workspace
+/// (outputs included) only. Not the backend's working folder: started from a
+/// terminal that can be the home folder, settings included.
+fn previewable(raw: &str) -> Option<PathBuf> {
+    let root = crate::paths::workspace_root().canonicalize().ok()?;
+    resolve(raw).filter(|p| p.is_file() && p.starts_with(&root))
+}
+
+enum Read {
+    Bytes(Vec<u8>),
+    TooBig,
+    Missing,
+}
+
+/// Reads at most PREVIEW_MAX_BYTES, off the async threads. The limit holds
+/// even if the file grows between a size check and the read.
+async fn read_capped(p: PathBuf) -> Read {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&p).and_then(|f| f.take(PREVIEW_MAX_BYTES + 1).read_to_end(&mut bytes));
+        match read {
+            Err(_) => Read::Missing,
+            Ok(n) if n as u64 > PREVIEW_MAX_BYTES => Read::TooBig,
+            Ok(_) => Read::Bytes(bytes),
+        }
+    })
+    .await
+    .unwrap_or(Read::Missing)
+}
+
+fn read_response(read: Read, headers: &[(axum::http::HeaderName, &'static str)]) -> axum::response::Response {
+    match read {
+        Read::Bytes(bytes) => {
+            let mut res = bytes.into_response();
+            for (k, v) in headers {
+                res.headers_mut().insert(k.clone(), axum::http::HeaderValue::from_static(v));
+            }
+            res
+        }
+        Read::TooBig => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Read::Missing => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// The bytes of a file zWork made, for the image card and the file preview in
-/// chat. Only files in zWork's workspace (outputs included) or the folder it
-/// works in are served, and only the types `preview_mime` lists.
+/// chat: only files `previewable` allows, and only the types `preview_mime` lists.
 pub async fn output_file(Json(body): Json<OpenFileBody>) -> axum::response::Response {
-    let roots: Vec<PathBuf> = [Some(crate::paths::workspace_root()), std::env::current_dir().ok()]
-        .into_iter()
-        .flatten()
-        .filter_map(|r| r.canonicalize().ok())
-        .collect();
-    let found = resolve(&body.path).filter(|p| p.is_file() && roots.iter().any(|r| p.starts_with(r)));
-    let Some((p, mime)) = found.and_then(|p| preview_mime(&p).map(|m| (p, m))) else {
+    let Some((p, mime)) = previewable(&body.path).and_then(|p| preview_mime(&p).map(|m| (p, m))) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if std::fs::metadata(&p).map_or(true, |m| m.len() > PREVIEW_MAX_BYTES) {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
-    match std::fs::read(&p) {
-        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    read_response(read_capped(p).await, &[(axum::http::header::CONTENT_TYPE, mime)])
+}
+
+// ---- Web pages ----
+//
+// An iframe can't send the session token, so a web page the agent made is
+// shown in two steps: the app (with the token) asks for a page id, then the
+// iframe loads /api/files/page/<id> without it. The id is random and only
+// names a file the app asked for; the page itself runs sandboxed with no
+// access to the app, the backend or the user's files.
+
+/// What a previewed page may do. Its scripts and styles run, and it may load
+/// pictures, fonts, scripts and styles from the web (reports often use a
+/// chart library from a CDN), but it can't fetch, post forms, open the
+/// backend, or reach the app: `sandbox` without allow-same-origin gives it an
+/// opaque origin, even if someone opens the URL outside the iframe.
+const HTML_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; \
+     img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; \
+     form-action 'none'; base-uri 'none'; sandbox allow-scripts; \
+     frame-ancestors 'self' tauri://localhost http://tauri.localhost http://localhost:* http://127.0.0.1:*";
+
+/// Page ids handed out this run, newest last. A short list: the app asks for
+/// a fresh id each time it opens a page.
+static PAGES: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+const PAGES_KEPT: usize = 32;
+
+fn is_html(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
+/// Token-protected: gives the app an id for a web page zWork made.
+pub async fn html_page_id(Json(body): Json<OpenFileBody>) -> axum::response::Response {
+    let Some(p) = previewable(&body.path).filter(|p| is_html(p)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    pages.push((id.clone(), p));
+    let extra = pages.len().saturating_sub(PAGES_KEPT);
+    pages.drain(..extra);
+    Json(json!({ "id": id })).into_response()
+}
+
+/// The page route skips the token (see `is_html_page_route`): it serves only
+/// files the app named through `html_page_id`, read fresh each time.
+pub async fn html_page(axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
+    let found = PAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == id).map(|(_, p)| p.clone());
+    let Some(p) = found.filter(|p| previewable(&p.to_string_lossy()).is_some()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    use axum::http::header;
+    read_response(
+        read_capped(p).await,
+        &[
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_SECURITY_POLICY, HTML_PAGE_CSP),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+    )
+}
+
+/// The one file route an iframe loads without the token: a well-formed page id.
+pub fn is_html_page_route(path: &str) -> bool {
+    path.strip_prefix("/api/files/page/")
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Which of `paths` exist, so the UI only turns real files into chips.
@@ -254,6 +352,26 @@ mod tests {
         for name in ["page.html", "run.sh", "Report.docx", "noext"] {
             assert_eq!(preview_mime(Path::new(name)), None, "{name}");
         }
+    }
+
+    #[test]
+    fn only_page_ids_skip_the_token() {
+        assert!(is_html_page_route("/api/files/page/0123456789abcdef0123456789abcdef"));
+        for p in ["/api/files/page/../settings.json", "/api/files/page/", "/api/files/page/0123456789abcdef0123456789abcdeg", "/api/files/stat"] {
+            assert!(!is_html_page_route(p), "{p}");
+        }
+        assert!(is_html(Path::new("Report.HTML")) && is_html(Path::new("a.htm")) && !is_html(Path::new("a.svg")));
+    }
+
+    #[tokio::test]
+    async fn reads_stop_past_the_limit() {
+        let f = std::env::temp_dir().join(format!("zwork-cap-{}.txt", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&f, "small").unwrap();
+        assert!(matches!(read_capped(f.clone()).await, Read::Bytes(b) if b == b"small"));
+        std::fs::File::create(&f).unwrap().set_len(PREVIEW_MAX_BYTES + 1).unwrap();
+        assert!(matches!(read_capped(f.clone()).await, Read::TooBig));
+        let _ = std::fs::remove_file(&f);
+        assert!(matches!(read_capped(f).await, Read::Missing));
     }
 
     #[test]

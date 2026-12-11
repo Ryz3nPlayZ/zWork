@@ -35,8 +35,9 @@ const modelUrl = `http://127.0.0.1:${model.address().port}/v1`;
 
 // A fresh home per run, so no real chats, keys or settings are touched.
 const home = mkdtempSync(join(tmpdir(), "zwork-e2e-"));
-// The agent writes relative paths into its working folder, so give it one inside the home.
-const work = join(home, "work");
+// The agent writes relative paths into its working folder. Use the workspace,
+// where a Finder launch puts it too: in-app previews only read files there.
+const work = join(home, "workspace");
 mkdirSync(work, { recursive: true });
 writeFileSync(
   join(home, "settings.json"),

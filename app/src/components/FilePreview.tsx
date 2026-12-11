@@ -1,6 +1,9 @@
 // A file the agent made, previewed in the app: a picture, Markdown, a table
-// (CSV/TSV) or plain text. Open hands it to the user's own app; anything the
-// preview can't show (Word, Excel, slides, PDF, web pages) opens there directly.
+// (CSV/TSV), plain text or a web page. Open hands it to the user's own app;
+// anything the preview can't show (Word, Excel, slides, PDF) opens there directly.
+//
+// Web pages run in a sandboxed frame served by the backend (fileopen.rs): an
+// opaque origin with no way to reach the app, its token or the network.
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { ExternalLink, FolderOpen } from "lucide-react";
@@ -11,13 +14,14 @@ import { Button, Dialog } from "./page/Page";
 // Lazy: Message imports FileChip, which imports this.
 const AssistantMarkdown = lazy(() => import("./Message").then((m) => ({ default: m.AssistantMarkdown })));
 
-export type PreviewKind = "image" | "markdown" | "table" | "text";
+export type PreviewKind = "image" | "markdown" | "table" | "text" | "html";
 
 const KINDS: Record<string, PreviewKind> = {
   png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image",
   md: "markdown", markdown: "markdown",
   csv: "table", tsv: "table",
   txt: "text", log: "text", json: "text",
+  html: "html", htm: "html",
 };
 
 export function previewKind(name: string): PreviewKind | null {
@@ -27,7 +31,11 @@ export function previewKind(name: string): PreviewKind | null {
 const MAX_ROWS = 500;
 const MAX_CHARS = 200_000;
 
-export function FilePreview({ path, blob, onClose }: { path: string; blob: Blob; onClose: () => void }) {
+/** What to show: the file's bytes, or for a web page the sandboxed page URL. */
+export type PreviewSource = { blob: Blob } | { src: string };
+
+export function FilePreview({ path, source, onClose }: { path: string; source: PreviewSource; onClose: () => void }) {
+  const blob = "blob" in source ? source.blob : null;
   const name = path.split(/[\\/]/).pop() || path;
   const kind = previewKind(name);
   const [text, setText] = useState<string | null>(null);
@@ -35,19 +43,24 @@ export function FilePreview({ path, blob, onClose }: { path: string; blob: Blob;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!blob) return;
     if (kind === "image") {
       const u = URL.createObjectURL(blob);
       setUrl(u);
       return () => URL.revokeObjectURL(u);
     }
-    void blob.text().then(setText);
+    blob
+      .text()
+      .then(setText)
+      .catch(() => setError("Couldn't read this file. Open it to see it in its app."));
   }, [blob, kind]);
 
   const rows = useMemo(
-    () => (kind === "table" && text !== null ? parseDelimited(text, name.toLowerCase().endsWith(".tsv") ? "\t" : ",", MAX_ROWS + 1) : []),
+    () => (kind === "table" && text !== null ? parseDelimited(text, name.toLowerCase().endsWith(".tsv") ? "\t" : ",", MAX_ROWS + 2) : []),
     [kind, text, name],
   );
-  const cut = kind === "table" ? rows.length > MAX_ROWS : (text?.length ?? 0) > MAX_CHARS;
+  // The header row doesn't count toward the rows shown.
+  const cut = kind === "table" ? rows.length > MAX_ROWS + 1 : (text?.length ?? 0) > MAX_CHARS;
   const shown = text === null ? null : text.slice(0, MAX_CHARS);
 
   const open = (reveal: boolean) => {
@@ -56,7 +69,19 @@ export function FilePreview({ path, blob, onClose }: { path: string; blob: Blob;
   };
 
   let body;
-  if (kind === "image") {
+  if ("src" in source) {
+    body = (
+      <iframe
+        src={source.src}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        title={name}
+        className="block h-[65vh] w-full rounded-lg border border-line"
+        // Pages are made for a white page; keep it white in the dark theme too.
+        style={{ colorScheme: "light", background: "Canvas" }}
+      />
+    );
+  } else if (kind === "image") {
     body = url && <img src={url} alt={name} className="mx-auto block max-h-[65vh] max-w-full rounded-lg object-contain" />;
   } else if (shown === null) {
     body = null;
@@ -69,9 +94,9 @@ export function FilePreview({ path, blob, onClose }: { path: string; blob: Blob;
       </div>
     );
   } else if (kind === "table") {
-    const [head = [], ...rest] = rows.slice(0, MAX_ROWS);
+    const [head = [], ...rest] = rows.slice(0, MAX_ROWS + 1);
     body = (
-      <div className="overflow-auto rounded-lg border border-line">
+      <div className="max-h-[60vh] overflow-auto rounded-lg border border-line">
         <table className="w-full border-collapse text-left text-[12.5px] tabular-nums">
           <thead className="sticky top-0 bg-paper-sunken">
             <tr>
@@ -103,7 +128,7 @@ export function FilePreview({ path, blob, onClose }: { path: string; blob: Blob;
   return createPortal(
     <Dialog
       title={name}
-      width={760}
+      width={kind === "html" ? 960 : 760}
       onClose={onClose}
       footer={
         <>
