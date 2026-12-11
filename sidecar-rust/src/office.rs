@@ -31,6 +31,47 @@ fn pylit(s: &str) -> String {
     format!("'{body}'")
 }
 
+/// The value of `value` as text: models send numbers as JSON numbers too.
+fn value_text(params: &Value) -> String {
+    match params.get("value") {
+        Some(Value::String(s)) => s.clone(),
+        None | Some(Value::Null) => String::new(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// `put(cell, value)` for the Excel writes. Text that reads as a number is
+/// stored as one, so SUM and friends count it: 1,200 / -4.5 / $1,200.50 /
+/// 12.5%. Currency and percent get a matching number format. These stay
+/// text: leading zeros (ZIP codes, IDs), a leading + (phone numbers), more
+/// than Excel's 15 digits, dates, anything else. "=..." stays a formula.
+const EXCEL_PUT: &str = r##"
+import re
+NUM = re.compile(r'(-?)([$€£]?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(%?)')
+def as_number(x):
+    m = NUM.fullmatch(x.strip())
+    if not m:
+        return x, None
+    sign, cur, whole, frac, pct = m.groups()
+    digits, frac = whole.replace(',', ''), frac or ''
+    if (len(digits) > 1 and digits[0] == '0') or len(digits) + max(len(frac) - 1, 0) > 15 or (cur and pct):
+        return x, None
+    n = float(digits + frac) if frac or pct else int(digits)
+    if sign == '-':
+        n = -n
+    dp = '.' + '0' * (len(frac) - 1) if len(frac) > 1 else ''
+    if pct:
+        return round(n / 100, 15), '0' + dp + '%'
+    if cur:
+        return n, '"' + cur + '"#,##0' + dp
+    return n, ('#,##0' + dp) if ',' in whole else None
+def put(c, x):
+    v, fmt = as_number(x) if isinstance(x, str) else (x, None)
+    c.value = v
+    if fmt:
+        c.number_format = fmt
+"##;
+
 /// Find and replace across a Word file's body, tables, headers and footers,
 /// editing inside runs so bold, italics and fonts stay put. A match split
 /// across runs takes the first run's formatting. Expects P, F and R defined.
@@ -174,15 +215,16 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
         "write-cell" => {
             let sheet = params.get("sheet").and_then(|v| v.as_str()).unwrap_or("");
             let cell = params.get("cell").and_then(|v| v.as_str()).unwrap_or("");
-            let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            let value = value_text(params);
             let script = format!(
-                "from openpyxl import load_workbook\n\
+                "{EXCEL_PUT}\n\
+                 from openpyxl import load_workbook\n\
                  wb = load_workbook({p})\n\
                  ws = wb[{s}] if {s} else wb.active\n\
-                 ws[{c}] = {v}\n\
+                 put(ws[{c}], {v})\n\
                  wb.save({p})\n\
-                 print('Wrote cell {c}')\n",
-                p = p, s = pylit(sheet), c = pylit(cell), v = pylit(value)
+                 print('Wrote cell ' + {c})\n",
+                p = p, s = pylit(sheet), c = pylit(cell), v = pylit(&value)
             );
             let (out, err, ok) = run_python(&script).await;
             if ok { Ok(out.trim().to_string()) } else { Err(err) }
@@ -193,18 +235,21 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
             let cell = params.get("cell").and_then(|v| v.as_str()).unwrap_or("A1");
             let value = params.get("value").cloned().unwrap_or(json!([]));
             let script = format!(
-                "import json\n\
+                "{EXCEL_PUT}\n\
+                 import json\n\
                  from openpyxl import load_workbook\n\
                  from openpyxl.utils import range_boundaries\n\
                  wb = load_workbook({p})\n\
                  ws = wb[{s}] if {s} else wb.active\n\
                  data = json.loads({v})\n\
+                 if isinstance(data, str):\n\
+                 \x20   data = json.loads(data)\n\
                  min_col, min_row, _, _ = range_boundaries({c} + ':' + {c})\n\
                  for ri, row in enumerate(data):\n\
                  \x20   for ci, val in enumerate(row):\n\
-                 \x20       ws.cell(row=min_row+ri, column=min_col+ci, value=val)\n\
+                 \x20       put(ws.cell(row=min_row+ri, column=min_col+ci), val)\n\
                  wb.save({p})\n\
-                 print(f'Wrote {{len(data)}} row(s) starting at {c}')\n",
+                 print(f'Wrote {{len(data)}} row(s) starting at ' + {c})\n",
                 p = p, s = pylit(sheet), c = pylit(cell), v = pylit(&value.to_string())
             );
             let (out, err, ok) = run_python(&script).await;
@@ -233,9 +278,10 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
             let sheet = params.get("sheet").and_then(|v| v.as_str()).unwrap_or("");
             let find = params.get("find").and_then(|v| v.as_str()).unwrap_or("");
             let cell = params.get("cell").and_then(|v| v.as_str()).unwrap_or("");
-            let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            let value = value_text(params);
             let script = format!(
-                "from openpyxl import load_workbook\n\
+                "{EXCEL_PUT}\n\
+                 from openpyxl import load_workbook\n\
                  from openpyxl.utils import column_index_from_string\n\
                  wb = load_workbook({p})\n\
                  ws = wb[{s}] if {s} else wb.active\n\
@@ -244,12 +290,12 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
                  for row in ws.iter_rows():\n\
                  \x20   first = row[0].value\n\
                  \x20   if first is not None and {find} in str(first):\n\
-                 \x20       ws.cell(row=row[0].row, column=target_col, value={v})\n\
+                 \x20       put(ws.cell(row=row[0].row, column=target_col), {v})\n\
                  \x20       written = True\n\
                  \x20       break\n\
                  wb.save({p})\n\
                  print('Wrote cell' if written else 'row not found')\n",
-                p = p, s = pylit(sheet), cell = pylit(cell), find = pylit(find), v = pylit(value)
+                p = p, s = pylit(sheet), cell = pylit(cell), find = pylit(find), v = pylit(&value)
             );
             let (out, err, ok) = run_python(&script).await;
             if ok { Ok(out.trim().to_string()) } else { Err(err) }
@@ -262,13 +308,13 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
 mod tests {
     use super::*;
 
-    /// python-docx comes with zWork's runtime; CI installs it, so only a
-    /// developer machine without it skips.
-    async fn has_python_docx() -> bool {
-        let ok = crate::runtime::python().args(["-c", "import docx"]).output().await.map(|o| o.status.success()).unwrap_or(false);
-        // The Linux CI job installs python3-docx; elsewhere a missing module skips.
+    /// python-docx and openpyxl come with zWork's runtime; CI installs them,
+    /// so only a developer machine without them skips.
+    async fn has_module(module: &str) -> bool {
+        let ok = crate::runtime::python().args(["-c", &format!("import {module}")]).output().await.map(|o| o.status.success()).unwrap_or(false);
+        // The Linux CI job installs these; elsewhere a missing module skips.
         let linux_ci = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
-        assert!(ok || !linux_ci, "Linux CI needs python3-docx for the Word tests");
+        assert!(ok || !linux_ci, "Linux CI needs python3-{module} for the office tests");
         ok
     }
 
@@ -284,7 +330,7 @@ mod tests {
 
     #[tokio::test]
     async fn word_replace_keeps_formatting_and_reaches_tables_and_headers() {
-        if !has_python_docx().await {
+        if !has_module("docx").await {
             eprintln!("skipped: python-docx not installed");
             return;
         }
@@ -358,6 +404,81 @@ print(d.sections[0].header.paragraphs[0].text)
         let grow = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Globex", "replace": "Globex Globex"})).await;
         assert_eq!(grow.as_deref(), Ok("Replaced 4 occurrence(s)"));
         assert!(execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": ""})).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn excel_writes_numbers_as_numbers_so_totals_count_them() {
+        if !has_module("openpyxl").await {
+            eprintln!("skipped: openpyxl not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Budget 2026.xlsx");
+        let path_s = path.to_string_lossy().to_string();
+        let build = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from openpyxl import Workbook
+wb = Workbook()
+ws = wb.active
+ws['A1'], ws['B1'] = 'Rent', 1000
+ws['A2'] = 'Food'
+ws['B3'] = '=SUM(B1:B2)'
+wb.save(P)
+"#
+        );
+        let (_, err, ok) = run_python(&build).await;
+        assert!(ok, "{err}");
+
+        let cell = |cell: &str, value: Value| json!({"type": "excel", "action": "write-cell", "path": path_s, "cell": cell, "value": value});
+        assert_eq!(execute(&cell("B2", json!("450"))).await.as_deref(), Ok("Wrote cell B2"));
+        // A JSON number used to be dropped and written as an empty cell.
+        execute(&cell("C1", json!(12.5))).await.unwrap();
+        // Formulas stay formulas.
+        execute(&cell("B4", json!("=B3*2"))).await.unwrap();
+        // The model sends the range as a JSON string, as the schema says.
+        let range = json!({"type": "excel", "action": "write-range", "path": path_s, "cell": "D1",
+            "value": r#"[["02134", "$1,200.50", "12.5%", "1,200", "2026-03-01", "-4.5", "1234567890123456"]]"#});
+        assert_eq!(execute(&range).await.as_deref(), Ok("Wrote 1 row(s) starting at D1"));
+        let fill = json!({"type": "excel", "action": "fill-cell", "path": path_s, "find": "Food", "cell": "E", "value": "75"});
+        assert_eq!(execute(&fill).await.as_deref(), Ok("Wrote cell"));
+
+        let check = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from openpyxl import load_workbook
+ws = load_workbook(P).active
+# What Excel's SUM sees: numbers count, text is skipped.
+print(sum(c.value for c in (ws['B1'], ws['B2']) if c.data_type == 'n'))
+for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'E2']:
+    c = ws[ref]
+    print(ref, repr(c.value), c.data_type, c.number_format)
+"#
+        );
+        let (got, err, ok) = run_python(&check).await;
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines[0], "1450", "SUM(B1:B2) must count the written 450");
+        assert_eq!(
+            &lines[1..],
+            [
+                "C1 12.5 n General",
+                "B3 '=SUM(B1:B2)' f General",
+                "B4 '=B3*2' f General",
+                "D1 '02134' s General",
+                "E1 1200.5 n \"$\"#,##0.00",
+                "F1 0.125 n 0.0%",
+                "G1 1200 n #,##0",
+                "H1 '2026-03-01' s General",
+                "I1 -4.5 n General",
+                "J1 '1234567890123456' s General",
+                "E2 75 n General",
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
