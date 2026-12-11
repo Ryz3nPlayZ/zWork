@@ -95,15 +95,25 @@ def frames(shapes):
 def is_title(sh):
     return sh.is_placeholder and sh.placeholder_format.type in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE)
 
+# Content (OBJECT) boxes first, then text (BODY), then a subtitle: on
+# Comparison that skips the small column headings; on two columns, the left.
 def body_of(slide):
-    for ph in slide.placeholders:
-        if ph.placeholder_format.type in (PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT, PP_PLACEHOLDER.SUBTITLE) and ph.has_text_frame:
-            return ph
+    for kind in (PP_PLACEHOLDER.OBJECT, PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.SUBTITLE):
+        for ph in slide.placeholders:
+            if ph.placeholder_format.type == kind and ph.has_text_frame:
+                return ph
+
+def save(prs):
+    try:
+        prs.save(P)
+    except OSError as e:
+        raise SystemExit(f"Couldn't save the file ({e.strerror or e}). If it's open in PowerPoint, close it and try again.")
 
 def notes_of(slide):
     return slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
 
 def set_text(tf, text):
+    text = text.replace('\r\n', '\n').replace('\r', '\n').rstrip('\n')
     lines, paras = text.split('\n'), list(tf.paragraphs)
     for k, line in enumerate(lines):
         if k < len(paras):
@@ -158,7 +168,7 @@ for slide in prs.slides:
         tfs.append(notes_of(slide))
     count += sum(replace_in(p) for tf in tfs for p in tf.paragraphs)
 if count:
-    prs.save(P)
+    save(prs)
 print(f'Replaced {count} occurrence(s)' if count else 'No matches; the file is unchanged')
 "#;
 
@@ -178,7 +188,7 @@ if B is not None:
     if body is None:
         raise SystemExit(f'Slide {N} has no body text box')
     set_text(body.text_frame, B)
-prs.save(P)
+save(prs)
 print(f'Updated slide {N}')
 "#;
 
@@ -198,9 +208,10 @@ pub async fn execute(params: &Value) -> Result<String, String> {
         "libreoffice" => {
             // LibreOffice: treat word/xlsx files the same way (python-docx /
             // openpyxl read the OOXML regardless of which suite authored them).
-            if path.ends_with(".xlsx") {
+            let lower = path.to_lowercase();
+            if lower.ends_with(".xlsx") {
                 excel_action(action, params, path).await
-            } else if path.ends_with(".pptx") {
+            } else if lower.ends_with(".pptx") {
                 powerpoint_action(action, params, path).await
             } else {
                 word_action(action, params, path).await
@@ -286,7 +297,10 @@ async fn powerpoint_action(action: &str, params: &Value, path: &str) -> Result<S
             format!("P = {p}\nF = {}\nR = {}\n{PPTX_COMMON}\n{REPLACE_IN}\n{PPTX_REPLACE}", pylit(find), pylit(repl))
         }
         "set-slide" => {
-            let n = params.get("index").and_then(|v| v.as_u64()).ok_or("Missing 'index': the slide number, from 1")?;
+            let n = params
+                .get("index")
+                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+                .ok_or("Missing 'index': the slide number, from 1")?;
             let (title, body) = (text("title"), text("text"));
             if title.is_none() && body.is_none() {
                 return Err("Give 'title', 'text' (the body), or both".to_string());
@@ -547,6 +561,9 @@ g = s2.shapes.add_group_shape()
 g.shapes.add_textbox(Inches(6), Inches(6), Inches(2), Inches(1)).text_frame.text = 'Acme Corp logo'
 s2.notes_slide.notes_text_frame.text = 'Thank Acme Corp'
 prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = 'Questions'
+s4 = prs.slides.add_slide(prs.slide_layouts[4])
+s4.placeholders[1].text = 'Before'
+s4.placeholders[3].text = 'After'
 prs.save(P)
 "#
         );
@@ -570,8 +587,11 @@ prs.save(P)
         ] {
             assert!(slides.contains(want), "missing {want:?} in:\n{slides}");
         }
-        // libreoffice routes .pptx here too.
-        assert_eq!(execute(&json!({"type": "libreoffice", "action": "slides", "path": path_s})).await.unwrap(), slides);
+        // libreoffice routes .pptx here too, whatever the extension's case.
+        let upper = dir.join("COPY.PPTX");
+        std::fs::copy(&path, &upper).unwrap();
+        let via_lo = execute(&json!({"type": "libreoffice", "action": "slides", "path": upper.to_string_lossy()})).await;
+        assert_eq!(via_lo.unwrap(), slides);
 
         // Title, subtitle, split bold run, table cell, grouped text box, notes.
         let out = execute(&pp("replace", json!({"find": "Acme Corp", "replace": "Globex Ltd"}))).await;
@@ -605,6 +625,11 @@ print([(r.text, r.font.bold, r.font.italic, r.font.size.pt if r.font.size else N
         // Slide 1: subtitle only, from two lines down to one; the title stays.
         let out = execute(&pp("set-slide", json!({"index": 1, "text": "Board meeting"}))).await;
         assert_eq!(out.as_deref(), Ok("Updated slide 1"));
+        // Comparison layout: the body is the left content column, not the small
+        // "Before" heading. Windows line endings and a trailing newline don't
+        // leave stray characters or an empty bullet; index may come as a string.
+        let out = execute(&pp("set-slide", json!({"index": "4", "text": "Slow\r\nManual\n"}))).await;
+        assert_eq!(out.as_deref(), Ok("Updated slide 4"));
 
         let check = format!(
             "P = {}\n{}",
@@ -619,6 +644,8 @@ body = s2.placeholders[1].text_frame
 print([(p.text, p.level, len(p.runs)) for p in body.paragraphs])
 print([(p.runs[0].font.bold, p.runs[0].font.size.pt if p.runs[0].font.size else None) for p in body.paragraphs])
 print(s2.notes_slide.notes_text_frame.text)
+s4 = prs.slides[3]
+print([(ph.placeholder_format.idx, [p.text for p in ph.text_frame.paragraphs]) for ph in s4.placeholders if ph.placeholder_format.idx])
 "#
         );
         let (got, err, ok) = run_python(&check).await;
@@ -631,9 +658,10 @@ print(s2.notes_slide.notes_text_frame.text)
         assert_eq!(lines[2], "[('Revenue up 12%', 0, 1), ('Hiring resumes', 1, 1), ('New office', 1, 1)]");
         assert_eq!(lines[3], "[(None, None), (None, 18.0), (None, 18.0)]");
         assert_eq!(lines[4], "Thank Globex Ltd");
+        assert_eq!(lines[5], "[(1, ['Before']), (2, ['Slow', 'Manual']), (3, ['After']), (4, [''])]");
 
         let errs = [
-            (json!({"index": 9, "title": "x"}), "There is no slide 9: the deck has 3 slide(s)"),
+            (json!({"index": 9, "title": "x"}), "There is no slide 9: the deck has 4 slide(s)"),
             (json!({"index": 3, "text": "x"}), "Slide 3 has no body text box"),
             (json!({"index": 2}), "Give 'title', 'text' (the body), or both"),
         ];

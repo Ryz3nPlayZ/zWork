@@ -660,7 +660,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                     "type": { "type": "string", "enum": ["word", "excel", "powerpoint", "libreoffice"], "description": "Document backend" },
                     "action": { "type": "string", "enum": ["read", "inspect", "paragraphs", "append", "set-paragraph", "replace", "sheets", "write-cell", "write-range", "fill-table", "locate-cell", "fill-cell", "slides", "set-slide"], "description": "Editing action. PowerPoint: slides, replace, set-slide" },
                     "path": { "type": "string", "description": "Path to the .docx, .xlsx or .pptx file" },
-                    "text": { "type": "string", "description": "Text to insert/append; for set-slide, the slide's body (one line per bullet)" },
+                    "text": { "type": "string", "description": "Text to insert/append; for set-slide, the slide body, one line per bullet. It fills the main content box (on Two Content and Comparison layouts, the left column); for other boxes use replace" },
                     "title": { "type": "string", "description": "Slide title (set-slide)" },
                     "index": { "type": "integer", "description": "Paragraph index (set-paragraph), or slide number from 1 (set-slide)" },
                     "sheet": { "type": "string", "description": "Sheet name (Excel)" },
