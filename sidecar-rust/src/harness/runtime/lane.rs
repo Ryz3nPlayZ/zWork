@@ -49,8 +49,6 @@ pub enum LaneError {
     LaneBusy { lane: String, operation_id: String },
     #[error("invalid message: {reason}")]
     InvalidMessage { lane: String, reason: &'static str },
-    #[error("unknown skill: {0}")]
-    UnknownSkill(String),
     #[error("unknown prompt template: {0}")]
     UnknownTemplate(String),
     #[error("invalid navigation: {reason}")]
@@ -78,7 +76,6 @@ pub type LaneResult<T> = Result<T, LaneError>;
 pub enum RunRequest {
     /// Already-shaped prompt messages (text, images, or structured parts).
     Prompt { messages: Vec<AgentMessage> },
-    Skill { name: String, additional_instructions: Option<String> },
     PromptTemplate { name: String, args: Vec<String> },
 }
 
@@ -823,21 +820,6 @@ impl Lane {
         let config = self.read_config();
         match request {
             RunRequest::Prompt { messages } => Ok(messages.clone()),
-            RunRequest::Skill { name, additional_instructions } => {
-                let skill = config
-                    .resources
-                    .skills
-                    .iter()
-                    .find(|skill| &skill.name == name)
-                    .ok_or_else(|| LaneError::UnknownSkill(name.clone()))?;
-                let content = std::fs::read_to_string(&skill.file_path)
-                    .map_err(|e| LaneError::Other(format!("skill {name:?} could not be read: {e}")))?;
-                Ok(vec![AgentMessage::user_text(crate::harness::skills::format_skill_invocation(
-                    skill,
-                    &content,
-                    additional_instructions.as_deref(),
-                ))])
-            }
             RunRequest::PromptTemplate { name, args } => {
                 let template = config
                     .resources
