@@ -853,7 +853,19 @@ mod size_tests {
     #[test]
     fn paperwork_prompt_stays_small() {
         // The skill listing depends on what's installed on this machine, so it's left out here.
-        let prompt = build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "");
+        // The prompt quotes zWork's home folder, whose path is longer on some machines
+        // (about 45 characters on the Windows runner), so pin it to a short one that is the same everywhere.
+        let prompt = {
+            let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let before = std::env::var_os("ZWORK_HOME");
+            std::env::set_var("ZWORK_HOME", "."); // exists everywhere, so nothing gets created
+            let prompt = build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "");
+            match before {
+                Some(v) => std::env::set_var("ZWORK_HOME", v),
+                None => std::env::remove_var("ZWORK_HOME"),
+            }
+            prompt
+        };
         let tools: Vec<_> = crate::tools::get_tool_schemas(false)
             .into_iter()
             .filter(|s| !crate::tools::is_specialist_tool(s["name"].as_str().unwrap_or("")))
