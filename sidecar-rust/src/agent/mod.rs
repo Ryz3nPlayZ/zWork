@@ -248,9 +248,13 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     // zWork free never falls back to a billed model; the router says why it
     // couldn't run instead. Before the generic 429/503 "busy" below.
     if says(&["free_daily_limit_reached"]) {
-        return "You've reached today's limit for zWork free. It resets at midnight UTC. \
+        return "You've used today's free calls. They reset tomorrow. \
                 To keep going now, pick zWork, which uses your allowance."
             .to_string();
+    }
+    // An older cloud that doesn't know zwork-free yet.
+    if says(&["unsupported_model: zwork-free"]) {
+        return "zWork free isn't available yet. Pick zWork for now.".to_string();
     }
     if says(&["free_models_busy"]) {
         return "The free models are busy right now. Wait a minute and try again, \
@@ -619,7 +623,8 @@ mod tests {
             ("upstream HTTP 403 Forbidden", Some("team_access_required"), "doesn't have team access"),
             ("upstream HTTP 403 Forbidden", Some("team_disclosure_required"), "accept its notice"),
             ("upstream HTTP 403 Forbidden", Some("team_models_off"), "turned off right now"),
-            ("upstream HTTP 429 Too Many Requests", Some("free_daily_limit_reached"), "today's limit for zWork free"),
+            ("upstream HTTP 429 Too Many Requests", Some("free_daily_limit_reached"), "today's free calls"),
+            ("upstream HTTP 400 Bad Request", Some("unsupported_model: zwork-free"), "isn't available yet"),
             ("upstream HTTP 503 Service Unavailable", Some("free_models_busy"), "free models are busy"),
             ("upstream HTTP 503 Service Unavailable", Some("free_models_off"), "zWork free is turned off"),
             ("upstream HTTP 400 Bad Request", Some("free_model_no_images"), "can't look at images"),

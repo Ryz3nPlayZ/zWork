@@ -266,7 +266,7 @@ use super::types::{now_ms, AssistantMessage, StopReason};
 /// but never recover by retrying.
 static NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     // z.ai and DeepSeek send "Insufficient balance" (z.ai as HTTP 429 code 1113).
-    Regex::new("(?i)GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient.?balance|no resource package|insufficient_quota|out of budget|quota.?exceeded|billing|subscription_sharing_usage_limit_exceeded|subscription_sharing_user_not_eligible|chatgpt_plan_signed_out|free_daily_limit_reached|free_models_off").unwrap()
+    Regex::new("(?i)GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient.?balance|no resource package|insufficient_quota|out of budget|quota.?exceeded|billing|subscription_sharing_usage_limit_exceeded|subscription_sharing_user_not_eligible|chatgpt_plan_signed_out|free_daily_limit_reached|free_models_off|free_models_busy").unwrap()
 });
 
 /// True for account/billing limits that look like throttles (often a 429)
@@ -391,6 +391,14 @@ mod assistant_error_tests {
     #[test]
     fn zwork_free_daily_limit_is_not_retried() {
         let err = ProviderError { status: Some(429), message: "Too Many Requests".into(), headers: Vec::new(), body: Some("free_daily_limit_reached".into()) };
+        assert!(!is_retryable(&err));
+        assert!(!is_retryable_assistant_error(&errored(&err.format())));
+    }
+
+    #[test]
+    fn zwork_free_busy_is_not_retried() {
+        // A retry would only use up another of the day's free calls.
+        let err = ProviderError { status: Some(503), message: "Service Unavailable".into(), headers: Vec::new(), body: Some("free_models_busy".into()) };
         assert!(!is_retryable(&err));
         assert!(!is_retryable_assistant_error(&errored(&err.format())));
     }

@@ -26,6 +26,10 @@ const isTeam = (id: string) => id.startsWith("zwork-team-");
 const PLAN_NAME = ["Free", "Pro", "Max"] as const;
 /** zWork free's training warning is read once per install. */
 const FREE_NOTICE_KEY = "zwork:free-notice-accepted";
+/** Storage can throw (private mode, blocked storage); then the notice shows again. */
+function freeNoticeSeen() {
+  try { return !!localStorage.getItem(FREE_NOTICE_KEY); } catch { return false; }
+}
 
 export function ModelPicker() {
   const model = useApp((s) => s.model);
@@ -159,7 +163,7 @@ export function ModelPicker() {
           if (disabled) return;
           setOpen(false);
           if (isTeam(m.id) && !teamAccepted) { void pickTeam(m.id); return; }
-          if (m.id === "zwork-free" && !localStorage.getItem(FREE_NOTICE_KEY)) { void pickFree(m.id); return; }
+          if (m.id === "zwork-free" && !freeNoticeSeen()) { void pickFree(m.id); return; }
           setModel(m.id);
         }}
         className={cn(

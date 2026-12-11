@@ -750,10 +750,25 @@ async fn zwork_free_gate(state: &AppState, user: Option<&AppUser>, body: &Value)
     if latest_has_images(body) {
         return Err((StatusCode::BAD_REQUEST, "free_model_no_images".to_string()));
     }
+    // Every free model on hold (say OpenRouter's account-wide limit): refuse
+    // before the request row is written, so a call that can't be answered
+    // doesn't use up one of the user's free calls for the day.
+    let all_on_hold = {
+        let holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+        all_free_on_hold(&holds, &state.gateway.free_model_list, Utc::now())
+    };
+    if all_on_hold {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string()));
+    }
     if !free_route_allowed(free_calls_today(state, &user.user_id).await, state.gateway.free_per_user_daily) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "free_daily_limit_reached".to_string()));
     }
     Ok(())
+}
+
+/// Whether no free model can be tried right now.
+fn all_free_on_hold(holds: &std::collections::BTreeMap<String, DateTime<Utc>>, models: &[String], now: DateTime<Utc>) -> bool {
+    !models.is_empty() && models.iter().all(|m| free_on_hold(holds, m, now).is_some())
 }
 
 /// The cheap route a run starts on. Signed-in free users run on the free
@@ -9401,6 +9416,23 @@ mod router_tests {
         assert_eq!(first_generated_image(&gif).as_deref(), Some("data:image/gif;base64,R0lG"));
         assert_eq!(usage_cost(&gif), Some(0.04));
         assert_eq!(redact_image_data(&gif)["data"][0]["b64_json"], "[image data redacted]");
+    }
+
+    #[test]
+    fn zwork_free_refuses_when_every_free_model_is_on_hold() {
+        let now = Utc::now();
+        let models = vec!["a/x:free".to_string(), "b/y:free".to_string()];
+        let mut holds = std::collections::BTreeMap::new();
+        assert!(!all_free_on_hold(&holds, &models, now));
+        holds.insert("a/x:free".to_string(), now + Duration::seconds(60));
+        assert!(!all_free_on_hold(&holds, &models, now), "one model still free to try");
+        holds.insert("b/y:free".to_string(), now + Duration::seconds(60));
+        assert!(all_free_on_hold(&holds, &models, now));
+        let mut account = std::collections::BTreeMap::new();
+        account.insert(FREE_ROUTE.to_string(), now + Duration::seconds(60));
+        assert!(all_free_on_hold(&account, &models, now), "account-wide hold covers every model");
+        account.insert(FREE_ROUTE.to_string(), now - Duration::seconds(1));
+        assert!(!all_free_on_hold(&account, &models, now), "an expired hold doesn't count");
     }
 
     #[test]
