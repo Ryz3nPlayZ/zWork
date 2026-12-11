@@ -526,6 +526,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
+          # Tag the commit that was built, not whatever main is when the release step runs.
+          target_commitish: ${{ github.sha }}
           name: zWork ${{ steps.version.outputs.tag }}
           files: dist/*
           body_path: /tmp/release-body.md
