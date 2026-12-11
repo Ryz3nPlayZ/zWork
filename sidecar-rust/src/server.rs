@@ -1238,6 +1238,7 @@ pub async fn list_skills() -> impl IntoResponse {
             "description": s.description,
             "path": s.path.to_string_lossy().to_string(),
             "store_id": crate::skills_store::store_id(&s.path),
+            "saved": crate::skills_store::saved_from_chat(&s.path),
             "source": s.source
         })
     }).collect();

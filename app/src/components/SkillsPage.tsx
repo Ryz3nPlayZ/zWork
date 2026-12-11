@@ -170,7 +170,9 @@ export function SkillsPage() {
   async function remove(skill: SkillMeta) {
     const ok = await confirm({
       title: `Remove ${humanize(skill.name)}?`,
-      body: "zWork will stop using this skill. You can add it again from the store any time.",
+      body: skill.store_id
+        ? "zWork will stop using this skill. You can add it again from the store any time."
+        : "zWork will stop using this skill and forget its steps. You can save it again from a chat.",
       confirmLabel: "Remove",
     });
     if (!ok) return false;
@@ -287,7 +289,7 @@ export function SkillsPage() {
                   meta={s.description}
                   onClick={s.store_id ? () => setOpenId(storeSkillOf(s)) : undefined}
                   trailing={
-                    s.store_id ? (
+                    s.store_id || s.saved ? (
                       <Button onClick={() => void remove(s)}>Remove</Button>
                     ) : (
                       <span>In your skills folder</span>

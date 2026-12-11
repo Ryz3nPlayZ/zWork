@@ -266,7 +266,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }),
         json!({
             "name": "read_skill",
-            "description": "Load the playbook for a domain-specific skill by slug.",
+            "description": "Load the playbook for a domain-specific skill by slug. A long playbook loads its first sections and lists the rest; load one of those with `slug#Section`.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -448,6 +448,20 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
 
     if !plan_mode {
         // Add modifying / executing tools
+        // Writes into the user's skills folder, so not while planning.
+        schemas.push(json!({
+            "name": "save_skill",
+            "description": "Save a task you finished in this chat as a skill, so next time it runs the same way without being explained again. Use it when the user asks to save, keep or reuse what you just did. Write the steps you actually took that worked, in order, as instructions to yourself: which files, apps or sites to use, what to check, and what the result should look like. Make it general enough for the next time (say \"the month's sales file\", not one file name, unless that file is always the same). Leave out dead ends, and never include passwords, keys or other secrets. Then tell the user it's saved, in one sentence.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Short lowercase name with hyphens, e.g. 'monthly-sales-report'. Saving under a name you saved before updates that skill." },
+                    "description": { "type": "string", "description": "One or two sentences: what the skill does and when to use it, so you can tell later that a request matches it." },
+                    "instructions": { "type": "string", "description": "The steps, in Markdown." }
+                },
+                "required": ["name", "description", "instructions"]
+            }
+        }));
         schemas.push(json!({
             "name": "generate_image",
             "description": "Make one picture from a description (illustration, poster, icon, photo-style scene) and save it to the outputs folder. The user sees it in the chat. Counts toward their plan allowance, so make one image per request unless asked for more. Not for charts or diagrams of data — draw those with code.",
@@ -991,6 +1005,13 @@ pub fn execute_tool(
                     Some(content) => Ok(content),
                     None => Err(format!("Skill '{}' not found.", slug)),
                 }
+            }
+            "save_skill" => {
+                let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                crate::skills_store::save_from_chat(&arg("name"), &arg("description"), &arg("instructions")).map(|r| {
+                    let verb = if r["updated"] == true { "Updated" } else { "Saved" };
+                    format!("{verb} the skill '{}'. It's in Skills now and you'll use it next time a request matches.", arg("name"))
+                })
             }
             "save_memory" => {
                 let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");

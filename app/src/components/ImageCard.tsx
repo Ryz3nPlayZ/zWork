@@ -1,17 +1,21 @@
 // The picture from a generate_image call, shown in the reply. While it is
 // being made, a pixel shader churns in a card of the coming image's shape;
 // when it lands, the image dissolves in over it. Reduced motion gets a still
-// card and the plain image.
+// card and the plain image, and so does a software (CPU) WebGL renderer
+// (Remote Desktop, VMs, Linux software GL), where the shader is too slow.
 import { useEffect, useRef, useState } from "react";
 import { Copy, Check, ExternalLink, FolderOpen, RotateCcw } from "lucide-react";
 import { ImageGeneration, type ImageGenerationHandle } from "img-fx";
 import { api } from "../lib/api";
 import { useApp, type MessagePart } from "../lib/store";
+import { needsLightweightRendering } from "../lib/platform";
 import { useResolvedTheme } from "../lib/theme";
 import { IconButton } from "./IconButton";
 import { Lightbox } from "./Lightbox";
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+/** No WebGL reveal: a still card while the image is made, then the plain image. */
+const skipEffect = () => reducedMotion() || needsLightweightRendering();
 
 function parseResult(result?: string): { path?: string } {
   try {
@@ -33,7 +37,7 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
   const fxRef = useRef<ImageGenerationHandle>(null);
   // Only a card that was churning in this view animates in; history shows the image.
   const sawRunning = useRef(!part.done);
-  const still = useRef(reducedMotion()).current;
+  const still = useRef(skipEffect()).current;
   const [src, setSrc] = useState<string | null>(null);
   const [blob, setBlob] = useState<Blob | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -44,7 +48,7 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
     if (!path) return;
     let url: string | null = null;
     api
-      .outputImage(path)
+      .outputFile(path)
       .then((b) => {
         url = URL.createObjectURL(b);
         setBlob(b);

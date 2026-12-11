@@ -85,13 +85,18 @@ pub fn list_skills() -> Vec<SkillMeta> {
 
 /// The skill's instructions, wrapped so relative references (`scripts/`,
 /// `reference.md`) resolve against its folder. Accepts the name or, for
-/// older transcripts, a `folder/name` path.
+/// older transcripts, a `folder/name` path. `name#Section` loads one section
+/// of a long skill (see [`in_parts`]).
 pub fn read_skill(slug: &str) -> Option<String> {
     invoke(slug, None)
 }
 
 /// [`read_skill`] with the user's request appended, for `/skill-name …`.
 pub fn invoke(slug: &str, instructions: Option<&str>) -> Option<String> {
+    let (slug, section) = match slug.split_once('#') {
+        Some((slug, section)) => (slug, Some(section.trim())),
+        None => (slug, None),
+    };
     let want = slug.trim().trim_matches('/').to_lowercase();
     let want = want.rsplit('/').next().unwrap_or(&want).to_string();
     let skill = load_all().into_iter().find(|s| {
@@ -99,7 +104,87 @@ pub fn invoke(slug: &str, instructions: Option<&str>) -> Option<String> {
     })?;
     let raw = std::fs::read_to_string(&skill.file_path).ok()?;
     let body = parse_frontmatter(&raw).map(|fm| fm.body).unwrap_or(raw);
-    Some(format_skill_invocation(&skill, body.trim(), instructions))
+    let body = match section {
+        Some(section) => one_section(body.trim(), section, &skill.name),
+        None => in_parts(body.trim(), &skill.name),
+    };
+    Some(format_skill_invocation(&skill, &body, instructions))
+}
+
+/// Bodies longer than this load in parts. The Agent Skills spec asks for
+/// bodies under about 5,000 tokens; a few bundled skills are 33k–45k
+/// characters, and loading one whole cost that on every later call.
+const BODY_BUDGET: usize = 24_000;
+
+/// A markdown body cut at its `## ` headings (outside code fences). The part
+/// before the first heading has an empty title.
+fn sections(body: &str) -> Vec<(&str, &str)> {
+    let mut starts = vec![0];
+    let mut fenced = false;
+    let mut at = 0;
+    for line in body.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced && line.starts_with("## ") && at > 0 {
+            starts.push(at);
+        }
+        at += line.len();
+    }
+    starts.push(body.len());
+    starts
+        .windows(2)
+        .map(|w| {
+            let text = &body[w[0]..w[1]];
+            let title = text.strip_prefix("## ").map(|t| t.lines().next().unwrap_or("").trim()).unwrap_or("");
+            (title, text)
+        })
+        .collect()
+}
+
+/// A long body's sections in order while they fit [`BODY_BUDGET`] (a section
+/// too big to fit is skipped, not cut), then the titles of the skipped ones
+/// so the agent loads only what the task needs.
+fn in_parts(body: &str, name: &str) -> String {
+    if body.len() <= BODY_BUDGET {
+        return body.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = Vec::new();
+    for (title, text) in sections(body) {
+        if out.is_empty() || out.len() + text.len() <= BODY_BUDGET {
+            out.push_str(text);
+        } else {
+            rest.push(title);
+        }
+    }
+    if rest.is_empty() {
+        return out;
+    }
+    out = out.trim_end().to_string();
+    out += &format!(
+        "\n\n---\nThis skill is long, so the rest is in sections. Load the ones this task needs with `read_skill(\"{name}#<section>\")`:\n"
+    );
+    for title in rest {
+        out += &format!("- {title}\n");
+    }
+    out
+}
+
+/// One `## ` section of a skill, matched by its title or the start of it.
+fn one_section(body: &str, want: &str, name: &str) -> String {
+    let all = sections(body);
+    let want = want.trim_start_matches('#').trim().to_lowercase();
+    let found = all.iter().find(|(t, _)| t.to_lowercase() == want).or_else(|| {
+        all.iter().find(|(t, _)| !t.is_empty() && t.to_lowercase().starts_with(&want))
+    });
+    match found {
+        Some((_, text)) => text.trim().to_string(),
+        None => {
+            let titles: Vec<&str> = all.iter().map(|(t, _)| *t).filter(|t| !t.is_empty()).collect();
+            format!("{name} has no section \"{want}\". Its sections: {}.", titles.join("; "))
+        }
+    }
 }
 
 /// Skills for building software or art. They still load by name; they just
@@ -174,6 +259,11 @@ mod tests {
         assert!(pdf.starts_with("<skill name=\"pdf\""), "{}", &pdf[..80.min(pdf.len())]);
         assert!(pdf.contains("References are relative to"));
         assert!(!pdf.contains("\n---\nname:"), "frontmatter is stripped");
+        for big in ["uiux-pro-max", "skill-creator", "claude-api", "docx"] {
+            let Some(out) = read_skill(big) else { continue };
+            eprintln!("{big}: {} chars", out.len());
+            assert!(out.len() < BODY_BUDGET + 2_000, "{big} loads in parts: {}", out.len());
+        }
     }
 
     #[test]
@@ -191,6 +281,45 @@ mod tests {
         assert!(out.starts_with("- `xlsx` — xlsx playbook"), "{out}");
         assert!(out.contains("`a-dev-00`") && out.contains("and 30 more"), "{out}");
         assert!(!out.contains("a-dev-00` —"), "other apps' skills carry no description");
+    }
+
+    fn long_body() -> String {
+        let filler = "word ".repeat(1_000); // 5,000 chars
+        let mut body = format!("Intro.\n\n## Setup\n{filler}\n```md\n## Not a heading\n```\n");
+        for i in 1..=8 {
+            body += &format!("## Part {i}\n{filler}\n");
+        }
+        body
+    }
+
+    #[test]
+    fn short_skills_load_whole() {
+        let body = "Intro\n\n## One\ntext\n## Two\nmore";
+        assert_eq!(in_parts(body, "x"), body);
+    }
+
+    #[test]
+    fn long_skills_load_in_parts_with_an_outline() {
+        let body = long_body();
+        let out = in_parts(&body, "big");
+        assert!(out.len() <= BODY_BUDGET + 400, "{}", out.len());
+        assert!(out.starts_with("Intro.") && out.contains("## Setup"), "starts with the first sections");
+        assert!(out.contains("read_skill(\"big#<section>\")"), "{out}");
+        assert!(out.contains("\n- Part 8\n"), "lists what was left out");
+        assert!(!out.contains("- Not a heading"), "headings in code blocks don't split");
+        let kept = out.matches("\n## Part").count();
+        let listed = out.matches("\n- Part").count();
+        assert_eq!(kept + listed, 8, "every part is kept or listed once");
+    }
+
+    #[test]
+    fn a_section_loads_on_its_own() {
+        let body = long_body();
+        let part = one_section(&body, "part 7", "big");
+        assert!(part.starts_with("## Part 7\n") && !part.contains("## Part 8"), "{}", &part[..40]);
+        assert!(one_section(&body, "Set", "big").starts_with("## Setup"), "prefix match");
+        let missing = one_section(&body, "nope", "big");
+        assert!(missing.contains("no section \"nope\"") && missing.contains("Part 3"), "{missing}");
     }
 
     #[test]

@@ -170,7 +170,9 @@ pub fn is_read_only_action(prefixed_name: &str) -> bool {
         "MARK", "MERGE", "RUN", "EXECUTE", "SUBMIT", "APPROVE", "TRIGGER", "STAR", "ASSIGN",
         "PUBLISH", "CANCEL", "CLOSE", "COPY", "IMPORT", "EXPORT", "SYNC", "ENABLE", "DISABLE",
         "ACCEPT", "DECLINE", "REJECT", "RESTORE", "UNDO", "PIN", "LOCK", "UNLOCK", "TRANSFER", "PAY",
-        "SAVE",
+        "SAVE", "START", "STOP", "RESTART", "RESET", "RENAME", "TOGGLE", "FOLLOW", "UNFOLLOW", "SUBSCRIBE",
+        "UNSUBSCRIBE", "COMMENT", "REACT", "LIKE", "INVOKE", "CALL", "PUT", "SCHEDULE", "DUPLICATE",
+        "REVOKE", "BLOCK", "MUTE", "KICK", "BAN",
     ];
     let slug = prefixed_name.strip_prefix(TOOL_PREFIX).unwrap_or(prefixed_name);
     let words: Vec<&str> = slug.split('_').collect();
@@ -1584,6 +1586,18 @@ mod tests {
             "composio__GMAIL_MARK_MESSAGE_AS_READ",
             "composio__GITHUB_FIND_AND_MERGE_PULL_REQUEST",
             "composio__ZAPIER_LOOKUP_AND_TRIGGER_ZAP",
+            // Verbs that change state even when the name also says "get" or "list".
+            "composio__GOOGLECALENDAR_FIND_AND_RENAME_EVENT",
+            "composio__GITHUB_GET_REPO_AND_FOLLOW_USER",
+            "composio__SLACK_LIST_AND_COMMENT_ON_FILE",
+            "composio__AWS_LAMBDA_GET_AND_INVOKE_FUNCTION",
+            "composio__TWILIO_LOOKUP_AND_CALL_NUMBER",
+            "composio__S3_GET_AND_PUT_OBJECT",
+            "composio__HEROKU_GET_AND_RESTART_DYNO",
+            "composio__JIRA_SEARCH_AND_TOGGLE_FLAG",
+            "composio__EC2_LIST_AND_STOP_INSTANCES",
+            "composio__EC2_LIST_AND_START_INSTANCES",
+            "composio__OKTA_GET_AND_RESET_PASSWORD",
         ] {
             assert!(!is_read_only_action(write), "{write}");
         }
