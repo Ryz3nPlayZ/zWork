@@ -137,7 +137,7 @@ fn key_patterns() -> &'static [(Regex, &'static str)] {
 
 /// Remove the user's saved keys, anything shaped like a key, and the home
 /// folder path (it holds their account name).
-fn redact(text: &str, secrets: &[String], home: Option<&str>) -> String {
+pub(crate) fn redact(text: &str, secrets: &[String], home: Option<&str>) -> String {
     let mut out = text.to_string();
     for s in secrets.iter().filter(|s| s.len() >= 8) {
         out = out.replace(s.as_str(), REMOVED);
@@ -178,19 +178,24 @@ fn gather(home: &Path, secrets: &[String], user_home: Option<&str>) -> Vec<LogFi
     files
 }
 
+/// The zWork server's API base (`…/api`), the router's if one is set.
+pub(crate) fn cloud_base(settings: &crate::settings::Settings) -> String {
+    settings
+        .provider_config
+        .get("zwork_router")
+        .and_then(|m| m.get("base_url"))
+        .filter(|b| !b.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "https://api.tryzwork.app/api".into())
+}
+
 /// `POST /api/logs/send` → `{ code }`, or `{ error }` in plain words.
 pub async fn send_logs() -> impl IntoResponse {
     let settings = crate::settings::load();
     let token = settings.api_keys.get("zwork_router").cloned().unwrap_or_default();
     let mut secrets: Vec<String> = settings.api_keys.values().cloned().collect();
     secrets.extend(std::env::var("ZWORK_SIDECAR_TOKEN").ok());
-    let base = settings
-        .provider_config
-        .get("zwork_router")
-        .and_then(|m| m.get("base_url"))
-        .filter(|b| !b.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "https://api.tryzwork.app/api".into());
+    let base = cloud_base(&settings);
 
     let home = crate::paths::home_dir();
     let user_home = dirs::home_dir().map(|p| p.display().to_string());

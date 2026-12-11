@@ -1200,6 +1200,7 @@ type SaveSettings = (patch: {
   default_model?: string;
   use_claude_code_config?: boolean;
   telemetry_enabled?: boolean;
+  error_reports_enabled?: boolean;
 }) => Promise<void>;
 
 type SettingsValue = ReturnType<typeof useApp.getState>["settings"];
@@ -1786,6 +1787,8 @@ const linkButton =
 function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: SaveSettings }) {
   const [telemetryEnabled, setTelemetryEnabled] = useState(!!settings?.telemetry_enabled);
   useEffect(() => setTelemetryEnabled(!!settings?.telemetry_enabled), [settings?.telemetry_enabled]);
+  const [errorReports, setErrorReports] = useState(settings?.error_reports_enabled !== false);
+  useEffect(() => setErrorReports(settings?.error_reports_enabled !== false), [settings?.error_reports_enabled]);
   const [cleared, setCleared] = useState<"done" | "failed" | null>(null);
 
   const clearCache = () => {
@@ -1819,6 +1822,20 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
               void onSave({ telemetry_enabled: next });
             }}
             label="Share anonymous usage stats"
+          />
+        </Row>
+        <Row
+          label="Send error reports"
+          hint="When something breaks, like a model that stops answering or a crash, zWork tells us what went wrong so we can fix it. Never your messages, file names, or keys."
+        >
+          <Switch
+            checked={errorReports}
+            onChange={() => {
+              const next = !errorReports;
+              setErrorReports(next);
+              void onSave({ error_reports_enabled: next });
+            }}
+            label="Send error reports"
           />
         </Row>
         <Row

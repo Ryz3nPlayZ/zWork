@@ -306,6 +306,7 @@ export interface SettingsPublic {
   default_model: string;
   use_claude_code_config: boolean;
   telemetry_enabled: boolean;
+  error_reports_enabled?: boolean;
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
@@ -1267,6 +1268,7 @@ export const api = {
     default_model: string;
     use_claude_code_config: boolean;
     telemetry_enabled: boolean;
+    error_reports_enabled: boolean;
     profile: SettingsProfile;
   }>) =>
     localFetch("/api/settings", {
