@@ -77,6 +77,7 @@ function friendlyStoreError(raw: string, name?: string): string {
   if (code === "skill_too_large") return "This skill is too big to add.";
   if (code.startsWith("skill_md") || code === "skill_files_invalid" || code === "skill_name_invalid") return "This skill isn't set up in a way zWork can use.";
   if (code === "skill_write_failed") return "Couldn't save the skill on this computer. Try again.";
+  if (code === "skill_pack_running") return "The pack is already being added. Give it a moment.";
   if (code === "skill_not_removable") return "zWork didn't add this skill, so it can't remove it.";
   return "Something went wrong. Try again.";
 }
@@ -432,15 +433,47 @@ function PackSection({
   const have = new Set(added.map((s) => s.name));
   const missing = total - pack.skills.filter((s) => have.has(s.name)).length;
 
+  // Set when this page found an install already running (it was left and
+  // reopened mid-install): no request of ours will say when it ends.
+  const watching = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    void api.skillStorePackProgress().then((p) => {
+      if (live && p.running) {
+        watching.current = true;
+        setProgress(p);
+        setBusy("adding");
+      }
+    }, () => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
   // The install is one request; ask the backend how far it got while it runs.
   useEffect(() => {
     if (busy !== "adding") return setProgress(null);
-    const t = setInterval(() => void api.skillStorePackProgress().then(setProgress, () => {}), 500);
-    return () => clearInterval(t);
+    let live = true;
+    const t = setInterval(() => {
+      void api.skillStorePackProgress().then((p) => {
+        if (!live) return;
+        setProgress(p);
+        if (!p.running && watching.current) {
+          watching.current = false;
+          void onChanged().finally(() => live && setBusy(null));
+        }
+      }, () => {});
+    }, 500);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [busy]);
   const adding = progress && progress.done > 0 ? `Adding ${Math.min(progress.done, progress.total)} of ${progress.total}` : "Adding";
 
   async function addAll() {
+    setProgress(null);
     setBusy("adding");
     setNote(null);
     try {
@@ -511,7 +544,7 @@ function PackSection({
             aria-label={`Adding the ${pack.title.toLowerCase()}`}
             aria-valuemin={0}
             aria-valuemax={progress?.total ?? total}
-            aria-valuenow={progress?.done ?? 0}
+            aria-valuenow={Math.min(progress?.done ?? 0, progress?.total ?? total)}
           >
             <div
               className="h-full origin-left bg-accent transition-transform duration-300 ease-smooth motion-reduce:transition-none"

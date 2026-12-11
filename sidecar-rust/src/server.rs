@@ -3247,7 +3247,7 @@ fn store_result(r: Result<serde_json::Value, String>) -> axum::response::Respons
             let status = match e.as_str() {
                 "skills_unreachable" => axum::http::StatusCode::BAD_GATEWAY,
                 "skill_not_found" => axum::http::StatusCode::NOT_FOUND,
-                "skill_name_taken" => axum::http::StatusCode::CONFLICT,
+                "skill_name_taken" | "skill_pack_running" => axum::http::StatusCode::CONFLICT,
                 "skill_write_failed" | "skill_remove_failed" => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 _ if e.starts_with("skills_") => axum::http::StatusCode::BAD_GATEWAY,
                 _ => axum::http::StatusCode::BAD_REQUEST,

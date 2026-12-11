@@ -223,8 +223,36 @@ fn with_shared(files: Vec<(String, String)>, shared: &[(String, String)]) -> Vec
 /// Skills page to show progress while the one request is still out.
 static PACK_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// True while a pack install runs, so a second one (a double click, a reopened
+/// page, a second window) waits for it instead of sharing the counter.
+static PACK_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn pack_progress() -> Value {
-    json!({ "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed), "total": OFFICE_PACK.len() })
+    json!({
+        "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed),
+        "total": OFFICE_PACK.len(),
+        "running": PACK_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
+    })
+}
+
+/// Holds PACK_RUNNING for one install; clears it however the install ends,
+/// including a dropped request.
+struct PackRun;
+
+impl PackRun {
+    fn start() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        PACK_RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| PackRun)
+            .map_err(|_| "skill_pack_running".to_string())
+    }
+}
+
+impl Drop for PackRun {
+    fn drop(&mut self) {
+        PACK_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 async fn install_named(name: String) -> (String, Result<Value, String>) {
@@ -237,6 +265,7 @@ async fn install_named(name: String) -> (String, Result<Value, String>) {
 /// already has its name, or skills.sh didn't answer) is reported and the
 /// rest still go in.
 pub async fn install_pack() -> Result<Value, String> {
+    let _run = PackRun::start()?;
     PACK_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
     pack_shared().await?;
     use futures_util::StreamExt;
@@ -693,6 +722,16 @@ fn save_into(root: &Path, name: &str, description: &str, instructions: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_pack_install_waits_for_the_first() {
+        let first = PackRun::start().unwrap();
+        assert_eq!(pack_progress()["running"], true);
+        assert_eq!(PackRun::start().err().as_deref(), Some("skill_pack_running"));
+        drop(first);
+        assert_eq!(pack_progress()["running"], false);
+        drop(PackRun::start().unwrap());
+    }
 
     fn skill(files: &[(&str, &str)]) -> Value {
         json!({ "files": files.iter().map(|(p, c)| json!({ "path": p, "contents": c })).collect::<Vec<_>>(), "hash": "h" })
