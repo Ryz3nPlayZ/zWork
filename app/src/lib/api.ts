@@ -923,7 +923,8 @@ export const api = {
     });
     if (!r.ok) throw new Error("That page isn't there anymore. It may have been moved or deleted.");
     const { id } = (await r.json()) as { id: string };
-    return u(`/api/files/page/${id}`);
+    // The trailing slash makes the page's folder the base, so ./style.css loads from beside it.
+    return u(`/api/files/page/${id}/`);
   },
 
   statFiles: (paths: string[]) =>

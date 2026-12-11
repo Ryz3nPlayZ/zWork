@@ -187,12 +187,12 @@ async fn read_capped(p: PathBuf) -> Read {
     .unwrap_or(Read::Missing)
 }
 
-fn read_response(read: Read, headers: &[(axum::http::HeaderName, &'static str)]) -> axum::response::Response {
+fn read_response(read: Read, headers: Vec<(axum::http::HeaderName, axum::http::HeaderValue)>) -> axum::response::Response {
     match read {
         Read::Bytes(bytes) => {
             let mut res = bytes.into_response();
             for (k, v) in headers {
-                res.headers_mut().insert(k.clone(), axum::http::HeaderValue::from_static(v));
+                res.headers_mut().insert(k, v); // insert, not append: replaces the default content type
             }
             res
         }
@@ -207,7 +207,7 @@ pub async fn output_file(Json(body): Json<OpenFileBody>) -> axum::response::Resp
     let Some((p, mime)) = previewable(&body.path).and_then(|p| preview_mime(&p).map(|m| (p, m))) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    read_response(read_capped(p).await, &[(axum::http::header::CONTENT_TYPE, mime)])
+    read_response(read_capped(p).await, vec![(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static(mime))])
 }
 
 // ---- Web pages ----
@@ -220,13 +220,52 @@ pub async fn output_file(Json(body): Json<OpenFileBody>) -> axum::response::Resp
 
 /// What a previewed page may do. Its scripts and styles run, and it may load
 /// pictures, fonts, scripts and styles from the web (reports often use a
-/// chart library from a CDN), but it can't fetch, post forms, open the
-/// backend, or reach the app: `sandbox` without allow-same-origin gives it an
-/// opaque origin, even if someone opens the URL outside the iframe.
-const HTML_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; \
-     img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; \
-     form-action 'none'; base-uri 'none'; sandbox allow-scripts; \
-     frame-ancestors 'self' tauri://localhost http://tauri.localhost http://localhost:* http://127.0.0.1:*";
+/// chart library from a CDN) and from its own folder, but it can't fetch, post
+/// forms, open the backend, or reach the app: `sandbox` without
+/// allow-same-origin gives it an opaque origin, even if someone opens the URL
+/// outside the iframe. `{own}` is this page's folder URL (or nothing).
+fn html_page_csp(own: &str) -> String {
+    format!(
+        "default-src 'none'; script-src 'unsafe-inline' https: {own}; style-src 'unsafe-inline' https: {own}; \
+         img-src data: blob: https: {own}; font-src data: https: {own}; media-src data: blob: https: {own}; connect-src 'none'; \
+         form-action 'none'; base-uri 'none'; sandbox allow-scripts; \
+         frame-ancestors 'self' tauri://localhost http://tauri.localhost http://localhost:* http://127.0.0.1:*"
+    )
+}
+
+/// A page's folder, `http://<host>/api/files/page/<id>/`, for its CSP. Not
+/// `'self'`: a sandboxed page has no origin of its own, and the path keeps it
+/// to this one page's files. `<host>` is the address the iframe loaded the
+/// page from: the request's Host, or in development the Vite server's, which
+/// its proxy passes on as X-Forwarded-Host (`xfwd` in vite.config.ts). Only
+/// `127.0.0.1:<port>` or `localhost:<port>`; anything else gets no source, so
+/// the page shows without its folder's files.
+fn page_folder_source(id: &str, headers: &axum::http::HeaderMap) -> String {
+    let loopback = |v: &axum::http::HeaderValue| {
+        let host = v.to_str().ok()?;
+        let (name, port) = host.split_once(':')?;
+        let ok = matches!(name, "127.0.0.1" | "localhost") && !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| host.to_string())
+    };
+    let forwarded = headers.get("x-forwarded-host");
+    let host = match forwarded {
+        Some(v) => loopback(v),
+        None => headers.get(axum::http::header::HOST).and_then(loopback),
+    };
+    host.map(|h| format!("http://{h}/api/files/page/{id}/")).unwrap_or_default()
+}
+
+fn page_headers(content_type: &'static str, id: &str, req: &axum::http::HeaderMap) -> Vec<(axum::http::HeaderName, axum::http::HeaderValue)> {
+    use axum::http::{header, HeaderValue};
+    let csp = html_page_csp(&page_folder_source(id, req));
+    vec![
+        (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
+        (header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&csp).unwrap_or(HeaderValue::from_static("sandbox"))),
+        (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        (header::REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    ]
+}
 
 /// Page ids handed out this run, newest last. A short list: the app asks for
 /// a fresh id each time it opens a page.
@@ -237,11 +276,15 @@ fn is_html(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
-/// Token-protected: gives the app an id for a web page zWork made.
+/// Token-protected: gives the app an id for a web page zWork made. A page
+/// too big to show gets no id, so the app opens it in the browser instead.
 pub async fn html_page_id(Json(body): Json<OpenFileBody>) -> axum::response::Response {
     let Some(p) = previewable(&body.path).filter(|p| is_html(p)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if std::fs::metadata(&p).map_or(true, |m| m.len() > PREVIEW_MAX_BYTES) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
     pages.push((id.clone(), p));
@@ -250,30 +293,97 @@ pub async fn html_page_id(Json(body): Json<OpenFileBody>) -> axum::response::Res
     Json(json!({ "id": id })).into_response()
 }
 
-/// The page route skips the token (see `is_html_page_route`): it serves only
-/// files the app named through `html_page_id`, read fresh each time.
-pub async fn html_page(axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
-    let found = PAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == id).map(|(_, p)| p.clone());
-    let Some(p) = found.filter(|p| previewable(&p.to_string_lossy()).is_some()) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    use axum::http::header;
-    read_response(
-        read_capped(p).await,
-        &[
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CONTENT_SECURITY_POLICY, HTML_PAGE_CSP),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::REFERRER_POLICY, "no-referrer"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-    )
+/// The page an id names, if it's still a file zWork's workspace holds.
+fn page_for(id: &str) -> Option<PathBuf> {
+    let found = PAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == id).map(|(_, p)| p.clone());
+    found.filter(|p| previewable(&p.to_string_lossy()).is_some())
 }
 
-/// The one file route an iframe loads without the token: a well-formed page id.
+/// The page route skips the token (see `is_html_page_route`): it serves only
+/// files the app named through `html_page_id`, read fresh each time. The app
+/// loads it as `/api/files/page/<id>/`, so links like `./style.css` land on
+/// `html_page_file` below.
+pub async fn html_page(axum::extract::Path(id): axum::extract::Path<String>, req: axum::http::HeaderMap) -> axum::response::Response {
+    let Some(p) = page_for(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    read_response(read_capped(p).await, page_headers("text/html; charset=utf-8", &id, &req))
+}
+
+/// A file a page links to, at `/api/files/page/<id>/<path>`: only inside the
+/// page's own folder (subfolders too), only the types `page_file_mime` lists,
+/// with the page's CSP.
+pub async fn html_page_file(
+    axum::extract::Path((id, rel)): axum::extract::Path<(String, String)>,
+    req: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let found = page_for(&id)
+        .and_then(|page| page_file(&page, &rel))
+        .filter(|f| previewable(&f.to_string_lossy()).is_some())
+        .and_then(|f| page_file_mime(&f).map(|m| (f, m)));
+    let Some((f, mime)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    read_response(read_capped(f).await, page_headers(mime, &id, &req))
+}
+
+/// `rel` (already percent-decoded by the router) inside the folder that holds
+/// `page`. No `..`, no hidden files or folders, no drive letters, and after
+/// symlinks are followed the file must still be inside that folder, under no
+/// hidden name (a link into `.hidden/`, or a Windows short name like
+/// `SECRET~1` for `.secret`). A page at the workspace root gets only the
+/// files beside it, not the workspace's folders (uploads and the rest).
+fn page_file(page: &Path, rel: &str) -> Option<PathBuf> {
+    let dir = page.parent()?.canonicalize().ok()?;
+    let mut p = dir.clone();
+    for part in rel.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            s if s.starts_with('.') || s.contains(':') || s.contains('\0') => return None,
+            s => p.push(s),
+        }
+    }
+    let p = p.canonicalize().ok()?;
+    let inside = p.strip_prefix(&dir).ok()?;
+    let hidden = inside.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+    let at_root = crate::paths::workspace_root().canonicalize().is_ok_and(|root| root == dir);
+    let too_deep = at_root && inside.components().count() > 1;
+    (p.is_file() && !hidden && !too_deep).then_some(p)
+}
+
+/// What a page may load from its folder, by extension.
+fn page_file_mime(p: &Path) -> Option<&'static str> {
+    Some(match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => return None,
+    })
+}
+
+/// The file routes an iframe loads without the token: a well-formed page id,
+/// alone or followed by a path inside the page's folder.
 pub fn is_html_page_route(path: &str) -> bool {
-    path.strip_prefix("/api/files/page/")
-        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    path.strip_prefix("/api/files/page/").is_some_and(|rest| {
+        let id = rest.split_once('/').map_or(rest, |(id, _)| id);
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
 }
 
 /// Which of `paths` exist, so the UI only turns real files into chips.
@@ -357,7 +467,9 @@ mod tests {
     #[test]
     fn only_page_ids_skip_the_token() {
         assert!(is_html_page_route("/api/files/page/0123456789abcdef0123456789abcdef"));
-        for p in ["/api/files/page/../settings.json", "/api/files/page/", "/api/files/page/0123456789abcdef0123456789abcdeg", "/api/files/stat"] {
+        assert!(is_html_page_route("/api/files/page/0123456789abcdef0123456789abcdef/"));
+        assert!(is_html_page_route("/api/files/page/0123456789abcdef0123456789abcdef/img/a.png"));
+        for p in ["/api/files/page/../settings.json", "/api/files/page/", "/api/files/page/0123456789abcdef0123456789abcdeg", "/api/files/page/x/style.css", "/api/files/stat"] {
             assert!(!is_html_page_route(p), "{p}");
         }
         assert!(is_html(Path::new("Report.HTML")) && is_html(Path::new("a.htm")) && !is_html(Path::new("a.svg")));
@@ -391,5 +503,174 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&home);
         assert!(want.is_some() && got == want, "{got:?} != {want:?}");
+    }
+
+    /// A workspace under a temp ZWORK_HOME: `site/page.html` with `style.css`
+    /// and `img/a.png` next to it, `secret.txt` in the workspace above it, and
+    /// `settings.json` outside the workspace. Returns (home, page).
+    fn page_fixture() -> (PathBuf, PathBuf) {
+        let home = std::env::temp_dir().join(format!("zwork-page-{}", uuid::Uuid::new_v4().simple()));
+        let site = home.join("workspace/site");
+        std::fs::create_dir_all(site.join("img")).unwrap();
+        std::fs::create_dir_all(site.join(".hidden")).unwrap();
+        std::fs::write(site.join("page.html"), "<link rel=stylesheet href=./style.css>").unwrap();
+        std::fs::write(site.join("style.css"), "h1{color:green}").unwrap();
+        std::fs::write(site.join("img/a.png"), "png").unwrap();
+        std::fs::write(site.join(".env"), "KEY=x").unwrap();
+        std::fs::write(site.join(".hidden/b.css"), "x").unwrap();
+        std::fs::write(home.join("workspace/secret.txt"), "secret").unwrap();
+        std::fs::write(home.join("settings.json"), "{}").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("settings.json"), site.join("out.css")).unwrap();
+            std::os::unix::fs::symlink(home.join("workspace"), site.join("up")).unwrap();
+            std::os::unix::fs::symlink(site.join("style.css"), site.join("alias.css")).unwrap();
+            std::os::unix::fs::symlink(site.join(".hidden/b.css"), site.join("ok.css")).unwrap();
+        }
+        let page = site.join("page.html").canonicalize().unwrap();
+        (home, page)
+    }
+
+    #[test]
+    fn page_files_stay_in_the_pages_folder() {
+        let (home, page) = page_fixture();
+        let dir = page.parent().unwrap().to_path_buf();
+        assert_eq!(page_file(&page, "style.css"), Some(dir.join("style.css")));
+        assert_eq!(page_file(&page, "./img/a.png"), Some(dir.join("img/a.png")));
+        assert_eq!(page_file(&page, "/style.css"), Some(dir.join("style.css")));
+        for rel in [
+            "../secret.txt", "../../settings.json", "img/../../secret.txt", "..\\secret.txt", "..",
+            ".env", ".hidden/b.css", "img", "", "missing.css", "C:/Windows/win.ini", "/etc/passwd",
+        ] {
+            assert_eq!(page_file(&page, rel), None, "{rel}");
+        }
+        #[cfg(unix)]
+        {
+            // Symlinks are followed before the check: out of the folder is refused, within it is fine.
+            assert_eq!(page_file(&page, "out.css"), None);
+            assert_eq!(page_file(&page, "up/secret.txt"), None);
+            assert_eq!(page_file(&page, "alias.css"), Some(dir.join("style.css")));
+            // A plain name that leads into a hidden folder is refused too.
+            assert_eq!(page_file(&page, "ok.css"), None);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_page_at_the_workspace_root_gets_only_the_files_beside_it() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let (home, _) = page_fixture();
+        std::env::set_var("ZWORK_HOME", &home);
+        let ws = home.join("workspace");
+        std::fs::create_dir_all(ws.join("uploads")).unwrap();
+        std::fs::write(ws.join("uploads/passport.png"), "png").unwrap();
+        std::fs::write(ws.join("report.html"), "<img src=uploads/passport.png>").unwrap();
+        std::fs::write(ws.join("chart.png"), "png").unwrap();
+        let page = ws.join("report.html").canonicalize().unwrap();
+        let root = page.parent().unwrap().to_path_buf();
+
+        let (beside, nested, sub_page) = (
+            page_file(&page, "chart.png"),
+            [page_file(&page, "uploads/passport.png"), page_file(&page, "site/style.css")],
+            page_file(&home.join("workspace/site/page.html"), "img/a.png"),
+        );
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(beside, Some(root.join("chart.png")));
+        assert_eq!(nested, [None, None]);
+        // A page in a folder of its own still gets that folder's subfolders.
+        assert!(sub_page.is_some_and(|p| p.ends_with("site/img/a.png")));
+    }
+
+    #[test]
+    fn the_csp_names_only_this_pages_folder() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let req = |pairs: &[(&'static str, &'static str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.insert(*k, HeaderValue::from_static(v));
+            }
+            h
+        };
+        let csp = html_page_csp(&page_folder_source("abc", &req(&[("host", "127.0.0.1:8799")])));
+        assert!(csp.contains("style-src 'unsafe-inline' https: http://127.0.0.1:8799/api/files/page/abc/;"), "{csp}");
+        assert!(csp.contains("connect-src 'none'") && csp.contains("sandbox allow-scripts") && !csp.contains("'self';"));
+        // Through the Vite dev proxy the iframe's address arrives as X-Forwarded-Host.
+        let dev = req(&[("host", "127.0.0.1:8799"), ("x-forwarded-host", "localhost:1499")]);
+        assert_eq!(page_folder_source("abc", &dev), "http://localhost:1499/api/files/page/abc/");
+        // Anything but loopback with a numeric port gets no source at all.
+        for bad in [
+            req(&[("host", "evil.com:80")]), req(&[("host", "127.0.0.1")]), req(&[("host", "localhost:*")]),
+            req(&[("host", "127.0.0.1:8799 https:")]), req(&[("host", "127.0.0.1:8799"), ("x-forwarded-host", "evil.com:1")]),
+            req(&[("host", "localhost:123456")]), HeaderMap::new(),
+        ] {
+            assert_eq!(page_folder_source("abc", &bad), "", "{bad:?}");
+        }
+    }
+
+    /// Sends a raw request, so the path reaches the router exactly as written
+    /// (a browser or HTTP client would fold `%2e%2e` away first).
+    async fn raw_get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        (out[9..12].parse().unwrap(), out)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn page_routes_refuse_traversal_however_it_is_spelled() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let (home, page) = page_fixture();
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let res = html_page_id(Json(OpenFileBody { path: page.to_string_lossy().into(), reveal: false })).await;
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let id = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
+        let app = axum::Router::new()
+            .route("/api/files/page/:page_id", axum::routing::get(html_page))
+            .route("/api/files/page/:page_id/", axum::routing::get(html_page))
+            .route("/api/files/page/:page_id/*path", axum::routing::get(html_page_file));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let base = format!("/api/files/page/{id}");
+        let (status, page_res) = raw_get(addr, &format!("{base}/")).await;
+        assert_eq!(status, 200);
+        assert!(page_res.contains(&format!("script-src 'unsafe-inline' https: http://{addr}{base}/;")), "{page_res}");
+        let (status, css) = raw_get(addr, &format!("{base}/style.css")).await;
+        assert_eq!(status, 200);
+        assert!(!css.contains("octet-stream") && css.contains("text/css") && css.contains("connect-src 'none'") && css.ends_with("h1{color:green}"), "{css}");
+        assert_eq!(raw_get(addr, &format!("{base}/img%2Fa.png")).await.0, 200);
+        for evil in [
+            "../secret.txt", "%2e%2e/secret.txt", "%2E%2E%2Fsecret.txt", "img/%2e%2e/%2e%2e/secret.txt",
+            "%2e%2e%2f%2e%2e%2fsettings.json", "..%5csecret.txt", "%2fetc%2fpasswd", ".env", "%2eenv", "out.css",
+            "up/secret.txt", "page.html%00.css",
+        ] {
+            let (status, res) = raw_get(addr, &format!("{base}/{evil}")).await;
+            assert_ne!(status, 200, "{evil}: {res}");
+            assert!(!res.contains("secret") && !res.contains("{}"), "{evil}: {res}");
+        }
+        // Another id, or none at all, gets nothing.
+        assert_eq!(raw_get(addr, &format!("/api/files/page/{}/style.css", "0".repeat(32))).await.0, 404);
+
+        // Too big to show: no id, so the app opens it in the browser instead.
+        std::fs::File::create(&page).unwrap().set_len(PREVIEW_MAX_BYTES + 1).unwrap();
+        let res = html_page_id(Json(OpenFileBody { path: page.to_string_lossy().into(), reveal: false })).await;
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
