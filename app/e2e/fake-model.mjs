@@ -10,6 +10,8 @@
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
 //                zWork note says the user connected it, answers cardConnected
+//   [e2e:find-tools]  with the fake calendar (fake-mcp.mjs) connected: checks its
+//                tools start off, calls find_tools, then the tool it switched on
 //   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
 //                test can check the user sees plain words instead
 //   anything else: a short streamed greeting
@@ -25,6 +27,9 @@ export const REPLIES = {
   cardConnectWhy: "I need Gmail to read your inbox.",
   cardShown: "Press the button when you're ready.",
   cardConnected: "Gmail is connected, so I'll read your inbox now.",
+  toolsStartedOn: "The calendar tools were already on.",
+  toolNotFound: "find_tools did not switch on list_events.",
+  calendarRead: "Your day: Standup at 9:00, Design review at 14:00.",
 };
 
 const LONG = [
@@ -99,6 +104,22 @@ function plan(req) {
     return done
       ? { text: REPLIES.cardShown }
       : { text: REPLIES.cardConnectWhy, tool: { name: "show_card", args: { kind: "connect", app: "gmail" } } };
+  }
+  if (hasTools && text.includes("[e2e:find-tools]")) {
+    const names = req.tools.map((t) => t.function?.name || t.name || "");
+    const listEvents = names.find((n) => n.startsWith("mcp__") && n.endsWith("__list_events"));
+    const steps = toolResultsSinceLastUser(messages);
+    if (steps === 0) {
+      return names.some((n) => n.startsWith("mcp__"))
+        ? { text: REPLIES.toolsStartedOn }
+        : { text: "Looking for the calendar.", tool: { name: "find_tools", args: { query: "list my calendar events" } } };
+    }
+    if (steps === 1) {
+      return listEvents
+        ? { text: "Reading it.", tool: { name: listEvents, args: {} } }
+        : { text: REPLIES.toolNotFound };
+    }
+    return { text: REPLIES.calendarRead };
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
   return { text: REPLIES.hello };
