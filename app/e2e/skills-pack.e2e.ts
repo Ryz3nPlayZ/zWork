@@ -28,12 +28,14 @@ async function fakeStore(page: Page, opts: { taken?: string; holdMs?: number } =
   // Progress the real backend reports while the install runs: one skill per 300ms.
   let done = 0;
   let running = false;
+  let last: { added: string[]; failed: { name: string; error: string }[] } | null = null;
   await page.route("**/api/skills/store/pack/progress", (route) =>
-    route.fulfill({ json: { done, total: shelf?.pack.skills.length ?? 16, running } }),
+    route.fulfill({ json: { done, total: shelf?.pack.skills.length ?? 16, running, last } }),
   );
   await page.route("**/api/skills/store/pack/install", async (route) => {
     done = 0;
     running = true;
+    last = null;
     for (let i = 0; i < 5; i++) {
       await new Promise((r) => setTimeout(r, 300));
       done++;
@@ -51,7 +53,8 @@ async function fakeStore(page: Page, opts: { taken?: string; holdMs?: number } =
       added.push(s.name);
     }
     running = false;
-    await route.fulfill({ json: { added, failed } });
+    last = { added, failed };
+    await route.fulfill({ json: last });
   });
   await page.route("**/api/skills/store/detail**", async (route) => {
     const id = new URL(route.request().url()).searchParams.get("id")!;
@@ -62,6 +65,7 @@ async function fakeStore(page: Page, opts: { taken?: string; holdMs?: number } =
   });
   await page.route("**/api/skills/store/remove", async (route) => {
     installed.delete(route.request().postDataJSON().name);
+    last = null; // the backend forgets the report once a pack skill is removed
     removes++;
     await route.fulfill({ json: { ok: true } });
   });
@@ -169,4 +173,36 @@ test("leaving Skills mid-install and coming back still shows it adding, then add
   await expect(pack.getByText("Added", { exact: true })).toBeVisible({ timeout: 10_000 });
   await expect(bar).toHaveCount(0);
   expect(store.installed.size).toBe(total);
+});
+
+test("coming back after an install finished still says which skills weren't added", async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 720, height: 560 });
+  await fakeStore(page, { taken: "invoice-chase", holdMs: 2500 });
+  await openApp(page);
+  await openSkills(page);
+  const pack = page.locator("section").filter({ has: page.getByRole("heading", { name: "Small business pack" }) });
+  await pack.getByRole("button", { name: /^Add all/ }).click();
+  await expect(pack.getByRole("button", { name: /^Adding/ })).toBeVisible();
+
+  // Leave while it runs and come back after it finished: no request of this
+  // page saw the result, the backend's last report has it.
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  await expect(pack).toHaveCount(0);
+  await page.waitForTimeout(4000);
+  await openSkills(page);
+  await expect(pack.getByRole("alert")).toContainText("1 skill wasn't added (Invoice chase)");
+  await expect(pack.getByRole("button", { name: "Add the other 1" })).toBeVisible();
+  await pack.getByRole("alert").scrollIntoViewIfNeeded();
+  await shot(page, testInfo, "pack result after reopen");
+
+  // Once the pack is removed the old report is gone too.
+  await pack.getByRole("button", { name: "Remove all" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await expect(pack.getByRole("button", { name: /^Add all/ })).toBeVisible();
+  await expect(pack.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  await openSkills(page);
+  await expect(pack.getByRole("button", { name: /^Add all/ })).toBeVisible();
+  await expect(pack.getByRole("alert")).toHaveCount(0);
 });

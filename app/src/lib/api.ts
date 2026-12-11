@@ -69,6 +69,12 @@ const API_BASE = IS_TAURI ? "http://127.0.0.1:8787" : IS_WEB ? "https://api.tryz
 const WEB_CREDENTIALS: RequestInit = IS_WEB ? { credentials: "include" } : {};
 
 /** One progress record from Ollama's /api/pull stream. */
+/** What a skill pack install did: the skills added and the ones that weren't. */
+export interface PackResult {
+  added: string[];
+  failed: { name: string; error: string }[];
+}
+
 export interface OllamaPullProgress {
   status: string; // "pulling manifest", "downloading", "verifying", "success", "error"
   digest?: string;
@@ -1576,11 +1582,11 @@ export const api = {
       body: JSON.stringify({ id }),
     }).then((r) => j<{ ok: boolean; name: string }>(r)),
   skillStoreInstallPack: () =>
-    localFetch("/api/skills/store/pack/install", { method: "POST" }).then((r) =>
-      j<{ added: string[]; failed: { name: string; error: string }[] }>(r),
-    ),
+    localFetch("/api/skills/store/pack/install", { method: "POST" }).then((r) => j<PackResult>(r)),
   skillStorePackProgress: () =>
-    localFetch("/api/skills/store/pack/progress").then((r) => j<{ done: number; total: number; running: boolean }>(r)),
+    localFetch("/api/skills/store/pack/progress").then((r) =>
+      j<{ done: number; total: number; running: boolean; last: PackResult | { error: string } | null }>(r),
+    ),
   skillStoreRemove: (name: string) =>
     localFetch("/api/skills/store/remove", {
       method: "POST",
