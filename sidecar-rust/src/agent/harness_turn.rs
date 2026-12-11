@@ -1372,6 +1372,23 @@ fn turn_cwd(project_id: &str) -> String {
     std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| ".".to_string())
 }
 
+/// pi's coding tools, minus the ones that change files or run commands in plan mode.
+fn coding_tools(cwd: &str, supports_images: crate::harness::tools::SupportsImagesFn, plan_mode: bool) -> Vec<DynTool> {
+    let mut tools = crate::harness::tools::create_coding_tools(std::path::Path::new(cwd), Some(supports_images));
+    if plan_mode {
+        tools.retain(|t| !matches!(t.name(), "bash" | "write" | "edit"));
+    }
+    tools
+}
+
+/// A yes/no the run saved at start (`turn.*`). Saved as a JSON bool; missing reads as no.
+fn saved_flag(session: &crate::harness::session::session::Session, key: &str) -> bool {
+    crate::harness::session::values::value("zwork", key)
+        .ok()
+        .and_then(|address| session.get_value::<serde_json::Value>(&address).ok().flatten())
+        .is_some_and(|(v, _)| v.as_bool() == Some(true))
+}
+
 /// One durable attempt: a fresh per-run session (crash-resumable artifact
 /// under `~/.zwork/sessions/`), the harness facade over it, the doom-loop
 /// guard on the hook registry, the event mapper, and the prompt driven to
@@ -1379,11 +1396,6 @@ fn turn_cwd(project_id: &str) -> String {
 /// structural procedures (M6); pre-run and the post-failure overflow retry
 /// stay bridge-level.
 #[allow(clippy::too_many_arguments)]
-/// pi's coding tools that change files or run commands, left out in plan mode.
-fn plan_mode_drops(tool: &str) -> bool {
-    matches!(tool, "bash" | "write" | "edit")
-}
-
 async fn run_durable_once(
     shared: &Arc<TurnShared>,
     model: &Model,
@@ -2517,10 +2529,7 @@ pub fn run_agent_turn(
             let has_image = model.input.contains(&InputType::Image);
             Arc::new(move || has_image)
         };
-        for tool in crate::harness::tools::create_coding_tools(std::path::Path::new(&cwd), Some(supports_images)) {
-            if plan_mode && plan_mode_drops(tool.name()) {
-                continue;
-            }
+        for tool in coding_tools(&cwd, supports_images, plan_mode) {
             tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
         }
         // Connector tools (already cut to read-only ones in plan mode).
@@ -3214,7 +3223,7 @@ async fn resume_one_interrupted(
     // row is gone. Seed display text/activities from that row so the first
     // persist doesn't erase what the pre-crash deltas already wrote.
     // Runs saved before plan mode was recorded resume with the full menu, as before.
-    let plan_mode = read_str("turn.plan_mode").is_some_and(|v| v == "true");
+    let plan_mode = saved_flag(&session, "turn.plan_mode");
     let persisted_msg_id = read_str("turn.assistant_msg_id").filter(|id| !id.is_empty());
     let existing_row = chatstore::get(&chat_id).and_then(|chat| {
         let id = persisted_msg_id.as_deref()?;
@@ -3236,7 +3245,7 @@ async fn resume_one_interrupted(
         cwd: read_str("turn.cwd").unwrap_or_else(|| turn_cwd("")),
         tx: dead_tx,
         assistant_msg_id: Mutex::new(assistant_msg_id),
-        auto_approve: read_str("turn.auto_approve").map(|v| v == "true").unwrap_or(false),
+        auto_approve: saved_flag(&session, "turn.auto_approve"),
         plan_mode,
         effort: read_str("turn.effort").filter(|e| !e.is_empty()),
         max_turns: max_turns(),
@@ -3276,10 +3285,7 @@ async fn resume_one_interrupted(
         let has_image = model.input.contains(&InputType::Image);
         Arc::new(move || has_image)
     };
-    for tool in crate::harness::tools::create_coding_tools(std::path::Path::new(&cwd), Some(supports_images)) {
-        if plan_mode && plan_mode_drops(tool.name()) {
-            continue;
-        }
+    for tool in coding_tools(&cwd, supports_images, plan_mode) {
         tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
     }
     // A resumed step may have planned find_tools, so it's here too.
@@ -3634,6 +3640,28 @@ mod tests {
     }
 
     /// Env-mutating test: holds HOME_ENV_LOCK and cleans up after itself.
+    /// A resumed run reads back plan mode the way the run saved it (a JSON bool), and
+    /// plan mode leaves out the coding tools that change things.
+    #[tokio::test]
+    async fn resumed_plan_mode_keeps_write_tools_off() {
+        use crate::harness::session::values::value;
+        let dir = std::env::temp_dir().join(format!("zwork-resume-plan-{}", std::process::id()));
+        let repo = crate::harness::session::sqlite::SqliteSessionRepo::new(&dir);
+        let session = repo.create("s1", None).unwrap();
+        session.set_value(&value("zwork", "turn.plan_mode").unwrap(), json!(true)).await.unwrap();
+        let session = repo.open("s1").unwrap();
+        assert!(saved_flag(&session, "turn.plan_mode"));
+        assert!(!saved_flag(&session, "turn.auto_approve"), "missing reads as no");
+
+        let images: crate::harness::tools::SupportsImagesFn = Arc::new(|| false);
+        let names = |plan| coding_tools(".", images.clone(), plan).iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
+        let plan = names(true);
+        assert!(plan.contains(&"read".to_string()));
+        assert!(!plan.iter().any(|n| matches!(n.as_str(), "bash" | "write" | "edit")), "{plan:?}");
+        assert!(names(false).contains(&"bash".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn bare_shared(run_id: &str) -> TurnShared {
         let (tx, _rx) = mpsc::channel(100);
         TurnShared {
