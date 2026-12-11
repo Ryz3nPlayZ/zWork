@@ -587,16 +587,6 @@ impl Harness {
         self.drive_run_request(lane_name, RunRequest::Prompt { messages }).await
     }
 
-    /// Accept a skill invocation and drive it to settlement (pi `skill`).
-    pub async fn skill(
-        self: &std::sync::Arc<Self>,
-        lane_name: &str,
-        name: String,
-        additional_instructions: Option<String>,
-    ) -> LaneResult<OperationResultRecord> {
-        self.drive_run_request(lane_name, RunRequest::Skill { name, additional_instructions }).await
-    }
-
     /// Accept a prompt-template invocation and drive it (pi
     /// `promptFromTemplate`).
     pub async fn prompt_from_template(

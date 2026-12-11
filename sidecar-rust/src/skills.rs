@@ -116,21 +116,43 @@ pub fn invoke(slug: &str, instructions: Option<&str>) -> Option<String> {
 /// characters, and loading one whole cost that on every later call.
 const BODY_BUDGET: usize = 24_000;
 
+/// The fence a line opens or closes: its character and run length (three
+/// or more backticks or tildes, after up to three spaces).
+fn fence(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
 /// A markdown body cut at its `## ` headings (outside code fences). The part
-/// before the first heading has an empty title.
+/// before the first heading has an empty title. A fence closes only on the
+/// same character, at least as long and with nothing after it; one left open
+/// runs to the end of the file, but the headings after it still split, so a
+/// stray fence doesn't hide the rest of the skill.
 fn sections(body: &str) -> Vec<(&str, &str)> {
     let mut starts = vec![0];
-    let mut fenced = false;
+    let mut open: Option<(char, usize)> = None;
+    let mut hidden = Vec::new(); // headings inside the open fence
     let mut at = 0;
     for line in body.split_inclusive('\n') {
-        let t = line.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fenced = !fenced;
-        } else if !fenced && line.starts_with("## ") && at > 0 {
-            starts.push(at);
+        match (open, fence(line)) {
+            (None, Some(f)) => open = Some(f),
+            (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && line.trim().chars().all(|x| x == c) => {
+                open = None;
+                hidden.clear();
+            }
+            _ if line.starts_with("## ") && at > 0 => {
+                if open.is_some() { hidden.push(at) } else { starts.push(at) }
+            }
+            _ => {}
         }
         at += line.len();
     }
+    starts.extend(hidden);
     starts.push(body.len());
     starts
         .windows(2)
@@ -138,6 +160,21 @@ fn sections(body: &str) -> Vec<(&str, &str)> {
             let text = &body[w[0]..w[1]];
             let title = text.strip_prefix("## ").map(|t| t.lines().next().unwrap_or("").trim()).unwrap_or("");
             (title, text)
+        })
+        .collect()
+}
+
+/// [`sections`] with repeated titles numbered ("Examples", "Examples (2)"),
+/// so each one can be loaded by name.
+fn titled(body: &str) -> Vec<(String, &str)> {
+    let all = sections(body);
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    all.iter()
+        .map(|(t, text)| {
+            let n = seen.entry(*t).or_insert(0);
+            *n += 1;
+            let title = if *n > 1 && !t.is_empty() { format!("{t} ({n})") } else { t.to_string() };
+            (title, *text)
         })
         .collect()
 }
@@ -151,7 +188,7 @@ fn in_parts(body: &str, name: &str) -> String {
     }
     let mut out = String::new();
     let mut rest = Vec::new();
-    for (title, text) in sections(body) {
+    for (title, text) in titled(body) {
         if out.is_empty() || out.len() + text.len() <= BODY_BUDGET {
             out.push_str(text);
         } else {
@@ -171,9 +208,10 @@ fn in_parts(body: &str, name: &str) -> String {
     out
 }
 
-/// One `## ` section of a skill, matched by its title or the start of it.
+/// One `## ` section of a skill, matched by its title (numbered if repeated)
+/// or the start of it.
 fn one_section(body: &str, want: &str, name: &str) -> String {
-    let all = sections(body);
+    let all = titled(body);
     let want = want.trim_start_matches('#').trim().to_lowercase();
     let found = all.iter().find(|(t, _)| t.to_lowercase() == want).or_else(|| {
         all.iter().find(|(t, _)| !t.is_empty() && t.to_lowercase().starts_with(&want))
@@ -181,7 +219,7 @@ fn one_section(body: &str, want: &str, name: &str) -> String {
     match found {
         Some((_, text)) => text.trim().to_string(),
         None => {
-            let titles: Vec<&str> = all.iter().map(|(t, _)| *t).filter(|t| !t.is_empty()).collect();
+            let titles: Vec<&str> = all.iter().map(|(t, _)| t.as_str()).filter(|t| !t.is_empty()).collect();
             format!("{name} has no section \"{want}\". Its sections: {}.", titles.join("; "))
         }
     }
@@ -215,11 +253,12 @@ fn render_listing(skills: &[SkillMeta]) -> String {
     // Each entry is just enough to pick a skill by; `read_skill` loads the playbook.
     const PROMPT_DESCRIPTION_CHARS: usize = 150;
     let ours = |s: &&SkillMeta| matches!(s.source.as_str(), "user" | "project" | "bundled");
-    let own: Vec<&SkillMeta> = skills.iter().filter(ours).collect();
+    // zWork's own skills come first and are never cut; the cap is on the user's.
+    let bundled = skills.iter().filter(|s| s.source == "bundled");
+    let own: Vec<&SkillMeta> = skills.iter().filter(|s| ours(s) && s.source != "bundled").collect();
     let other: Vec<&SkillMeta> = skills.iter().filter(|s| !ours(s)).collect();
-    let mut lines: Vec<String> = own
-        .iter()
-        .take(LIMIT)
+    let mut lines: Vec<String> = bundled
+        .chain(own.iter().copied().take(LIMIT))
         .map(|s| format!("- `{}` — {}", s.slug, clip(&s.description, PROMPT_DESCRIPTION_CHARS)))
         .collect();
     if own.len() > LIMIT {
@@ -283,6 +322,27 @@ mod tests {
         assert!(!out.contains("a-dev-00` —"), "other apps' skills carry no description");
     }
 
+    #[test]
+    fn bundled_skills_survive_the_listing_cap() {
+        let meta = |slug: &str, source: &str| SkillMeta {
+            slug: slug.into(),
+            name: slug.into(),
+            description: format!("{slug} playbook"),
+            path: PathBuf::new(),
+            source: source.into(),
+        };
+        // Sorted A-Z like list_skills: 70 user skills sort ahead of the bundled ones.
+        let mut skills: Vec<SkillMeta> = (0..70).map(|i| meta(&format!("a-pack-{i:02}"), "user")).collect();
+        skills.extend(["docx", "pptx", "xlsx"].map(|s| meta(s, "bundled")));
+        skills.sort_by(|a, b| a.slug.cmp(&b.slug));
+        let out = render_listing(&skills);
+        for s in ["docx", "pptx", "xlsx"] {
+            assert!(out.contains(&format!("- `{s}` — {s} playbook")), "{s} was cut: {out}");
+        }
+        assert!(out.contains("`a-pack-59`") && !out.contains("`a-pack-60`"), "{out}");
+        assert!(out.contains("…and 10 more"), "{out}");
+    }
+
     fn long_body() -> String {
         let filler = "word ".repeat(1_000); // 5,000 chars
         let mut body = format!("Intro.\n\n## Setup\n{filler}\n```md\n## Not a heading\n```\n");
@@ -320,6 +380,45 @@ mod tests {
         assert!(one_section(&body, "Set", "big").starts_with("## Setup"), "prefix match");
         let missing = one_section(&body, "nope", "big");
         assert!(missing.contains("no section \"nope\"") && missing.contains("Part 3"), "{missing}");
+    }
+
+    fn titles(body: &str) -> Vec<&str> {
+        sections(body).into_iter().map(|(t, _)| t).filter(|t| !t.is_empty()).collect()
+    }
+
+    #[test]
+    fn a_fence_closes_only_on_its_own_kind() {
+        // A shorter run or the other character inside a fence doesn't close it.
+        let body = "Intro\n````md\n```\n## In\n~~~\n## Still in\n````\n## After\ntext\n";
+        assert_eq!(titles(body), ["After"]);
+        // Text after the backticks makes it an opener, not a closer.
+        let body = "Intro\n```\n```js\n## In\n```\n## After\n";
+        assert_eq!(titles(body), ["After"]);
+        // Indented four spaces is code, not a fence.
+        assert_eq!(titles("Intro\n    ```\n## After\n"), ["After"]);
+    }
+
+    #[test]
+    fn an_unclosed_fence_doesnt_hide_the_rest() {
+        let body = "Intro\n## One\n```\nnever closed\n## Two\ntext\n## Three\nmore";
+        assert_eq!(titles(body), ["One", "Two", "Three"]);
+        let parts: String = sections(body).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(parts, body, "the parts still add up to the whole body");
+    }
+
+    #[test]
+    fn repeated_titles_are_numbered_and_load_by_number() {
+        let filler = "word ".repeat(1_000);
+        let mut body = format!("Intro.\n\n## Setup\n{filler}\n");
+        for i in 1..=6 {
+            body += &format!("## Examples\nexample set {i}\n{filler}\n");
+        }
+        let out = in_parts(&body, "big");
+        assert!(out.contains("\n- Examples (6)\n") && !out.contains("- Examples\n"), "{out}");
+        assert!(one_section(&body, "Examples (6)", "big").contains("example set 6"));
+        assert!(one_section(&body, "examples (2)", "big").contains("example set 2"));
+        assert!(one_section(&body, "Examples", "big").contains("example set 1"), "the plain title is the first");
+        assert!(one_section(&body, "nope", "big").contains("Examples (3)"));
     }
 
     #[test]

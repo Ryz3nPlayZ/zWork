@@ -12,4 +12,7 @@ describe("parseDelimited", () => {
   it("splits tabs and stops at the row limit", () => {
     expect(parseDelimited("a\tb\nc\td\ne\tf", "\t", 2)).toEqual([["a", "b"], ["c", "d"]]);
   });
+  it("skips blank lines", () => {
+    expect(parseDelimited("a,b\n\nc,d\r\n\r\n\ne,f\n\n", ",")).toEqual([["a", "b"], ["c", "d"], ["e", "f"]]);
+  });
 });

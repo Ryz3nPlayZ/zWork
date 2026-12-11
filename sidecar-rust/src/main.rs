@@ -42,7 +42,9 @@ async fn require_sidecar_token(
     let allowed = {
         let path = req.uri().path();
         let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok());
-        if path == "/api/extension/pair" || (req.method() == axum::http::Method::GET && widgets::is_page_route(path)) {
+        if path == "/api/extension/pair"
+            || (req.method() == axum::http::Method::GET && (widgets::is_page_route(path) || fileopen::is_html_page_route(path)))
+        {
             true
         } else if path == "/ws" {
             // The extension can't set headers on a WebSocket, so its key rides in the query.
@@ -251,6 +253,7 @@ async fn run() {
         .route("/api/skills/store/search", get(server::skills_store_search))
         .route("/api/skills/store/detail", get(server::skills_store_detail))
         .route("/api/skills/store/install", post(server::skills_store_install))
+        .route("/api/skills/store/pack/install", post(server::skills_store_install_pack))
         .route("/api/skills/store/remove", post(server::skills_store_remove))
         .route("/api/commands", get(server::list_commands))
         .route("/api/projects", get(server::list_projects).post(server::create_project))
@@ -351,6 +354,8 @@ async fn run() {
         .route("/api/logs/open", post(logs_report::open_log_folder))
         .route("/api/files/stat", post(fileopen::stat_files))
         .route("/api/files/output-image", post(fileopen::output_file))
+        .route("/api/files/page", post(fileopen::html_page_id))
+        .route("/api/files/page/:page_id", get(fileopen::html_page))
         .route("/api/screenshot", post(server::screenshot))
         .route("/api/run-python", post(server::run_python))
         .route("/api/telegram/send", post(server::telegram_send))

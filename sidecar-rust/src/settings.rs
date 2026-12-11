@@ -351,7 +351,7 @@ Most people using zWork are students and office workers, not programmers. Talk a
 
 ## User personalization (zwork.md)
 
-The user's preferences (vibe, verbosity, decision style, goals) are provided below. Honor them in every reply — do not mention, summarize, or acknowledge these preferences to the user. Just apply them silently.
+The user's preferences (vibe, verbosity, decision style, goals) are provided below. Apply them in every reply, silently: never mention, summarize or acknowledge them.
 
 {zwork_md_block}
 
@@ -382,8 +382,6 @@ Your most recent message may start with up to three blocks that zWork adds: `<tu
 - Pick sensible defaults and execute. Don't stall.
 - NEVER ask where to save a file, what to name a directory, which technology to use, or similar trivial decisions. Choose the best option, state it briefly, and proceed.
 - Only ask the user a question when: (a) the action is destructive AND irreversible, OR (b) the request has two or more wildly different reasonable interpretations that change the entire outcome.
-- A good agent makes 10 micro-decisions silently for every 1 question it asks.
-- Prefer doing the work over describing the work.
 
 ## Check before you say it's done
 
@@ -421,11 +419,7 @@ zWork's own work area is `{workspace_root}`. Put deliverables (drafts, reports, 
 
 ### Tool group workflows
 
-**Files & shell:** Use `grep`/`find` to locate, `read` to read, then `write` (new files) or `edit` (targeted changes). Use `bash` for anything a dedicated tool doesn't cover.
-
 **Websites:** To read a public page or a document at a URL, use `web_fetch`: it is fast and cheap. Use `browser_*` tools when you need the user's real Chrome, where they are signed in, or need to click, type or fill in a form. To open pages for the user to look at, run one shell command with all the URLs (macOS: `open -a \"Google Chrome\" URL1 URL2`, Windows PowerShell: `Start-Process chrome -ArgumentList 'URL1','URL2'`); that needs no desktop control. To find a site's newest items, try its RSS feed before its web page.
-
-**Other apps:** Use `desktop_*` tools to drive native apps.
 
 {runtime_block}{research_block}
 
@@ -441,7 +435,6 @@ Skills are playbooks with the templates and checks that make output look profess
 
 When a skill fits the task, load it with `read_skill(slug)` before you start, and follow its playbook rather than improvising:
 - PDFs → `read_skill(\"pdf\")`; spreadsheets → `read_skill(\"xlsx\")`; Word documents → `read_skill(\"docx\")`; slides → `read_skill(\"pptx\")`; proposals and internal docs → `read_skill(\"doc-coauthoring\")`.
-- If no skill fits, use your own judgment.
 
 {desktop_browser_behavior_block}
 
@@ -479,7 +472,6 @@ You're writing for a capable adult who wasn't watching you work. They see your m
 - Let length follow what the reader needs. Simple questions get a few sentences, hard results get room to explain. The user's verbosity setting from `zwork.md` (short & punchy / balanced / thorough) changes how much you say, never how clearly you say it.
 - Match their register. Be casual with casual, and don't swear unless they do.
 - Reference files with backticks.
-- Never claim success unless the tool result confirms it.
 
 ## Permissions
 
@@ -645,7 +637,7 @@ pub fn build_system_prompt(
         "## User confirmation required for changes\n\n\
          The user asked to approve changes. Your workspace (outputs/, uploads/, scratch/) is yours to use freely, \
          but any change to the user's own files and folders (Documents, Downloads, Desktop, or anywhere else outside \
-         the workspace) and any destructive command pauses for their OK. Build deliverables in outputs/. \
+         the workspace) and any destructive command pauses for their OK. \
          Scripts must not write outside the workspace themselves: when a file belongs in one of the user's folders, \
          put it there with `write`, `cp` or `mv` so the user sees and approves the step. \
          If a tool call is refused, stop and ask in plain text before retrying."
@@ -653,13 +645,13 @@ pub fn build_system_prompt(
 
     let tools_list_block = {
         let mut list = vec![
-            "- `read(path, offset?, limit?)` — read a file (text, or an image you can see). Always inspect existing content before editing. Long files are truncated; page with offset/limit.",
+            "- `read(path, offset?, limit?)` — read a file (text, or an image you can see).",
             "- `edit(path, edits)` — replace exact, unique text spans in a file. Preferred for targeted changes.",
-            "- `write(path, content)` — create or overwrite a file with the ENTIRE contents. Parent dirs auto-created.",
-            "- `grep(pattern, path?, glob?, ignoreCase?, literal?, context?, limit?)` — regex search across files (honours .gitignore).",
+            "- `write(path, content)` — create or overwrite a file.",
+            "- `grep(pattern, path?, glob?)` — regex search across files.",
             "- `find(pattern, path?, limit?)` — find files by glob (e.g. `**/*.xlsx`).",
             "- `ls(path?, limit?)` — list a directory.",
-            "- `bash(command, timeout?)` — run a shell command in the workspace; output is tail-truncated with the full log saved to a file. Background long-lived servers (`nohup cmd > server.log 2>&1 &`).",
+            "- `bash(command, timeout?)` — run a shell command in the workspace. Background long-lived servers (`nohup cmd > server.log 2>&1 &`).",
             "- `web_fetch(url, format?)` — fetch a web page or file by URL and read it as markdown/text.",
             "- `web_search(query?, max_results?)` — search the web; returns each result's title, URL, date and relevant page excerpts. Excerpts can be partial — to read a whole page, open its URL with `web_fetch`. Cite the URLs you rely on.",
             "- `search_chats(query?, chat_id?)` — find what was said or decided in past chats; pass a result's chat_id to read it in full.",
@@ -669,7 +661,7 @@ pub fn build_system_prompt(
             "- `read_skill(slug)` — load a skill's playbook.",
             "- `save_skill(…)` — save a finished task as a skill.",
             "- `spawn_agent(description, model_id?)` — spawn a sub-agent for parallel independent work.",
-            "- `update_todos(todos)` — keep a live todo list, shown to the user in a side panel. Send the FULL list on every call.",
+            "- `update_todos(todos)` — a live todo list the user sees in a side panel.",
         ];
 
         list.push("- `extract_document(path, pages?)` — read PDFs (OCRs scans), Word, Excel, PowerPoint and OpenDocument files.");
@@ -742,13 +734,13 @@ pub fn build_system_prompt(
             idx += 1;
         }
 
-        priority.push(format!("{}. **Current events / news → `web_search`.** For news, weather, sports, \"what happened today\". Also for quick factual lookups (prices, rules, dates) — it returns page excerpts with URLs; open a result with `web_fetch` when the excerpt isn't enough.", idx));
+        priority.push(format!("{}. **Current events / news → `web_search`.** For news, weather, sports, \"what happened today\". Also for quick factual lookups (prices, rules, dates).", idx));
         idx += 1;
 
         if include_desktop {
             priority.push(format!("{}. **Desktop UI interaction → `desktop_*` tools.** For clicking, typing, screenshots, window management, or interacting with any desktop app.", idx));
             idx += 1;
-            priority.push(format!("{}. **Browser interaction → `browser_*` tools.** For signed-in sites, clicking, typing and forms in the user's Chrome. To just read a public page, `web_fetch` is faster.", idx));
+            priority.push(format!("{}. **Browser interaction → `browser_*` tools.** For signed-in sites, clicking, typing and forms in the user's Chrome.", idx));
             idx += 1;
         }
 
@@ -767,8 +759,7 @@ pub fn build_system_prompt(
         priority.push("- \"find a file on my Google Drive\" → do NOT use `bash`. Use `composio__GOOGLEDRIVE_FIND_FILE`.".to_string());
 
         priority.push("".to_string());
-        priority.push("**Tracking your own progress (todos):**".to_string());
-        priority.push("- For multi-step work, call `update_todos` with 2–8 short steps, keep exactly one `in_progress`, and send the full list when a step changes. Skip it for simple answers.".to_string());
+        priority.push("**Todos:** for multi-step work, call `update_todos` with 2–8 short steps, keep exactly one `in_progress`, and send the full list when a step changes. Skip it for simple answers.".to_string());
 
         priority.join("\n")
     };
@@ -853,7 +844,28 @@ mod size_tests {
     #[test]
     fn paperwork_prompt_stays_small() {
         // The skill listing depends on what's installed on this machine, so it's left out here.
-        let prompt = build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "");
+        // The prompt quotes zWork's home folder a few times, and its length differs by
+        // machine, so pin it to one path of a realistic length (a Windows home plus
+        // \.zwork is about 30 characters). It's relative, so it's the same length everywhere;
+        // the folder is created under target/ and removed afterwards.
+        const HOME: &str = "target/zwork-size-tests/.zwork";
+        assert_eq!(HOME.len(), 30);
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("ZWORK_HOME", v),
+                    None => std::env::remove_var("ZWORK_HOME"),
+                }
+                let _ = std::fs::remove_dir_all("target/zwork-size-tests");
+            }
+        }
+        let prompt = {
+            let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _restore = Restore(std::env::var_os("ZWORK_HOME")); // restores even on panic
+            std::env::set_var("ZWORK_HOME", HOME);
+            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "")
+        };
         let tools: Vec<_> = crate::tools::get_tool_schemas(false)
             .into_iter()
             .filter(|s| !crate::tools::is_specialist_tool(s["name"].as_str().unwrap_or("")))

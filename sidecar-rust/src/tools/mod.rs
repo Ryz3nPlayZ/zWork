@@ -82,6 +82,8 @@ pub fn email_run_may_use(name: &str) -> bool {
     const READ_ONLY: &[&str] = &[
         "read", "ls", "find", "grep", "search_mail", "read_mail", "search_notes", "read_note",
         "search_chats", "read_skill", "extract_document", "web_search", "update_todos", "post_to_inbox",
+        // Only switches tools on; the tools it finds stay gated.
+        "find_tools",
     ];
     READ_ONLY.contains(&name)
         || (name.starts_with(crate::connectors::composio::TOOL_PREFIX)
@@ -1885,6 +1887,13 @@ fn describe_schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn email_runs_may_search_tools_but_not_run_them_unasked() {
+        assert!(email_run_may_use("find_tools"));
+        let mcp = crate::connectors::mcp::McpTool::from_listing("calendar", &json!({ "name": "createEvent" })).unwrap();
+        assert!(!email_run_may_use(crate::harness::agent_types::AgentTool::name(&mcp)));
+    }
 
     /// Commands run from the zWork workspace, like a normal session.
     fn gated(cmd: &str) -> bool {

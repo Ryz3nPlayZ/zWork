@@ -7,6 +7,8 @@
 //   [e2e:tool]  calls the bash tool (echo e2e-tool-ok), then reports back
 //   [e2e:file]  calls the write tool to save e2e-report.md, then names it
 //   [e2e:csv]   same, with a table: e2e-sales.csv (a quoted comma in a cell)
+//   [e2e:html]  same, with a web page: e2e-page.html, whose script writes
+//                its heading and tries to reach the app, its storage and the network
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
@@ -22,11 +24,32 @@
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
 import http from "node:http";
 
+// The page's script proves scripts run (it writes the heading), then reports
+// what the sandbox lets it reach: the app's page, its storage, the network.
+const E2E_PAGE = `<!doctype html>
+<html><head><title>Weekly numbers</title></head>
+<body style="font-family: sans-serif; margin: 24px">
+<h1 id="title">Waiting for the script</h1>
+<p>Sales went up 12% this week.</p>
+<p id="reach"></p>
+<script>
+document.getElementById("title").textContent = "Weekly numbers, drawn by a script";
+const reach = [];
+try { parent.document.title; reach.push("app:open"); } catch { reach.push("app:blocked"); }
+try { localStorage.length; reach.push("storage:open"); } catch { reach.push("storage:blocked"); }
+fetch(location.href)
+  .then(() => reach.push("network:open"), () => reach.push("network:blocked"))
+  .then(() => { document.getElementById("reach").textContent = reach.join(" "); });
+</script>
+</body></html>
+`;
+
 export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
   csvDone: "I saved `e2e-sales.csv` with the numbers.",
+  htmlDone: "I saved `e2e-page.html` for you to look at.",
   cardSettingsWhy: "You need a model key for that.",
   cardConnectWhy: "I need Gmail to read your inbox.",
   cardShown: "Press the button when you're ready.",
@@ -103,6 +126,11 @@ function plan(req) {
     return done
       ? { text: REPLIES.csvDone }
       : { text: "Writing the table.", tool: { name: "write", args: { path: "e2e-sales.csv", content: csv } } };
+  }
+  if (hasTools && text.includes("[e2e:html]")) {
+    return done
+      ? { text: REPLIES.htmlDone }
+      : { text: "Writing the page.", tool: { name: "write", args: { path: "e2e-page.html", content: E2E_PAGE } } };
   }
   // zWork's own note after a Connect press (cards.rs answer_note): proves the
   // press reached the model as zWork's context, not as something typed.
