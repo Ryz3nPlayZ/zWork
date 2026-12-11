@@ -667,7 +667,7 @@ pub fn build_system_prompt(
             "- `generate_image(prompt, aspect?, exact?)` — make one picture from a description and save it to the outputs folder; the user sees it in the chat. Uses their plan allowance. Not for data charts.",
             "- `ask_user(question, options)` — ask user a question with choices when preferences are ambiguous.",
             "- `read_skill(slug)` — load a skill's playbook.",
-            "- `save_skill(name, …)` — save a finished task as a skill, when asked.",
+            "- `save_skill(…)` — save a finished task as a skill.",
             "- `spawn_agent(description, model_id?)` — spawn a sub-agent for parallel independent work.",
             "- `update_todos(todos)` — maintain a live todo list of your current task, shown to the user in a side panel. Send the FULL list on every call.",
         ];
