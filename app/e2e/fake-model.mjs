@@ -6,6 +6,7 @@
 //
 //   [e2e:tool]  calls the bash tool (echo e2e-tool-ok), then reports back
 //   [e2e:file]  calls the write tool to save e2e-report.md, then names it
+//   [e2e:csv]   same, with a table: e2e-sales.csv (a quoted comma in a cell)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
@@ -23,6 +24,7 @@ export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
+  csvDone: "I saved `e2e-sales.csv` with the numbers.",
   cardSettingsWhy: "You need a model key for that.",
   cardConnectWhy: "I need Gmail to read your inbox.",
   cardShown: "Press the button when you're ready.",
@@ -89,6 +91,12 @@ function plan(req) {
           text: "Writing the file.",
           tool: { name: "write", args: { path: "e2e-report.md", content: "# E2E report\n\nAll good.\n" } },
         };
+  }
+  if (hasTools && text.includes("[e2e:csv]")) {
+    const csv = 'Region,Customer,Sales\nNorth,"Acme, Inc.",1200\nSouth,Globex,980\n';
+    return done
+      ? { text: REPLIES.csvDone }
+      : { text: "Writing the table.", tool: { name: "write", args: { path: "e2e-sales.csv", content: csv } } };
   }
   // zWork's own note after a Connect press (cards.rs answer_note): proves the
   // press reached the model as zWork's context, not as something typed.

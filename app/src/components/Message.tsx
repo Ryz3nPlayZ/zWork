@@ -435,7 +435,7 @@ function MarkdownImage({ src: raw, alt }: { src: string; alt: string }) {
   useEffect(() => {
     if (!local) return;
     let url: string | null = null;
-    api.outputImage(local).then((b) => setLoaded((url = URL.createObjectURL(b))), () => setLoaded(null));
+    api.outputFile(local).then((b) => setLoaded((url = URL.createObjectURL(b))), () => setLoaded(null));
     return () => {
       if (url) URL.revokeObjectURL(url);
     };
