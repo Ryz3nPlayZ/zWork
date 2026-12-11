@@ -571,9 +571,11 @@ fn mapped_effort(model: &Model, level: ThinkingLevel) -> Option<String> {
     }
 }
 
-/// z.ai's `reasoning_effort` for a GLM model (docs.z.ai chat completion):
-/// GLM-5.2 takes every level; GLM-5.3 and later take only low, high and max,
-/// so the others round to the nearest. Older models don't take it at all.
+/// z.ai's `reasoning_effort` for a GLM model (docs.z.ai chat completion).
+/// GLM-5.2 takes every level, but "minimal" turns thinking off, so Minimal
+/// sends "low" and Off sends "none". GLM-5.3 and later take only low, high
+/// and max and can't stop thinking, so Off sends "low" (with no effort z.ai
+/// thinks at max). Older models don't take it at all.
 fn zai_effort(model_id: &str, level: ThinkingLevel) -> Option<&'static str> {
     let id = model_id.to_ascii_lowercase();
     let rest = &id[id.find("glm-")? + 4..];
@@ -581,7 +583,11 @@ fn zai_effort(model_id: &str, level: ThinkingLevel) -> Option<&'static str> {
     let major: u32 = nums.next()?.parse().ok()?;
     let minor: u32 = if rest[major.to_string().len()..].starts_with('.') { nums.next()?.parse().ok()? } else { 0 };
     match (major, minor) {
-        (5, 2) => Some(level.as_str()),
+        (5, 2) => Some(match level {
+            ThinkingLevel::Off => "none",
+            ThinkingLevel::Minimal => "low",
+            other => other.as_str(),
+        }),
         (m, n) if m > 5 || (m == 5 && n >= 3) => Some(match level {
             ThinkingLevel::Off | ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
             ThinkingLevel::Medium | ThinkingLevel::High => "high",
@@ -667,7 +673,8 @@ pub fn build_params(model: &Model, context: &TranscriptContext, options: &Stream
                     },
                 );
                 // Without `reasoning_effort` z.ai thinks at max, whatever effort was picked.
-                if let (Some(e), true) = (effort, compat.supports_reasoning_effort) {
+                // Off is sent too: GLM-5.3+ can't turn thinking off and would think at max.
+                if let (Some(e), true) = (options.reasoning, compat.supports_reasoning_effort) {
                     let v = match model.mapped_thinking_level(e) {
                         Some(mapped) => mapped,
                         None => zai_effort(&model.id, e).map(str::to_string),
@@ -1535,7 +1542,7 @@ mod tests {
             ("glm-5.3", ["low", "low", "high", "high", "max", "max"]),
             ("glm-5.3-flash", ["low", "low", "high", "high", "max", "max"]),
             ("z-ai/glm-5.4", ["low", "low", "high", "high", "max", "max"]),
-            ("glm-5.2", ["minimal", "low", "medium", "high", "xhigh", "max"]),
+            ("glm-5.2", ["low", "low", "medium", "high", "xhigh", "max"]),
         ] {
             for (level, want) in levels.into_iter().zip(want) {
                 let p = body(id, level);
@@ -1547,9 +1554,14 @@ mod tests {
         for id in ["glm-5.1", "glm-5", "glm-5-turbo", "glm-4.7"] {
             assert!(body(id, L::High).get("reasoning_effort").is_none(), "{id}");
         }
+        // GLM-5.3+ can't stop thinking, so Off asks for the least; 5.2 turns it off.
         let off = body("glm-5.3", L::Off);
         assert_eq!(off["thinking"]["type"], "disabled");
-        assert!(off.get("reasoning_effort").is_none());
+        assert_eq!(off["reasoning_effort"], "low");
+        let off = body("glm-5.2", L::Off);
+        assert_eq!(off["thinking"]["type"], "disabled");
+        assert_eq!(off["reasoning_effort"], "none");
+        assert!(body("glm-4.7", L::Off).get("reasoning_effort").is_none());
         // A custom endpoint on z.ai's host gets the same body.
         let mut m = model("custom", "https://api.z.ai/api/coding/paas/v4");
         m.id = "glm-5.3".into();
