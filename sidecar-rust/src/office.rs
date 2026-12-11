@@ -40,6 +40,34 @@ fn value_text(params: &Value) -> String {
     }
 }
 
+/// The rows for `write-range`: `value` is a list of rows (or that list as a
+/// JSON string). A row is a list of cell values, or one bare value for a
+/// one-cell row. Anything else gets a plain error instead of a traceback.
+fn range_rows(value: Option<&Value>) -> Result<Vec<Value>, String> {
+    const SHAPE: &str = "'value' must be a list of rows, each row a list of cells, like [[\"Rent\", 1200], [\"Food\", 450]]";
+    let parsed;
+    let value = match value {
+        Some(Value::String(s)) => {
+            parsed = serde_json::from_str::<Value>(s).map_err(|_| SHAPE.to_string())?;
+            &parsed
+        }
+        Some(v) => v,
+        None => return Ok(Vec::new()),
+    };
+    let rows = value.as_array().ok_or(SHAPE)?;
+    let cell_ok = |c: &Value| !(c.is_object() || c.is_array());
+    for (n, row) in rows.iter().enumerate() {
+        let ok = match row {
+            Value::Array(cells) => cells.iter().all(cell_ok),
+            other => cell_ok(other),
+        };
+        if !ok {
+            return Err(format!("{SHAPE}. Row {} isn't: a cell can hold text, a number or nothing, not a list or {{...}}", n + 1));
+        }
+    }
+    Ok(rows.clone())
+}
+
 /// `put(cell, value)` for the Excel writes. Text that reads as a number is
 /// stored as one, so SUM and friends count it: 1,200 / -4.5 / $1,200.50 /
 /// 12.5% / 12.50. Currency, percent, thousands separators and typed decimal
@@ -130,6 +158,7 @@ const PPTX_COMMON: &str = r#"
 import copy
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.text.text import _Paragraph
 
 def frames(shapes):
     for sh in shapes:
@@ -157,6 +186,30 @@ def save(prs):
         prs.save(P)
     except OSError as e:
         raise SystemExit(f"Couldn't save the file ({e.strerror or e}). If it's open in PowerPoint, close it and try again.")
+
+# A replacement with line breaks: split each paragraph at the newlines in its
+# runs, so every line is its own paragraph with the same bullet and level.
+def split_lines(p):
+    while True:
+        runs = p.runs
+        k = next((n for n, r in enumerate(runs) if '\n' in r.text), None)
+        if k is None:
+            return
+        head, tail = runs[k].text.split('\n', 1)
+        kids = list(p._p)
+        at = kids.index(runs[k]._r)
+        new = copy.deepcopy(p._p)
+        p._p.addnext(new)
+        for el in kids[at + 1:]:
+            if el.tag.split('}')[1] in ('r', 'br', 'fld'):
+                p._p.remove(el)
+        runs[k].text = head
+        new_kids = list(new)
+        for el in new_kids[:at]:
+            if el.tag.split('}')[1] in ('r', 'br', 'fld'):
+                new.remove(el)
+        p = _Paragraph(new, p._parent)
+        p.runs[0].text = tail
 
 def notes_of(slide):
     return slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
@@ -215,7 +268,12 @@ for slide in prs.slides:
     tfs = [tf for _, tf in frames(slide.shapes)]
     if notes_of(slide) is not None:
         tfs.append(notes_of(slide))
-    count += sum(replace_in(p) for tf in tfs for p in tf.paragraphs)
+    for tf in tfs:
+        for p in list(tf.paragraphs):
+            n = replace_in(p)
+            if n and '\n' in R:
+                split_lines(p)
+            count += n
 if count:
     save(prs)
 print(f'Replaced {count} occurrence(s)' if count else 'No matches; the file is unchanged')
@@ -342,8 +400,8 @@ async fn powerpoint_action(action: &str, params: &Value, path: &str) -> Result<S
             if find.is_empty() {
                 return Err("Missing 'find' text to replace".to_string());
             }
-            let repl = text("replace").unwrap_or("");
-            format!("P = {p}\nF = {}\nR = {}\n{PPTX_COMMON}\n{REPLACE_IN}\n{PPTX_REPLACE}", pylit(find), pylit(repl))
+            let repl = text("replace").unwrap_or("").replace("\r\n", "\n").replace('\r', "\n");
+            format!("P = {p}\nF = {}\nR = {}\n{PPTX_COMMON}\n{REPLACE_IN}\n{PPTX_REPLACE}", pylit(find), pylit(&repl))
         }
         "set-slide" => {
             let n = params
@@ -398,7 +456,7 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
             // `value` holds a JSON array-of-arrays; write it starting at `cell`.
             let sheet = params.get("sheet").and_then(|v| v.as_str()).unwrap_or("");
             let cell = params.get("cell").and_then(|v| v.as_str()).unwrap_or("A1");
-            let value = params.get("value").cloned().unwrap_or(json!([]));
+            let value = Value::Array(range_rows(params.get("value"))?);
             let script = format!(
                 "{EXCEL_PUT}\n\
                  import json\n\
@@ -407,8 +465,6 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
                  wb = load_workbook({p})\n\
                  ws = wb[{s}] if {s} else wb.active\n\
                  data = json.loads({v})\n\
-                 if isinstance(data, str):\n\
-                 \x20   data = json.loads(data)\n\
                  min_col, min_row, _, _ = range_boundaries({c} + ':' + {c})\n\
                  for ri, row in enumerate(data):\n\
                  \x20   for ci, val in enumerate(row if isinstance(row, list) else [row]):\n\
@@ -796,6 +852,118 @@ for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'D2', 'E
                 "K2 75 n General",
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn range_rows_rejects_dicts_and_scalars_with_a_plain_message() {
+        let rows = range_rows(Some(&json!(r#"[["a", 1], "lone", [null, true]]"#))).unwrap();
+        assert_eq!(rows, vec![json!(["a", 1]), json!("lone"), json!([null, true])]);
+        assert_eq!(range_rows(None).unwrap(), Vec::<Value>::new());
+        for bad in [
+            json!(5),
+            json!("just text"),
+            json!({"Rent": 1200}),
+            json!([{"Rent": 1200}]),
+            json!(r#"[{"Rent": 1200}]"#),
+            json!([["a", ["nested"]]]),
+            json!([["a", {"b": 1}]]),
+        ] {
+            let err = range_rows(Some(&bad)).unwrap_err();
+            assert!(err.starts_with("'value' must be a list of rows"), "{bad}: {err}");
+            assert!(!err.contains("Traceback"));
+        }
+        assert!(range_rows(Some(&json!([["a"], {"b": 1}]))).unwrap_err().contains("Row 2 isn't"));
+    }
+
+    #[tokio::test]
+    async fn excel_write_range_bad_shapes_leave_the_file_alone() {
+        if !has_module("openpyxl").await {
+            eprintln!("skipped: openpyxl not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Budget.xlsx");
+        let path_s = path.to_string_lossy().to_string();
+        let (_, err, ok) = run_python(&format!("P = {}\nfrom openpyxl import Workbook\nWorkbook().save(P)\n", pylit(&path_s))).await;
+        assert!(ok, "{err}");
+        let before = std::fs::read(&path).unwrap();
+        for value in [json!([{"Item": "Rent", "Cost": 1200}]), json!(42), json!("Rent")] {
+            let out = execute(&json!({"type": "excel", "action": "write-range", "path": path_s, "cell": "A1", "value": value})).await;
+            let err = out.unwrap_err();
+            assert!(err.starts_with("'value' must be a list of rows") && !err.contains("Traceback"), "{err}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn powerpoint_newlines_become_separate_paragraphs() {
+        if !has_module("pptx").await {
+            eprintln!("skipped: python-pptx not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Plan.pptx");
+        let path_s = path.to_string_lossy().to_string();
+        let build = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from pptx import Presentation
+from pptx.util import Pt
+prs = Presentation()
+s = prs.slides.add_slide(prs.slide_layouts[1])
+s.shapes.title.text = 'Plan'
+tf = s.placeholders[1].text_frame
+p = tf.paragraphs[0]
+p.level = 1
+r = p.add_run(); r.text = 'Next: '
+r = p.add_run(); r.text = 'TBD'; r.font.bold = True; r.font.size = Pt(20)
+r = p.add_run(); r.text = ' (owner)'; r.font.italic = True
+tf.add_paragraph().text = 'Last line'
+prs.save(P)
+"#
+        );
+        let (_, err, ok) = run_python(&build).await;
+        assert!(ok, "{err}");
+        let pp = |action: &str, extra: Value| {
+            let mut v = json!({"type": "powerpoint", "action": action, "path": path_s});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        // Windows line endings count too; three lines from one match.
+        let out = execute(&pp("replace", json!({"find": "TBD", "replace": "hire\r\nlaunch\nreview"}))).await;
+        assert_eq!(out.as_deref(), Ok("Replaced 1 occurrence(s)"));
+        let out = execute(&pp("set-slide", json!({"index": 1, "title": "Plan\nfor Q4"}))).await;
+        assert_eq!(out.as_deref(), Ok("Updated slide 1"));
+
+        let check = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from pptx import Presentation
+s = Presentation(P).slides[0]
+body = s.placeholders[1].text_frame
+print([(p.text, p.level) for p in body.paragraphs])
+print([[(r.text, r.font.bold, r.font.italic) for r in p.runs] for p in body.paragraphs[:3]])
+print([p.text for p in s.shapes.title.text_frame.paragraphs])
+print(any('\n' in r.text for p in body.paragraphs for r in p.runs))
+"#
+        );
+        let (got, err, ok) = run_python(&check).await;
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines[0], "[('Next: hire', 1), ('launch', 1), ('review (owner)', 1), ('Last line', 0)]");
+        // Each piece keeps the run it came from: bold for the replacement, italic after it.
+        assert_eq!(
+            lines[1],
+            "[[('Next: ', None, None), ('hire', True, None)], [('launch', True, None)], [('review', True, None), (' (owner)', None, True)]]"
+        );
+        assert_eq!(lines[2], "['Plan', 'for Q4']");
+        assert_eq!(lines[3], "False");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
