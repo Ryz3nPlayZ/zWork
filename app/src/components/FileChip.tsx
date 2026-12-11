@@ -1,9 +1,11 @@
-// A file the agent made, shown inline in a reply. Click opens it in the
-// user's own app (Excel, Word, Preview…); the folder button shows it in
-// Finder. Only paths the backend confirms exist become chips.
+// A file the agent made, shown inline in a reply. Click previews pictures and
+// text in the app (FilePreview) and opens anything else in the user's own app
+// (Excel, Word, Preview…); the folder button shows it in Finder. Only paths
+// the backend confirms exist become chips.
 import { useEffect, useState, type ReactNode } from "react";
 import { File, FileImage, FileSpreadsheet, FileText, FolderOpen, Presentation } from "lucide-react";
 import { api } from "../lib/api";
+import { FilePreview, previewKind } from "./FilePreview";
 
 // A path-looking inline code span: optional dirs, a name, a short extension.
 // Spaces are allowed ("Q3 Budget.xlsx"): a false match only costs one existence check, never a chip.
@@ -56,13 +58,17 @@ function iconFor(name: string) {
 
 export function FileChip({ path }: { path: string }) {
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Blob | null>(null);
   const name = path.split(/[\\/]/).pop() || path;
   const Icon = iconFor(name);
 
   const open = async (reveal: boolean) => {
     setError(null);
     try {
-      await api.openFile(path, reveal);
+      // Files outside zWork's folders, or too big, aren't served: they open in their app as before.
+      const blob = !reveal && previewKind(name) ? await api.outputFile(path).catch(() => null) : null;
+      if (blob) setPreview(blob);
+      else await api.openFile(path, reveal);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -93,6 +99,7 @@ export function FileChip({ path }: { path: string }) {
           {error}
         </span>
       )}
+      {preview && <FilePreview path={path} blob={preview} onClose={() => setPreview(null)} />}
     </span>
   );
 }

@@ -114,6 +114,8 @@ struct TurnShared {
     /// whole chat file each time; on a slow disk the event mapper then falls
     /// so far behind that the end of a long reply missed the drain window.
     last_delta_persist: Mutex<Option<std::time::Instant>>,
+    /// Tools of big MCP servers, which start off until `find_tools` switches them on.
+    deferred_tools: Mutex<Vec<String>>,
     /// Fires when the turn ends or is stopped, so its sub-agents stop too.
     stop: AbortSignal,
 }
@@ -569,6 +571,86 @@ impl AgentTool for UseAppTool {
 }
 
 // ---------------------------------------------------------------------------
+// find_tools: big connector (MCP) servers load on demand
+// ---------------------------------------------------------------------------
+
+/// Tools of MCP servers with many tools start switched off (see
+/// `connectors::mcp::search`). This switches on the few that match what the
+/// agent needs, for the rest of the run, like `use_app` does for Composio.
+struct FindToolsTool {
+    deferred: Vec<Arc<crate::connectors::mcp::McpTool>>,
+    description: String,
+    shared: Arc<TurnShared>,
+}
+
+const FIND_TOOLS: &str = "find_tools";
+
+impl FindToolsTool {
+    fn new(deferred: Vec<Arc<crate::connectors::mcp::McpTool>>, shared: &Arc<TurnShared>) -> Option<Self> {
+        let mut servers: Vec<&str> = deferred.iter().map(|t| t.server.as_str()).collect();
+        servers.sort_unstable();
+        servers.dedup();
+        if servers.is_empty() {
+            return None;
+        }
+        let description = format!(
+            "Switch on the connector tools you need. These connectors have many tools, so they start off: {}. \
+             Say what you want to do in a few words (\"create a calendar event\"); the best matches are switched on \
+             for the rest of this task. Search again with other words if none fit.",
+            servers.join(", ")
+        );
+        Some(Self { deferred, description, shared: shared.clone() })
+    }
+
+    async fn run(&self, params: Value) -> Result<AgentToolResult, String> {
+        let query = params["query"].as_str().unwrap_or("").trim();
+        let found = crate::connectors::mcp::search::rank(&self.deferred, query, crate::connectors::mcp::search::PER_SEARCH);
+        if found.is_empty() {
+            let some: Vec<&str> = self.deferred.iter().take(40).map(|t| t.remote_name.as_str()).collect();
+            return Err(format!("No tool matched \"{query}\". Try other words. Some of the tools: {}.", some.join(", ")));
+        }
+        let lane = self.shared.lane.lock_unpoisoned().clone().ok_or("The run isn't ready yet; try again.")?;
+        let mut active = lane.configuration().active_tool_names;
+        let mut lines = Vec::new();
+        for tool in &found {
+            let name = tool.name().to_string();
+            let summary: String = tool.description().lines().next().unwrap_or("").chars().take(160).collect();
+            lines.push(format!("- {name}: {summary}"));
+            if !active.contains(&name) {
+                active.push(name);
+            }
+        }
+        lane.set_active_tools(active).await.map_err(|e| format!("Couldn't switch the tools on: {e}"))?;
+        Ok(AgentToolResult::text(format!("Ready. You can now call:\n{}", lines.join("\n"))))
+    }
+}
+
+impl AgentTool for FindToolsTool {
+    fn name(&self) -> &str {
+        FIND_TOOLS
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": { "query": { "type": "string", "description": "What you want to do, in a few words." } },
+            "required": ["query"],
+        })
+    }
+    fn execute<'a>(
+        &'a self,
+        _tool_call_id: &'a str,
+        params: Value,
+        _signal: Option<&'a AbortSignal>,
+        _on_update: AgentToolUpdateCallback,
+    ) -> ToolFuture<'a> {
+        Box::pin(self.run(params))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // show_card: a button under the reply (connect an app, open Settings)
 // ---------------------------------------------------------------------------
 
@@ -915,7 +997,8 @@ fn mcp_prompt_block(mcp: &crate::connectors::mcp::Toolset) -> String {
          prefer them over the browser or shell when they cover the task.\n",
     );
     for (server, n) in servers {
-        out += &format!("- {server}: {n} tool{}\n", if n == 1 { "" } else { "s" });
+        let off = if n > crate::connectors::mcp::search::ALWAYS_ON_MAX { " (off until `find_tools` switches on what you need)" } else { "" };
+        out += &format!("- {server}: {n} tool{}{off}\n", if n == 1 { "" } else { "s" });
     }
     for (server, text) in &mcp.instructions {
         let text: String = text.chars().take(2000).collect();
@@ -970,6 +1053,7 @@ pub(crate) fn step_labels(name: &str, params: &Value) -> (String, String) {
         "read_skill" => pair("Loading a skill", "Loaded a skill", String::new()),
         "save_skill" => pair("Saving as a skill", "Saved as a skill", String::new()),
         "use_app" => pair("Opening", "Opened", arg("app").to_string()),
+        FIND_TOOLS => pair("Looking for tools", "Found tools", arg("query").to_string()),
         "ask_user" | "ask_question" | "ask_user_for_permission" => pair("Asking you", "Asked you", String::new()),
         "manage_tasks" => pair("Updating tasks", "Updated tasks", String::new()),
         "manage_events" => pair("Updating the calendar", "Updated the calendar", String::new()),
@@ -1381,16 +1465,20 @@ async fn run_durable_once(
         config.tool_execution = crate::harness::session::types::ToolExecutionMode::Parallel;
     }
     config.tools = Arc::new(tools.iter().map(|t| runtime_tool_from(t.clone(), &shared.chat_id)).collect());
-    // Connector actions start off (use_app turns them on); a retry after
-    // overflow keeps whatever the previous attempt turned on.
+    // Connector actions and big MCP servers start off (use_app and
+    // find_tools turn them on); a retry after overflow keeps whatever the
+    // previous attempt turned on.
     let previous_lane = shared.lane.lock_unpoisoned().clone();
     let active_tool_names: Vec<String> = match previous_lane {
         Some(lane) => lane.configuration().active_tool_names,
-        None => tools
-            .iter()
-            .map(|t| t.name().to_string())
-            .filter(|n| !n.starts_with(crate::connectors::composio::TOOL_PREFIX))
-            .collect(),
+        None => {
+            let deferred = shared.deferred_tools.lock_unpoisoned().clone();
+            tools
+                .iter()
+                .map(|t| t.name().to_string())
+                .filter(|n| !n.starts_with(crate::connectors::composio::TOOL_PREFIX) && !deferred.contains(n))
+                .collect()
+        }
     };
 
     let (harness, open) = match Harness::create(
@@ -2292,7 +2380,11 @@ pub fn run_agent_turn(
             }
         }
         let connected_apps_block = crate::connectors::composio::build_connected_apps_block(&composio_schemas, &composio_apps);
-        let mcp = crate::connectors::mcp::toolset().await;
+        let mut mcp = crate::connectors::mcp::toolset().await;
+        // Plan mode keeps the connector tools the server marks read-only.
+        if plan_mode {
+            mcp.tools.retain(|t| t.read_only);
+        }
 
         let (system_prompt, builtin_schemas) = cached_prefix(
             &chat,
@@ -2396,6 +2488,7 @@ pub fn run_agent_turn(
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            deferred_tools: Mutex::new(Vec::new()),
             stop: stop.clone(),
         });
 
@@ -2421,11 +2514,13 @@ pub fn run_agent_turn(
             }
             tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
         }
-        // Connector tools. Plan mode keeps the ones the server marks read-only.
-        for tool in mcp.tools {
-            if plan_mode && !tool.read_only {
-                continue;
-            }
+        // Connector tools (already cut to read-only ones in plan mode).
+        let mcp_tools = mcp.tools;
+        // Big servers start off; find_tools switches on what the task needs.
+        let deferred = crate::connectors::mcp::search::deferred(&mcp_tools);
+        *shared.deferred_tools.lock_unpoisoned() = deferred.iter().map(|t| t.name().to_string()).collect();
+        tools.extend(FindToolsTool::new(deferred, &shared).map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
+        for tool in mcp_tools {
             tools.push(Arc::new(GatedTool::connector(tool, &shared)) as DynTool);
         }
         // Stable name-sort so the tool list (and thus the tool-order
@@ -3146,6 +3241,7 @@ async fn resume_one_interrupted(
         usage: Mutex::new(Usage::empty()),
         lane: Mutex::new(None),
         last_delta_persist: Mutex::new(None),
+        deferred_tools: Mutex::new(Vec::new()),
         stop: AbortSignal::new(),
     });
 
@@ -3173,7 +3269,11 @@ async fn resume_one_interrupted(
     for tool in crate::harness::tools::create_coding_tools(std::path::Path::new(&cwd), Some(supports_images)) {
         tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
     }
-    for tool in crate::connectors::mcp::toolset().await.tools {
+    // Every tool is on here, but a resumed step may have planned find_tools.
+    let mcp_tools = crate::connectors::mcp::toolset().await.tools;
+    let deferred = crate::connectors::mcp::search::deferred(&mcp_tools);
+    tools.extend(FindToolsTool::new(deferred, &shared).map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
+    for tool in mcp_tools {
         tools.push(Arc::new(GatedTool::connector(tool, &shared)) as DynTool);
     }
     tools.sort_by(|a, b| a.name().cmp(b.name()));
@@ -3316,6 +3416,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn big_mcp_servers_are_marked_off_in_the_prompt() {
+        let tool = |server: &str, name: String| {
+            Arc::new(crate::connectors::mcp::McpTool::from_listing(server, &json!({ "name": name })).unwrap())
+        };
+        let mut tools: Vec<_> = (0..12).map(|i| tool("Big", format!("t{i}"))).collect();
+        tools.push(tool("Small", "only".into()));
+        let block = mcp_prompt_block(&crate::connectors::mcp::Toolset { tools, instructions: Vec::new() });
+        assert!(block.contains("- Big: 12 tools (off until `find_tools`"), "{block}");
+        assert!(block.contains("- Small: 1 tool\n"), "{block}");
+    }
 
     #[test]
     fn side_panel_web_search_waits_its_turn_until_allowed() {
@@ -3530,6 +3642,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         }
     }
@@ -3704,6 +3817,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         });
         // The app's side of the stream: reads until the sender is gone.

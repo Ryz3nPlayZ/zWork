@@ -890,9 +890,10 @@ export const api = {
     }
   },
 
-  /** An image zWork made (outputs folder only), as a same-origin blob so the
-   *  WebGL reveal can draw it. */
-  outputImage: async (path: string) => {
+  /** A picture or text file zWork made (in its workspace or working folder), as
+   *  a same-origin blob: for the image card's WebGL reveal and the file preview.
+   *  The route keeps its old name; it now serves text too. */
+  outputFile: async (path: string) => {
     const r = await localFetch("/api/files/output-image", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

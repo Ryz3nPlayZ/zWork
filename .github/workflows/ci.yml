@@ -118,6 +118,41 @@ jobs:
             app/test-results
           retention-days: 14
 
+  image-reveal-windows:
+    # The image card's WebGL reveal froze zWork on Windows. Chromium there
+    # draws WebGL through ANGLE over Direct3D, as WebView2 does in the app,
+    # so this runs e2e/image-reveal.e2e.ts on it (no backend needed).
+    name: Image reveal on Windows
+    runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - name: Install dependencies
+        working-directory: ./app
+        run: npm ci
+      - name: Install Chromium
+        working-directory: ./app
+        run: npx playwright install chromium
+      - name: Run the image reveal test
+        working-directory: ./app
+        run: npx playwright test --config playwright.reveal.config.ts
+      - name: Keep report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-reveal-windows-report
+          path: |
+            app/playwright-report
+            app/test-results
+          retention-days: 14
+
   admin-web:
     # admin-web compiles app/src/components/admin and page/ directly, so an
     # app change can break the dashboard without touching admin-web/.

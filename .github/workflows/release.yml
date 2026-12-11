@@ -55,17 +55,20 @@ jobs:
         run: python3 scripts/check-version-sync.py
 
       - name: Verify version matches release tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        # A manual run publishes under inputs.tag, so check that one too.
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          TAG_NAME="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
           TAG_VERSION="${TAG_NAME#v}"
           REPO_VERSION="$(python3 scripts/check-version-sync.py)"
           echo "tag version:    $TAG_VERSION"
           echo "repo version:   $REPO_VERSION"
-          if [ "$TAG_VERSION" != "$REPO_VERSION" ]; then
-            echo "::error::Refusing to release: tag $TAG_NAME (version $TAG_VERSION) does not match the in-repo version ($REPO_VERSION). Bump all version files to $TAG_VERSION before tagging." >&2
+          if [ "$TAG_NAME" != "v$REPO_VERSION" ]; then
+            echo "::error::Refusing to release: tag $TAG_NAME does not match v$REPO_VERSION, the in-repo version. Bump all version files to $TAG_VERSION before tagging, or pass tag v$REPO_VERSION." >&2
             exit 1
           fi
 
