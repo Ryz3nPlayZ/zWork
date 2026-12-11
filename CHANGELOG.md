@@ -5,8 +5,8 @@ All notable changes to zWork are documented in this file.
 ## v0.8.1
 
 ### New
-- **Jobs that start from an email.** A scheduled task can now start when a matching email arrives in your connected Gmail, not only at a set time.
-- **Error reports.** When something breaks, zWork can send a short report so it gets fixed. Reports carry the kind of error and your app version, never your chats, files or what tools returned. Turn them off in Settings, under Privacy.
+- **Jobs that start from an email.** A scheduled task can now start when a matching email arrives in your connected Gmail, not only at a set time. It works while zWork is open, and on its own it only reads and reports; anything else waits for your OK.
+- **Error reports.** When something breaks, zWork can send a short report so it gets fixed. Reports carry the kind of error, a short cleaned-up error message, your app version and system, never your chats, files or what tools returned. Turn them off in Settings, under Privacy.
 
 ### Fixes
 - **Stop means stop.** Pressing Stop also stops any helper agents the assistant started.
