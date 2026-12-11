@@ -74,6 +74,20 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
     }
 }
 
+/// The tools a run started by an email may use without the user: ones that
+/// only read, plus posting its own report to the inbox. The email was written
+/// by a stranger, so anything that writes, runs a command, remembers, plans a
+/// job or reaches out (a URL can carry data away) waits for the user's OK.
+pub fn email_run_may_use(name: &str) -> bool {
+    const READ_ONLY: &[&str] = &[
+        "read", "ls", "find", "grep", "search_mail", "read_mail", "search_notes", "read_note",
+        "search_chats", "read_skill", "extract_document", "web_search", "update_todos", "post_to_inbox",
+    ];
+    READ_ONLY.contains(&name)
+        || (name.starts_with(crate::connectors::composio::TOOL_PREFIX)
+            && crate::connectors::composio::is_read_only_action(name))
+}
+
 fn tab_id(params: &Value) -> Option<u32> {
     params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32)
 }
@@ -783,7 +797,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "manage_schedules",
-            "description": "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour. Free tier: 3 enabled jobs, 15-minute minimum interval.",
+            "description": "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour (mail held over 24h is dropped), and only read and report on their own. A From address can be faked: a match doesn't prove who sent it. Free tier: 3 enabled jobs, 15-minute minimum interval.",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -88,8 +88,8 @@ pub async fn scheduler_loop() {
         let busy = running_ids().await;
         if crate::mail::is_connected() {
             let me = crate::mail::account_email();
-            for (task, mail) in crate::email_triggers::tick(&tasks, &busy, now_ms(), me.as_deref()) {
-                tokio::spawn(run_task(task, Some(mail)));
+            for run in crate::email_triggers::tick(&tasks, &busy, now_ms(), me.as_deref()) {
+                tokio::spawn(run_task(run.task.clone(), Some(run)));
             }
         }
         for task in tasks {
@@ -219,22 +219,29 @@ pub async fn run_task_now(task: ScheduledTask) {
 }
 
 /// `mail`: the untrusted email that started an email job's run, if any.
-async fn run_task(task: ScheduledTask, mail: Option<String>) {
+async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::EmailRun>) {
     let task_id = task.id.clone();
+
+    // Per-task overlap guard: never run the same task concurrently. Mail that
+    // finds its job busy stays unmarked and starts it on a later tick.
+    let Some(_running) = claim(&task_id) else {
+        warn!("scheduler: task {} already running, skipping tick", task_id);
+        return;
+    };
+    // From here on the mail counts as handled: a run that fails is reported,
+    // never retried.
+    if let Some(m) = &mail {
+        schedulestore::note_email_run(&task_id, &m.ids, now_ms());
+    }
 
     // Free-tier task cap: skip defensively if over cap. (Creation also enforces
     // this, but a user could downgrade or hand-edit the file.)
     if !tier_allows_new_run().await {
         warn!("scheduler: task {} skipped (free-tier task cap)", task_id);
+        note_mail_missed(&task, mail.as_ref(), "didn't run", "You have more jobs switched on than your plan allows.");
         advance_schedule(&task, now_ms());
         return;
     }
-
-    // Per-task overlap guard: never run the same task concurrently.
-    let Some(_running) = claim(&task_id) else {
-        warn!("scheduler: task {} already running, skipping tick", task_id);
-        return;
-    };
 
     let task_title = task.title.clone();
     info!("scheduler: firing task «{}» ({})", task_title, task_id);
@@ -247,7 +254,8 @@ async fn run_task(task: ScheduledTask, mail: Option<String>) {
     let Some(model) = crate::agent::harness_turn::usable_model(task.model.as_deref()) else {
         warn!("scheduler: task {} skipped (no model set up)", task_id);
         // One unread notice per task, not one per tick.
-        let already = crate::inboxstore::get_all(true)
+        let already = note_mail_missed(&task, mail.as_ref(), "didn't run", NO_MODEL)
+            || crate::inboxstore::get_all(true)
             .iter()
             .any(|i| i.kind == "error" && i.task_id.as_deref() == Some(task_id.as_str()) && i.body == NO_MODEL);
         if !already {
@@ -292,36 +300,57 @@ async fn run_task(task: ScheduledTask, mail: Option<String>) {
     if task.trigger_type == "email" && mail.is_none() {
         extra.push_str("\nThis run was started by hand, so no email came with it: check the latest matching mail with `search_mail` instead.");
     }
+    let mail_from = mail.as_ref().map(|m| m.from.clone());
+    let mail = mail.map(|m| m.block);
     // The email goes in the same data block: it was written by a stranger.
     let saved_notes = match (saved_notes, mail) {
         (Some(notes), Some(mail)) => Some(format!("{mail}\n\n{notes}")),
         (notes, mail) => mail.or(notes),
     };
+    let email_job = task.trigger_type == "email";
+    let may_do = if email_job {
+        "- An email started this job, so this run can only read and report: mail, files, web \
+           search, `post_to_inbox`. Anything else (commands, writing files, memory, jobs, app \
+           actions) waits in the user's inbox for their OK and does not happen now. Don't try \
+           it; say in your report what you'd do.\n".to_string()
+    } else {
+        format!(
+            "- You can read the user's files anywhere. Never change or overwrite them on a scheduled \
+               run: save what you make in {outputs}.\n\
+             - Anything that sends, posts or changes something in a connected app goes to the user's \
+               inbox for approval and does not happen during this run. Prepare each one anyway.\n",
+            outputs = crate::paths::workspace_outputs_dir().display()
+        )
+    };
     extra.push_str(&format!(
-        "\n\n### Working unattended\n\
-         - You can read the user's files anywhere. Never change or overwrite them on a scheduled \
-           run: save what you make in {outputs}.\n\
-         - Anything that sends, posts or changes something in a connected app goes to the user's \
-           inbox for approval and does not happen during this run. Prepare each one anyway.\n\
+        "\n\n### Working unattended\n{may_do}\
          - Report only what your tools actually did on this run. If you can't reach an app or a \
-           file, say that plainly. Never say you checked something you didn't.",
-        outputs = crate::paths::workspace_outputs_dir().display()
+           file, say that plainly. Never say you checked something you didn't."
     ));
     extra.push_str(
         "\n\n### Reporting\n\
          - If you find something the user should act on — an anomaly, a decision needed, \
            a failure — call `post_to_inbox` with a concise title and body. This is how the \
-           user hears from you without opening the app. List finished files in `files`.\n\
-         - After completing the objective, save any durable, task-relevant findings for \
-           future runs via `save_memory` with `target: \"task\"`.\n\
-         - Keep your final text response short — the user reads a one-line summary in their \
+           user hears from you without opening the app. List finished files in `files`.\n",
+    );
+    if !email_job {
+        extra.push_str(
+            "- After completing the objective, save any durable, task-relevant findings for \
+               future runs via `save_memory` with `target: \"task\"`.\n",
+        );
+    }
+    extra.push_str(
+        "- Keep your final text response short — the user reads a one-line summary in their \
            inbox, not a full transcript. The detailed transcript lives in the run's chat.",
     );
 
     // 3. Run the agent turn. Drained below — no HTTP SSE involved.
     // Unique per run: the router counts a run's first call against the quota
     // and treats later calls with the same id as continuations.
-    let run_id = format!("sched_{}_{}", chrono::Local::now().format("%Y%m%d%H%M%S"), &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    // An email job's runs carry `sched_mail_`, which limits them to reading
+    // tools (`tools::email_run_may_use`), however they were started.
+    let kind = if task.trigger_type == "email" { "sched_mail" } else { "sched" };
+    let run_id = format!("{kind}_{}_{}", chrono::Local::now().format("%Y%m%d%H%M%S"), &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let stream = crate::agent::run_agent_turn(
         chat.id.clone(),
         run_id,
@@ -338,7 +367,29 @@ async fn run_task(task: ScheduledTask, mail: Option<String>) {
         None,                   // effort: the default
     );
 
-    report_run(&task, &chat.id, stream, started_at).await;
+    report_run(&task, &chat.id, stream, started_at, mail_from.as_deref()).await;
+}
+
+/// The title of a failed run's inbox note, naming the email that started it.
+fn failed_title(task_title: &str, what: &str, mail_from: Option<&str>) -> String {
+    match mail_from {
+        Some(from) => format!("“{task_title}” {what} for the email from {from}"),
+        None => format!("“{task_title}” {what}"),
+    }
+}
+
+/// One inbox note when an email's run is skipped or fails (it is not retried).
+/// `false` when the run wasn't started by an email.
+fn note_mail_missed(task: &ScheduledTask, mail: Option<&crate::email_triggers::EmailRun>, what: &str, why: &str) -> bool {
+    let Some(mail) = mail else { return false };
+    crate::inboxstore::create(crate::inboxstore::CreateParams {
+        task_id: Some(task.id.clone()),
+        kind: Some("error".to_string()),
+        title: format!("“{}” {what} for the email from {}", task.title, mail.from),
+        body: Some(why.to_string()),
+        ..Default::default()
+    });
+    true
 }
 
 /// Read a run's events until it ends (or hits [`RUN_CAP`]), post the result to
@@ -348,6 +399,7 @@ async fn report_run(
     chat_id: &str,
     mut stream: impl Stream<Item = Result<Value, Infallible>> + Unpin,
     started_at: u64,
+    mail_from: Option<&str>,
 ) {
     let task_id = &task.id;
     let task_title = &task.title;
@@ -415,7 +467,7 @@ async fn report_run(
             task_id: Some(task_id.clone()),
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
-            title: format!("“{}” took too long", task_title),
+            title: failed_title(task_title, "took too long", mail_from),
             body: Some(took_too_long()),
             ..Default::default()
         });
@@ -425,7 +477,7 @@ async fn report_run(
             task_id: Some(task_id.clone()),
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
-            title: format!("“{}” hit an error", task_title),
+            title: failed_title(task_title, "hit an error", mail_from),
             body: Some(body),
             ..Default::default()
         });
@@ -434,7 +486,7 @@ async fn report_run(
             task_id: Some(task_id.clone()),
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
-            title: format!("“{}” stopped before it finished", task_title),
+            title: failed_title(task_title, "stopped before it finished", mail_from),
             body: Some(STOPPED_EARLY.to_string()),
             ..Default::default()
         });
@@ -702,7 +754,7 @@ mod tests {
             let t = task.clone();
             tokio::spawn(async move {
                 let _running = claim(&t.id).unwrap();
-                report_run(&t, "chat-hang", never_closes(vec![serde_json::json!({ "type": "delta", "text": "Working…" })]), 0).await;
+                report_run(&t, "chat-hang", never_closes(vec![serde_json::json!({ "type": "delta", "text": "Working…" })]), 0, None).await;
             })
             .await
             .unwrap();
@@ -729,7 +781,7 @@ mod tests {
             ));
             tokio::spawn(async move {
                 let _running = claim(&t.id).unwrap();
-                report_run(&t, "chat-stop", events, 0).await;
+                report_run(&t, "chat-stop", events, 0, None).await;
             })
             .await
             .unwrap();
@@ -756,7 +808,7 @@ mod tests {
             ];
             tokio::spawn(async move {
                 let _running = claim(&t.id).unwrap();
-                report_run(&t, "chat-end", never_closes(events), 0).await;
+                report_run(&t, "chat-end", never_closes(events), 0, None).await;
             })
             .await
             .unwrap();

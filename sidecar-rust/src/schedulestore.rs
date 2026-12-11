@@ -109,6 +109,15 @@ fn save_data(data: &ScheduleStoreData) {
     }
 }
 
+/// Held across every load-modify-save (each `let mut data`), so two writers
+/// (the scheduler, a chat tool, the app) can't both load, change and save and
+/// lose one of the changes.
+static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 // ─── CRUD ─────────────────────────────────────────────────────────────────────
 
 pub fn get_all() -> Vec<ScheduledTask> {
@@ -141,6 +150,7 @@ pub struct CreateParams {
 }
 
 pub fn create(p: CreateParams) -> ScheduledTask {
+    let _write = write_lock();
     let mut data = load_data();
     let now = now_ms();
     let mut task = ScheduledTask {
@@ -197,6 +207,7 @@ pub struct UpdateParams {
 /// (`Some(None)`), which matters for switching between interval and daily.
 /// Errors if the task is missing or the edit leaves it without a valid trigger.
 pub fn update(task_id: &str, p: UpdateParams) -> Result<ScheduledTask, String> {
+    let _write = write_lock();
     let mut data = load_data();
     let task = data.tasks.iter_mut().find(|t| t.id == task_id).ok_or("Scheduled task not found")?;
     let before = task.clone();
@@ -291,6 +302,7 @@ pub fn set_run_state(
     next_run_at: Option<u64>,
     last_chat_id: &str,
 ) -> Option<ScheduledTask> {
+    let _write = write_lock();
     let mut data = load_data();
     let task = data.tasks.iter_mut().find(|t| t.id == task_id)?;
     task.last_run_at = Some(last_run_at);
@@ -302,9 +314,10 @@ pub fn set_run_state(
     Some(result)
 }
 
-/// Record that these messages started a run of an email task, before the run
-/// starts, so a crash or restart can't fire them again.
+/// Record that these messages started a run of an email task, as soon as the
+/// run has claimed the task, so a crash or restart can't fire them again.
 pub fn note_email_run(task_id: &str, message_ids: &[String], now: u64) {
+    let _write = write_lock();
     let mut data = load_data();
     if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
         task.email_seen.extend(message_ids.iter().cloned());
@@ -322,6 +335,7 @@ pub fn note_email_run(task_id: &str, message_ids: &[String], now: u64) {
 /// inbox can be traced to its task. Saving it only at the end left a task's
 /// first run with no task and later runs pointing at the previous one.
 pub fn set_last_chat(task_id: &str, chat_id: &str) {
+    let _write = write_lock();
     let mut data = load_data();
     if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
         task.last_chat_id = Some(chat_id.to_string());
@@ -335,6 +349,7 @@ pub fn task_for_chat(chat_id: &str) -> Option<String> {
 }
 
 pub fn delete(task_id: &str) -> bool {
+    let _write = write_lock();
     let mut data = load_data();
     let before = data.tasks.len();
     data.tasks.retain(|t| t.id != task_id);
