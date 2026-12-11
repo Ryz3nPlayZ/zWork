@@ -389,22 +389,26 @@ jobs:
 
       - name: Extract version
         id: version
-        # The tag goes through env rather than an inline expression, so it cannot inject shell code.
+        # The tag goes through env rather than an inline expression, and is checked
+        # before it becomes an output, so it cannot inject shell code or output lines.
+        shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
-            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+            TAG="$INPUT_TAG"
           else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            TAG="${GITHUB_REF#refs/tags/}"
           fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] || { echo "::error::Release tag must look like v1.2.3 or v1.2.3-beta.4"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Build release body
         env:
           APPLE_SIGNED: ${{ secrets.APPLE_SIGNING_IDENTITY != '' }}
           WINDOWS_SIGNED: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT != '' }}
+          VERSION: ${{ steps.version.outputs.tag }}
         run: |
-          VERSION="${{ steps.version.outputs.tag }}"
           VERSION_NUM="${VERSION#v}"
           if printf '%s' "$VERSION_NUM" | grep -qi 'alpha'; then
             export ZWORK_RELEASE_CHANNEL="alpha"
@@ -486,10 +490,14 @@ jobs:
           "
 
       - name: Build updater manifest
-        run: python3 scripts/generate-updater-manifest.py --dist dist --tag "${{ steps.version.outputs.tag }}" --repo "Ryz3nPlayZ/zWork"
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag }}
+        run: python3 scripts/generate-updater-manifest.py --dist dist --tag "$TAG_NAME" --repo "Ryz3nPlayZ/zWork"
 
       - name: Verify shipped artifacts match the release tag
         shell: bash
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
           # Defense-in-depth: the Verify job already checks the in-repo
@@ -498,7 +506,6 @@ jobs:
           # build artifact (from a moved tag or a re-used cache) can never
           # be published under a tag it disagrees with. The v0.5.0 release
           # shipped beta.12 binaries; this check would have caught it.
-          TAG_NAME="${{ steps.version.outputs.tag }}"
           EXPECTED="${TAG_NAME#v}"
           echo "Release tag: $TAG_NAME (expecting embedded version $EXPECTED)"
           echo
