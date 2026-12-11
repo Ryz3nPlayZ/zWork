@@ -144,7 +144,8 @@ export function ModelPicker() {
         }}
         className={cn(
           "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
-          selected && "bg-ink/5",
+          // The hover highlight replaces the selected fill, so the two never stack below 4.5:1.
+          selected && "bg-ink/5 hover:bg-transparent",
           disabled && !locked && "cursor-not-allowed opacity-50",
         )}
       >
@@ -152,12 +153,12 @@ export function ModelPicker() {
           <span className="flex items-center gap-1.5">
             <span className="truncate text-[12.5px] font-medium text-ink">{m.name}</span>
             {hosted?.multiplier && (
-              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-muted">
+              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-soft">
                 {hosted.multiplier}
               </span>
             )}
           </span>
-          <span className="block text-[11px] text-ink-muted truncate">
+          <span className="block text-[11px] text-ink-soft truncate">
             {m.subtitle}
             {note && ` · ${note}`}
             {!m.configured && !m.subtitle?.includes("sign in") && " · needs a key"}
@@ -202,7 +203,7 @@ export function ModelPicker() {
         >
 
           {models.length === 0 && (
-            <div className="px-3 py-4 text-center text-[12px] text-ink-muted">
+            <div className="px-3 py-4 text-center text-[12px] text-ink-soft">
               No models configured.{" "}
               <button
                 type="button"
@@ -226,18 +227,18 @@ export function ModelPicker() {
               onClick={(e) => (moreOpen ? setMoreOpen(false) : openMore(e.currentTarget))}
               className={cn(
                 "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none",
-                moreOpen && "bg-ink/5",
+                moreOpen && "bg-ink/5 hover:bg-transparent",
               )}
             >
               <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
               <span className="flex-1">Your models</span>
-              <span className="text-[11px] tabular-nums text-ink-faint">{own.length}</span>
+              <span className="text-[11px] tabular-nums text-ink-soft">{own.length}</span>
             </button>
           )}
 
           {/* z.ai's own API only switches thinking on or off, so every level would do the same. */}
           {!thinksOnOnly && <div className="mt-1 border-t border-line px-2.5 pt-2.5 pb-2">
-            <div className="pb-1.5 text-[12px] font-medium text-ink-muted">Effort</div>
+            <div className="pb-1.5 text-[12px] font-medium text-ink-soft">Effort</div>
             <div role="radiogroup" aria-label="Effort" className="grid grid-cols-5 gap-0.5 rounded-lg bg-paper-sunken p-0.5">
               {EFFORTS.map((e) => (
                 <button
@@ -248,21 +249,21 @@ export function ModelPicker() {
                   onClick={() => setEffort(e.id)}
                   className={cn(
                     "press rounded-md py-1 text-[11.5px] font-medium transition-colors",
-                    effort === e.id ? "bg-paper text-ink shadow-sm" : "text-ink-muted hover:text-ink",
+                    effort === e.id ? "bg-paper text-ink shadow-sm" : "text-ink-soft hover:text-ink",
                   )}
                 >
                   {e.label}
                 </button>
               ))}
             </div>
-            <div className="pt-1.5 text-[10.5px] leading-4 text-ink-faint">
+            <div className="pt-1.5 text-[10.5px] leading-4 text-ink-soft">
               Higher effort thinks longer and uses more of your allowance.
             </div>
           </div>}
 
           <div className="border-t border-line pt-1">
             {IS_WEB ? (
-              <div className="px-2.5 py-2 text-[11.5px] text-ink-muted">
+              <div className="px-2.5 py-2 text-[11.5px] text-ink-soft">
                 Apex and custom models are in the desktop app.
               </div>
             ) : (
@@ -270,7 +271,7 @@ export function ModelPicker() {
                 type="button"
                 data-glide=""
                 onClick={() => { setOpen(false); setView("settings"); }}
-                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-muted hover:text-ink focus-visible:outline-none"
+                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-soft hover:text-ink focus-visible:outline-none"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add custom model

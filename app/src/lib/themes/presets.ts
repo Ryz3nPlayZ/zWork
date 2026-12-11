@@ -178,7 +178,7 @@ const CATPPUCCIN_FRAPPE: TokenSet = {
   paperSunken: "41 44 60", // mantle    #292c3c
   paperSidebar: "44 47 65",
   ink: "198 208 245", // text       #c6d0f5
-  inkSoft: "181 191 226", // subtext1   #b5bfe2
+  inkSoft: "182 192 226", // subtext1 #b5bfe2, lifted for 4.5:1 on menus
   inkMuted: "165 172 201", // subtext0   #a5adce
   inkFaint: "148 153 187", // overlay1   #9499bb
   line: "115 121 153", // overlay0   #737994
@@ -203,7 +203,7 @@ const CATPPUCCIN_LATTE: TokenSet = {
   paperSunken: "246 248 250", // light step up (light mode → sunken lighter)
   paperSidebar: "230 233 239",
   ink: "76 79 105", // text       #4c4f69
-  inkSoft: "92 95 119", // subtext1   #5c5f77
+  inkSoft: "88 91 114", // subtext1 #5c5f77, darkened for 4.5:1 on menus
   inkMuted: "108 111 133", // subtext0   #6c6f85
   inkFaint: "140 143 161", // overlay1   #8c8fa1
   line: "156 160 176", // overlay0   #9ca0b0
@@ -311,8 +311,8 @@ const ONE_DARK: TokenSet = {
   paperRaised: "50 56 66", // #323842 (was #3e4550 — too bright, glared)
   paperSunken: "33 36 42", // #21242a (derived)
   paperSidebar: "35 38 45", // #23232d
-  ink: "171 178 191", // #abb3bf
-  inkSoft: "149 157 170", // derived
+  ink: "190 196 207", // #abb3bf lifted, so inkSoft can pass on menus and stay below it
+  inkSoft: "165 172 183", // derived, 4.5:1 on menus
   inkMuted: "110 118 130", // split (was identical to inkFaint at #5c6470)
   inkFaint: "92 100 112", // #5c6470
   line: "56 62 72", // tightened (was same as paperRaised)
@@ -473,8 +473,8 @@ const SOLARIZED_DARK: TokenSet = {
   paperRaised: "20 67 86", // derived
   paperSunken: "0 36 46",
   paperSidebar: "7 54 66",
-  ink: "147 161 161", // base1    #93a1a1 (body text on dark)
-  inkSoft: "131 148 150", // base00   #839496 (secondary)
+  ink: "187 197 197", // base1 #93a1a1 lifted for 4.5:1 on raised surfaces
+  inkSoft: "171 182 184", // base00 #839496 lifted for 4.5:1 on menus
   inkMuted: "119 137 137", // split (was identical to inkSoft)
   inkFaint: "101 123 131", // base01   #657b83
   line: "7 54 66", // base02
@@ -498,8 +498,8 @@ const SOLARIZED_LIGHT: TokenSet = {
   paperRaised: "224 218 198", // derived
   paperSunken: "247 240 221",
   paperSidebar: "238 232 213",
-  ink: "101 123 131", // base01   #657b83 (body text on light)
-  inkSoft: "88 110 117", // base00   #586e75
+  ink: "7 54 66", // base02 #073642: base01 failed 4.5:1 even on paper
+  inkSoft: "74 92 98", // base00 #586e75 darkened for 4.5:1 on menus
   inkMuted: "131 148 150", // base1    #93a1a1
   inkFaint: "147 161 161",
   line: "238 232 213", // base2

@@ -83,5 +83,41 @@ for (const screen of screens) {
   });
 }
 
+// The model menu is checked whole and strictly (no baseline): every row,
+// the effort control and its hint, "Add custom model", at rest and with the
+// pointer on the selected row, where the hover highlight meets the selected fill.
+// Known, not yet fixed: the listbox has no name and also holds the effort
+// radios and plain buttons. Fixing that means restructuring the menu's roles.
+const MODEL_MENU_KNOWN = ["aria-input-field-name", "aria-required-children"];
+for (const dark of [false, true]) {
+  const theme = dark ? "dark" : "light";
+  test(`a11y: open model menu/${theme}`, async ({ page }, testInfo) => {
+    await openApp(page, { dark });
+    await page.getByRole("button", { name: /E2E model/ }).click();
+    const menu = page.getByRole("listbox").first();
+    await expect(menu.getByText("Higher effort thinks longer")).toBeVisible();
+    const scan = async (when: string) => {
+      const r = await new AxeBuilder({ page })
+        .include('[role="listbox"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+      const problems = r.violations
+        .filter((v) => !MODEL_MENU_KNOWN.includes(v.id))
+        .flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")} ${n.failureSummary}`));
+      expect(problems, `Model menu ${when} (${theme})`).toEqual([]);
+    };
+    // Axe reads colors mid-animation, so wait for the menu (and later the hover highlight) to land.
+    const settled = () => page.waitForFunction(() =>
+      document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
+    await settled();
+    await scan("at rest");
+    await shot(page, testInfo, `model-menu-${theme}`);
+    await menu.getByRole("option", { selected: true }).hover();
+    await settled();
+    await scan("hovering the selected row");
+    await shot(page, testInfo, `model-menu-hover-${theme}`);
+  });
+}
+
 // Keeps the reply text in the import graph so a renamed reply fails loudly here too.
 void REPLIES;
