@@ -1,3 +1,4 @@
+use crate::http_body::{self, CappedBody};
 use axum::{
     extract::{Path, Query},
     response::sse::{Event, Sse},
@@ -2350,7 +2351,10 @@ pub async fn scrape_url(Json(body): Json<ScrapeRequest>) -> impl IntoResponse {
 
     match client.get(&body.url).send().await {
         Ok(resp) => {
-            let html = resp.text().await.unwrap_or_default();
+            let html = match resp.text_capped(http_body::API).await {
+                Ok(html) => html,
+                Err(e) => return Json(json!({ "error": format!("Failed to fetch: {e}"), "markdown": "", "title": "" })),
+            };
             let title = extract_html_title(&html);
             let markdown = crate::harness::tools::web_fetch::html_to_markdown(&html);
             Json(json!({ "markdown": markdown, "title": title }))
@@ -3408,7 +3412,7 @@ pub async fn ollama_models(
     match request.send().await {
         Ok(resp) => {
             let status = resp.status();
-            match resp.text().await {
+            match resp.text_capped(http_body::API).await {
                 Ok(body) => {
                     if !status.is_success() {
                         return (status, Json(json!({ "error": body }))).into_response();
@@ -3514,7 +3518,7 @@ pub async fn ollama_pull(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp.error_text().await;
         return (
             status,
             Json(json!({ "error": body.chars().take(400).collect::<String>() })),

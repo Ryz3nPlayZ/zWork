@@ -10,6 +10,7 @@
 //! Composio. Until that exists the client id is read at runtime (see
 //! `client_config`), so nothing here is hard-coded.
 
+use crate::http_body::{self, CappedBody};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -193,7 +194,7 @@ pub async fn access_token() -> Result<String, TokenError> {
         .await
         .map_err(|e| TokenError::Other(e.to_string()))?;
     let status = res.status();
-    let body: Value = res.json().await.unwrap_or(Value::Null);
+    let body: Value = res.json_capped(http_body::SMALL).await.unwrap_or(Value::Null);
     if !status.is_success() {
         if body["error"].as_str() == Some("invalid_grant") {
             update_account(|a| a.needs_reauth = true);
@@ -404,7 +405,7 @@ async fn exchange_code(cfg: &ClientConfig, code: &str, redirect_uri: &str, verif
         .await
         .map_err(|e| e.to_string())?;
     let status = res.status();
-    let body: Value = res.json().await.unwrap_or(Value::Null);
+    let body: Value = res.json_capped(http_body::SMALL).await.unwrap_or(Value::Null);
     if !status.is_success() {
         // `invalid_client` here almost always means the client secret is
         // missing or wrong; the code is safe to show and to log.

@@ -1,3 +1,4 @@
+use crate::http_body::{self, CappedBody};
 use serde_json::{json, Value};
 
 /// Fetch stock data from Yahoo Finance and compute technical indicators.
@@ -23,7 +24,7 @@ pub async fn execute_get_stock_data(params: &Value) -> Result<String, String> {
         return Err(format!("Yahoo Finance returned status {}", resp.status()));
     }
 
-    let body: Value = resp.json().await
+    let body: Value = resp.json_capped(http_body::API).await
         .map_err(|e| format!("Failed to parse response: {}", e))?;
 
     // Extract close prices
