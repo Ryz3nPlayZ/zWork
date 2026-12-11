@@ -9,6 +9,7 @@
 //! backoff so one broken entry cannot stall every turn.
 
 pub mod config;
+pub mod search;
 pub mod tool;
 mod transport;
 
