@@ -130,9 +130,12 @@ pub async fn health() -> impl IntoResponse {
 /// Whether the zbctl Chrome extension WebSocket is currently connected. The
 /// Settings UI polls this to show live browser-bridge connection state.
 pub async fn browser_bridge_status() -> impl IntoResponse {
+    let version = crate::browser_bridge::extension_version().await;
     Json(json!({
-        "connected": crate::browser_bridge::extension_connected().await,
+        "connected": version.is_some(),
         "paired": crate::extension_pair::paired_key().is_some(),
+        "version": version.clone().flatten(),
+        "outdated": version.is_some_and(|v| crate::browser_bridge::extension_outdated(v.as_deref())),
     }))
 }
 

@@ -1528,7 +1528,7 @@ export const api = {
 
   browserBridgeStatus: () =>
     localFetch("/api/browser-bridge/status").then((r) =>
-      j<{ connected: boolean }>(r),
+      j<{ connected: boolean; version?: string | null; outdated?: boolean }>(r),
     ),
   /** A 6-digit code the Chrome extension trades for its key, and the folder Chrome loads it from. */
   extensionPairCode: () =>
