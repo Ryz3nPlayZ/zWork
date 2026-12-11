@@ -1,0 +1,49 @@
+// THE-158: in a narrow or short window the Settings section tabs once filled
+// the page. Below the wide layout they sit in one horizontal strip that
+// scrolls sideways; this checks the strip stays a thin band, every section is
+// still reachable, and the section's content gets the rest of the window.
+import { expect, test } from "./test";
+import { expectInsideViewport, openApp, openSettings, shot } from "./helpers";
+
+for (const { dark, size } of [
+  { dark: false, size: { width: 720, height: 560 } },
+  { dark: true, size: { width: 720, height: 560 } },
+  { dark: false, size: { width: 900, height: 500 } },
+  { dark: true, size: { width: 800, height: 600 } },
+]) {
+  const label = `${dark ? "dark" : "light"}, ${size.width}x${size.height}`;
+  test(`Settings tabs stay a thin strip in a small window (${label})`, async ({ page }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(size);
+    await openApp(page, { dark });
+    await openSettings(page);
+
+    const nav = page.locator("nav").filter({ has: page.getByRole("searchbox", { name: "Search settings" }) });
+    const content = nav.locator("xpath=following-sibling::div[1]");
+    await expect(nav).toBeVisible();
+    await expectInsideViewport(page, nav, "Settings tabs");
+
+    const tabs = nav.locator("button[data-glide]");
+    const count = await tabs.count();
+    expect(count).toBeGreaterThan(5);
+    const navBox = (await nav.boundingBox())!;
+    // One row of tabs, not a wall of them.
+    expect(navBox.height, "the tab strip should be one row").toBeLessThan(100);
+
+    for (let i = 0; i < count; i++) {
+      const tab = tabs.nth(i);
+      const name = (await tab.innerText()).trim();
+      await tab.scrollIntoViewIfNeeded();
+      await tab.click();
+      await expect(tab, `${name} should open`).toHaveAttribute("aria-current", "page");
+      await expectInsideViewport(page, tab, `${name} tab`);
+      // The strip didn't grow, and the content keeps most of the window.
+      expect((await nav.boundingBox())!.height, `tab strip after ${name}`).toBeLessThan(100);
+      const box = (await content.boundingBox())!;
+      expect(box.height, `${name} content height`).toBeGreaterThan(size.height * 0.6);
+      expect(box.width, `${name} content width`).toBeGreaterThan(size.width * 0.5);
+      if (i === 0) await shot(page, testInfo, `settings-narrow-first-${dark ? "dark" : "light"}-${size.width}x${size.height}`);
+    }
+    await shot(page, testInfo, `settings-narrow-last-${dark ? "dark" : "light"}-${size.width}x${size.height}`);
+  });
+}

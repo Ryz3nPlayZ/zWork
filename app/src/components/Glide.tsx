@@ -18,7 +18,9 @@ import { cn } from "../lib/cn";
  * it appears so it never sweeps in from a stale spot.
  *
  * Items drop their own hover background; `data-active` items keep a resting
- * tint so the selected row still reads when nothing is hovered.
+ * tint so the selected row still reads when nothing is hovered. The highlight
+ * steps aside while a `data-active` item is hovered (see index.css) instead of
+ * stacking on its tint, which would take that row's text below AA in some themes.
  */
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -102,6 +104,7 @@ export function GlideGroup({
     >
       <span
         aria-hidden="true"
+        data-glide-highlight=""
         style={style}
         className={cn(
           "pointer-events-none absolute left-0 top-0 -z-10 rounded-lg duration-300 ease-[cubic-bezier(.32,.72,0,1)] motion-reduce:duration-0",
