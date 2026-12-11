@@ -12,6 +12,8 @@
 //                zWork note says the user connected it, answers cardConnected
 //   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
 //                test can check the user sees plain words instead
+//   "Save what you just did as a skill" (what the Save as a skill button sends):
+//                calls save_skill for "e2e-weekly-report", then confirms
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -25,7 +27,11 @@ export const REPLIES = {
   cardConnectWhy: "I need Gmail to read your inbox.",
   cardShown: "Press the button when you're ready.",
   cardConnected: "Gmail is connected, so I'll read your inbox now.",
+  skillSaved: "Saved it as a skill called e2e-weekly-report.",
 };
+
+/** The message the "Save as a skill" button sends (ChatView.tsx). */
+const SAVE_SKILL_ASK = "Save what you just did as a skill";
 
 const LONG = [
   "## Plan",
@@ -99,6 +105,21 @@ function plan(req) {
     return done
       ? { text: REPLIES.cardShown }
       : { text: REPLIES.cardConnectWhy, tool: { name: "show_card", args: { kind: "connect", app: "gmail" } } };
+  }
+  if (hasTools && text.includes(SAVE_SKILL_ASK)) {
+    return done
+      ? { text: REPLIES.skillSaved }
+      : {
+          text: "Saving the steps.",
+          tool: {
+            name: "save_skill",
+            args: {
+              name: "e2e-weekly-report",
+              description: "Write the weekly report: run the check, then save a short summary.",
+              instructions: "1. Run the check.\n2. Save the summary as a report file.",
+            },
+          },
+        };
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
   return { text: REPLIES.hello };

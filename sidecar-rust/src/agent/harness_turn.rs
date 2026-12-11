@@ -968,6 +968,7 @@ pub(crate) fn step_labels(name: &str, params: &Value) -> (String, String) {
         "search_chats" if !arg("chat_id").is_empty() => pair("Reading a past chat", "Read a past chat", String::new()),
         "search_chats" => pair("Searching past chats for", "Searched past chats for", quoted(arg("query"))),
         "read_skill" => pair("Loading a skill", "Loaded a skill", String::new()),
+        "save_skill" => pair("Saving as a skill", "Saved as a skill", String::new()),
         "use_app" => pair("Opening", "Opened", arg("app").to_string()),
         "ask_user" | "ask_question" | "ask_user_for_permission" => pair("Asking you", "Asked you", String::new()),
         "manage_tasks" => pair("Updating tasks", "Updated tasks", String::new()),
