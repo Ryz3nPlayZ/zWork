@@ -139,24 +139,42 @@ pub async fn open_file(Json(body): Json<OpenFileBody>) -> impl IntoResponse {
     }
 }
 
-/// The bytes of an image zWork made, for the image card in chat. Only image
-/// files inside the workspace outputs folder are served.
-pub async fn output_image(Json(body): Json<OpenFileBody>) -> axum::response::Response {
-    let outputs = crate::paths::workspace_outputs_dir().canonicalize().ok();
-    let found = resolve(&body.path).filter(|p| outputs.as_ref().is_some_and(|o| p.starts_with(o)));
-    let mime = found.as_ref().and_then(|p| p.extension()?.to_str().map(str::to_ascii_lowercase)).and_then(|e| match e.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "gif" => Some("image/gif"),
-        _ => None,
-    });
-    match (found, mime) {
-        (Some(p), Some(mime)) => match std::fs::read(&p) {
-            Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response(),
-            Err(_) => StatusCode::NOT_FOUND.into_response(),
-        },
-        _ => StatusCode::NOT_FOUND.into_response(),
+/// What `output_file` serves, by extension: pictures, and text the preview
+/// shows as Markdown, a table or plain text. Anything else opens in its app.
+fn preview_mime(p: &Path) -> Option<&'static str> {
+    Some(match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "md" | "markdown" | "txt" | "log" | "csv" | "tsv" | "json" => "text/plain; charset=utf-8",
+        _ => return None,
+    })
+}
+
+/// Bigger files open in their app instead.
+const PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The bytes of a file zWork made, for the image card and the file preview in
+/// chat. Only files in zWork's workspace (outputs included) or the folder it
+/// works in are served, and only the types `preview_mime` lists.
+pub async fn output_file(Json(body): Json<OpenFileBody>) -> axum::response::Response {
+    let roots: Vec<PathBuf> = [Some(crate::paths::workspace_root()), std::env::current_dir().ok()]
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.canonicalize().ok())
+        .collect();
+    let found = resolve(&body.path).filter(|p| p.is_file() && roots.iter().any(|r| p.starts_with(r)));
+    let Some((p, mime)) = found.and_then(|p| preview_mime(&p).map(|m| (p, m))) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if std::fs::metadata(&p).map_or(true, |m| m.len() > PREVIEW_MAX_BYTES) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    match std::fs::read(&p) {
+        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -226,6 +244,16 @@ mod tests {
     fn missing_files_do_not_resolve() {
         assert!(resolve("definitely/not/here.xlsx").is_none());
         assert!(resolve("").is_none());
+    }
+
+    #[test]
+    fn previews_only_pictures_and_text() {
+        for (name, want) in [("a.PNG", Some("image/png")), ("r.md", Some("text/plain; charset=utf-8")), ("t.csv", Some("text/plain; charset=utf-8"))] {
+            assert_eq!(preview_mime(Path::new(name)), want, "{name}");
+        }
+        for name in ["page.html", "run.sh", "Report.docx", "noext"] {
+            assert_eq!(preview_mime(Path::new(name)), None, "{name}");
+        }
     }
 
     #[test]

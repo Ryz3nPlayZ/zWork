@@ -47,3 +47,33 @@ for (const { dark, size } of [
     await shot(page, testInfo, `settings-narrow-last-${dark ? "dark" : "light"}-${size.width}x${size.height}`);
   });
 }
+
+// A search pick opens a section whose tab can sit past the edge of the strip;
+// the strip scrolls so the open tab shows (PR 351 review follow-up).
+for (const dark of [false, true]) {
+  test(`a search pick scrolls its tab into the narrow strip (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 720, height: 560 });
+    await openApp(page, { dark });
+    await openSettings(page);
+
+    const nav = page.locator("nav").filter({ has: page.getByRole("searchbox", { name: "Search settings" }) });
+    const tabs = nav.locator("button[data-glide]");
+    const last = (await tabs.last().innerText()).trim();
+    const navBox = (await nav.boundingBox())!;
+    expect((await tabs.last().boundingBox())!.x, "the last tab starts off-screen").toBeGreaterThan(navBox.x + navBox.width);
+
+    await page.getByRole("searchbox", { name: "Search settings" }).fill(last);
+    await page.getByRole("searchbox", { name: "Search settings" }).press("Enter");
+    const active = nav.locator('[aria-current="page"]');
+    await expect(active).toHaveText(last);
+    // Wait out the smooth scroll, then the whole tab is inside the strip.
+    await expect
+      .poll(async () => {
+        const t = (await active.boundingBox())!;
+        return t.x >= navBox.x - 1 && t.x + t.width <= navBox.x + navBox.width + 1;
+      }, { message: `${last} tab inside the strip` })
+      .toBe(true);
+    await shot(page, testInfo, `settings-narrow-search-pick-${dark ? "dark" : "light"}`);
+  });
+}

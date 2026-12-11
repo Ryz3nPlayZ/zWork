@@ -48,7 +48,7 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
     if (!path) return;
     let url: string | null = null;
     api
-      .outputImage(path)
+      .outputFile(path)
       .then((b) => {
         url = URL.createObjectURL(b);
         setBlob(b);

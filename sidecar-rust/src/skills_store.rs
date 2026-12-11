@@ -599,6 +599,51 @@ pub fn remove(name: &str) -> Result<Value, String> {
     Ok(json!({ "ok": true }))
 }
 
+/// Marker in `SOURCE_FILE` for a skill zWork wrote from a chat.
+const SAVED_FROM_CHAT: &str = "saved_from_chat";
+
+/// Whether this skill was saved from a chat (so the Skills page may remove it).
+pub fn saved_from_chat(skill_md: &Path) -> bool {
+    std::fs::read_to_string(skill_md.parent().map(|d| d.join(SOURCE_FILE)).unwrap_or_default())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .is_some_and(|v| v.get(SAVED_FROM_CHAT).and_then(Value::as_bool) == Some(true))
+}
+
+/// Write a skill the agent drew up from a finished task into the user's zWork
+/// skills folder. Saving again under the same name updates it; a name used by
+/// any other skill is refused so nothing the user installed is overwritten.
+pub fn save_from_chat(name: &str, description: &str, instructions: &str) -> Result<Value, String> {
+    save_into(&user_skills_dir(), name, description, instructions)
+}
+
+fn save_into(root: &Path, name: &str, description: &str, instructions: &str) -> Result<Value, String> {
+    if !valid_name(name) {
+        return Err(format!(
+            "'{name}' can't be a skill name. Use lowercase letters, digits and single hyphens, up to 64 characters, like 'monthly-sales-report'."
+        ));
+    }
+    let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if description.is_empty() || instructions.trim().is_empty() {
+        return Err("A skill needs a description and instructions.".into());
+    }
+    let dest = root.join(name);
+    let ours = saved_from_chat(&dest.join("SKILL.md"));
+    let taken = dest.exists() || crate::skills::list_skills().iter().any(|s| s.name == name);
+    if taken && !ours {
+        return Err(format!("There is already a skill called '{name}'. Pick another name."));
+    }
+    let skill_md = format!("---\nname: {name}\ndescription: >\n  {description}\n---\n\n{}\n", instructions.trim());
+    let note = json!({ SAVED_FROM_CHAT: true, "added_at": chrono::Utc::now().to_rfc3339() });
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&dest)?;
+        std::fs::write(dest.join("SKILL.md"), &skill_md)?;
+        std::fs::write(dest.join(SOURCE_FILE), serde_json::to_vec_pretty(&note).unwrap_or_default())
+    };
+    write().map_err(|e| format!("Couldn't save the skill: {e}"))?;
+    Ok(json!({ "ok": true, "name": name, "updated": ours, "path": dest.join("SKILL.md") }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,5 +751,31 @@ mod tests {
         assert_eq!(get("shared/voice-profile.md"), Some("Voice. See shared/tenant-scope.md"));
         assert_eq!(get("shared/stale.md"), None, "the pack's own copy wins");
         assert!(out.iter().all(|(p, _)| safe_path(p)));
+    }
+
+    #[test]
+    fn saved_skills_load_and_never_overwrite_someone_elses() {
+        let root = std::env::temp_dir().join(format!("zwork-save-skill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let r = save_into(&root, "weekly-report", "Build the weekly report: sales, refunds\nand notes.", "1. Open sales.xlsx.\n2. Sum it.").unwrap();
+        assert_eq!(r["updated"], false);
+        let md = root.join("weekly-report/SKILL.md");
+        let fm = crate::harness::skills::parse_frontmatter(&std::fs::read_to_string(&md).unwrap()).unwrap();
+        assert_eq!(fm.fields.get("name").map(String::as_str), Some("weekly-report"));
+        assert_eq!(fm.fields.get("description").map(String::as_str), Some("Build the weekly report: sales, refunds and notes."));
+        assert!(fm.body.starts_with("1. Open sales.xlsx."));
+        assert!(saved_from_chat(&md));
+        assert!(store_id(&md).is_none());
+
+        // Saving again updates our own skill.
+        assert_eq!(save_into(&root, "weekly-report", "d", "new steps").unwrap()["updated"], true);
+        // A folder the user made by hand is left alone.
+        std::fs::create_dir_all(root.join("by-hand")).unwrap();
+        std::fs::write(root.join("by-hand/SKILL.md"), "---\nname: by-hand\ndescription: x\n---\nmine").unwrap();
+        assert!(save_into(&root, "by-hand", "d", "steps").is_err());
+        assert_eq!(std::fs::read_to_string(root.join("by-hand/SKILL.md")).unwrap(), "---\nname: by-hand\ndescription: x\n---\nmine");
+        assert!(save_into(&root, "Bad Name", "d", "steps").is_err());
+        assert!(save_into(&root, "empty", "d", "  ").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

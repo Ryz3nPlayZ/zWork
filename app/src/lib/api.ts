@@ -586,6 +586,8 @@ export interface SkillMeta {
   source?: string;
   /** Set when the Skills store added it: the skills.sh id it came from. */
   store_id?: string | null;
+  /** zWork saved it from a chat ("Save as a skill"). */
+  saved?: boolean;
 }
 
 /** Skills from one plugin that are added together. */
@@ -897,9 +899,10 @@ export const api = {
     }
   },
 
-  /** An image zWork made (outputs folder only), as a same-origin blob so the
-   *  WebGL reveal can draw it. */
-  outputImage: async (path: string) => {
+  /** A picture or text file zWork made (in its workspace or working folder), as
+   *  a same-origin blob: for the image card's WebGL reveal and the file preview.
+   *  The route keeps its old name; it now serves text too. */
+  outputFile: async (path: string) => {
     const r = await localFetch("/api/files/output-image", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

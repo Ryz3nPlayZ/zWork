@@ -214,6 +214,25 @@ export function SettingsPage() {
     return () => cancelAnimationFrame(id);
   }, [focusLabel, section]);
 
+  // Keep the open section's tab in view. In a narrow window the tabs are a
+  // strip that scrolls sideways, and a search pick or a link (Profile to
+  // Memory) can open a section whose tab is off the edge.
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (query) return;
+    const nav = navRef.current;
+    const tab = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !tab) return;
+    const n = nav.getBoundingClientRect(), t = tab.getBoundingClientRect();
+    const pad = 16;
+    const dx = t.left < n.left ? t.left - n.left - pad : t.right > n.right ? t.right - n.right + pad : 0;
+    const dy = t.top < n.top ? t.top - n.top - pad : t.bottom > n.bottom ? t.bottom - n.bottom + pad : 0;
+    if (!dx && !dy) return;
+    // Scroll only the strip: scrollIntoView also shifts overflow-hidden ancestors.
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    nav.scrollBy({ left: dx, top: dy, behavior: still ? "auto" : "smooth" });
+  }, [section, query]);
+
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col bg-paper">
       {/* Header — also a window drag region so the pane is movable
@@ -241,7 +260,7 @@ export function SettingsPage() {
           {/* Section tabs — a strip above the content that scrolls sideways on narrow
               windows, a sticky column on wide ones. Search first: type what you want
               to change instead of hunting for it. */}
-          <nav className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[216px] border-b border-line lg:border-b-0 lg:pt-1 lg:pb-2 lg:-mx-1 lg:px-1 overflow-x-auto lg:overflow-y-auto lg:min-h-0">
+          <nav ref={navRef} className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[216px] border-b border-line lg:border-b-0 lg:pt-1 lg:pb-2 lg:-mx-1 lg:px-1 overflow-x-auto lg:overflow-y-auto lg:min-h-0">
             <div className="relative shrink-0 px-3 py-2 lg:px-0 lg:pt-0 lg:pb-2">
               <Search className="pointer-events-none absolute left-5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint lg:left-2.5 lg:top-[calc(50%-4px)]" />
               <input

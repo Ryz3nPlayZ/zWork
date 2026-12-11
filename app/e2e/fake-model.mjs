@@ -6,6 +6,7 @@
 //
 //   [e2e:tool]  calls the bash tool (echo e2e-tool-ok), then reports back
 //   [e2e:file]  calls the write tool to save e2e-report.md, then names it
+//   [e2e:csv]   same, with a table: e2e-sales.csv (a quoted comma in a cell)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
@@ -14,6 +15,8 @@
 //                tools start off, calls find_tools, then the tool it switched on
 //   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
 //                test can check the user sees plain words instead
+//   "Save what you just did as a skill" (what the Save as a skill button sends):
+//                calls save_skill for "e2e-weekly-report", then confirms
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -23,14 +26,19 @@ export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
+  csvDone: "I saved `e2e-sales.csv` with the numbers.",
   cardSettingsWhy: "You need a model key for that.",
   cardConnectWhy: "I need Gmail to read your inbox.",
   cardShown: "Press the button when you're ready.",
   cardConnected: "Gmail is connected, so I'll read your inbox now.",
+  skillSaved: "Saved it as a skill called e2e-weekly-report.",
   toolsStartedOn: "The calendar tools were already on.",
   toolNotFound: "find_tools did not switch on list_events.",
   calendarRead: "Your day: Standup at 9:00, Design review at 14:00.",
 };
+
+/** The message the "Save as a skill" button sends (ChatView.tsx). */
+const SAVE_SKILL_ASK = "Save what you just did as a skill";
 
 const LONG = [
   "## Plan",
@@ -90,6 +98,12 @@ function plan(req) {
           tool: { name: "write", args: { path: "e2e-report.md", content: "# E2E report\n\nAll good.\n" } },
         };
   }
+  if (hasTools && text.includes("[e2e:csv]")) {
+    const csv = 'Region,Customer,Sales\nNorth,"Acme, Inc.",1200\nSouth,Globex,980\n';
+    return done
+      ? { text: REPLIES.csvDone }
+      : { text: "Writing the table.", tool: { name: "write", args: { path: "e2e-sales.csv", content: csv } } };
+  }
   // zWork's own note after a Connect press (cards.rs answer_note): proves the
   // press reached the model as zWork's context, not as something typed.
   if (text.includes("<zwork-context>") && text.includes("The user tapped Connect on your card and connected Gmail")) {
@@ -104,6 +118,21 @@ function plan(req) {
     return done
       ? { text: REPLIES.cardShown }
       : { text: REPLIES.cardConnectWhy, tool: { name: "show_card", args: { kind: "connect", app: "gmail" } } };
+  }
+  if (hasTools && text.includes(SAVE_SKILL_ASK)) {
+    return done
+      ? { text: REPLIES.skillSaved }
+      : {
+          text: "Saving the steps.",
+          tool: {
+            name: "save_skill",
+            args: {
+              name: "e2e-weekly-report",
+              description: "Write the weekly report: run the check, then save a short summary.",
+              instructions: "1. Run the check.\n2. Save the summary as a report file.",
+            },
+          },
+        };
   }
   if (hasTools && text.includes("[e2e:find-tools]")) {
     const names = req.tools.map((t) => t.function?.name || t.name || "");
