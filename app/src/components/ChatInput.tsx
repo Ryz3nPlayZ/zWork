@@ -159,11 +159,12 @@ function SecurityPresetPicker({
           setOpen((v) => !v);
         }}
         aria-label="Security preset"
+        title={current.label}
         aria-expanded={open}
         className={cn(MENU_TRIGGER, open && "bg-ink/5 text-ink")}
       >
         <span className="text-ink-muted">{current.icon}</span>
-        <span className="hidden sm:inline">{current.label}</span>
+        <span className="hidden [@container(min-width:520px)]:inline">{current.label}</span>
         <ChevronDown
           className={cn("h-3.5 w-3.5 text-ink-muted transition-transform", open && "rotate-180")}
         />
@@ -1334,7 +1335,8 @@ export function ChatInput({
           )}
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+        // A size container: labels hide by the composer's width, not the window's.
+        <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1 [container-type:inline-size]">
           <div className="flex min-w-0 items-center gap-0.5">
             <IconButton
               icon={<Plus className="h-4 w-4" />}
@@ -1352,17 +1354,19 @@ export function ChatInput({
               </>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
             <ModelPicker />
-            {micButton}
-            {working ? (
-              <>
-                {queueButtons}
-                {stopButton}
-              </>
-            ) : (
-              sendButton
-            )}
+            <div className="flex shrink-0 items-center gap-1">
+              {micButton}
+              {working ? (
+                <>
+                  {queueButtons}
+                  {stopButton}
+                </>
+              ) : (
+                sendButton
+              )}
+            </div>
           </div>
         </div>
       )}

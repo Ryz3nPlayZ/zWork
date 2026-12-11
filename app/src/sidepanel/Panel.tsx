@@ -566,7 +566,7 @@ function Chat({ onUnpaired }: { onUnpaired: () => void }) {
             placeholder={question ? "Type your answer" : msgs.length ? "Reply to zWork" : "Ask zWork to do something on this page"}
             className="block max-h-40 min-h-[48px] w-full resize-none bg-transparent px-3.5 pt-2.5 text-[14px] leading-[1.5] text-ink outline-none placeholder:text-ink-faint"
           />
-          <div className="flex items-center gap-1 px-2 pb-2">
+          <div className="flex items-center gap-1 px-2 pb-2 [container-type:inline-size]">
             <IconButton label="Add tabs, pictures or files" active={menu === "add"} onClick={() => setMenu(menu === "add" ? null : "add")}>
               <Plus className="h-[18px] w-[18px]" />
             </IconButton>
