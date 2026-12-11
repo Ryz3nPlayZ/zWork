@@ -193,10 +193,11 @@ jobs:
         with:
           workspaces: sidecar-rust -> target
       # tesseract + poppler: scanned-PDF OCR on Linux (doc_extract).
+      # python3-docx: the Word editing test (office.rs).
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config tesseract-ocr poppler-utils
+          sudo apt-get install -y libssl-dev pkg-config tesseract-ocr poppler-utils python3-docx
       - name: Run cargo test
         working-directory: ./sidecar-rust
         run: cargo test
