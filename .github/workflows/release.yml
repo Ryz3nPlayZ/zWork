@@ -19,6 +19,9 @@ permissions:
 env:
   ZWORK_GOOGLE_CLIENT_ID: ${{ secrets.ZWORK_GOOGLE_CLIENT_ID }}
   ZWORK_GOOGLE_CLIENT_SECRET: ${{ secrets.ZWORK_GOOGLE_CLIENT_SECRET }}
+  # Baked into the frontend by Vite (app/src/lib/posthog.ts). Without the
+  # token, shipped builds send no analytics at all.
+  VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: ${{ secrets.POSTHOG_PROJECT_TOKEN }}
 
 jobs:
   verify:
@@ -86,6 +89,9 @@ jobs:
           fi
           if [ -z "${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}" ]; then
             echo "::warning::WINDOWS_CERTIFICATE_THUMBPRINT not set — Windows build will ship UNSIGNED (SmartScreen warning on every install)."
+          fi
+          if [ -z "${{ secrets.POSTHOG_PROJECT_TOKEN }}" ]; then
+            echo "::warning::POSTHOG_PROJECT_TOKEN not set. This release will send no analytics."
           fi
 
   build:
@@ -175,7 +181,8 @@ jobs:
             windows)
               curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_VERSION}/cua-driver-rs-${CUA_VERSION}-windows-x86_64-binary.zip" -o /tmp/cua.zip
               # cua-driver.exe drives UI Automation through cua-driver-uia.exe beside it.
-              unzip -o /tmp/cua.zip cua-driver.exe cua-driver-uia.exe -d app/src-tauri/binaries/
+              # Git Bash doesn't always ship unzip; Windows' own tar reads zips.
+              "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w /tmp/cua.zip)" -C app/src-tauri/binaries cua-driver.exe cua-driver-uia.exe
               ;;
           esac
 
@@ -519,6 +526,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
+          # Tag the commit that was built, not whatever main is when the release step runs.
+          target_commitish: ${{ github.sha }}
           name: zWork ${{ steps.version.outputs.tag }}
           files: dist/*
           body_path: /tmp/release-body.md

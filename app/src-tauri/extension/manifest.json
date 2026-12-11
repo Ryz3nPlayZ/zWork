@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "zWork",
-  "version": "0.4.0",
+  "version": "0.8.1",
   "description": "Chat with zWork next to any web page. It reads the page and does the clicking and typing for you, through the zWork app on your computer.",
   "icons": {
     "16": "icons/16.png",

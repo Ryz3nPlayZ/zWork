@@ -45,6 +45,10 @@ def main() -> int:
         "app/src-tauri/Cargo.toml": cargo_version,
         # The sidecar reports this to the hosted router as the app version.
         "sidecar-rust/Cargo.toml": read_cargo_version(ROOT / "sidecar-rust/Cargo.toml"),
+        # The Chrome extension reports this so Settings can say when it's out of date.
+        "app/src-tauri/extension/manifest.json": json.loads(
+            (ROOT / "app/src-tauri/extension/manifest.json").read_text(encoding="utf-8")
+        )["version"],
     }
     # The Homebrew cask left this repo in v0.5.2; check it only if it returns.
     cask = ROOT / "Casks/zwork.rb"

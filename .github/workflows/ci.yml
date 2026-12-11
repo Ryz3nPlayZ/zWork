@@ -12,8 +12,32 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests that only touch .claude/, docs/ or Markdown skip the build
+  # and test jobs below. Skipped jobs count as passed, so they never block a
+  # merge. Pushes to main always run everything.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then echo code=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          # HEAD is the PR's merge commit; HEAD^1 is its base.
+          if git diff --name-only HEAD^1 HEAD | grep -qvE '^(\.claude/|docs/)|\.md$'; then
+            echo code=true >> "$GITHUB_OUTPUT"
+          else
+            echo code=false >> "$GITHUB_OUTPUT"
+          fi
+
   frontend-lint:
     name: Frontend Lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +75,8 @@ jobs:
     # recovery, menus on screen, one attachment, plus axe accessibility scans.
     # Screenshots of every flow are in the e2e-report artifact. docs/TESTING.md.
     name: User flows (e2e + accessibility)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -129,6 +155,8 @@ jobs:
     # admin-web compiles app/src/components/admin and page/ directly, so an
     # app change can break the dashboard without touching admin-web/.
     name: Admin dashboard build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -151,6 +179,8 @@ jobs:
 
   sidecar-tests:
     name: Sidecar Rust Tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -173,6 +203,8 @@ jobs:
     # The sidecar runs PowerShell, taskkill and Windows paths there; the
     # ubuntu job above can't compile or exercise any of that.
     name: Sidecar Windows tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -218,7 +250,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/res/binaries"
           curl -fsSL https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.5.7/cua-driver-rs-0.5.7-windows-x86_64-binary.zip -o "$RUNNER_TEMP/cua.zip"
-          unzip -o "$RUNNER_TEMP/cua.zip" -d "$RUNNER_TEMP/res/binaries"
+          # Git Bash doesn't always ship unzip, and its GNU tar can't read zips; Windows' own tar can.
+          "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$RUNNER_TEMP/cua.zip" -C "$RUNNER_TEMP/res/binaries"
           ZWORK_RESOURCES="$RUNNER_TEMP/res" cargo test -- --ignored --nocapture real_driver
       # Git Bash puts GNU tar first on PATH, which the installer must not pick up.
       - name: Managed Python/Node runtime from scratch
@@ -230,6 +263,8 @@ jobs:
 
   cloud-api-check:
     name: Cloud API tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -249,6 +284,8 @@ jobs:
 
   tauri-check:
     name: Tauri app cargo check
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -302,6 +339,8 @@ jobs:
     # The desktop shell has Windows-only code (taskkill, CREATE_NO_WINDOW,
     # %LOCALAPPDATA% logs) that the ubuntu check never compiles.
     name: Tauri app cargo check (Windows)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

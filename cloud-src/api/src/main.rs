@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 mod admin_insights;
 mod log_reports;
+mod error_reports;
 
 #[derive(Clone)]
 struct AppState {
@@ -161,6 +162,20 @@ struct GatewayConfig {
     /// Send runs with a new image to the Vision route (Gemini). Off: they
     /// stay on Flash, whose models read images too.
     vision_for_images: bool,
+    /// Free-plan runs go to OpenRouter's free models, with paid Flash as
+    /// failover. `ROUTER_FREE_MODELS=0` turns it off.
+    free_models: bool,
+    /// Free-route calls a user gets per UTC day before their runs go to
+    /// Flash (`ROUTER_FREE_PER_USER_DAILY`), so one user can't drain the
+    /// account's shared free limit.
+    free_per_user_daily: i64,
+    /// The free models, in try order (`ROUTER_FREE_MODEL_LIST`, comma
+    /// separated; default `FREE_MODELS`).
+    free_model_list: Vec<String>,
+    /// NVIDIA's API (build.nvidia.com), used only by the team models (see
+    /// `TEAM_MODELS`). Empty (the default): the team models are off.
+    nvidia_api_key: String,
+    nvidia_base_url: String,
     /// How far past the budget a run already under way may go.
     continuation_headroom: f64,
     /// Dollars per usage unit shown in the app (≈ one typical Flash message).
@@ -276,9 +291,12 @@ struct HostedTier {
 /// The hosted lineup: `zwork-auto` (every plan) routes each run to the
 /// cheapest model that can do it; `zwork-apex` is the strongest model, for
 /// Pro and Max. Usage is metered in dollars of OpenRouter cost, so a route's
-/// weight is simply what it costs (see `enforce_usage`).
+/// weight is simply what it costs (see `enforce_usage`). `zwork-free` only
+/// ever runs on the `:free` models (no paid fallback, no escalation), so it
+/// never touches the allowance; see `zwork_free_gate`.
 const HOSTED_TIERS: &[HostedTier] = &[
     HostedTier { alias: "zwork-auto", plan: "free" },
+    HostedTier { alias: "zwork-free", plan: "free" },
     HostedTier { alias: "zwork-apex", plan: "pro" },
 ];
 
@@ -292,6 +310,7 @@ fn hosted_tier(model: &str) -> Option<&'static HostedTier> {
         | "z-ai/glm-5.3-flash" | "gemma4:31b" | "llama-3.2-90b-vision"
         | "meta-llama/llama-4-scout-17b-16e-instruct" => "zwork-auto",
         "zwork-apex" => "zwork-apex",
+        "zwork-free" => "zwork-free",
         _ => return None,
     };
     HOSTED_TIERS.iter().find(|t| t.alias == alias)
@@ -313,6 +332,78 @@ const GPT_SOL: &str = "openai/gpt-6.2-sol:floor";
 const GPT_LUNA: &str = "openai/gpt-6-luna:floor";
 const GLM_FLASH: &str = "z-ai/glm-5.3-flash:floor";
 const CLAUDE_HAIKU: &str = "anthropic/claude-haiku-5.5:floor";
+/// OpenRouter free models, in try order. No charge, but one limit for the
+/// whole account (20 a minute; 1,000 a day once $10 of credits was bought),
+/// so paid Flash backs them up. `ROUTER_FREE_MODEL_LIST` overrides it.
+const FREE_MODELS: &[&str] = &[
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-31b-it:free",
+];
+
+fn free_model_list(env: Option<&str>) -> Vec<String> {
+    let (list, dropped): (Vec<String>, Vec<String>) =
+        env.unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).partition(|m| m.ends_with(":free"));
+    // A typo must never send free users to a paid model nobody bills them for.
+    if !dropped.is_empty() {
+        warn!("ROUTER_FREE_MODEL_LIST: ignoring {dropped:?}, only :free models are allowed");
+    }
+    if list.is_empty() { FREE_MODELS.iter().map(|m| m.to_string()).collect() } else { list }
+}
+
+/// Team-only models, served by NVIDIA's API: (app id, NVIDIA id, name).
+/// NVIDIA's free API is for prototyping and may use prompts for training, so
+/// only accounts with team access that accepted the notice reach them (see
+/// `team_gate`), and their calls are logged with route `team` at $0.
+const TEAM_MODELS: &[(&str, &str, &str)] = &[
+    ("zwork-team-kimi", "moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro"),
+    ("zwork-team-glm", "z-ai/glm-5.3-flash", "GLM 5.3 Flash"),
+    ("zwork-team-mistral", "mistralai/mistral-large-4-1t-a52b", "Mistral Large 4"),
+    ("zwork-team-minimax", "minimaxai/minimax-m3.1-flash", "MiniMax M3.1 Flash"),
+    ("zwork-team-nemotron", "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra"),
+];
+const TEAM_TIER: HostedTier = HostedTier { alias: "zwork-team", plan: "free" };
+
+/// The NVIDIA ids to try for a team model id: the one asked for, then the
+/// other team models as failover. `None` for anything that isn't a team model.
+fn team_candidates(model: &str) -> Option<Vec<String>> {
+    let first = TEAM_MODELS.iter().find(|(id, _, _)| *id == model)?.1;
+    Some(std::iter::once(first).chain(TEAM_MODELS.iter().map(|t| t.1).filter(|m| *m != first)).map(str::to_string).collect())
+}
+
+/// Whether this caller may use the team models: the server has an NVIDIA key,
+/// the account has team access, and it accepted the notice.
+fn team_gate(key_set: bool, user: Option<&AppUser>) -> Result<(), (StatusCode, String)> {
+    let deny = |why: &str| Err((StatusCode::FORBIDDEN, why.to_string()));
+    match user {
+        _ if !key_set => deny("team_models_off"),
+        None => deny("team_access_required"),
+        Some(u) if !u.team_access => deny("team_access_required"),
+        Some(u) if !u.team_accepted => deny("team_disclosure_required"),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Fill in the team models an account sees: all of them with access and a
+/// key, none otherwise.
+fn with_team_models(nvidia_key: &str, mut user: AppUser) -> AppUser {
+    user.team_models = if user.team_access && !nvidia_key.is_empty() {
+        TEAM_MODELS.iter().map(|(id, _, name)| TeamModel { id: id.to_string(), name: name.to_string() }).collect()
+    } else {
+        Vec::new()
+    };
+    user
+}
+
+/// OpenRouter's provider, pointed at NVIDIA's API with its own key.
+fn nvidia_provider(gw: &GatewayConfig, openrouter: &GatewayProvider) -> GatewayProvider {
+    GatewayProvider {
+        name: "NVIDIA".to_string(),
+        base_url: gw.nvidia_base_url.clone(),
+        api_key: gw.nvidia_api_key.clone(),
+        ..openrouter.clone()
+    }
+}
 
 /// Which model serves a run. Chosen on the run's first call and stored on
 /// every request (`gateway_requests.route`), so a run stays on one model and
@@ -332,6 +423,9 @@ enum Route {
     AbGlm,
     /// The `zwork-apex` tier.
     Apex,
+    /// Free-plan runs: OpenRouter's free models (see `route_models`), then
+    /// paid Flash.
+    Free,
 }
 
 impl Route {
@@ -344,6 +438,7 @@ impl Route {
             Route::AbHaiku => "ab-haiku",
             Route::AbGlm => "ab-glm",
             Route::Apex => "apex",
+            Route::Free => "free",
         }
     }
 
@@ -356,6 +451,7 @@ impl Route {
             "ab-haiku" => Route::AbHaiku,
             "ab-glm" => Route::AbGlm,
             "apex" => Route::Apex,
+            "free" => Route::Free,
             _ => return None,
         })
     }
@@ -370,6 +466,8 @@ impl Route {
             Route::AbHaiku => &[CLAUDE_HAIKU, DEEPSEEK_FLASH],
             Route::AbGlm => &[GLM_FLASH, DEEPSEEK_FLASH],
             Route::Apex => &[GPT_SOL],
+            // The paid fallback; `route_models` puts the free models first.
+            Route::Free => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
         }
     }
 }
@@ -620,6 +718,67 @@ async fn free_escalations_used(state: &AppState, user_id: &str) -> Result<i64, S
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// The user's free-route calls since midnight UTC (uses the user/created_at
+/// index). A failed lookup counts as 0: the free route costs us nothing.
+async fn free_calls_today(state: &AppState, user_id: &str) -> i64 {
+    let midnight = Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap_or_default().and_utc();
+    sqlx::query_scalar("SELECT COUNT(*) FROM gateway_requests WHERE user_id = $1 AND created_at >= $2 AND route = 'free'")
+        .bind(user_id)
+        .bind(midnight)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0)
+}
+
+/// Whether a user still gets the free route today.
+fn free_route_allowed(used_today: i64, cap: i64) -> bool {
+    used_today < cap
+}
+
+/// `zwork-free` never falls back to a billed model, so whatever would have
+/// moved a `zwork-auto` run to Flash refuses it instead, with a code the app
+/// turns into plain words.
+async fn zwork_free_gate(state: &AppState, user: Option<&AppUser>, body: &Value) -> Result<(), (StatusCode, String)> {
+    let Some(user) = user else {
+        return Err((StatusCode::UNAUTHORIZED, "not_signed_in".to_string()));
+    };
+    if !state.gateway.free_models || state.gateway.free_model_list.is_empty() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "free_models_off".to_string()));
+    }
+    // We can't confirm the free models read images, and a 404 would hold the
+    // model for everyone (`free_hold`).
+    if latest_has_images(body) {
+        return Err((StatusCode::BAD_REQUEST, "free_model_no_images".to_string()));
+    }
+    // Every free model on hold (say OpenRouter's account-wide limit): refuse
+    // before the request row is written, so a call that can't be answered
+    // doesn't use up one of the user's free calls for the day.
+    let all_on_hold = {
+        let holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+        all_free_on_hold(&holds, &state.gateway.free_model_list, Utc::now())
+    };
+    if all_on_hold {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string()));
+    }
+    if !free_route_allowed(free_calls_today(state, &user.user_id).await, state.gateway.free_per_user_daily) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "free_daily_limit_reached".to_string()));
+    }
+    Ok(())
+}
+
+/// Whether no free model can be tried right now.
+fn all_free_on_hold(holds: &std::collections::BTreeMap<String, DateTime<Utc>>, models: &[String], now: DateTime<Utc>) -> bool {
+    !models.is_empty() && models.iter().all(|m| free_on_hold(holds, m, now).is_some())
+}
+
+/// The cheap route a run starts on. Signed-in free users run on the free
+/// models (unless `ROUTER_FREE_MODELS=0`); the public demo (no user) and
+/// paid plans stay on Flash. A call with an image in its newest messages
+/// also stays on Flash: we can't confirm the free models read images.
+fn base_route(signed_in: bool, paid: bool, free_models: bool, has_images: bool) -> Route {
+    if signed_in && !paid && free_models && !has_images { Route::Free } else { Route::Flash }
+}
+
 /// Pick the route for a request, and say why (stored with the request).
 ///
 /// - `zwork-apex` is always Sol.
@@ -646,12 +805,21 @@ async fn choose_route(
     if tier.alias == "zwork-apex" {
         return (Route::Apex, serde_json::json!({ "reason": "apex" }));
     }
+    if tier.alias == "zwork-free" {
+        return (Route::Free, serde_json::json!({ "reason": "zwork_free" }));
+    }
     let has_tools = request_has_tools(body);
     // Every Flash model reads images, so a screenshot only moves a run to
     // the Vision route when `ROUTER_VISION_FOR_IMAGES` is on.
     let has_images = latest_has_images(body);
     let to_vision = has_images && state.gateway.vision_for_images;
     let paid = user.is_some_and(|u| plan_rank(&u.tier) > 0);
+    let mut base = base_route(user.is_some(), paid, state.gateway.free_models, has_images);
+    if let (Route::Free, Some(u)) = (base, user) {
+        if !free_route_allowed(free_calls_today(state, &u.user_id).await, state.gateway.free_per_user_daily) {
+            base = Route::Flash;
+        }
+    }
 
     let (prior, calls_in_run): (Option<String>, i64) = match user {
         Some(u) => sqlx::query_as(
@@ -670,7 +838,10 @@ async fn choose_route(
         .unwrap_or((None, 0)),
         None => (None, 0),
     };
-    let prior = prior.as_deref().and_then(Route::parse);
+    // Free and Flash runs follow `base`, so ROUTER_FREE_MODELS=0 or an upgrade
+    // mid-run moves a run to Flash, and a free run that went to Flash for a
+    // screenshot comes back to Free on its next text-only call.
+    let prior = prior.as_deref().and_then(Route::parse).map(|r| if matches!(r, Route::Free | Route::Flash) { base } else { r });
 
     let can_escalate = || async {
         match user {
@@ -703,13 +874,13 @@ async fn choose_route(
             .await
             .unwrap_or((None, 0, true));
             if should_hand_back(first.as_deref(), escalated_calls, handed_back, has_images, after) {
-                return (Route::Flash, serde_json::json!({ "reason": "handback", "escalated_calls": escalated_calls }));
+                return (base, serde_json::json!({ "reason": "handback", "escalated_calls": escalated_calls }));
             }
         }
         return (Route::Escalated, serde_json::json!({ "reason": "sticky" }));
     }
 
-    if let Some(route) = prior.or((kind == RequestKind::Continuation).then_some(Route::Flash)) {
+    if let Some(route) = prior.or((kind == RequestKind::Continuation).then_some(base)) {
         if has_tools {
             let signals = struggle_signals(body);
             if let Some(why) = should_escalate(&signals, calls_in_run, state.gateway.escalate_after_calls) {
@@ -721,7 +892,7 @@ async fn choose_route(
                 }
             }
         }
-        if to_vision && matches!(route, Route::Flash | Route::AbLuna | Route::AbHaiku | Route::AbGlm) {
+        if to_vision && matches!(route, Route::Flash | Route::Free | Route::AbLuna | Route::AbHaiku | Route::AbGlm) {
             return (Route::Vision, serde_json::json!({ "reason": "images", "from": route.as_str() }));
         }
         return (route, serde_json::json!({ "reason": "sticky" }));
@@ -738,12 +909,12 @@ async fn choose_route(
         if let Some(ab) = ab_route(run_id, if paid { state.gateway.router_ab_percent } else { 0 }) {
             return (ab, serde_json::json!({ "reason": "ab_test", "classifier_cost_usd": cost }));
         }
-        return (Route::Flash, serde_json::json!({ "reason": "classifier_easy", "classifier_cost_usd": cost }));
+        return (base, serde_json::json!({ "reason": "classifier_easy", "classifier_cost_usd": cost }));
     }
     if to_vision {
         return (Route::Vision, serde_json::json!({ "reason": "images" }));
     }
-    (Route::Flash, serde_json::json!({ "reason": "default" }))
+    (base, serde_json::json!({ "reason": "default" }))
 }
 
 /// The router's only upstream is OpenRouter. It is registered twice: the
@@ -770,15 +941,112 @@ fn load_gateway_providers() -> Vec<GatewayProvider> {
     ]
 }
 
+/// The sticky-routing key: the chat, so turn two lands on the provider that
+/// cached turn one's prefix. A run id changes every turn; it is only the
+/// fallback for callers that don't say which chat they are.
+fn cache_session_id(headers: &HeaderMap, run_id: &str) -> String {
+    header_str(headers, "x-zwork-chat-id").unwrap_or_else(|| run_id.to_string())
+}
+
+/// A route's models in try order: a free run tries the free models first.
+/// `zwork-free` gets only those, so it is never billed.
+fn route_models(free_list: &[String], route: Route, tier: &HostedTier) -> Vec<String> {
+    let free = if route == Route::Free { free_list.to_vec() } else { Vec::new() };
+    if tier.alias == "zwork-free" {
+        return free;
+    }
+    free.into_iter().chain(route.candidates().iter().map(|m| m.to_string())).collect()
+}
+
+/// The error when every candidate failed. On `zwork-free` that means the
+/// free models are busy or rate-limited, which the app says in plain words.
+fn upstreams_failed(tier: &HostedTier, failures: &[String]) -> (StatusCode, String) {
+    if tier.alias == "zwork-free" {
+        return (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string());
+    }
+    (StatusCode::BAD_GATEWAY, format!("router_upstreams_failed: {}", failures.join(" | ")))
+}
+
+/// NVIDIA rejects OpenRouter's own request fields with a 400.
+fn strip_openrouter_fields(body: &mut Value) {
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove("session_id");
+        obj.remove("usage");
+    }
+}
+
+/// Key in `FREE_COOLDOWN` for OpenRouter's own account-wide free limit.
+const FREE_ROUTE: &str = "*";
+
+/// Free models (or `FREE_ROUTE`, all of them) that answered 429, and when to
+/// try again, so a used-up quota isn't hit on every call.
+/// shortcut: in memory, per process; each replica learns a 429 on its own and a restart forgets. Move to the DB if we run several replicas.
+static FREE_COOLDOWN: std::sync::Mutex<std::collections::BTreeMap<String, DateTime<Utc>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// What a failed call to a free model puts on hold, and until when.
+/// - 404 (model gone) or a 429 with `error.metadata.provider_code` (or
+///   `provider_name`, the upstream provider is busy): that model, for 60s.
+/// - Any other 429 is OpenRouter's account limit, shared by every free model:
+///   all of them, until `X-RateLimit-Reset` (epoch ms), or 60s without it.
+fn free_hold(model: &str, status: StatusCode, reset: Option<&str>, body: &str, now: DateTime<Utc>) -> Option<(String, DateTime<Utc>)> {
+    if !model.ends_with(":free") {
+        return None;
+    }
+    if status == StatusCode::NOT_FOUND {
+        return Some((model.to_string(), now + Duration::seconds(60)));
+    }
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    let meta = serde_json::from_str::<Value>(body).ok().and_then(|j| j.pointer("/error/metadata").cloned());
+    let from_provider = meta.is_some_and(|m| ["provider_code", "provider_name"].iter().any(|k| m.get(*k).is_some_and(|v| !v.is_null())));
+    if from_provider {
+        return Some((model.to_string(), now + Duration::seconds(60)));
+    }
+    let until = reset
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        // Seconds if it's too small to be milliseconds.
+        .and_then(|n| if n < 100_000_000_000 { n.checked_mul(1000) } else { Some(n) })
+        .and_then(DateTime::from_timestamp_millis)
+        .filter(|t| *t > now)
+        .unwrap_or(now + Duration::seconds(60));
+    Some((FREE_ROUTE.to_string(), until.min(now + Duration::days(1))))
+}
+
+/// `Some(until)` while a free model is on hold.
+fn free_on_hold(holds: &std::collections::BTreeMap<String, DateTime<Utc>>, model: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !model.ends_with(":free") {
+        return None;
+    }
+    [FREE_ROUTE, model].iter().filter_map(|k| holds.get(*k)).filter(|t| **t > now).max().copied()
+}
+
+/// Skip message for a free model on hold, for the request's failure list.
+fn free_skip(model: &str) -> Option<String> {
+    let holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    free_on_hold(&holds, model, Utc::now()).map(|t| format!("{model}: skipped, free quota used up until {}", t.to_rfc3339()))
+}
+
+/// Remember a 429 or 404 from a free model.
+fn note_free_failure(model: &str, status: StatusCode, reset: Option<&str>, body: &str) {
+    let now = Utc::now();
+    let Some((key, until)) = free_hold(model, status, reset, body, now) else { return };
+    warn!("free model {model} answered {status}; holding {key} until {until}");
+    let mut holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    holds.retain(|_, t| *t > now);
+    holds.insert(key, until);
+}
+
 /// Ask OpenRouter to report the billed cost in the response's `usage`, pass
 /// the effort level through as its unified `reasoning` parameter, and send
-/// the run id as `session_id` so every call of a run goes to the same
+/// `session` as `session_id` so every call of a chat goes to the same
 /// provider and reuses its prompt cache.
-fn prepare_upstream_body(body: &mut Value, model: &str, run_id: &str) {
+fn prepare_upstream_body(body: &mut Value, model: &str, session: &str) {
     let Some(obj) = body.as_object_mut() else { return };
     obj.insert("model".to_string(), Value::String(model.to_string()));
-    if !run_id.is_empty() && !obj.contains_key("session_id") {
-        obj.insert("session_id".to_string(), Value::String(run_id.chars().take(256).collect()));
+    if !session.is_empty() && !obj.contains_key("session_id") {
+        obj.insert("session_id".to_string(), Value::String(session.chars().take(256).collect()));
     }
     obj.insert("usage".to_string(), serde_json::json!({ "include": true }));
     // Effort may arrive as OpenAI's `reasoning_effort`; OpenRouter's own
@@ -880,6 +1148,22 @@ struct AppUser {
     subscription_current_period_end: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    /// Redeemed a team code and wasn't revoked since.
+    #[serde(default)]
+    team_access: bool,
+    /// Accepted the team models notice (see `team_gate`).
+    #[serde(default)]
+    team_accepted: bool,
+    /// Filled by `with_team_models`; empty unless the account can use them.
+    #[sqlx(skip)]
+    #[serde(default)]
+    team_models: Vec<TeamModel>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct TeamModel {
+    id: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -1101,6 +1385,11 @@ struct AdminUserRow {
     scheduled_runs_30d: i64,
     /// App version of the user's latest tagged request.
     app_version: Option<String>,
+    /// Free months of Pro an admin gave: when they end (past = over) and why.
+    free_pro_until: Option<DateTime<Utc>>,
+    free_pro_note: Option<String>,
+    /// Since when they have team access (see TEAM_MODELS); none if never or revoked.
+    team_access_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1331,6 +1620,46 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
         r#"
         ALTER TABLE app_users
         ADD COLUMN IF NOT EXISTS admin_tier TEXT CHECK (admin_tier IN ('free', 'pro', 'max'));
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // Free months of Pro an admin gave. Kept apart from `tier` so Stripe
+    // events never touch them, and read as Pro only while `free_pro_until`
+    // is in the future (see APP_USER_COLUMNS), so they end on their own.
+    sqlx::query(
+        r#"
+        ALTER TABLE app_users
+        ADD COLUMN IF NOT EXISTS free_pro_until TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS free_pro_note TEXT;
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // Team models (see TEAM_MODELS): who has access, who accepted the notice,
+    // and the single-use codes an owner makes in the admin dashboard. Only a
+    // hash of each code is stored.
+    sqlx::query(
+        r#"
+        ALTER TABLE app_users
+        ADD COLUMN IF NOT EXISTS team_access_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS team_disclosure_at TIMESTAMPTZ;
+        "#,
+    )
+    .execute(db)
+    .await?;
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS team_access_codes (
+            code_hash TEXT PRIMARY KEY,
+            created_by TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            expires_at TIMESTAMPTZ NOT NULL,
+            redeemed_by TEXT REFERENCES app_users(user_id) ON DELETE SET NULL,
+            redeemed_at TIMESTAMPTZ
+        );
         "#,
     )
     .execute(db)
@@ -1899,6 +2228,7 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
     .await?;
 
     log_reports::ensure_table(db).await?;
+    error_reports::ensure_table(db).await?;
 
     Ok(())
 }
@@ -1944,18 +2274,15 @@ async fn session_user_from_cookie(state: &AppState, headers: &HeaderMap) -> Opti
 }
 
 async fn app_user_from_desktop_token(state: &AppState, token: &str) -> Option<AppUser> {
-    let user = sqlx::query_as::<_, AppUser>(
+    let user = sqlx::query_as::<_, AppUser>(&format!(
         r#"
-        SELECT u.user_id, u.email, u.name, u.tier, u.coupon_code,
-               u.stripe_customer_id, u.subscription_id, u.subscription_status,
-               u.subscription_price_id, u.subscription_current_period_end,
-               u.created_at, u.updated_at
-        FROM desktop_access_tokens t
-        JOIN app_users u ON u.user_id = t.user_id
-        WHERE t.token = $1
-          AND t.expires_at > NOW()
-        "#,
-    )
+        SELECT {APP_USER_COLUMNS} FROM app_users
+        WHERE user_id = (
+            SELECT user_id FROM desktop_access_tokens
+            WHERE token = $1 AND expires_at > NOW()
+        )
+        "#
+    ))
     .bind(token)
     .fetch_optional(&state.db)
     .await
@@ -2055,9 +2382,15 @@ fn run_id_from_headers(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
-const APP_USER_COLUMNS: &str = "user_id, email, name, tier, coupon_code, \
+/// Every read of a person's plan goes through these columns. `tier` here
+/// counts free months of Pro while they run (`plan_with_free_months` spells
+/// the rule out for the tests); the stored `tier` is what they pay for or an
+/// admin pinned.
+const APP_USER_COLUMNS: &str = "user_id, email, name, \
+     CASE WHEN tier = 'free' AND free_pro_until > NOW() THEN 'pro' ELSE tier END AS tier, coupon_code, \
      stripe_customer_id, subscription_id, subscription_status, \
-     subscription_price_id, subscription_current_period_end, created_at, updated_at";
+     subscription_price_id, subscription_current_period_end, created_at, updated_at, \
+     team_access_at IS NOT NULL AS team_access, team_disclosure_at IS NOT NULL AS team_accepted";
 
 /// Which app_users row a sign-in belongs to.
 #[derive(Debug, PartialEq)]
@@ -2415,6 +2748,18 @@ struct UsageLimits {
     weekly_usd: f64,
 }
 
+/// Free users active this week, who share the weekly pool. Team-only traffic
+/// (route `team`, $0, outside quota) doesn't make someone a pool user.
+const ACTIVE_FREE_USERS_SQL: &str = r#"
+    SELECT COUNT(DISTINCT gr.user_id)
+    FROM gateway_requests gr
+    JOIN app_users au ON au.user_id = gr.user_id
+    WHERE au.tier = 'free'
+      AND (au.free_pro_until IS NULL OR au.free_pro_until <= NOW())
+      AND gr.created_at >= NOW() - INTERVAL '7 days'
+      AND gr.route IS DISTINCT FROM 'team'
+    "#;
+
 /// Pro and Max get a fixed weekly budget. Free users split one weekly pool
 /// evenly across the free users active this week, clamped to a floor (so a
 /// busy week still leaves room for some work) and a ceiling (so a quiet week
@@ -2426,19 +2771,11 @@ async fn resolve_usage_limits(state: &AppState, plan: &str) -> UsageLimits {
         "pro" => g.pro_weekly_usd,
         "max" => g.max_weekly_usd,
         _ => {
-            let active_free: i64 = sqlx::query_scalar(
-                r#"
-                SELECT COUNT(DISTINCT gr.user_id)
-                FROM gateway_requests gr
-                JOIN app_users au ON au.user_id = gr.user_id
-                WHERE au.tier = 'free'
-                  AND gr.created_at >= NOW() - INTERVAL '7 days'
-                "#,
-            )
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(1)
-            .max(1);
+            let active_free: i64 = sqlx::query_scalar(ACTIVE_FREE_USERS_SQL)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(1)
+                .max(1);
             (g.free_pool_weekly_usd / active_free as f64)
                 .clamp(g.free_user_weekly_min_usd, g.free_user_weekly_max_usd)
         }
@@ -2521,6 +2858,11 @@ async fn enforce_usage(
 
     let limits = resolve_usage_limits(state, &user.tier).await;
     let headroom = if is_root { 1.0 } else { state.gateway.continuation_headroom };
+    // `zwork-free` only reaches the $0 free models (`route_models`), so the
+    // spend windows don't apply; its own daily cap is in `zwork_free_gate`.
+    if tier.alias == "zwork-free" {
+        return if is_root { enforce_concurrent_runs(state, user).await } else { Ok(()) };
+    }
     let spent_5h = spent_usd(state, &user.user_id, &user.tier, 5).await.map_err(internal)?;
     let spent_7d = spent_usd(state, &user.user_id, &user.tier, 24 * 7).await.map_err(internal)?;
     if spent_5h >= limits.five_hour_usd * headroom || spent_7d >= limits.weekly_usd * headroom {
@@ -2530,6 +2872,14 @@ async fn enforce_usage(
     if !is_root {
         return Ok(());
     }
+    enforce_concurrent_runs(state, user).await
+}
+
+/// Caps how many root runs one user can have open at once. Team calls run this
+/// too (they skip quota), so one looping user can't drain the shared NVIDIA limit.
+async fn enforce_concurrent_runs(state: &AppState, user: &AppUser) -> Result<(), (StatusCode, String)> {
+    let deny = |code: &str| (StatusCode::TOO_MANY_REQUESTS, code.to_string());
+    let internal = |_: StatusCode| (StatusCode::INTERNAL_SERVER_ERROR, "gateway_rate_limit_failed".to_string());
     let active_roots: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(DISTINCT run_id)
@@ -2659,6 +3009,8 @@ fn estimate_cost(model: &str, input: Option<i64>, output: Option<i64>) -> Option
         "z-ai/glm-5.3" => (0.5625, 2.5),
         "google/gemini-3.8-flash" => (0.375, 1.875),
         "openai/gpt-6.2-sol" => (1.0, 5.0),
+        // Counted, at $0.
+        m if m.ends_with(":free") => (0.0, 0.0),
         _ => return None,
     };
     match (input, output) {
@@ -3113,21 +3465,43 @@ async fn ai_proxy(
         .and_then(|m| m.as_str())
         .unwrap_or("")
         .to_string();
-    let tier = hosted_tier(&requested_model).ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("unsupported_model: {requested_model}"),
-        )
-    })?;
+    // Team models skip the plan and allowance checks (they cost nothing) but
+    // only reach NVIDIA for accounts `team_gate` lets through.
+    let team = team_candidates(&requested_model);
+    let tier = match team {
+        Some(_) => &TEAM_TIER,
+        None => hosted_tier(&requested_model).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("unsupported_model: {requested_model}"),
+            )
+        })?,
+    };
+    if tier.alias == "zwork-free" {
+        zwork_free_gate(&state, app_user.as_ref(), &body_json).await?;
+    }
     match &app_user {
+        _ if team.is_some() => {
+            team_gate(!state.gateway.nvidia_api_key.is_empty(), app_user.as_ref())?;
+            // Quota and spend don't apply to team calls, the concurrent-runs cap does.
+            if let (Some(user), RequestKind::Root) = (&app_user, request_kind) {
+                enforce_concurrent_runs(&state, user).await?;
+            }
+        }
         Some(user) => enforce_usage(&state, user, tier, request_kind).await?,
         None if plan_rank(tier.plan) > 0 => {
             return Err((StatusCode::FORBIDDEN, "model_requires_pro_tier".to_string()));
         }
         None => {}
     }
-    let (route, route_reason) =
-        choose_route(&state, tier, app_user.as_ref(), &run_id, request_kind, &body_json).await;
+    let (route, route_reason, candidates, provider) = match team.clone() {
+        Some(models) => ("team", serde_json::json!({ "reason": "team" }), models, nvidia_provider(&state.gateway, &provider)),
+        None => {
+            let (route, why) =
+                choose_route(&state, tier, app_user.as_ref(), &run_id, request_kind, &body_json).await;
+            (route.as_str(), why, route_models(&state.gateway.free_model_list, route, tier), provider)
+        }
+    };
 
     let request_payload = redact_image_data(&body_json);
     let wants_stream = body_json.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3146,7 +3520,7 @@ async fn ai_proxy(
             .map(|a| a.len() as i32),
         run_trigger: header_str(&headers, "x-zwork-trigger"),
         model_tier: Some(tier.alias.to_string()),
-        route: Some(route.as_str().to_string()),
+        route: Some(route.to_string()),
     };
 
     let request_id = if let Some(user) = &app_user {
@@ -3164,21 +3538,29 @@ async fn ai_proxy(
         None
     };
 
-    let candidates = route.candidates();
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
-        "route": route.as_str(),
+        "route": route,
         "why": route_reason,
         "candidates": candidates,
     });
     let mut failures: Vec<String> = Vec::new();
+    let cache_session = cache_session_id(&headers, &run_id);
 
     for (attempt_index, model_name) in candidates.iter().enumerate() {
+        let model_name = model_name.as_str();
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
+        if let Some(skip) = free_skip(model_name) {
+            failures.push(skip);
+            continue;
+        }
         let mut attempt_body = body_json.clone();
-        prepare_upstream_body(&mut attempt_body, model_name, &run_id);
+        prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
+        if team.is_some() {
+            strip_openrouter_fields(&mut attempt_body);
+        }
         if wants_stream {
             if let Some(obj) = attempt_body.as_object_mut() {
                 obj.insert("stream_options".to_string(), serde_json::json!({ "include_usage": true }));
@@ -3202,7 +3584,10 @@ async fn ai_proxy(
             Err(e) => Some((None, "unreachable", format!("{}:{} unreachable: {}", provider.name, model_name, e))),
             Ok(resp) if !resp.status().is_success() => {
                 let status = resp.status();
-                let detail = resp.text().await.unwrap_or_default().chars().take(500).collect::<String>();
+                let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let text = resp.text().await.unwrap_or_default();
+                note_free_failure(model_name, status, reset.as_deref(), &text);
+                let detail = text.chars().take(500).collect::<String>();
                 Some((Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail)))
             }
             Ok(resp) => {
@@ -3235,7 +3620,8 @@ async fn ai_proxy(
                             total = total.or(t);
                             cost = cost.or_else(|| usage_cost(json));
                         }
-                        let cost = cost.or_else(|| estimate_cost(&model_name, prompt, completion));
+                        // NVIDIA's API is free; never price it as the OpenRouter model of the same name.
+                        let cost = if provider_name == "NVIDIA" { Some(0.0) } else { cost.or_else(|| estimate_cost(&model_name, prompt, completion)) };
                         if let Some(req_id) = request_id {
                             mark_gateway_request_upstream(
                                 &state, req_id, &provider_name, &model_name,
@@ -3279,7 +3665,10 @@ async fn ai_proxy(
                 *response.status_mut() = status;
                 let h = response.headers_mut();
                 h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
-                h.insert(HeaderName::from_static("x-zwork-router-provider"), HeaderValue::from_static("OpenRouter"));
+                h.insert(
+                    HeaderName::from_static("x-zwork-router-provider"),
+                    HeaderValue::from_str(&provider.name).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
+                );
                 h.insert(
                     HeaderName::from_static("x-zwork-router-model"),
                     HeaderValue::from_str(tier.alias).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
@@ -3324,10 +3713,7 @@ async fn ai_proxy(
         ).await;
     }
 
-    Err((
-        StatusCode::BAD_GATEWAY,
-        format!("router_upstreams_failed: {}", failures.join(" | ")),
-    ))
+    Err(upstreams_failed(tier, &failures))
 }
 
 /// Aspect ratios the image models accept (OpenRouter `image_config`).
@@ -3573,6 +3959,9 @@ async fn ai_proxy_anthropic(
             format!("unsupported_model: {requested_model}"),
         )
     })?;
+    if tier.alias == "zwork-free" {
+        zwork_free_gate(&state, app_user.as_ref(), &body_json).await?;
+    }
     match &app_user {
         Some(user) => enforce_usage(&state, user, tier, request_kind).await?,
         None if plan_rank(tier.plan) > 0 => {
@@ -3617,7 +4006,7 @@ async fn ai_proxy_anthropic(
         None
     };
 
-    let candidates = route.candidates();
+    let candidates = route_models(&state.gateway.free_model_list, route, tier);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
@@ -3626,12 +4015,18 @@ async fn ai_proxy_anthropic(
         "candidates": candidates,
     });
     let mut failures: Vec<String> = Vec::new();
+    let cache_session = cache_session_id(&headers, &run_id);
 
     for (attempt_index, model_name) in candidates.iter().enumerate() {
+        let model_name = model_name.as_str();
         let attempt_number = attempt_index as i32 + 1;
         let attempt_started = Utc::now();
+        if let Some(skip) = free_skip(model_name) {
+            failures.push(skip);
+            continue;
+        }
         let mut attempt_body = body_json.clone();
-        prepare_upstream_body(&mut attempt_body, model_name, &run_id);
+        prepare_upstream_body(&mut attempt_body, model_name, &cache_session);
         if let Some(obj) = attempt_body.as_object_mut() {
             obj.insert("stream".to_string(), Value::Bool(true));
         }
@@ -3657,7 +4052,10 @@ async fn ai_proxy_anthropic(
                     Err(e) => (None, "unreachable", format!("{}:{} unreachable: {}", provider.name, model_name, e)),
                     Ok(resp) => {
                         let status = resp.status();
-                        let detail = resp.text().await.unwrap_or_default().chars().take(500).collect::<String>();
+                        let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
+                        let text = resp.text().await.unwrap_or_default();
+                        note_free_failure(model_name, status, reset.as_deref(), &text);
+                        let detail = text.chars().take(500).collect::<String>();
                         tracing::warn!("Anthropic-shape upstream {}:{} returned {} {}", provider.name, model_name, status.as_u16(), detail);
                         (Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail))
                     }
@@ -3752,10 +4150,7 @@ async fn ai_proxy_anthropic(
         ).await;
     }
 
-    Err((
-        StatusCode::BAD_GATEWAY,
-        format!("router_upstreams_failed: {}", failures.join(" | ")),
-    ))
+    Err(upstreams_failed(tier, &failures))
 }
 
 /// Public, no-login chat demo at `POST /api/demo/chat`.
@@ -4180,6 +4575,30 @@ fn effective_plan(admin_tier: Option<&str>, paid_tier: &str) -> String {
     match admin_tier {
         Some(admin) if plan_rank(admin) > plan_rank(paid_tier) => admin.to_string(),
         _ => paid_tier.to_string(),
+    }
+}
+
+/// When free months of Pro end after giving `months` more: counted from the
+/// current end while some are still running, else from now.
+fn free_months_end(
+    current_end: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    months: u32,
+) -> Option<DateTime<Utc>> {
+    current_end
+        .filter(|end| *end > now)
+        .unwrap_or(now)
+        .checked_add_months(chrono::Months::new(months))
+}
+
+/// The plan the app sees: free months lift Free to Pro until they end and
+/// never touch a paid or pinned plan. `tier` is the stored one (what Stripe
+/// and admins set). APP_USER_COLUMNS is what runs; this spells it out for the tests.
+#[cfg(test)]
+fn plan_with_free_months(tier: &str, free_pro_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    match free_pro_until {
+        Some(end) if end > now && tier == "free" => "pro".to_string(),
+        _ => tier.to_string(),
     }
 }
 
@@ -4676,7 +5095,74 @@ async fn session_me(
     let user = resolve_app_user(&state, access)
         .await?
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(Json(user))
+    Ok(Json(with_team_models(&state.gateway.nvidia_api_key, user)))
+}
+
+/// The signed-in account, or the status to refuse with.
+async fn signed_in_user(state: &AppState, headers: &HeaderMap) -> Result<AppUser, (StatusCode, String)> {
+    let access = ensure_gateway_access(state, headers)
+        .await
+        .map_err(|status| (status, "access_denied".to_string()))?;
+    resolve_app_user(state, access)
+        .await
+        .map_err(|status| (status, "user_lookup_failed".to_string()))?
+        .ok_or((StatusCode::UNAUTHORIZED, "not_signed_in".to_string()))
+}
+
+/// Redeem a single-use team code: the account gets team access, nothing else.
+async fn team_redeem(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CouponRedeemRequest>,
+) -> Result<Json<AppUser>, (StatusCode, String)> {
+    let user = signed_in_user(&state, &headers).await?;
+    let internal = |_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string());
+    let mut tx = state.db.begin().await.map_err(internal)?;
+    let used = sqlx::query(
+        r#"
+        UPDATE team_access_codes SET redeemed_by = $2, redeemed_at = NOW()
+        WHERE code_hash = $1 AND redeemed_at IS NULL AND expires_at > NOW()
+        "#,
+    )
+    .bind(hash_token(&body.code.trim().to_lowercase()))
+    .bind(&user.user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if used.rows_affected() != 1 {
+        return Err((StatusCode::FORBIDDEN, "invalid_access_code".to_string()));
+    }
+    let user: AppUser = sqlx::query_as(&format!(
+        "UPDATE app_users SET team_access_at = NOW(), updated_at = NOW() WHERE user_id = $1 RETURNING {APP_USER_COLUMNS}"
+    ))
+    .bind(&user.user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    audit_admin_action(&state, Some(&user.email), "team_access_redeem", Some(&user.user_id), None).await;
+    Ok(Json(with_team_models(&state.gateway.nvidia_api_key, user)))
+}
+
+/// Accept the notice shown before the first use of a team model.
+async fn team_accept(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AppUser>, (StatusCode, String)> {
+    let user = signed_in_user(&state, &headers).await?;
+    let user: AppUser = sqlx::query_as(&format!(
+        r#"
+        UPDATE app_users SET team_disclosure_at = COALESCE(team_disclosure_at, NOW()), updated_at = NOW()
+        WHERE user_id = $1 AND team_access_at IS NOT NULL
+        RETURNING {APP_USER_COLUMNS}
+        "#
+    ))
+    .bind(&user.user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string()))?
+    .ok_or((StatusCode::FORBIDDEN, "team_access_required".to_string()))?;
+    Ok(Json(with_team_models(&state.gateway.nvidia_api_key, user)))
 }
 
 async fn redeem_coupon(
@@ -4710,19 +5196,16 @@ async fn redeem_coupon(
         return Err((StatusCode::FORBIDDEN, "invalid_access_code".to_string()));
     }
 
-    let user = sqlx::query_as::<_, AppUser>(
+    let user = sqlx::query_as::<_, AppUser>(&format!(
         r#"
         UPDATE app_users
         SET tier = CASE WHEN tier = 'max' THEN 'max' ELSE 'pro' END,
             coupon_code = $2,
             updated_at = NOW()
         WHERE user_id = $1
-        RETURNING user_id, email, name, tier, coupon_code,
-                  stripe_customer_id, subscription_id, subscription_status,
-                  subscription_price_id, subscription_current_period_end,
-                  created_at, updated_at
-        "#,
-    )
+        RETURNING {APP_USER_COLUMNS}
+        "#
+    ))
     .bind(&user.user_id)
     .bind(code)
     .fetch_one(&state.db)
@@ -4860,10 +5343,14 @@ async fn admin_list_users(
             COUNT(DISTINCT g.run_id) FILTER (WHERE g.created_at > NOW() - INTERVAL '30 days' AND g.run_trigger = 'schedule')::bigint as scheduled_runs_30d,
             (ARRAY_AGG(g.app_version ORDER BY g.created_at DESC) FILTER (WHERE COALESCE(g.app_version, '') <> ''))[1] as app_version,
             u.stripe_customer_id,
-            u.subscription_status
+            u.subscription_status,
+            u.free_pro_until,
+            u.free_pro_note,
+            u.team_access_at
         FROM app_users u
         LEFT JOIN gateway_requests g ON u.user_id = g.user_id
-        GROUP BY u.user_id, u.email, u.name, u.tier, u.created_at, u.stripe_customer_id, u.subscription_status
+        GROUP BY u.user_id, u.email, u.name, u.tier, u.created_at, u.stripe_customer_id, u.subscription_status,
+                 u.free_pro_until, u.free_pro_note, u.team_access_at
         ORDER BY u.created_at DESC
         "#
     )
@@ -4889,6 +5376,9 @@ async fn admin_list_users(
             runs_30d: row.get("runs_30d"),
             scheduled_runs_30d: row.get("scheduled_runs_30d"),
             app_version: row.get("app_version"),
+            free_pro_until: row.get("free_pro_until"),
+            free_pro_note: row.get("free_pro_note"),
+            team_access_at: row.get("team_access_at"),
         }
     })
     .collect();
@@ -5058,6 +5548,182 @@ async fn admin_update_user_tier(
     .await;
 
     Ok(Json(user))
+}
+
+#[derive(Serialize)]
+struct AdminTeamCode {
+    code: String,
+    expires_at: DateTime<Utc>,
+}
+
+/// Make a single-use code that gives one account team access. Shown once;
+/// only its hash is kept. Unused codes run out after a week.
+async fn admin_create_team_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AdminTeamCode>, StatusCode> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
+    let code = format!("team-{}", &Uuid::new_v4().simple().to_string()[..16]);
+    let expires_at = Utc::now() + chrono::Duration::days(7);
+    sqlx::query("INSERT INTO team_access_codes (code_hash, created_by, expires_at) VALUES ($1, $2, $3)")
+        .bind(hash_token(&code))
+        .bind(actor_email.as_deref())
+        .bind(expires_at)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "team_code_create",
+        None,
+        Some(serde_json::json!({ "code_hash": &hash_token(&code)[..12], "expires_at": expires_at })),
+    )
+    .await;
+    Ok(Json(AdminTeamCode { code, expires_at }))
+}
+
+/// Take team access away. They'd need a new code to get it back.
+async fn admin_revoke_team_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Result<StatusCode, StatusCode> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
+    let was: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"
+        WITH prev AS (SELECT user_id, team_access_at FROM app_users WHERE user_id = $1 FOR UPDATE)
+        UPDATE app_users u SET team_access_at = NULL, updated_at = NOW()
+        FROM prev WHERE u.user_id = prev.user_id
+        RETURNING prev.team_access_at
+        "#,
+    )
+    .bind(&user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "team_access_revoke",
+        Some(&user_id),
+        Some(serde_json::json!({ "had_access_since": was })),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct AdminFreeMonthsRequest {
+    months: u32,
+    note: String,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct AdminFreeMonths {
+    free_pro_until: Option<DateTime<Utc>>,
+    free_pro_note: Option<String>,
+}
+
+/// Give someone free months of Pro, added after any they still have. They
+/// end on their own (see APP_USER_COLUMNS); Stripe events never touch them.
+async fn admin_grant_free_months(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+    Json(body): Json<AdminFreeMonthsRequest>,
+) -> Result<Json<AdminFreeMonths>, (StatusCode, String)> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers)
+        .await
+        .map_err(|status| (status, "forbidden".to_string()))?;
+    let note = body.note.trim();
+    if !(1..=24).contains(&body.months) {
+        return Err((StatusCode::BAD_REQUEST, "months must be 1 to 24".to_string()));
+    }
+    if note.is_empty() || note.chars().count() > 200 {
+        return Err((StatusCode::BAD_REQUEST, "a note of up to 200 characters is required".to_string()));
+    }
+    let internal = |_| (StatusCode::INTERNAL_SERVER_ERROR, "database error".to_string());
+
+    let mut tx = state.db.begin().await.map_err(internal)?;
+    let current: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT free_pro_until FROM app_users WHERE user_id = $1 FOR UPDATE")
+            .bind(&user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?
+            .ok_or((StatusCode::NOT_FOUND, "user not found".to_string()))?;
+    let until = free_months_end(current, Utc::now(), body.months)
+        .ok_or((StatusCode::BAD_REQUEST, "date out of range".to_string()))?;
+    let grant: AdminFreeMonths = sqlx::query_as(
+        r#"
+        UPDATE app_users SET free_pro_until = $2, free_pro_note = $3, updated_at = NOW()
+        WHERE user_id = $1
+        RETURNING free_pro_until, free_pro_note
+        "#,
+    )
+    .bind(&user_id)
+    .bind(until)
+    .bind(note)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "free_months_grant",
+        Some(&user_id),
+        Some(serde_json::json!({
+            "months": body.months,
+            "note": note,
+            "previous_until": current,
+            "until": until,
+        })),
+    )
+    .await;
+
+    Ok(Json(grant))
+}
+
+/// End someone's free months of Pro now. They go back to what they pay for.
+async fn admin_end_free_months(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Result<Json<AdminFreeMonths>, StatusCode> {
+    let (actor_email, _owner) = ensure_owner_or_service_with_actor(&state, &headers).await?;
+    let ended: AdminFreeMonths = sqlx::query_as(
+        r#"
+        WITH prev AS (
+            SELECT user_id, free_pro_until, free_pro_note FROM app_users WHERE user_id = $1 FOR UPDATE
+        )
+        UPDATE app_users u SET free_pro_until = NULL, free_pro_note = NULL, updated_at = NOW()
+        FROM prev WHERE u.user_id = prev.user_id
+        RETURNING prev.free_pro_until, prev.free_pro_note
+        "#,
+    )
+    .bind(&user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    audit_admin_action(
+        &state,
+        actor_email.as_deref(),
+        "free_months_end",
+        Some(&user_id),
+        Some(serde_json::json!({
+            "was_until": ended.free_pro_until,
+            "note": ended.free_pro_note,
+        })),
+    )
+    .await;
+
+    Ok(Json(AdminFreeMonths { free_pro_until: None, free_pro_note: None }))
 }
 
 // ── Admin: operational health metrics ─────────────────────────────────────
@@ -5965,6 +6631,9 @@ async fn admin_metrics_engagement(
                 runs_30d: row.get("runs"),
                 scheduled_runs_30d: row.get("scheduled_runs"),
                 app_version: row.get("app_version"),
+                free_pro_until: None,
+                free_pro_note: None,
+                team_access_at: None,
             }
         })
         .collect();
@@ -8221,6 +8890,19 @@ async fn main() {
                 .unwrap_or(6),
             vision_for_images: std::env::var("ROUTER_VISION_FOR_IMAGES")
                 .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
+            free_models: !std::env::var("ROUTER_FREE_MODELS")
+                .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "no")),
+            free_per_user_daily: std::env::var("ROUTER_FREE_PER_USER_DAILY")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(100),
+            free_model_list: free_model_list(std::env::var("ROUTER_FREE_MODEL_LIST").ok().as_deref()),
+            nvidia_api_key: std::env::var("NVIDIA_API_KEY").unwrap_or_default().trim().to_string(),
+            nvidia_base_url: std::env::var("NVIDIA_BASE_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "https://integrate.api.nvidia.com/v1".to_string()),
             continuation_headroom: env_f64("CONTINUATION_HEADROOM", 1.5),
             usage_unit_usd: env_f64("USAGE_UNIT_USD", 0.008),
             dev_coupon_codes: std::env::var("DEV_COUPON_CODES")
@@ -8328,6 +9010,8 @@ async fn main() {
         // Admin password verification is credential-handling and must be
         // throttled to stop brute-force against ADMIN_PASSWORD.
         .route("/api/admin/verify-password", post(admin_verify_password))
+        // Team codes are guessable only by brute force; keep it slow.
+        .route("/api/team/redeem", post(team_redeem))
         .layer(GovernorLayer {
             config: auth_governor_conf,
         });
@@ -8382,6 +9066,30 @@ async fn main() {
             config: log_governor_conf,
         });
 
+    // Error reports the app sends on its own: no sign-in, so cap them per IP
+    // too (one every 6 seconds, 5 at once) on top of the per-install cap.
+    let error_governor_conf = Arc::new(
+        GovernorConfigBuilder::default()
+            .per_second(6)
+            .burst_size(5)
+            .key_extractor(SmartIpKeyExtractor)
+            .finish()
+            .expect("valid error report governor config"),
+    );
+    let error_governor_limiter = error_governor_conf.limiter().clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            error_governor_limiter.retain_recent();
+        }
+    });
+    let error_report_routes = Router::new()
+        .route("/api/errors/report", post(error_reports::submit))
+        .layer(GovernorLayer {
+            config: error_governor_conf,
+        });
+
     // Snapshot GitHub release downloads hourly so the admin downloads chart
     // has a daily series even on days nobody opens the dashboard.
     let snapshot_state = state.clone();
@@ -8410,6 +9118,7 @@ async fn main() {
         .route("/api/billing/checkout", post(billing_checkout))
         .route("/api/billing/portal", post(billing_portal))
         .route("/api/dev/redeem-coupon", post(redeem_coupon))
+        .route("/api/team/accept", post(team_accept))
         .route("/api/desktop/auth/start", get(desktop_auth_start))
         .route("/api/auth/desktop/google", get(desktop_google_auth_start))
         .route("/api/auth/callback/google", get(desktop_google_callback))
@@ -8441,8 +9150,15 @@ async fn main() {
             "/api/admin/users/:user_id/tier",
             put(admin_update_user_tier),
         )
+        .route(
+            "/api/admin/users/:user_id/free-months",
+            post(admin_grant_free_months).delete(admin_end_free_months),
+        )
         .route("/api/admin/audit", get(admin_audit_list))
+        .route("/api/admin/team-codes", post(admin_create_team_code))
+        .route("/api/admin/users/:user_id/team-access", delete(admin_revoke_team_access))
         .route("/api/admin/log-reports/:code", get(log_reports::admin_get))
+        .route("/api/admin/errors", get(error_reports::admin_list))
         // Composio proxy
         .route("/api/composio/status", get(composio_status))
         .route("/api/composio/accounts", get(composio_accounts))
@@ -8468,6 +9184,7 @@ async fn main() {
         .merge(auth_routes)
         .merge(demo_routes)
         .merge(log_report_routes)
+        .merge(error_report_routes)
         .layer(cors)
         .layer(
             TraceLayer::new_for_http()
@@ -8485,6 +9202,79 @@ async fn main() {
 mod router_tests {
     use super::*;
 
+    fn team_user(access: bool, accepted: bool) -> AppUser {
+        AppUser {
+            user_id: "u1".into(),
+            email: "a@b.c".into(),
+            name: "A".into(),
+            tier: "free".into(),
+            coupon_code: None,
+            stripe_customer_id: None,
+            subscription_id: None,
+            subscription_status: None,
+            subscription_price_id: None,
+            subscription_current_period_end: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            team_access: access,
+            team_accepted: accepted,
+            team_models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn team_models_need_a_key_access_and_the_notice() {
+        let forbidden = |r: Result<(), (StatusCode, String)>, why: &str| {
+            assert_eq!(r.unwrap_err(), (StatusCode::FORBIDDEN, why.to_string()));
+        };
+        // No NVIDIA key on the server: off for everyone, even the team.
+        forbidden(team_gate(false, Some(&team_user(true, true))), "team_models_off");
+        // Signed out, never redeemed a code, or revoked (access cleared).
+        forbidden(team_gate(true, None), "team_access_required");
+        forbidden(team_gate(true, Some(&team_user(false, true))), "team_access_required");
+        // Access but the notice not accepted yet.
+        forbidden(team_gate(true, Some(&team_user(true, false))), "team_disclosure_required");
+        assert!(team_gate(true, Some(&team_user(true, true))).is_ok());
+    }
+
+    #[test]
+    fn team_only_traffic_does_not_count_as_a_free_pool_user() {
+        assert!(ACTIVE_FREE_USERS_SQL.contains("gr.route IS DISTINCT FROM 'team'"));
+    }
+
+    #[test]
+    fn team_models_are_listed_only_with_access_and_a_key() {
+        assert!(with_team_models("", team_user(true, true)).team_models.is_empty());
+        assert!(with_team_models("nv", team_user(false, false)).team_models.is_empty());
+        let listed = with_team_models("nv", team_user(true, false)).team_models;
+        assert_eq!(listed.len(), TEAM_MODELS.len());
+        assert!(listed.iter().all(|m| team_candidates(&m.id).is_some()));
+        // The session JSON the app reads.
+        let json = serde_json::to_value(with_team_models("nv", team_user(true, true))).unwrap();
+        assert_eq!(json["team_models"][0]["id"], "zwork-team-kimi");
+        assert_eq!(json["team_accepted"], true);
+    }
+
+    #[test]
+    fn team_ids_only_route_to_nvidia_through_the_team_path() {
+        // Not a hosted tier, so the Anthropic endpoint and the plan router
+        // refuse them; and nothing else is a team model.
+        for (id, _, _) in TEAM_MODELS {
+            assert!(hosted_tier(id).is_none());
+        }
+        assert!(team_candidates("zwork-auto").is_none());
+        assert!(team_candidates("moonshotai/kimi-k3.1-pro").is_none());
+        // The model asked for first, the other team models as failover.
+        let c = team_candidates("zwork-team-glm").unwrap();
+        assert_eq!(c[0], "z-ai/glm-5.3-flash");
+        assert_eq!(c.len(), TEAM_MODELS.len());
+        assert!(c.iter().all(|m| !m.contains(":floor") && !m.ends_with(":free")));
+        let mut body = serde_json::json!({ "model": "x" });
+        prepare_upstream_body(&mut body, "x", "run-1");
+        strip_openrouter_fields(&mut body);
+        assert!(body.get("session_id").is_none() && body.get("usage").is_none());
+    }
+
     #[test]
     fn stripe_renewal_keeps_a_hand_set_plan() {
         // The bug: admin set Max on a Pro subscriber, the monthly renewal
@@ -8497,6 +9287,41 @@ mod router_tests {
         assert_eq!(effective_plan(Some("free"), "pro"), "pro");
         // A comp outlives a cancelled subscription.
         assert_eq!(effective_plan(Some("pro"), "free"), "pro");
+    }
+
+    #[test]
+    fn free_months_of_pro() {
+        let day = chrono::Duration::days(1);
+        let now = DateTime::parse_from_rfc3339("2026-01-31T12:00:00Z").unwrap().with_timezone(&Utc);
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+
+        // Grant: months from now (month ends clamp, Jan 31 + 1 = Feb 28).
+        let until = free_months_end(None, now, 1).unwrap();
+        assert_eq!(until, at("2026-02-28T12:00:00Z"));
+        assert_eq!(plan_with_free_months("free", Some(until), now), "pro");
+
+        // Extend: from the current end, not from now.
+        assert_eq!(free_months_end(Some(at("2026-05-01T00:00:00Z")), now, 2), Some(at("2026-07-01T00:00:00Z")));
+        // An old grant that already ended: from now again.
+        assert_eq!(free_months_end(Some(now - day), now, 2), Some(at("2026-03-31T12:00:00Z")));
+
+        // Expiry: back to what they pay for, no cron needed.
+        assert_eq!(plan_with_free_months("free", Some(until), until), "free");
+        assert_eq!(plan_with_free_months("pro", Some(now - day), now), "pro");
+
+        // Never lowers a paid or pinned plan.
+        assert_eq!(plan_with_free_months("max", Some(until), now), "max");
+        assert_eq!(plan_with_free_months("pro", Some(until), now), "pro");
+
+        // Stripe renewal or cancellation rewrites only `tier`; the grant holds
+        // until its end, then they get what the subscription pays for.
+        for stripe in ["free", "pro"] {
+            let tier = effective_plan(None, stripe);
+            assert_eq!(plan_with_free_months(&tier, Some(until), now), "pro");
+            assert_eq!(plan_with_free_months(&tier, Some(until), until + day), stripe);
+        }
+        let max = effective_plan(None, "max");
+        assert_eq!(plan_with_free_months(&max, Some(until), now), "max");
     }
 
     #[test]
@@ -8594,6 +9419,41 @@ mod router_tests {
     }
 
     #[test]
+    fn zwork_free_refuses_when_every_free_model_is_on_hold() {
+        let now = Utc::now();
+        let models = vec!["a/x:free".to_string(), "b/y:free".to_string()];
+        let mut holds = std::collections::BTreeMap::new();
+        assert!(!all_free_on_hold(&holds, &models, now));
+        holds.insert("a/x:free".to_string(), now + Duration::seconds(60));
+        assert!(!all_free_on_hold(&holds, &models, now), "one model still free to try");
+        holds.insert("b/y:free".to_string(), now + Duration::seconds(60));
+        assert!(all_free_on_hold(&holds, &models, now));
+        let mut account = std::collections::BTreeMap::new();
+        account.insert(FREE_ROUTE.to_string(), now + Duration::seconds(60));
+        assert!(all_free_on_hold(&account, &models, now), "account-wide hold covers every model");
+        account.insert(FREE_ROUTE.to_string(), now - Duration::seconds(1));
+        assert!(!all_free_on_hold(&account, &models, now), "an expired hold doesn't count");
+    }
+
+    #[test]
+    fn zwork_free_only_tries_free_models() {
+        let free_tier = hosted_tier("zwork-free").unwrap();
+        assert_eq!(free_tier.plan, "free");
+        let list = free_model_list(None);
+        let models = route_models(&list, Route::Free, free_tier);
+        assert_eq!(models, list);
+        assert!(!models.is_empty() && models.iter().all(|m| m.ends_with(":free")));
+        // With nothing free to try it tries nothing, rather than paid Flash.
+        assert!(route_models(&[], Route::Free, free_tier).is_empty());
+        // zwork-auto keeps its paid fallback.
+        let auto = hosted_tier("zwork-auto").unwrap();
+        assert!(route_models(&list, Route::Free, auto).len() > list.len());
+        let (status, code) = upstreams_failed(free_tier, &["x".into()]);
+        assert_eq!((status, code.as_str()), (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy"));
+        assert_eq!(upstreams_failed(auto, &["x".into()]).0, StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
     fn tiers_resolve_aliases_and_legacy_ids() {
         for old in ["zwork-flash", "zwork-pro", "zwork-ultra", "zwork-ultimate", "z-ai/glm-5.3-flash"] {
             assert_eq!(hosted_tier(old).unwrap().alias, "zwork-auto");
@@ -8604,10 +9464,104 @@ mod router_tests {
             assert_eq!(Route::parse(route.as_str()), Some(route));
             assert!(route.candidates().iter().all(|m| m.ends_with(":floor")));
         }
+        // The free route falls back to the whole paid Flash lineup, so a
+        // spent free quota never fails the request.
+        assert_eq!(Route::parse("free"), Some(Route::Free));
+        assert_eq!(Route::Free.candidates(), Route::Flash.candidates());
         assert_eq!(Route::Flash.candidates(), [GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH]);
         assert_eq!(Route::AbHaiku.candidates()[0], CLAUDE_HAIKU);
         assert_eq!(Route::Escalated.candidates()[0], MIMO_PRO);
         assert_eq!(Route::Vision.candidates()[0], GEMINI_FLASH);
+    }
+
+    #[test]
+    fn free_model_list_defaults_and_env_override() {
+        assert_eq!(free_model_list(None), FREE_MODELS);
+        assert_eq!(free_model_list(Some(" ")), FREE_MODELS);
+        assert_eq!(free_model_list(Some("a:free, b:free,")), ["a:free", "b:free"]);
+        // Paid ids (typos included) are dropped; none left means the default.
+        assert_eq!(free_model_list(Some("a:free, z-ai/glm-5.3, b:fre")), ["a:free"]);
+        assert_eq!(free_model_list(Some("z-ai/glm-5.3")), FREE_MODELS);
+        assert!(FREE_MODELS.iter().all(|m| m.ends_with(":free")));
+        assert_eq!(FREE_MODELS[0], "nvidia/nemotron-3-ultra-550b-a55b:free");
+    }
+
+    #[test]
+    fn openrouter_429_holds_every_free_model_until_reset() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let reset_ms = (now + Duration::minutes(5)).timestamp_millis().to_string();
+        let body = r#"{"error":{"code":429,"message":"Rate limit exceeded: free-models-per-day"}}"#;
+        let hold = |reset: Option<&str>, body: &str| free_hold("a:free", StatusCode::TOO_MANY_REQUESTS, reset, body, now).unwrap();
+        let (key, until) = hold(Some(&reset_ms), body);
+        assert_eq!((key.as_str(), until), (FREE_ROUTE, now + Duration::minutes(5)));
+        // Seconds also read right; a missing or stale header holds for 60s.
+        let reset_s = (now + Duration::minutes(5)).timestamp().to_string();
+        assert_eq!(hold(Some(&reset_s), body).1, now + Duration::minutes(5));
+        assert_eq!(hold(None, body).1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("1"), "").1, now + Duration::seconds(60));
+        // Odd values can't overflow; they fall back to 60s or the 1-day cap.
+        assert_eq!(hold(Some(&i64::MIN.to_string()), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("-99999999999"), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some(&i64::MAX.to_string()), "").1, now + Duration::seconds(60));
+        assert_eq!(hold(Some("99999999999"), "").1, now + Duration::days(1));
+        // Other errors and paid models hold nothing.
+        assert!(free_hold("a:free", StatusCode::BAD_GATEWAY, None, "", now).is_none());
+        assert!(free_hold(DEEPSEEK_FLASH, StatusCode::TOO_MANY_REQUESTS, None, "", now).is_none());
+
+        let holds = std::collections::BTreeMap::from([(key, until)]);
+        assert_eq!(free_on_hold(&holds, "b:free", now), Some(until));
+        assert_eq!(free_on_hold(&holds, "b:free", until), None); // reset reached
+        assert_eq!(free_on_hold(&holds, DEEPSEEK_FLASH, now), None); // paid models never wait
+    }
+
+    #[test]
+    fn provider_429_holds_only_that_model_briefly() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let body = r#"{"error":{"code":429,"message":"Provider returned error","metadata":{"provider_code":429,"provider_name":"Chutes"}}}"#;
+        let (key, until) = free_hold("a:free", StatusCode::TOO_MANY_REQUESTS, Some("99999999999999"), body, now).unwrap();
+        assert_eq!((key.as_str(), until), ("a:free", now + Duration::seconds(60)));
+        // A free model that's gone (404) is held the same way.
+        assert_eq!(free_hold("a:free", StatusCode::NOT_FOUND, None, "", now), Some(("a:free".to_string(), now + Duration::seconds(60))));
+        let holds = std::collections::BTreeMap::from([(key, until)]);
+        assert!(free_on_hold(&holds, "a:free", now).is_some());
+        assert!(free_on_hold(&holds, "b:free", now).is_none());
+    }
+
+    #[test]
+    fn free_route_has_a_daily_cap_per_user() {
+        assert!(free_route_allowed(0, 100));
+        assert!(free_route_allowed(99, 100));
+        assert!(!free_route_allowed(100, 100));
+        assert!(!free_route_allowed(0, 0)); // cap 0: nobody gets the free route
+    }
+
+    #[test]
+    fn free_calls_are_counted_at_zero_cost() {
+        assert_eq!(estimate_cost("google/gemma-4-31b-it:free", Some(1000), Some(1000)), Some(0.0));
+    }
+
+    #[test]
+    fn free_plan_starts_on_free_models_unless_turned_off() {
+        assert_eq!(base_route(true, false, true, false), Route::Free);
+        assert_eq!(base_route(true, false, false, false), Route::Flash); // ROUTER_FREE_MODELS=0
+        assert_eq!(base_route(true, true, true, false), Route::Flash); // paid plan
+        assert_eq!(base_route(false, false, true, false), Route::Flash); // public demo
+    }
+
+    #[test]
+    fn free_plan_calls_with_a_new_image_go_to_flash() {
+        let screenshot = serde_json::json!({ "messages": [
+            { "role": "user", "content": "what's on my screen?" },
+            { "role": "assistant", "content": "", "tool_calls": [{ "id": "c1" }] },
+            { "role": "tool", "tool_call_id": "c1", "content": [{ "type": "image_url", "image_url": { "url": "data:image/png;base64,AA" } }] },
+        ]});
+        let mut later = screenshot.clone();
+        let msgs = later["messages"].as_array_mut().unwrap();
+        msgs.push(serde_json::json!({ "role": "assistant", "content": "It shows a spreadsheet." }));
+        msgs.push(serde_json::json!({ "role": "user", "content": "thanks" }));
+        assert_eq!(base_route(true, false, true, latest_has_images(&screenshot)), Route::Flash);
+        // Once the model has replied, the old screenshot no longer counts.
+        assert_eq!(base_route(true, false, true, latest_has_images(&later)), Route::Free);
     }
 
     #[test]
@@ -8725,6 +9679,15 @@ mod router_tests {
         assert_eq!(should_escalate(&struggle_signals(&healthy), 3, 40), None);
         assert_eq!(should_escalate(&struggle_signals(&healthy), 40, 40), Some("long_run"));
         assert_eq!(should_escalate(&struggle_signals(&healthy), 400, 0), None);
+    }
+
+    #[test]
+    fn cache_session_follows_the_chat_not_the_run() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(cache_session_id(&headers, "run-1"), "run-1");
+        headers.insert("x-zwork-chat-id", "chat-9".parse().unwrap());
+        assert_eq!(cache_session_id(&headers, "run-1"), "chat-9");
+        assert_eq!(cache_session_id(&headers, "run-2"), "chat-9");
     }
 
     #[test]

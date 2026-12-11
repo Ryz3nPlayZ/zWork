@@ -456,6 +456,7 @@ mod tests {
                 }),
             },
             replay: crate::harness::runtime::tool_exec::ReplayPolicy::Safe,
+            read_only: false,
             execute: Arc::new(|execution| {
                 Box::pin(async move {
                     let cmd = execution.args.get("cmd").cloned().unwrap_or(serde_json::json!(""));
@@ -565,6 +566,232 @@ mod tests {
         match outcome {
             DriveOutcome::Settled { outcome } => assert_eq!(outcome.status, TerminalStatus::Failed),
             other => panic!("expected failed settle, got {other:?}"),
+        }
+    }
+
+    /// How many tool calls were running at once, at most.
+    #[derive(Default)]
+    struct Overlap {
+        running: std::sync::atomic::AtomicUsize,
+        max: std::sync::atomic::AtomicUsize,
+    }
+
+    /// Scripted stream whose first response asks for one call per `(name,
+    /// read_only)` tool, in that order, then plain text. Each tool sleeps,
+    /// earlier calls longest, so parallel runs finish out of order.
+    async fn install_batch_stream(lane: &Arc<Lane>, batch: &[(&'static str, bool)]) -> Arc<Overlap> {
+        use crate::harness::types::{AssistantContent, AssistantMessage, AssistantMessageEvent, StopReason, TextContent, ToolCall};
+        use std::sync::atomic::Ordering;
+        install_tool_call_stream(lane, "unused").await;
+        let names: Vec<&'static str> = batch.iter().map(|(name, _)| *name).collect();
+        let handle = lane.config_handle();
+        let mut config = handle.write().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stream_names = names.clone();
+        config.stream = Some(Arc::new(move |model, _ctx, _opts| {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+            let names = stream_names.clone();
+            tokio::spawn(async move {
+                let mut done = AssistantMessage::pending(&model);
+                if first {
+                    done.content = names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            AssistantContent::ToolCall(ToolCall {
+                                id: format!("call-{i}"),
+                                name: name.to_string(),
+                                arguments: serde_json::json!({}),
+                                thought_signature: None,
+                                namespace: None,
+                            })
+                        })
+                        .collect();
+                    done.stop_reason = StopReason::ToolUse;
+                } else {
+                    done.content = vec![AssistantContent::Text(TextContent { text: "done".into(), text_signature: None })];
+                    done.stop_reason = StopReason::Stop;
+                }
+                let _ = tx.send(AssistantMessageEvent::Done { reason: done.stop_reason, message: done }).await;
+            });
+            rx
+        }));
+        let overlap = Arc::new(Overlap::default());
+        let count = batch.len() as u64;
+        config.tools = Arc::new(
+            batch
+                .iter()
+                .enumerate()
+                .map(|(i, (name, read_only))| {
+                    let overlap = Arc::clone(&overlap);
+                    let delay = std::time::Duration::from_millis(40 * (count - i as u64));
+                    Arc::new(crate::harness::runtime::tool_exec::RuntimeTool {
+                        declaration: crate::harness::types::Tool {
+                            name: name.to_string(),
+                            description: "sleeps".into(),
+                            parameters: serde_json::json!({"type": "object", "properties": {}}),
+                        },
+                        replay: crate::harness::runtime::tool_exec::ReplayPolicy::Safe,
+                        read_only: *read_only,
+                        execute: Arc::new(move |_execution| {
+                            let overlap = Arc::clone(&overlap);
+                            Box::pin(async move {
+                                let now = overlap.running.fetch_add(1, Ordering::SeqCst) + 1;
+                                overlap.max.fetch_max(now, Ordering::SeqCst);
+                                tokio::time::sleep(delay).await;
+                                overlap.running.fetch_sub(1, Ordering::SeqCst);
+                                Ok(crate::harness::agent_types::AgentToolResult::text("ok"))
+                            })
+                        }),
+                    })
+                })
+                .collect(),
+        );
+        drop(config);
+        lane.set_active_tools(names.iter().map(|n| n.to_string()).collect()).await.unwrap();
+        overlap
+    }
+
+    /// Tool call ids of the committed tool results, in branch order.
+    fn result_ids(lane: &Arc<Lane>) -> Vec<String> {
+        lane.find_entries(BranchScan { oldest_first: true, ..Default::default() })
+            .unwrap()
+            .iter()
+            .filter_map(|entry| match entry.as_message() {
+                Some(crate::harness::agent_types::AgentMessage::Llm(crate::harness::types::Message::ToolResult(r))) => {
+                    Some(r.tool_call_id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn run_batch(batch: &[(&'static str, bool)]) -> (usize, Vec<String>) {
+        let (lane, _events) = test_lane();
+        let overlap = install_batch_stream(&lane, batch).await;
+        let operation_id = accept(&lane, "look around").await;
+        match lane.drive(&operation_id, false).await.unwrap() {
+            DriveOutcome::Settled { outcome } => assert_eq!(outcome.status, TerminalStatus::Completed),
+            other => panic!("expected completed run, got {other:?}"),
+        }
+        (overlap.max.load(std::sync::atomic::Ordering::SeqCst), result_ids(&lane))
+    }
+
+    #[tokio::test]
+    async fn read_only_batch_runs_at_the_same_time_in_order() {
+        let (max, ids) = run_batch(&[("read", true), ("grep", true), ("web_fetch", true)]).await;
+        assert!(max > 1, "read-only calls never overlapped (max {max})");
+        assert_eq!(ids, ["call-0", "call-1", "call-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_write_in_the_batch_keeps_it_in_sequence() {
+        let (max, ids) = run_batch(&[("read", true), ("write", false), ("grep", true)]).await;
+        assert_eq!(max, 1, "a batch with a write must not overlap");
+        assert_eq!(ids, ["call-0", "call-1", "call-2"]);
+    }
+
+    #[tokio::test]
+    async fn parallel_batch_respects_the_cap() {
+        let batch: Vec<(&'static str, bool)> = [
+            "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10",
+        ]
+        .iter()
+        .map(|name| (*name, true))
+        .collect();
+        let (max, ids) = run_batch(&batch).await;
+        assert!(max > 1 && max <= crate::harness::runtime::drive::tools::MAX_PARALLEL_TOOLS, "max {max}");
+        assert_eq!(ids.len(), 11);
+        assert_eq!(ids.first().map(String::as_str), Some("call-0"));
+        assert_eq!(ids.last().map(String::as_str), Some("call-10"));
+    }
+
+    #[tokio::test]
+    async fn stop_during_a_parallel_batch_never_starts_the_waiting_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let names: Vec<&'static str> = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"].to_vec();
+        let batch: Vec<(&'static str, bool)> = names.iter().map(|name| (*name, true)).collect();
+        let (lane, _events) = test_lane();
+        install_batch_stream(&lane, &batch).await;
+        // Every call holds its slot until Stop, so 8 run and 3 wait.
+        let started = Arc::new(AtomicUsize::new(0));
+        {
+            let handle = lane.config_handle();
+            let mut config = handle.write().unwrap();
+            config.tools = Arc::new(
+                names
+                    .iter()
+                    .map(|name| {
+                        let started = Arc::clone(&started);
+                        Arc::new(crate::harness::runtime::tool_exec::RuntimeTool {
+                            declaration: crate::harness::types::Tool {
+                                name: name.to_string(),
+                                description: "waits for stop".into(),
+                                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                            },
+                            replay: crate::harness::runtime::tool_exec::ReplayPolicy::Safe,
+                            read_only: true,
+                            execute: Arc::new(move |execution| {
+                                let started = Arc::clone(&started);
+                                Box::pin(async move {
+                                    started.fetch_add(1, Ordering::SeqCst);
+                                    tokio::select! {
+                                        _ = execution.signal.cancelled() => {}
+                                        _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                                    }
+                                    Ok(crate::harness::agent_types::AgentToolResult::text("ran"))
+                                })
+                            }),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        let operation_id = accept(&lane, "look around").await;
+        let driving = tokio::spawn({
+            let (lane, operation_id) = (Arc::clone(&lane), operation_id.clone());
+            async move { lane.drive(&operation_id, false).await }
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while started.load(Ordering::SeqCst) < crate::harness::runtime::drive::tools::MAX_PARALLEL_TOOLS {
+            assert!(tokio::time::Instant::now() < deadline, "the first 8 calls never started");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        lane.request_operation_abort(&operation_id).await.unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), driving)
+            .await
+            .expect("Stop settles the run")
+            .unwrap()
+            .unwrap();
+        match outcome {
+            DriveOutcome::Settled { outcome } => assert_eq!(outcome.status, TerminalStatus::Aborted),
+            other => panic!("expected aborted run, got {other:?}"),
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 8, "a waiting call ran after Stop");
+        let results: Vec<(String, String)> = lane
+            .find_entries(BranchScan { oldest_first: true, ..Default::default() })
+            .unwrap()
+            .iter()
+            .filter_map(|entry| match entry.as_message() {
+                Some(AgentMessage::Llm(crate::harness::types::Message::ToolResult(r))) => {
+                    let text = r
+                        .content
+                        .iter()
+                        .filter_map(|c| match c {
+                            crate::harness::types::UserContent::Text(t) => Some(t.text.clone()),
+                            _ => None,
+                        })
+                        .collect::<String>();
+                    Some((r.tool_call_id.clone(), text))
+                }
+                _ => None,
+            })
+            .collect();
+        for id in ["call-8", "call-9", "call-10"] {
+            let (_, text) = results.iter().find(|(call, _)| call == id).unwrap_or_else(|| panic!("{id} has no result"));
+            assert!(text.contains("cancelled"), "{id} should end as aborted, got {text:?}");
         }
     }
 

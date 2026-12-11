@@ -8,6 +8,9 @@ The owner reviews outcomes, not transcripts. Your job is to hand back work that
 is already checked: tested in the real UI, consistent with the design system,
 and honest about what you didn't verify.
 
+If you are the lead agent (the one the owner talks to, who hands work to other
+agents and merges), read `docs/COORDINATOR.md` before anything else.
+
 ## Map
 
 | Path | What |
@@ -67,8 +70,11 @@ npm run test:e2e          # real UI flows + accessibility (needs the backend bui
 - Commit and push after each meaningful step. `git add` specific paths only;
   never `git add -A`.
 - Leave other people's uncommitted files alone. Never commit `.claude/launch.json`.
-- No merge, tag, force-push, deploy or production-data write without an
-  explicit yes. Run `scripts/check-version-sync.py` before tagging.
+- No tag, release, force-push, deploy or production-data write without an
+  explicit yes. Merging a PR is fine once CI is green and a reviewer who didn't
+  write it found nothing.
+- No attribution in commits or PRs: no co-author trailer, no "Generated with"
+  footer. Run `scripts/check-version-sync.py` before tagging.
 - Test against a backend on port 8788 (or the e2e default 8799), never 8787:
   that's the owner's running app.
 - Never commit, write or log secrets (API keys, the logo.dev key, tokens).

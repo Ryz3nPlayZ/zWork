@@ -130,9 +130,12 @@ pub async fn health() -> impl IntoResponse {
 /// Whether the zbctl Chrome extension WebSocket is currently connected. The
 /// Settings UI polls this to show live browser-bridge connection state.
 pub async fn browser_bridge_status() -> impl IntoResponse {
+    let version = crate::browser_bridge::extension_version().await;
     Json(json!({
-        "connected": crate::browser_bridge::extension_connected().await,
+        "connected": version.is_some(),
         "paired": crate::extension_pair::paired_key().is_some(),
+        "version": version.clone().flatten(),
+        "outdated": version.is_some_and(|v| crate::browser_bridge::extension_outdated(v.as_deref())),
     }))
 }
 
@@ -505,6 +508,9 @@ pub async fn get_providers() -> impl IntoResponse {
             // Keyed on the lineup slot, not the upstream model it's pinned to.
             let blurb = match m.id.as_str() {
                 "zwork-apex" => "Smartest",
+                // Same words as the app's ModelPicker tag.
+                "zwork-free" => "Doesn't use your allowance · may train on your data",
+                id if id.starts_with("zwork-team-") => "Team only · for testing",
                 _ => "Picks the right model for each task",
             };
             if cred.is_some() { blurb.to_string() } else { format!("{blurb} · sign in to zWork to use") }
@@ -533,6 +539,7 @@ pub async fn get_providers() -> impl IntoResponse {
         let name = match (m.credential.as_str(), m.id.as_str()) {
             ("zwork_router", "zwork-auto") => "zWork",
             ("zwork_router", "zwork-apex") => "Apex",
+            ("zwork_router", "zwork-free") => "zWork free",
             _ => m.name.as_str(),
         };
         models.push(serde_json::json!({
@@ -639,6 +646,7 @@ pub struct SettingsPatch {
     pub default_model: Option<String>,
     pub use_claude_code_config: Option<bool>,
     pub telemetry_enabled: Option<bool>,
+    pub error_reports_enabled: Option<bool>,
     pub telegram_chat_id: Option<String>,
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
@@ -676,6 +684,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(te) = patch.telemetry_enabled {
         s.telemetry_enabled = te;
     }
+    if let Some(on) = patch.error_reports_enabled {
+        s.error_reports_enabled = on;
+    }
     if let Some(chat_id) = patch.telegram_chat_id {
         s.telegram_chat_id = chat_id;
     }
@@ -702,6 +713,7 @@ pub struct SettingsPublic {
     pub default_model: String,
     pub use_claude_code_config: bool,
     pub telemetry_enabled: bool,
+    pub error_reports_enabled: bool,
     pub api_keys: HashMap<String, String>,
     pub provider_config: HashMap<String, HashMap<String, String>>,
     pub custom_models: Vec<settings::CustomModel>,
@@ -1106,7 +1118,7 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
         }
         if !model_id.is_empty() {
             let custom_id = if credkey == "zwork_router"
-                || matches!(model_id.as_str(), "zwork-auto" | "zwork-apex" | "zwork-flash" | "zwork-pro" | "zwork-ultra")
+                || matches!(model_id.as_str(), "zwork-auto" | "zwork-apex" | "zwork-free" | "zwork-flash" | "zwork-pro" | "zwork-ultra")
             {
                 Some(model_id.clone())
             } else {
@@ -2823,22 +2835,41 @@ pub struct ScheduleCreate {
     pub model: Option<String>,
     #[serde(default)]
     pub crew_id: Option<String>,
+    /// `"time"` (default) or `"email"`.
+    #[serde(default)]
+    pub trigger_type: Option<String>,
+    #[serde(default)]
+    pub email_from: Option<String>,
+    #[serde(default)]
+    pub email_subject_contains: Option<String>,
 }
 
 pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoResponse {
-    // Mirror the tool's validation so the manual form path is equally safe.
-    match (req.interval_minutes, req.daily_time.as_ref()) {
-        (Some(_), Some(_)) => {
-            return Json(json!({ "error": "Specify either interval_minutes OR daily_time, not both" }))
+    let trigger = req.trigger_type.clone().unwrap_or_else(|| "time".to_string());
+    if trigger == "email" {
+        if req.interval_minutes.is_some() || req.daily_time.is_some() {
+            return Json(json!({ "error": "An email job runs when mail arrives: leave out interval_minutes and daily_time" }));
         }
-        (None, None) => {
-            return Json(json!({ "error": "A schedule is required: set interval_minutes or daily_time" }))
+        if let Err(e) = crate::schedulestore::check_email_filter(&req.email_from, &req.email_subject_contains) {
+            return Json(json!({ "error": e }));
         }
-        _ => {}
-    }
-    if let Some(m) = req.interval_minutes {
-        if m < 15 {
-            return Json(json!({ "error": format!("Minimum interval is 15 minutes. Got {}.", m) }));
+    } else if trigger != "time" {
+        return Json(json!({ "error": format!("Unknown trigger_type '{trigger}': use \"time\" or \"email\"") }));
+    } else {
+        // Mirror the tool's validation so the manual form path is equally safe.
+        match (req.interval_minutes, req.daily_time.as_ref()) {
+            (Some(_), Some(_)) => {
+                return Json(json!({ "error": "Specify either interval_minutes OR daily_time, not both" }))
+            }
+            (None, None) => {
+                return Json(json!({ "error": "A schedule is required: set interval_minutes or daily_time" }))
+            }
+            _ => {}
+        }
+        if let Some(m) = req.interval_minutes {
+            if m < 15 {
+                return Json(json!({ "error": format!("Minimum interval is 15 minutes. Got {}.", m) }));
+            }
         }
     }
     if req.title.trim().is_empty() || req.prompt.trim().is_empty() {
@@ -2854,7 +2885,7 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
     let task = crate::schedulestore::create(crate::schedulestore::CreateParams {
         title: req.title,
         prompt: req.prompt,
-        trigger_type: Some("time".to_string()),
+        trigger_type: Some(trigger),
         interval_minutes: req.interval_minutes,
         daily_time: req.daily_time,
         daily_weekdays: req.daily_weekdays,
@@ -2862,6 +2893,8 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
         notify_channel: Some("inbox".to_string()),
         model: req.model,
         crew_id: req.crew_id,
+        email_from: req.email_from,
+        email_subject_contains: req.email_subject_contains,
     });
     Json(json!({ "task": task }))
 }
@@ -2884,6 +2917,12 @@ pub struct ScheduleUpdate {
     pub model: Option<Option<String>>,
     #[serde(default)]
     pub crew_id: Option<String>,
+    #[serde(default)]
+    pub trigger_type: Option<String>,
+    #[serde(default)]
+    pub email_from: Option<Option<String>>,
+    #[serde(default)]
+    pub email_subject_contains: Option<Option<String>>,
 }
 
 pub async fn update_schedule(
@@ -2911,7 +2950,7 @@ pub async fn update_schedule(
         crate::schedulestore::UpdateParams {
             title: req.title,
             prompt: req.prompt,
-            trigger_type: None,
+            trigger_type: req.trigger_type,
             interval_minutes: req.interval_minutes,
             daily_time: req.daily_time,
             daily_weekdays: req.daily_weekdays,
@@ -2919,11 +2958,13 @@ pub async fn update_schedule(
             notify_channel: None,
             model: req.model,
             crew_id: req.crew_id,
+            email_from: req.email_from,
+            email_subject_contains: req.email_subject_contains,
         },
     );
     match updated {
-        Some(task) => Json(json!({ "task": task })),
-        None => Json(json!({ "error": "Scheduled task not found" })),
+        Ok(task) => Json(json!({ "task": task })),
+        Err(e) => Json(json!({ "error": e })),
     }
 }
 

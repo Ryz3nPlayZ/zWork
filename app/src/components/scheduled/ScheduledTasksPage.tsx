@@ -250,7 +250,9 @@ export function ScheduledTasksPage() {
                   title={t.title}
                   meta={
                     t.enabled
-                      ? `${describeSchedule(t)} · next ${formatNext(t.next_run_at)}`
+                      ? t.trigger_type === "email"
+                        ? describeSchedule(t)
+                        : `${describeSchedule(t)} · next ${formatNext(t.next_run_at)}`
                       : `Paused · ${describeSchedule(t)}`
                   }
                   muted={!t.enabled}
