@@ -23,6 +23,7 @@ import {
   Loader2,
   ShieldAlert,
   GitFork,
+  BookmarkPlus,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { protectCurrency } from "../lib/markdown";
@@ -772,6 +773,7 @@ function MessageView({
   onRetry,
   onBadResponse,
   onFork,
+  onSaveSkill,
   streaming,
   activities,
   status,
@@ -781,6 +783,8 @@ function MessageView({
   onBadResponse?: (messageId: string) => void;
   /** Fork the chat with this message as the branch point. */
   onFork?: (messageId: string) => void;
+  /** Only passed for a finished task's reply: asks zWork to save the steps as a skill. */
+  onSaveSkill?: () => void;
   streaming?: boolean;
   activities?: Activity[];
   status?: string;
@@ -903,6 +907,14 @@ function MessageView({
             size="sm"
             onClick={() => onFork?.(message.id)}
           />
+          {onSaveSkill && (
+            <IconButton
+              icon={<BookmarkPlus className="h-3.5 w-3.5" />}
+              label="Save as a skill"
+              size="sm"
+              onClick={onSaveSkill}
+            />
+          )}
           <IconButton
             icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
             label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}

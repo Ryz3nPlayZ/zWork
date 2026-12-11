@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Check, X, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ChevronRight, NotebookPen, History } from "lucide-react";
 import { GlideGroup } from "./Glide";
 import { useApp } from "../lib/store";
+
+/** What "Save as a skill" under a finished task sends (the e2e fake model matches it). */
+const SAVE_SKILL_ASK = "Save what you just did as a skill, so you can do it the same way next time.";
 import { api } from "../lib/api";
 import { ChatInput } from "./ChatInput";
 import { Message } from "./Message";
@@ -42,6 +45,10 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
   const regenerateMessage = useApp((s) => s.regenerateMessage);
   const forkFromMessage = useApp((s) => s.forkFromMessage);
   const flagBadResponse = useApp((s) => s.flagBadResponse);
+  // Stable so the memoised Message doesn't re-render on every streamed event.
+  const saveAsSkill = useCallback(() => {
+    void useApp.getState().send(SAVE_SKILL_ASK);
+  }, []);
   const sidebarOpen = useApp((s) => s.sidebarOpen);
   const resolveGate = useApp((s) => s.resolveGate);
   const planMode = useApp((s) => s.planMode);
@@ -404,6 +411,15 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                   onRetry={regenerateMessage}
                   onBadResponse={flagBadResponse}
                   onFork={forkFromMessage}
+                  // A finished task (it used tools) can be saved as a skill. Not
+                  // while planning: nothing is written then.
+                  // The reply to that ask is the saving itself, so it gets no button.
+                  onSaveSkill={
+                    isLast && !chat.working && !planMode && m.role === "assistant" && m.activities?.length &&
+                    chat.messages[idx - 1]?.content !== SAVE_SKILL_ASK
+                      ? saveAsSkill
+                      : undefined
+                  }
                 />
               );
             })}

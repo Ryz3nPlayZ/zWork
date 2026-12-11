@@ -586,6 +586,8 @@ export interface SkillMeta {
   source?: string;
   /** Set when the Skills store added it: the skills.sh id it came from. */
   store_id?: string | null;
+  /** zWork saved it from a chat ("Save as a skill"). */
+  saved?: boolean;
 }
 
 /** A skill on skills.sh, as the store lists it. */
