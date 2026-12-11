@@ -192,12 +192,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: sidecar-rust -> target
+      # python-pptx: the PowerPoint editing test (office.rs). Ubuntu has no apt package.
+      - name: Install python-pptx
+        run: python3 -m pip install --user --break-system-packages python-pptx
       # tesseract + poppler: scanned-PDF OCR on Linux (doc_extract).
-      # python3-docx: the Word editing test (office.rs).
+      # python3-docx, python3-openpyxl: the Word and Excel editing tests (office.rs).
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config tesseract-ocr poppler-utils python3-docx
+          sudo apt-get install -y libssl-dev pkg-config tesseract-ocr poppler-utils python3-docx python3-openpyxl
       - name: Run cargo test
         working-directory: ./sidecar-rust
         run: cargo test

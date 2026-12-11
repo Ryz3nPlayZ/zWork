@@ -10,7 +10,7 @@ import {
   Search,
 } from "lucide-react";
 import { useApp } from "../lib/store";
-import { api, type SkillMeta, type StoreSkill, type StoreSkillDetail } from "../lib/api";
+import { api, type SkillMeta, type StorePack, type StoreSkill, type StoreSkillDetail } from "../lib/api";
 import { IconButton } from "./IconButton";
 import { SkillDoc } from "./SkillDoc";
 import {
@@ -61,6 +61,10 @@ function humanize(name: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** Pack skills whose name doesn't read well when humanized. */
+const PACK_TITLES: Record<string, string> = { "ap-processor": "Accounts payable" };
+const packTitle = (name: string) => PACK_TITLES[name] ?? humanize(name);
+
 function SkillTile({ name, size = "md" }: { name: string; size?: "sm" | "md" | "lg" }) {
   return <SkillDoc name={name} size={size} />;
 }
@@ -82,6 +86,7 @@ function plural(n: number, one: string, many = `${one}s`) {
 }
 
 let shelfCache: StoreSkill[] | null = null;
+let packCache: StorePack | null = null;
 
 /** An added skill as the store knows it, so its page can open. */
 function storeSkillOf(s: SkillMeta): StoreSkill {
@@ -93,6 +98,7 @@ export function SkillsPage() {
   const openLanding = useApp((s) => s.openLanding);
   const [installed, setInstalled] = useState<SkillMeta[] | null>(null);
   const [shelf, setShelf] = useState<StoreSkill[] | null>(shelfCache);
+  const [pack, setPack] = useState<StorePack | null>(packCache);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<StoreSkill[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -114,9 +120,11 @@ export function SkillsPage() {
 
   async function loadShelf() {
     try {
-      const { skills } = await api.skillStoreShelf();
+      const { skills, pack } = await api.skillStoreShelf();
       shelfCache = skills;
+      packCache = pack ?? null;
       setShelf(skills);
+      setPack(packCache);
     } catch {
       setShelf([]);
     }
@@ -159,7 +167,11 @@ export function SkillsPage() {
   }, [openId]);
 
   const byName = useMemo(() => new Map((installed ?? []).map((s) => [s.name, s])), [installed]);
-  const added = (installed ?? []).filter((s) => s.source === "user");
+  const packIds = new Set((pack?.skills ?? []).map((s) => s.id));
+  const fromPack = (s: SkillMeta) => s.source === "user" && !!s.store_id && packIds.has(s.store_id);
+  // The pack's skills show in the pack, not one by one.
+  const added = (installed ?? []).filter((s) => s.source === "user" && !fromPack(s));
+  const packAdded = (installed ?? []).filter(fromPack);
   const includedOrder = Object.keys(INCLUDED);
   const included = (installed ?? [])
     .filter((s) => s.source === "bundled" && INCLUDED[s.name])
@@ -301,6 +313,16 @@ export function SkillsPage() {
           </section>
         )}
 
+        {pack && installed && (
+          <PackSection
+            pack={pack}
+            added={packAdded}
+            onOpen={(s) => setOpenId({ id: s.id, name: s.name, title: packTitle(s.name), source: s.id.split("/").slice(0, 2).join("/") })}
+            onChanged={loadInstalled}
+            askFirst={confirm}
+          />
+        )}
+
         <section className="mb-8">
           <SectionHeading
             title="Popular for office work"
@@ -383,6 +405,150 @@ export function SkillsPage() {
       {body}
       {confirmDialog}
     </PageShell>
+  );
+}
+
+/**
+ * A plugin's skills added in one go. They call on each other (closing the
+ * month runs the cash-flow skill), so they're offered together.
+ */
+function PackSection({
+  pack,
+  added,
+  onOpen,
+  onChanged,
+  askFirst,
+}: {
+  pack: StorePack;
+  added: SkillMeta[];
+  onOpen: (s: { id: string; name: string }) => void;
+  onChanged: () => Promise<void>;
+  askFirst: ReturnType<typeof useConfirm>[1];
+}) {
+  const [busy, setBusy] = useState<"adding" | "removing" | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const total = pack.skills.length;
+  const have = new Set(added.map((s) => s.name));
+  const missing = total - pack.skills.filter((s) => have.has(s.name)).length;
+
+  // The install is one request; ask the backend how far it got while it runs.
+  useEffect(() => {
+    if (busy !== "adding") return setProgress(null);
+    const t = setInterval(() => void api.skillStorePackProgress().then(setProgress, () => {}), 500);
+    return () => clearInterval(t);
+  }, [busy]);
+  const adding = progress && progress.done > 0 ? `Adding ${Math.min(progress.done, progress.total)} of ${progress.total}` : "Adding";
+
+  async function addAll() {
+    setBusy("adding");
+    setNote(null);
+    try {
+      const { failed } = await api.skillStoreInstallPack();
+      if (failed.length) {
+        const names = failed.map((f) => packTitle(f.name)).join(", ");
+        setNote(`${plural(failed.length, "skill")} ${failed.length === 1 ? "wasn't" : "weren't"} added (${names}). ${friendlyStoreError(`"error":"${failed[0].error}"`, packTitle(failed[0].name))}`);
+      }
+    } catch (e: any) {
+      setNote(friendlyStoreError(String(e?.message ?? e)));
+    } finally {
+      await onChanged();
+      setBusy(null);
+    }
+  }
+
+  async function removeAll() {
+    const ok = await askFirst({
+      title: `Remove the ${pack.title.toLowerCase()}?`,
+      body: `zWork will stop using its ${plural(added.length, "skill")}. You can add them again any time.`,
+      confirmLabel: "Remove",
+    });
+    if (!ok) return;
+    setBusy("removing");
+    setNote(null);
+    try {
+      for (const s of added) await api.skillStoreRemove(s.name);
+    } catch (e: any) {
+      setNote(friendlyStoreError(String(e?.message ?? e)));
+    } finally {
+      await onChanged();
+      setBusy(null);
+    }
+  }
+
+  const spinner = <Loader2 className="animate-spin" />;
+  let action: React.ReactNode;
+  if (added.length === 0) {
+    action = (
+      <Button variant="primary" disabled={!!busy} onClick={() => void addAll()} icon={busy ? spinner : <Plus />}>
+        <span className="tabular-nums">{busy ? adding : `Add all ${total}`}</span>
+      </Button>
+    );
+  } else {
+    action = (
+      <div className="flex flex-wrap items-center gap-2">
+        {missing === 0 ? (
+          <Badge tone="success">Added</Badge>
+        ) : (
+          <Button disabled={!!busy} onClick={() => void addAll()} icon={busy === "adding" ? spinner : <Plus />}>
+            <span className="tabular-nums">{busy === "adding" ? adding : `Add the other ${missing}`}</span>
+          </Button>
+        )}
+        <Button disabled={!!busy} onClick={() => void removeAll()} icon={busy === "removing" ? spinner : undefined}>
+          {busy === "removing" ? "Removing" : "Remove all"}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <section className="mb-8" aria-labelledby="pack-title">
+      <div className="relative overflow-hidden rounded-2xl border border-line bg-paper-raised p-5">
+        {busy === "adding" && (
+          <div
+            className="absolute inset-x-0 top-0 h-1 bg-ink/[0.08]"
+            role="progressbar"
+            aria-label={`Adding the ${pack.title.toLowerCase()}`}
+            aria-valuemin={0}
+            aria-valuemax={progress?.total ?? total}
+            aria-valuenow={progress?.done ?? 0}
+          >
+            <div
+              className="h-full origin-left bg-accent transition-transform duration-300 ease-smooth motion-reduce:transition-none"
+              style={{ transform: `scaleX(${progress ? Math.min(progress.done / progress.total, 1) : 0})` }}
+            />
+          </div>
+        )}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 max-w-[60ch]">
+            <h2 id="pack-title" className="text-[15px] font-semibold text-ink">{pack.title}</h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">
+              {total} skills from Anthropic that work together: chase unpaid invoices, pay bills, close the month, get payroll and taxes ready, sort your inbox, check contracts and write proposals. They work from what you give them, like a spreadsheet export, a PDF or a pasted email, and ask before anything is sent or paid.
+            </p>
+          </div>
+          {action}
+        </div>
+        <ul className="mt-4 flex flex-wrap gap-1.5" aria-label={`Skills in the ${pack.title.toLowerCase()}`}>
+          {pack.skills.map((s) => (
+            <li key={s.id}>
+              <button
+                type="button"
+                onClick={() => onOpen(s)}
+                className="press ring-focus rounded-full border border-line px-2.5 py-1 text-[12px] text-ink-soft transition-colors duration-150 ease-snap hover:bg-state-hover hover:text-ink"
+              >
+                {packTitle(s.name)}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-4 text-[12.5px] leading-relaxed text-ink-muted">
+          Each skill adds a one-line note to every chat. zWork reads a skill in full only when a task needs it.
+        </p>
+        {note && (
+          <p role="alert" className="mt-4 rounded-xl border border-error/20 bg-error/10 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-error">{note}</p>
+        )}
+      </div>
+    </section>
   );
 }
 

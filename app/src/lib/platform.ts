@@ -76,7 +76,7 @@ export function isSoftwareRendering(): boolean {
     debugInfo.UNMASKED_RENDERER_WEBGL,
   ) as string;
 
-  softwareRenderingCache = /software|llvmpipe|swiftshader|softpipe|basic render|warp/i.test(
+  softwareRenderingCache = /software|llvmpipe|swiftshader|softpipe|basic render|\bwarp\b/i.test(
     renderer,
   );
   return softwareRenderingCache;
