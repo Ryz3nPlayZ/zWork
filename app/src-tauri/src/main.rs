@@ -164,8 +164,9 @@ fn probe_health(addr: &str, token: &str, timeout: Duration) -> Health {
 
 /// Whether `restart_backend` should replace the backend. A healthy one is
 /// left alone; Busy and Down are restarted as the window asked.
-fn restart_needed(health: Health) -> bool {
-    health != Health::Healthy
+/// `force` is for a backend that answers health checks but can't serve chats.
+fn restart_needed(health: Health, force: bool) -> bool {
+    force || health != Health::Healthy
 }
 
 fn is_timeout(e: &std::io::Error) -> bool {
@@ -180,9 +181,16 @@ mod health_tests {
 
     #[test]
     fn restart_skips_a_healthy_backend() {
-        assert!(!restart_needed(Health::Healthy));
-        assert!(restart_needed(Health::Busy));
-        assert!(restart_needed(Health::Down));
+        assert!(!restart_needed(Health::Healthy, false));
+        assert!(restart_needed(Health::Busy, false));
+        assert!(restart_needed(Health::Down, false));
+    }
+
+    #[test]
+    fn forced_restart_restarts_even_a_healthy_backend() {
+        for h in [Health::Healthy, Health::Busy, Health::Down] {
+            assert!(restart_needed(h, true));
+        }
     }
 
     #[test]
@@ -787,13 +795,14 @@ async fn ensure_backend(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn restart_backend(app: tauri::AppHandle) -> Result<bool, String> {
+async fn restart_backend(app: tauri::AppHandle, force: bool) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // The window asks for this when a chat stream drops before its first
         // event. If the backend still answers, the drop was elsewhere (sleep,
         // network blip): restarting would end every other running chat.
+        // `force` comes after every retry failed: healthy but not serving chats.
         let token = sidecar_token(&app);
-        if !restart_needed(backend_health(&token)) {
+        if !restart_needed(backend_health(&token), force) {
             append_log("Restart asked for, but the backend is healthy: leaving it running");
             return Ok(true);
         }
