@@ -266,7 +266,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }),
         json!({
             "name": "read_skill",
-            "description": "Load the playbook for a domain-specific skill by slug.",
+            "description": "Load the playbook for a domain-specific skill by slug. A long playbook loads its first sections and lists the rest; load one of those with `slug#Section`.",
             "parameters": {
                 "type": "object",
                 "properties": {
