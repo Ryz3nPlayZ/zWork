@@ -1042,7 +1042,7 @@ Conveniences add process-local waiting policy only: `prompt`/`skill`/`promptFrom
 interface SuspendedRun { operationId: string; status: "suspended"; deferred: DeferredHandle }
 
 type RunResult = Result<OperationResultRecord | SuspendedRun,
-  LaneBusy | InvalidMessage | UnknownSkill | UnknownTemplate | Closed>;
+  LaneBusy | InvalidMessage | UnknownTemplate | Closed>;
 type CompactionResult = Result<
   { compaction: OperationResultRecord; run?: OperationResultRecord | SuspendedRun },
   LaneBusy | NothingToCompact | Closed>;
