@@ -179,7 +179,7 @@ test("coming back after an install finished still says which skills weren't adde
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 720, height: 560 });
   await fakeStore(page, { taken: "invoice-chase", holdMs: 2500 });
-  await openApp(page);
+  await openApp(page, { dark: true });
   await openSkills(page);
   const pack = page.locator("section").filter({ has: page.getByRole("heading", { name: "Small business pack" }) });
   await pack.getByRole("button", { name: /^Add all/ }).click();
