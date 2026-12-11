@@ -853,7 +853,28 @@ mod size_tests {
     #[test]
     fn paperwork_prompt_stays_small() {
         // The skill listing depends on what's installed on this machine, so it's left out here.
-        let prompt = build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "");
+        // The prompt quotes zWork's home folder a few times, and its length differs by
+        // machine, so pin it to one path of a realistic length (a Windows home plus
+        // \.zwork is about 30 characters). It's relative, so it's the same length everywhere;
+        // the folder is created under target/ and removed afterwards.
+        const HOME: &str = "target/zwork-size-tests/.zwork";
+        assert_eq!(HOME.len(), 30);
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("ZWORK_HOME", v),
+                    None => std::env::remove_var("ZWORK_HOME"),
+                }
+                let _ = std::fs::remove_dir_all("target/zwork-size-tests");
+            }
+        }
+        let prompt = {
+            let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _restore = Restore(std::env::var_os("ZWORK_HOME")); // restores even on panic
+            std::env::set_var("ZWORK_HOME", HOME);
+            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "")
+        };
         let tools: Vec<_> = crate::tools::get_tool_schemas(false)
             .into_iter()
             .filter(|s| !crate::tools::is_specialist_tool(s["name"].as_str().unwrap_or("")))
