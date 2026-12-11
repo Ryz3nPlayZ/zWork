@@ -46,6 +46,54 @@ const OFFICE_SHELF: &[(&str, &str, &str)] = &[
     ("k-dense-ai/scientific-agent-skills/research-grants", "Research grant proposals", "Helps prepare grant applications for NSF, NIH and similar funders: aims, budgets and review criteria."),
 ];
 
+/// Anthropic's Small Business plugin (Apache-2.0), as one pack: the skills
+/// that chain into each other for money and paperwork. Left out: its router
+/// and onboarding (they route to slash commands and connectors zWork doesn't
+/// have) and the marketing and sales skills.
+const PACK_REPO: &str = "anthropics/knowledge-work-plugins";
+const OFFICE_PACK: &[&str] = &[
+    "invoice-chase",
+    "ap-processor",
+    "pay-the-bills",
+    "cash-flow-snapshot",
+    "month-end-prep",
+    "close-month",
+    "payroll-prep",
+    "plan-payroll",
+    "tax-prep",
+    "tax-season-organizer",
+    "business-pulse",
+    "report-builder",
+    "report-pack",
+    "inbox-manager",
+    "contract-review",
+    "proposal-builder",
+];
+/// The plugin's `shared/` notes its skills point to as `../../shared/…`.
+/// skills.sh serves one skill folder at a time, so they're fetched from the
+/// plugin itself, at the commit checked on 2026-11-23, and copied into each
+/// skill's own `shared/` folder.
+const PACK_SHARED_URL: &str = "https://raw.githubusercontent.com/anthropics/knowledge-work-plugins/5e504ae/small-business/shared";
+const PACK_SHARED: &[&str] = &[
+    "artifact-style.md",
+    "connector-call-shapes.md",
+    "connector-neutrality.md",
+    "currency-and-locale.md",
+    "personal-data.md",
+    "quickbooks-report-traps.md",
+    "tenant-scope.md",
+    "untrusted-content.md",
+    "voice-profile.md",
+];
+
+fn pack_id(name: &str) -> String {
+    format!("{PACK_REPO}/{name}")
+}
+
+fn in_pack(id: &str) -> bool {
+    id.strip_prefix(PACK_REPO).and_then(|r| r.strip_prefix('/')).is_some_and(|n| OFFICE_PACK.contains(&n))
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -107,7 +155,72 @@ pub fn office_shelf() -> Value {
             })
         })
         .collect();
-    json!({ "skills": skills })
+    json!({
+        "skills": skills,
+        "pack": {
+            "title": "Small business pack",
+            "source": format!("{PACK_REPO}/small-business"),
+            "url": format!("https://github.com/{PACK_REPO}/tree/5e504ae/small-business"),
+            "skills": OFFICE_PACK.iter().map(|n| json!({ "id": pack_id(n), "name": n })).collect::<Vec<_>>(),
+        },
+    })
+}
+
+/// The pack's shared notes, fetched once per run of the app.
+async fn pack_shared() -> Result<Vec<(String, String)>, String> {
+    if let Some(v) = cached(&DOWNLOAD_CACHE, PACK_SHARED_URL, DOWNLOAD_TTL) {
+        return serde_json::from_value(v).map_err(|_| "skills_invalid_response".to_string());
+    }
+    let mut out = Vec::new();
+    for name in PACK_SHARED {
+        let resp = client()
+            .get(format!("{PACK_SHARED_URL}/{name}"))
+            .send()
+            .await
+            .map_err(|_| "skills_unreachable".to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
+        }
+        out.push((format!("shared/{name}"), resp.text().await.map_err(|_| "skills_invalid_response".to_string())?));
+    }
+    remember(&DOWNLOAD_CACHE, PACK_SHARED_URL, &json!(out));
+    Ok(out)
+}
+
+/// A pack skill's files with the plugin's shared notes inside it. Links that
+/// climbed out to the plugin (`../../shared/x.md`, or `../../../shared/x.md`
+/// from `reference/`) become `shared/x.md`: zWork tells the agent that a
+/// skill's references are relative to its folder.
+fn with_shared(files: Vec<(String, String)>, shared: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = files
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with("shared/"))
+        .chain(shared.iter().cloned())
+        .map(|(path, text)| (path, text.replace("../../../shared/", "shared/").replace("../../shared/", "shared/")))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Add every skill in the pack. One that can't be added (a skill of yours
+/// already has its name, or skills.sh didn't answer) is reported and the
+/// rest still go in.
+pub async fn install_pack() -> Result<Value, String> {
+    pack_shared().await?;
+    let mut added = Vec::new();
+    let mut failed = Vec::new();
+    for name in OFFICE_PACK {
+        match install(&pack_id(name)).await {
+            Ok(_) => added.push(*name),
+            Err(e) => failed.push(json!({ "name": name, "error": e })),
+        }
+    }
+    if added.is_empty() {
+        if let Some(e) = failed.first().and_then(|f| f["error"].as_str()) {
+            return Err(e.to_string());
+        }
+    }
+    Ok(json!({ "added": added, "failed": failed }))
 }
 
 /// Search skills.sh. Results are names, the repo they live in and how many
@@ -426,7 +539,10 @@ pub fn store_id(skill_md: &Path) -> Option<String> {
 /// is left alone.
 pub async fn install(id: &str) -> Result<Value, String> {
     let v = download(id).await?;
-    let c = check(id, &v)?;
+    let mut c = check(id, &v)?;
+    if in_pack(id) {
+        c.files = with_shared(c.files, &pack_shared().await?);
+    }
     if let Some(existing) = crate::skills::list_skills().into_iter().find(|s| s.name == c.name) {
         if existing.source != "user" || store_id(&existing.path).is_none() {
             return Err("skill_name_taken".into());
@@ -567,5 +683,28 @@ mod tests {
         for (id, _, _) in OFFICE_SHELF {
             assert!(valid_id(id), "{id}");
         }
+        for name in OFFICE_PACK {
+            assert!(valid_id(&pack_id(name)) && valid_name(name), "{name}");
+        }
+        assert!(in_pack("anthropics/knowledge-work-plugins/invoice-chase"));
+        assert!(!in_pack("anthropics/knowledge-work-plugins/smb-router"));
+        assert!(!in_pack("someone/knowledge-work-plugins/invoice-chase"));
+    }
+
+    #[test]
+    fn pack_skills_get_their_own_copy_of_the_shared_notes() {
+        let files = vec![
+            ("SKILL.md".to_string(), "See `../../shared/voice-profile.md`.".to_string()),
+            ("reference/gotchas.md".to_string(), "See ../../../shared/tenant-scope.md and ../../shared/x.md".to_string()),
+            ("shared/stale.md".to_string(), "old".to_string()),
+        ];
+        let shared = vec![("shared/voice-profile.md".to_string(), "Voice. See ../../../shared/tenant-scope.md".to_string())];
+        let out = with_shared(files, &shared);
+        let get = |p: &str| out.iter().find(|(path, _)| path == p).map(|(_, t)| t.as_str());
+        assert_eq!(get("SKILL.md"), Some("See `shared/voice-profile.md`."));
+        assert_eq!(get("reference/gotchas.md"), Some("See shared/tenant-scope.md and shared/x.md"));
+        assert_eq!(get("shared/voice-profile.md"), Some("Voice. See shared/tenant-scope.md"));
+        assert_eq!(get("shared/stale.md"), None, "the pack's own copy wins");
+        assert!(out.iter().all(|(p, _)| safe_path(p)));
     }
 }

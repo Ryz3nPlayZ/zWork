@@ -3260,6 +3260,10 @@ pub async fn skills_store_shelf() -> impl IntoResponse {
     Json(crate::skills_store::office_shelf())
 }
 
+pub async fn skills_store_install_pack() -> axum::response::Response {
+    store_result(crate::skills_store::install_pack().await)
+}
+
 pub async fn skills_store_search(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {

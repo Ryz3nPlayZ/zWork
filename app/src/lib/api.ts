@@ -588,6 +588,15 @@ export interface SkillMeta {
   store_id?: string | null;
 }
 
+/** Skills from one plugin that are added together. */
+export interface StorePack {
+  title: string;
+  /** owner/repo/plugin on GitHub. */
+  source: string;
+  url: string;
+  skills: { id: string; name: string }[];
+}
+
 /** A skill on skills.sh, as the store lists it. */
 export interface StoreSkill {
   id: string;
@@ -1540,7 +1549,7 @@ export const api = {
   skills: () =>
     localFetch("/api/skills").then((r) => j<{ skills: SkillMeta[] }>(r)),
   skillStoreShelf: () =>
-    localFetch("/api/skills/store/shelf").then((r) => j<{ skills: StoreSkill[] }>(r)),
+    localFetch("/api/skills/store/shelf").then((r) => j<{ skills: StoreSkill[]; pack?: StorePack }>(r)),
   skillStoreSearch: (q: string) =>
     localFetch(`/api/skills/store/search?q=${encodeURIComponent(q)}`).then((r) => j<{ skills: StoreSkill[] }>(r)),
   skillStoreDetail: (id: string) =>
@@ -1551,6 +1560,10 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ id }),
     }).then((r) => j<{ ok: boolean; name: string }>(r)),
+  skillStoreInstallPack: () =>
+    localFetch("/api/skills/store/pack/install", { method: "POST" }).then((r) =>
+      j<{ added: string[]; failed: { name: string; error: string }[] }>(r),
+    ),
   skillStoreRemove: (name: string) =>
     localFetch("/api/skills/store/remove", {
       method: "POST",
