@@ -31,7 +31,9 @@ function connectWs() {
   const key = localStorage.getItem(KEY);
   if (!key) return;
   try {
-    socket = new WebSocket(`ws://${HOST}:${PORT}/ws?key=${encodeURIComponent(key)}`);
+    // v lets zWork tell the user when this copy is older than the app.
+    const v = chrome.runtime.getManifest().version;
+    socket = new WebSocket(`ws://${HOST}:${PORT}/ws?key=${encodeURIComponent(key)}&v=${encodeURIComponent(v)}`);
   } catch (e) {
     console.warn("[zbctl/offscreen] WebSocket ctor failed:", e && e.message);
     scheduleWs();

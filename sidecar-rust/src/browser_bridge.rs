@@ -28,6 +28,8 @@ struct BridgeState {
     counter: u64,
     /// Connection counter for generating ws conn ids.
     conn_counter: u64,
+    /// Version the live extension reported (`?v=`). None for builds before 0.8.1.
+    ext_version: Option<String>,
 }
 
 fn bridge() -> &'static Mutex<BridgeState> {
@@ -39,6 +41,7 @@ fn bridge() -> &'static Mutex<BridgeState> {
             pending: HashMap::new(),
             counter: 0,
             conn_counter: 0,
+            ext_version: None,
         })
     })
 }
@@ -48,6 +51,19 @@ fn bridge() -> &'static Mutex<BridgeState> {
 /// source of "is browser control even working?" confusion).
 pub async fn extension_connected() -> bool {
     bridge().lock().await.ws_tx.is_some()
+}
+
+/// The connected extension's version, or None when nothing is connected or it
+/// is too old to say. Outer None = not connected.
+pub async fn extension_version() -> Option<Option<String>> {
+    let state = bridge().lock().await;
+    state.ws_tx.as_ref().map(|_| state.ext_version.clone())
+}
+
+/// A connected extension is out of date when it isn't the app's own version.
+/// Copies from before 0.8.1 send no version, so they count as out of date too.
+pub fn extension_outdated(version: Option<&str>) -> bool {
+    version != Some(env!("CARGO_PKG_VERSION"))
 }
 
 /// Send a command to the browser extension and wait for the response.
@@ -113,11 +129,15 @@ pub async fn send_command(action: &str, params: Value) -> Result<String, String>
 
 /// Axum WebSocket handler for the Chrome extension connection.
 /// Mount at: GET /ws
-pub async fn ws_handler(ws: axum::extract::ws::WebSocketUpgrade) -> impl axum::response::IntoResponse {
-    ws.on_upgrade(handle_ws_connection)
+pub async fn ws_handler(
+    ws: axum::extract::ws::WebSocketUpgrade,
+    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+) -> impl axum::response::IntoResponse {
+    let version = q.get("v").cloned();
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, version))
 }
 
-async fn handle_ws_connection(socket: WebSocket) {
+async fn handle_ws_connection(socket: WebSocket, version: Option<String>) {
     let (ws_tx, mut ws_rx) = mpsc::unbounded_channel::<String>();
 
     // Register this connection as the active one and stamp it with a unique
@@ -127,6 +147,7 @@ async fn handle_ws_connection(socket: WebSocket) {
         state.conn_counter += 1;
         state.ws_conn_id = state.conn_counter;
         state.ws_tx = Some(ws_tx);
+        state.ext_version = version;
         state.ws_conn_id
     };
 
@@ -181,6 +202,7 @@ async fn handle_ws_connection(socket: WebSocket) {
         let mut state = bridge().lock().await;
         if state.ws_conn_id == conn_id {
             state.ws_tx = None;
+            state.ext_version = None;
             // Fail any commands still waiting on this (now-dead) connection.
             for (_, tx) in state.pending.drain() {
                 let _ = tx.send(serde_json::json!({
@@ -198,4 +220,17 @@ async fn handle_ws_connection(socket: WebSocket) {
         "[browser-bridge] extension disconnected (conn={}, released={})",
         conn_id, still_owner
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extension_outdated;
+
+    #[test]
+    fn extension_is_outdated_unless_it_matches_the_app() {
+        assert!(!extension_outdated(Some(env!("CARGO_PKG_VERSION"))));
+        assert!(extension_outdated(Some("0.4.0")));
+        // Copies from before 0.8.1 don't send a version at all.
+        assert!(extension_outdated(None));
+    }
 }

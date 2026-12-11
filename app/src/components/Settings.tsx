@@ -237,9 +237,10 @@ export function SettingsPage() {
 
       {/* Body — nav is sticky, only content scrolls */}
       <div className="min-h-0 flex-1 flex flex-col lg:flex-row overflow-hidden">
-        <div className="mx-auto flex w-full max-w-[1040px] gap-0 lg:gap-10 px-0 lg:px-8 py-0 lg:py-6 flex-1 min-h-0">
-          {/* Section tabs — horizontal on narrow windows, vertical sticky on wide.
-              Search first: type what you want to change instead of hunting for it. */}
+        <div className="mx-auto flex w-full max-w-[1040px] flex-col lg:flex-row gap-0 lg:gap-10 px-0 lg:px-8 py-0 lg:py-6 flex-1 min-h-0">
+          {/* Section tabs — a strip above the content that scrolls sideways on narrow
+              windows, a sticky column on wide ones. Search first: type what you want
+              to change instead of hunting for it. */}
           <nav className="flex shrink-0 flex-row items-center gap-0 lg:flex-col lg:items-stretch lg:w-[216px] border-b border-line lg:border-b-0 lg:pt-1 lg:pb-2 lg:-mx-1 lg:px-1 overflow-x-auto lg:overflow-y-auto lg:min-h-0">
             <div className="relative shrink-0 px-3 py-2 lg:px-0 lg:pt-0 lg:pb-2">
               <Search className="pointer-events-none absolute left-5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint lg:left-2.5 lg:top-[calc(50%-4px)]" />
@@ -276,7 +277,7 @@ export function SettingsPage() {
           </nav>
 
           {/* Content area — only this scrolls */}
-          <div ref={contentRef} className="min-w-0 flex-1 w-full px-5 lg:px-0 py-5 overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
+          <div ref={contentRef} className="min-w-0 min-h-0 flex-1 w-full px-5 lg:px-0 py-5 overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
             <div className="mx-auto flex max-w-[720px] flex-col gap-7 pb-10 lg:mx-0">
               {section === "profile" && <ProfilePanel onOpenMemory={memoryOn ? () => setSection("memory") : undefined} />}
               {section === "account" && <AccountPanel />}
@@ -1200,6 +1201,7 @@ type SaveSettings = (patch: {
   default_model?: string;
   use_claude_code_config?: boolean;
   telemetry_enabled?: boolean;
+  error_reports_enabled?: boolean;
 }) => Promise<void>;
 
 type SettingsValue = ReturnType<typeof useApp.getState>["settings"];
@@ -1648,6 +1650,7 @@ function HelpSection() {
 
 function ComputerPanel() {
   const extensionConnected = useApp((s) => s.extensionConnected);
+  const extensionOutdated = useApp((s) => s.extensionOutdated);
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
   const setAutoApproveDestructive = useApp((s) => s.setAutoApproveDestructive);
@@ -1695,8 +1698,8 @@ function ComputerPanel() {
           label="Chrome extension"
           badge={
             extensionConnected !== null && (
-              <Badge tone={extensionConnected ? "success" : "neutral"}>
-                {extensionConnected ? "Connected" : "Not connected"}
+              <Badge tone={extensionConnected && !extensionOutdated ? "success" : "neutral"}>
+                {extensionConnected ? (extensionOutdated ? "Out of date" : "Connected") : "Not connected"}
               </Badge>
             )
           }
@@ -1708,6 +1711,15 @@ function ComputerPanel() {
             </Button>
           )}
         </Row>
+        {extensionConnected && extensionOutdated && (
+          // Warning-colored text misses AA on light themes, so the box carries the color and the text stays ink.
+          <div className="py-3">
+            <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] leading-5 text-ink-soft">
+              The zWork extension in Chrome is older than this app, so some things may not work. To update it, go to
+              chrome://extensions in Chrome and click the reload arrow on zWork.
+            </p>
+          </div>
+        )}
         {pairError && <p className="py-3 text-[11.5px] text-error">{pairError}</p>}
         {pairing && !extensionConnected && (
           <div className="space-y-3 py-3.5">
@@ -1786,6 +1798,8 @@ const linkButton =
 function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: SaveSettings }) {
   const [telemetryEnabled, setTelemetryEnabled] = useState(!!settings?.telemetry_enabled);
   useEffect(() => setTelemetryEnabled(!!settings?.telemetry_enabled), [settings?.telemetry_enabled]);
+  const [errorReports, setErrorReports] = useState(settings?.error_reports_enabled !== false);
+  useEffect(() => setErrorReports(settings?.error_reports_enabled !== false), [settings?.error_reports_enabled]);
   const [cleared, setCleared] = useState<"done" | "failed" | null>(null);
 
   const clearCache = () => {
@@ -1819,6 +1833,20 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
               void onSave({ telemetry_enabled: next });
             }}
             label="Share anonymous usage stats"
+          />
+        </Row>
+        <Row
+          label="Send error reports"
+          hint="When something breaks, like a model that stops answering or a crash, zWork tells us what went wrong so we can fix it. Never your messages, file names, or keys."
+        >
+          <Switch
+            checked={errorReports}
+            onChange={() => {
+              const next = !errorReports;
+              setErrorReports(next);
+              void onSave({ error_reports_enabled: next });
+            }}
+            label="Send error reports"
           />
         </Row>
         <Row

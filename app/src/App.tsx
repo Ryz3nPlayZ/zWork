@@ -3,7 +3,7 @@ import { CheckCircle2, ExternalLink, X, AlertTriangle, PanelLeft, Search } from 
 import { Sidebar } from "./components/Sidebar";
 import { Landing } from "./components/Landing";
 import { IconButton } from "./components/IconButton";
-import { useApp } from "./lib/store";
+import { syncTeamModels, useApp } from "./lib/store";
 import { consumeInstalledUpdateNotice, detectUpdate, installUpdate, openReleaseUrl, type UpdateCardState, type UpdateProgress } from "./lib/update";
 import { cn } from "./lib/cn";
 import { dragRegionAttrs, onDragMouseDown } from "./lib/drag";
@@ -286,9 +286,11 @@ export default function App() {
             name: user.name,
             tier: user.tier,
             coupon_code: user.access_code ?? user.coupon_code ?? null,
+            team_accepted: !!user.team_accepted,
           }
         : null,
     });
+    if (!previewMode) void syncTeamModels(user?.team_models ?? []).catch((e) => console.warn("team models:", e));
   };
 
   useEffect(() => {
@@ -722,7 +724,7 @@ export default function App() {
             </Suspense>
           ) : view === "plan" ? (
             <Suspense fallback={panelFallback}>
-              <PlanPage cloudUser={cloudUser!} onUserChanged={setCloudUser} billingReturn={billingReturn} />
+              <PlanPage cloudUser={cloudUser!} onUserChanged={(u) => { setCloudUser(u); syncStoreUser(u); }} billingReturn={billingReturn} />
             </Suspense>
           ) : view === "projects" ? (
             <Suspense fallback={panelFallback}>

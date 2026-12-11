@@ -60,7 +60,7 @@ flowchart TD
 
 Clients see two hosted models, and the gateway (`choose_route` in
 `cloud-src/api/src/main.rs`) decides what serves them. Every upstream is an
-OpenRouter id with `:floor` routing.
+OpenRouter id with `:floor` routing, except the free models (`:free`).
 
 | App id | Name | Plans | Served by |
 |---|---|---|---|
@@ -77,6 +77,7 @@ only moves up, with one exception: the hand-back below.
 | Route | Model | When |
 |---|---|---|
 | `flash` | `z-ai/glm-5.3-flash`, then `deepseek/deepseek-v4.1-flash-1017`, then `deepseek/deepseek-v4.1-flash` | the default |
+| `free` | `nvidia/nemotron-3-ultra-550b-a55b:free`, then `meta/muse-ember-1.1:free`, then `google/gemma-4-31b-it:free`, then the three `flash` models | instead of `flash` for signed-in free-plan users, unless `ROUTER_FREE_MODELS=0` or the user has used `ROUTER_FREE_PER_USER_DAILY` free calls today |
 | `vision` | `google/gemini-3.8-flash` | only with `ROUTER_VISION_FOR_IMAGES=1`: a new image in the latest messages |
 | `escalated` | `xiaomi/mimo-v2.6-pro` | see below |
 | `ab-luna`, `ab-haiku`, `ab-glm` | `openai/gpt-6-luna`, `anthropic/claude-haiku-5.5`, `z-ai/glm-5.3-flash` | `ROUTER_AB_PERCENT` of paid runs (0 by default), by run id, split three ways, to compare cost and completion with `flash` |
@@ -114,8 +115,60 @@ Only requests that carry `tools` are classified or escalated, so plain chat
 free user gets `FREE_ESCALATIONS_30D` escalated runs per 30 days, and their
 cost is kept out of the free pool.
 
+**Free models.** OpenRouter's free models cost nothing but share one limit
+across the whole account: 20 requests a minute, and 1,000 a day once $10 of
+credits has been bought (50 otherwise). Any failed call moves on to the next
+model, so free users end up on paid `flash` rather than seeing an error. A 429
+is remembered in memory, per API process: one from OpenRouter itself (the
+account limit) puts every free model on hold until its `X-RateLimit-Reset`
+(60s if the header is missing); one from the upstream provider
+(`error.metadata.provider_code`) or a 404 holds only that model for 60s. Held models are
+skipped and listed in the request's failures. Free calls are logged like any
+other (route `free`, cost $0). `ROUTER_FREE_MODEL_LIST` (comma separated)
+replaces the model list without a code change; ids that don't end in `:free`
+are dropped with a warning. Each user gets `ROUTER_FREE_PER_USER_DAILY`
+(default 100) free-route calls per UTC day, counted from `gateway_requests`
+rows with route `free`; after that their runs go to `flash` under the normal
+quota, so one user can't drain the account's shared limit. `ROUTER_FREE_MODELS=0` turns the
+`free` route off, runs already under way included. A hand-back from
+`escalated` returns a free user to `free`. A call with an image in its newest
+messages (a screenshot) goes to `flash` instead, since we can't confirm the free
+models read images; the run's next text-only call returns to `free`.
+
 Retired ids map to `zwork-auto`: `zwork-flash`, `zwork-pro`, `zwork-ultra`,
 `zwork-ultimate`, `zwork-vision`, and the upstream ids older installs pinned.
+
+### Team models (zWork team only)
+
+Stronger open models served by NVIDIA's free API (`integrate.api.nvidia.com`),
+for the zWork team to test. NVIDIA's free tier is for prototyping and may use
+prompts for training, so these never reach public users:
+
+- **Off without a key.** They exist only when `NVIDIA_API_KEY` is set on the
+  server. Unset (the default), no one sees them and team calls get
+  `403 team_models_off`. `NVIDIA_BASE_URL` overrides the endpoint (tests only).
+- **Access by single-use code.** An owner makes a code in the admin dashboard
+  (Users, "Make team code"; `POST /api/admin/team-codes`). It starts with
+  `team-`, works once, expires after 7 days, and only its SHA-256 hash is
+  stored (`team_access_codes`). A signed-in user enters it on the Plan page
+  (`POST /api/team/redeem`, rate-limited like sign-in), which sets
+  `app_users.team_access_at`. The code grants nothing else.
+- **One-time notice.** Before the first team call the app asks the user to
+  accept that the models are for testing and NVIDIA may train on what they
+  send; `POST /api/team/accept` stores `app_users.team_disclosure_at`. Calls
+  before that get `403 team_disclosure_required`.
+- **Revoke.** Owners remove access from the Users tab
+  (`DELETE /api/admin/users/:id/team-access`); the next call gets
+  `403 team_access_required`. Code creation, redemption and revocation are in
+  the audit log.
+- **Usage.** Team calls are logged in `gateway_requests` with route `team`,
+  tier `zwork-team`, provider `NVIDIA`, cost $0, and don't count toward the
+  user's quota. Leave route `team` out of finance and product analytics.
+
+The session (`/api/auth/session`) lists `team_models` for accounts with
+access. The ids are `zwork-team-kimi`, `-glm`, `-mistral`, `-minimax` and
+`-nemotron`; `TEAM_MODELS` in `cloud-src/api/src/main.rs` maps them to NVIDIA
+model ids.
 
 ## Web app (app.tryzwork.app)
 
@@ -226,6 +279,11 @@ STRIPE_PRICE_PRO_MONTHLY=price_...
 STRIPE_PRICE_PRO_ANNUAL=price_...
 
 OPENROUTER_API_KEY=...
+# Team-only models; leave unset to keep them off (see "Team models").
+NVIDIA_API_KEY=
+# Files app error reports in Linear; leave unset to only store them (see "Error reports").
+LINEAR_API_KEY=
+LINEAR_TEAM_KEY=THE
 
 AUTH_INTERNAL_BASE=http://better_auth:3000/api/auth
 AUTH_SESSION_URL=http://better_auth:3000/api/auth/get-session
@@ -244,6 +302,8 @@ ROUTER_AB_PERCENT=0
 ROUTER_ESCALATE_AFTER_CALLS=60
 ROUTER_ESCALATED_HANDBACK_CALLS=6
 ROUTER_VISION_FOR_IMAGES=0
+ROUTER_FREE_MODELS=1
+ROUTER_FREE_PER_USER_DAILY=100
 MAX_CONCURRENT_ROOT_RUNS=3
 DEV_COUPON_CODES=zwork-dev-pro
 
@@ -257,6 +317,42 @@ Notes:
 - Better Auth sends a verification **link**, not a numeric code
 - Stripe billing is only ready when `STRIPE_SECRET_KEY` and at least `STRIPE_PRICE_PRO_MONTHLY` are set
 - zWork Router is only ready when `OPENROUTER_API_KEY` is set
+- team models stay off until `NVIDIA_API_KEY` is set
+- error reports are stored and grouped without `LINEAR_API_KEY`, but not filed in Linear
+
+## Error reports
+
+The desktop app reports unexpected errors on its own: a run that fails (rate
+limit, provider error, a run that stops) and crashes. Stop and a cancelled
+approval are never reported. It is on by default; Settings > Privacy > "Send
+error reports" turns it off (`error_reports_enabled`).
+
+- **What is sent:** kind, provider name, the error message, app version, OS and
+  the install id. For provider errors the message is only the text before the
+  error body (e.g. `429 Too Many Requests`) plus known error codes
+  (`invalid_request_error`, ...), since bodies can quote model output or
+  input. For crashes it is the panic text with anything in quotes or
+  backticks removed, plus the code location. Then the Send logs scrubber
+  (saved keys, the home folder, key-shaped text), and emails, paths and file
+  names are removed; 300 characters at most. Debug builds only send with
+  `ZWORK_ERROR_REPORTS=1`, and nothing is sent when `CI` is set (the
+  benchmark workflow).
+- **Limits:** the app sends at most 10 an hour and the same error once an
+  hour. The API takes 30 an hour per install and caps each IP.
+- **Grouping:** `POST /api/errors/report` (no sign-in) keys each report by a
+  fingerprint: kind + provider + the message lowercased with ids and numbers
+  stripped. One row per fingerprint in `error_kinds` keeps a count, the last
+  20 app versions, first and last seen, and up to 5 hashed install ids. The
+  first message stays; later reports can't change it. Provider and version
+  keep only `[A-Za-z0-9 ._-]`; backticks and newlines leave the message.
+- **Flood limits:** at most 50 new kinds a day; past that, reports count into
+  one `other` row (never filed). Kinds not seen in 30 days are deleted.
+- **Linear:** with `LINEAR_API_KEY` set, a new kind opens an issue in team
+  `LINEAR_TEAM_KEY` (default `THE`) once at least 2 installs reported it, and later reports update its count and
+  versions, at most once an hour. Without the key nothing is filed. The key is
+  a server secret: never in the repo or logs.
+- **Admin:** `GET /api/admin/errors` lists kinds seen in the last 7 days; the
+  Health tab shows them with a link to the Linear issue.
 
 ## Deployment
 
@@ -359,13 +455,16 @@ All gated by `ensure_owner_or_service`. Endpoints with a window take `?days=N`
 | `GET /api/admin/metrics/finance` | 365 | Upstream spend vs revenue: window and previous window, month-to-date with projection, last month, spend by tier (free/pro/max) and paying vs not, daily spend by tier, spend by model, top spenders, paying users who cost more than they pay, and how much traffic is unpriced |
 | `GET /api/admin/metrics/downloads` | | GitHub release downloads (installers by platform and release, update bundles, update checks), stars/forks/issues, daily deltas from `release_download_snapshots`, app versions and OSes seen by the gateway in the last 7 days |
 | `GET /api/admin/metrics/funnel` | 365 | Signup → first request → active on 3+ days → subscribed for users who signed up in the window, median hours to first request, and weekly retention for the last 8 signup cohorts |
+| `GET /api/admin/errors` | 7 | Error kinds the app reported (see "Error reports"): count, app versions, last seen, Linear link |
 | `GET /api/admin/metrics/status` | | Every public host probed from the server (expected status per host), database size and largest tables, and which integrations and providers are configured |
 | `GET /api/admin/metrics/jobs` | 365 | Runs, requests, users and spend by trigger (`schedule`, `chat`, `background`, `untagged`), runs per day by trigger, users with a scheduled run per week, top schedulers, and the last 24 hours' telemetry gaps (no version, no OS, no trigger, share stored as continuations) |
-| `GET /api/admin/users` | | Full user table with usage + subscription summary, 30-day runs and scheduled runs, and the latest app version seen |
+| `GET /api/admin/users` | | Full user table with usage + subscription summary, 30-day runs and scheduled runs, the latest app version seen, and free months of Pro (`free_pro_until`, `free_pro_note`). `tier` here is the stored plan, without free months |
 | `GET /api/admin/users/:user_id/activity` | 365 | One user's requests, runs and spend per day, models, triggers, builds (version × OS) and the 15 most recent runs |
 | `GET /api/admin/usage/by-time` | 365 | Daily request/token rollup, newest first |
 | `GET /api/admin/usage/by-model` | 365 | Per-model request/token rollup for the window |
 | `PUT /api/admin/users/:user_id/tier` | | Change a user's tier (`free`, `pro`, `max`; audited). zWork only: it does not touch Stripe. The chosen plan is pinned (`admin_tier`): Stripe events never put the person below it, and never below what they pay for; `auto` unpins it. Stripe's own plan changes are audited too (actor `stripe_webhook`) |
+| `POST /api/admin/users/:user_id/free-months` | | Give free months of Pro: `{ "months": 1-24, "note": "why" }` (note required, up to 200 characters). Added after any free months still running, else from now. Stored apart from `tier` (`free_pro_until`, `free_pro_note`), so Stripe events never touch it; every read of the plan lifts Free to Pro only while `free_pro_until` is in the future, so it ends on its own and never lowers a paid plan. Audited as `free_months_grant` |
+| `DELETE /api/admin/users/:user_id/free-months` | | End free months now; the person falls back to what they pay for. Audited as `free_months_end` with the note |
 | `GET /api/admin/audit?limit=200` | | Recent admin actions (limit 1–1000) |
 
 When you add or change an endpoint, update the matching handler in

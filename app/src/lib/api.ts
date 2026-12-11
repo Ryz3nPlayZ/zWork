@@ -306,6 +306,7 @@ export interface SettingsPublic {
   default_model: string;
   use_claude_code_config: boolean;
   telemetry_enabled: boolean;
+  error_reports_enabled?: boolean;
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
@@ -409,7 +410,16 @@ export interface ScheduledTask {
   title: string;
   /** The objective sent to the agent on each run. */
   prompt: string;
-  trigger_type: string; // "time" for v1
+  /**
+   * "time" runs on the clock; "email" runs when matching mail arrives (while
+   * zWork is open, at most 4 runs an hour; mail held back past 24h is dropped).
+   * An email run only reads and reports; anything else waits in the inbox.
+   */
+  trigger_type: "time" | "email";
+  /** Email jobs: a sender address or domain. From can be faked, so a match is not proof of the sender. */
+  email_from?: string | null;
+  /** Email jobs: words the subject must contain. */
+  email_subject_contains?: string | null;
   interval_minutes: number | null;
   daily_time: string | null; // "HH:MM"
   daily_weekdays: number[] | null; // 0=Sun..6=Sat
@@ -1074,6 +1084,9 @@ export const api = {
     enabled?: boolean;
     model?: string;
     crew_id?: string;
+    trigger_type?: "time" | "email";
+    email_from?: string;
+    email_subject_contains?: string;
   }) =>
     localFetch("/api/schedules", {
       method: "POST",
@@ -1092,6 +1105,9 @@ export const api = {
       enabled?: boolean;
       model?: string | null;
       crew_id?: string;
+      trigger_type?: "time" | "email";
+      email_from?: string | null;
+      email_subject_contains?: string | null;
     },
   ) =>
     localFetch(`/api/schedules/${id}`, {
@@ -1267,6 +1283,7 @@ export const api = {
     default_model: string;
     use_claude_code_config: boolean;
     telemetry_enabled: boolean;
+    error_reports_enabled: boolean;
     profile: SettingsProfile;
   }>) =>
     localFetch("/api/settings", {
@@ -1511,7 +1528,7 @@ export const api = {
 
   browserBridgeStatus: () =>
     localFetch("/api/browser-bridge/status").then((r) =>
-      j<{ connected: boolean }>(r),
+      j<{ connected: boolean; version?: string | null; outdated?: boolean }>(r),
     ),
   /** A 6-digit code the Chrome extension trades for its key, and the folder Chrome loads it from. */
   extensionPairCode: () =>
@@ -1844,11 +1861,18 @@ function routerErrorText(status: number, body: string): string {
       return "That model needs the Max plan.";
     case "too_many_active_runs":
       return "Another reply is still running. Wait for it to finish, then try again.";
+    case "team_access_required":
+      return "Your account doesn't have team access. Pick another model.";
+    case "team_disclosure_required":
+      return "Pick this team model again and accept its notice to use it.";
+    case "team_models_off":
+      return "Team models are turned off right now. Pick another model.";
     case "not_signed_in":
     case "gateway_access_denied":
       return "Your session expired. Sign in again.";
     default:
-      return `${status}: ${code || "Request failed"}`;
+      console.warn("router refused the request", status, code);
+      return "The AI service couldn't answer just now. Try again in a moment.";
   }
 }
 
@@ -2147,7 +2171,8 @@ async function streamChatDemo(
         friendly = "The demo isn't available right now. Grab the desktop app at tryzwork.app.";
         break;
       default:
-        friendly = text || `Something went wrong (HTTP ${resp.status}).`;
+        console.warn("demo request failed", resp.status, text);
+        friendly = "The demo couldn't answer just now. Try again in a moment.";
     }
     onEvent({ type: "error", text: friendly });
     onEvent({ type: "end" });
@@ -2334,7 +2359,8 @@ export async function streamChat(
     });
     if (!resp.ok || !resp.body) {
       const text = await resp.text().catch(() => "");
-      onEvent({ type: "error", text: `${resp.status}: ${text}` });
+      console.warn("chat stream refused", resp.status, text);
+      onEvent({ type: "error", text: "zWork couldn't start this reply. Try again in a moment." });
       return;
     }
     const reader = resp.body.getReader();
@@ -2466,7 +2492,7 @@ export async function streamChat(
       onEvent({ type: "connection_lost" });
       if (IS_TAURI && !sawEvent && !attemptedRecovery) {
         attemptedRecovery = true;
-        onEvent({ type: "status", text: "Restarting local backend" });
+        onEvent({ type: "status", text: "Reconnecting" });
         await invokeBackendCommand("restart_backend");
         await api.waitForBackend(30).catch(() => {});
         continue;
@@ -2486,13 +2512,10 @@ export async function streamChat(
       }
 
       if (retryCount >= 5) {
-        const detail =
-          error instanceof Error && error.message
-            ? error.message
-            : String(error || "unknown error");
+        console.warn("chat stream lost after retries", error);
         onEvent({
           type: "error",
-          text: `Lost connection to the local backend. ${detail}`,
+          text: "zWork lost track of this reply. Try again, and restart zWork if it keeps happening.",
         });
         onEvent({ type: "end" });
         return;

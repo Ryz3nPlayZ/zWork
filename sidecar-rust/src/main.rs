@@ -122,6 +122,7 @@ mod crewstore;
 mod finance;
 mod inboxstore;
 mod scheduler;
+mod email_triggers;
 mod server;
 mod chatgpt;
 mod cua;
@@ -137,6 +138,7 @@ mod office;
 mod runtime;
 mod fileopen;
 mod logs_report;
+mod error_reports;
 mod mail;
 mod notes;
 mod widgets;
@@ -389,6 +391,7 @@ async fn run() {
     // inbox. See scheduler::scheduler_loop.
     tokio::spawn(scheduler::scheduler_loop());
     tokio::spawn(stall_watch());
+    tokio::spawn(memory_watch());
 
     // On-device Gmail cache: syncs every few minutes once the user connects
     // Gmail on the Mail page; idle until then. See mail::sync.
@@ -442,5 +445,56 @@ async fn stall_watch() {
             tracing::warn!("[stall] backend didn't run for {m:.1}s (something blocked it); requests in that window time out");
         }
         (mono, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
+    }
+}
+
+/// Logs the backend's resident memory every 10 minutes, so a backend that
+/// macOS later ends for memory (a SIGKILL with no log of its own) leaves its
+/// growth in backend.log. Only a number: no paths, chats or content.
+async fn memory_watch() {
+    let pid = std::process::id();
+    loop {
+        if let Some(kb) = resident_kb(pid) {
+            tracing::info!("[memory] backend resident memory {} MB", kb / 1024);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    }
+}
+
+/// Resident memory of `pid` in KB, from `ps` (macOS and Linux). None on
+/// Windows or if `ps` fails.
+fn resident_kb(pid: u32) -> Option<u64> {
+    if cfg!(windows) {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    parse_rss_kb(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_rss_kb(ps_out: &str) -> Option<u64> {
+    ps_out.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod memory_watch_tests {
+    use super::*;
+
+    #[test]
+    fn parses_ps_rss_output() {
+        assert_eq!(parse_rss_kb("  123456\n"), Some(123456));
+        assert_eq!(parse_rss_kb(""), None);
+        assert_eq!(parse_rss_kb("RSS\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_own_resident_memory() {
+        let kb = resident_kb(std::process::id()).expect("ps reports our memory");
+        assert!(kb > 0);
     }
 }

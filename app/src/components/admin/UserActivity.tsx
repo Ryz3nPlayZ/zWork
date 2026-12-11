@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Copy, Loader2 } from "lucide-react";
-import { RowIconButton } from "../page/Page";
+import { Button, RowIconButton, inputClass, useConfirm } from "../page/Page";
 import { AreaChartCard, ErrorBox, Meter, WindowPicker, type ApiFetch, useAdminData } from "./shared";
-import { formatDate, formatNumber, formatRelative, formatUsd, shortDate } from "./format";
+import { formatDate, formatDay, formatNumber, formatRelative, formatUsd, shortDate } from "./format";
 import { triggerMeta } from "./JobsTab";
-import type { AdminUser } from "./UsersTab";
+import { hasFreeMonths, type AdminUser } from "./UsersTab";
 
 export interface UserActivity {
   window_days: number;
@@ -29,7 +29,18 @@ export interface UserActivity {
 }
 
 /** Expanded row in the Users table: ids, then what this user ran and what it cost. */
-export function UserActivityPanel({ u, apiFetch, refreshKey }: { u: AdminUser; apiFetch: ApiFetch; refreshKey: number }) {
+export function UserActivityPanel({
+  u,
+  apiFetch,
+  refreshKey,
+  setFreeMonths,
+}: {
+  u: AdminUser;
+  apiFetch: ApiFetch;
+  refreshKey: number;
+  /** Gives free months of Pro, or ends them when `months` is null; throws on failure. */
+  setFreeMonths: (months: number | null, note: string) => Promise<void>;
+}) {
   const [days, setDays] = useState(30);
   const { data, loading, error, reload } = useAdminData<UserActivity>(
     apiFetch,
@@ -48,6 +59,8 @@ export function UserActivityPanel({ u, apiFetch, refreshKey }: { u: AdminUser; a
         <Field label="Prompt tokens" value={u.total_prompt_tokens.toLocaleString()} />
         <Field label="Completion tokens" value={u.total_completion_tokens.toLocaleString()} />
       </dl>
+
+      <FreeMonthsCard u={u} setFreeMonths={setFreeMonths} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <WindowPicker value={days} options={[7, 30, 90]} onChange={setDays} />
@@ -132,6 +145,110 @@ export function UserActivityPanel({ u, apiFetch, refreshKey }: { u: AdminUser; a
           <RecentRuns runs={data.recent_runs} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Give free months of Pro (added after any still running), or end them early. */
+function FreeMonthsCard({
+  u,
+  setFreeMonths,
+}: {
+  u: AdminUser;
+  setFreeMonths: (months: number | null, note: string) => Promise<void>;
+}) {
+  const id = useId();
+  const [months, setMonths] = useState(1);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmDialog, askConfirm] = useConfirm();
+  const active = hasFreeMonths(u);
+  const validMonths = Number.isInteger(months) && months >= 1 && months <= 24;
+  const unit = months === 1 ? "month" : "months";
+
+  async function run(m: number | null, n: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await setFreeMonths(m, n);
+      if (m !== null) setNote("");
+    } catch (e) {
+      setError(`Couldn't save: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function end() {
+    const ok = await askConfirm({
+      title: `End free months for ${u.email}?`,
+      body: `They lose free Pro now and go back to ${u.tier === "free" ? "Free" : `their ${u.tier} plan`}. This is recorded in the audit log.`,
+      confirmLabel: "End free months",
+    });
+    if (ok) await run(null, "");
+  }
+
+  return (
+    <div className="max-w-2xl rounded-xl border border-line bg-paper-raised p-3">
+      <div className="mb-2.5 space-y-0.5">
+        <h4 className="text-[12px] font-semibold text-ink">Free months of Pro</h4>
+        {active ? (
+          <p className="min-w-0 text-[12px] text-ink-muted">
+            <b className="font-semibold text-ink">Until {formatDay(u.free_pro_until)}</b>
+            {u.free_pro_note && <span title={u.free_pro_note}> · {u.free_pro_note}</span>}
+            {u.tier !== "free" && <span> · they already have {u.tier}, so this only counts if that ends</span>}
+          </p>
+        ) : (
+          <p className="text-[12px] text-ink-faint">None. They end on their own; then the person keeps what they pay for.</p>
+        )}
+      </div>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (validMonths && note.trim() && !busy) void run(months, note.trim());
+        }}
+      >
+        <label className="text-[11.5px] text-ink-muted" htmlFor={`${id}-months`}>
+          Months
+          <input
+            id={`${id}-months`}
+            type="number"
+            min={1}
+            max={24}
+            value={Number.isNaN(months) ? "" : months}
+            onChange={(e) => setMonths(e.target.valueAsNumber)}
+            className={`${inputClass} mt-1 block h-8 w-20 py-1 tabular-nums`}
+          />
+        </label>
+        <label className="min-w-[200px] flex-1 text-[11.5px] text-ink-muted" htmlFor={`${id}-note`}>
+          Note (why)
+          <input
+            id={`${id}-note`}
+            value={note}
+            maxLength={200}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Beta tester, thanks for the bug reports"
+            className={`${inputClass} mt-1 block h-8 py-1`}
+          />
+        </label>
+        <Button type="submit" variant="primary" disabled={busy || !validMonths || !note.trim()}>
+          {busy && <Loader2 className="animate-spin" />}
+          {active ? `Add ${validMonths ? months : ""} ${unit}` : `Give ${validMonths ? months : ""} ${unit}`}
+        </Button>
+        {active && (
+          <Button variant="danger" disabled={busy} onClick={() => void end()}>
+            End now
+          </Button>
+        )}
+      </form>
+      {error && (
+        <p role="alert" className="mt-2 text-[12px] text-error">
+          {error}
+        </p>
+      )}
+      {confirmDialog}
     </div>
   );
 }

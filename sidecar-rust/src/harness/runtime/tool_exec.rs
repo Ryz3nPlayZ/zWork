@@ -34,6 +34,9 @@ pub struct RuntimeTool {
     pub declaration: Tool,
     pub replay: ReplayPolicy,
     pub execute: ExecuteFn,
+    /// Only looks at data (no writes, no side effects). A batch made only of
+    /// read-only calls runs them at the same time.
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for RuntimeTool {

@@ -45,10 +45,12 @@ const LEGACY_MANAGED_MODEL_IDS = new Set([
 const ROUTER_BASE_URL = "https://api.tryzwork.app/api";
 /**
  * The hosted lineup: zWork picks the model for each task itself (cheap by
- * default, stronger when the task needs it); Apex is the strongest model.
+ * default, stronger when the task needs it); zWork free only uses free
+ * models, so it never touches the allowance; Apex is the strongest model.
  */
 const HOSTED_MODELS = [
   { id: "zwork-auto", name: "zWork" },
+  { id: "zwork-free", name: "zWork free" },
   { id: "zwork-apex", name: "Apex" },
 ] as const;
 
@@ -64,6 +66,41 @@ async function upsertHostedModels() {
     });
   }
 }
+/**
+ * Team-only models (zWork team accounts): the cloud lists them on the account
+ * only for people with team access. Register those with the engine and drop
+ * any that are no longer listed, so access taken away also leaves the menu.
+ * The cloud checks access on every call either way.
+ */
+export async function syncTeamModels(listed: { id: string; name: string }[]) {
+  const ids = new Set(listed.map((m) => m.id));
+  const saved = (await api.getSettings()).custom_models || [];
+  let changed = false;
+  for (const m of saved) {
+    if (m.id.startsWith("zwork-team-") && !ids.has(m.id)) {
+      await api.deleteCustomModel(m.id);
+      changed = true;
+    }
+  }
+  for (const m of listed) {
+    const have = saved.find((c) => c.id === m.id);
+    if (have && have.name === m.name) continue;
+    await api.upsertCustomModel({
+      id: m.id,
+      name: m.name,
+      shape: "openai",
+      credential: "zwork_router",
+      model_id: m.id,
+      base_url_override: ROUTER_BASE_URL,
+    });
+    changed = true;
+  }
+  if (!changed) return;
+  const { refreshProviders, refreshSettings, model, setModel } = useApp.getState();
+  if (model.startsWith("zwork-team-") && !ids.has(model)) setModel("zwork-auto");
+  await Promise.all([refreshProviders(), refreshSettings()]);
+}
+
 const ONBOARDING_DONE_KEY = "zwork:onboarding-completed";
 const LOGIN_START_KEY = "zwork:login-start-set";
 const SECURITY_PRESET_KEY = "zwork:security-preset";
@@ -686,6 +723,8 @@ export interface User {
   picture?: string;
   tier?: "free" | "pro" | "max";
   coupon_code?: string | null;
+  /** Accepted the one-time notice about the team-only models. */
+  team_accepted?: boolean;
 }
 
 interface AppState {
@@ -802,6 +841,8 @@ interface AppState {
   setAutoApproveDestructive: (v: boolean) => void;
   /** Whether the zbctl Chrome extension WebSocket is connected to the backend. */
   extensionConnected: boolean | null;
+  /** The connected Chrome extension is older than the app. */
+  extensionOutdated: boolean;
   checkBrowserBridge: () => Promise<void>;
   webSearchEnabled: boolean;
   setWebSearchEnabled: (v: boolean) => void;
@@ -1168,6 +1209,7 @@ export const useApp = create<AppState>((set, get) => ({
   autoApproveDestructive: SECURITY_PRESET_META[INITIAL_PRESET].autoApproveDestructive,
   setAutoApproveDestructive: (v) => set({ autoApproveDestructive: v }),
   extensionConnected: null,
+  extensionOutdated: false,
   webSearchEnabled: SECURITY_PRESET_META[INITIAL_PRESET].webSearchEnabled,
   setWebSearchEnabled: (v) => set({ webSearchEnabled: v }),
   effort: loadEffort(),
@@ -1207,10 +1249,10 @@ export const useApp = create<AppState>((set, get) => ({
     if (IS_WEB) return;
     try {
       const st = await api.browserBridgeStatus();
-      set({ extensionConnected: st.connected });
+      set({ extensionConnected: st.connected, extensionOutdated: !!st.outdated });
     } catch (e) {
       console.error("Failed to check browser bridge:", e);
-      set({ extensionConnected: false });
+      set({ extensionConnected: false, extensionOutdated: false });
     }
   },
 

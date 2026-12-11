@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, AlertCircle, Plus, Lock } from "lucide-react";
 import { cn } from "../lib/cn";
 import { MENU_PANEL, MENU_TRIGGER, menuPlacement, type MenuPlacement } from "../lib/menu";
 import { GlideGroup } from "./Glide";
 import { IS_WEB } from "../lib/api";
-import { fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
+import { acceptTeamNotice, fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
 import { useApp, EFFORTS } from "../lib/store";
+import { useConfirm } from "./page/Page";
 
 /**
  * Hosted tiers: how much of the allowance a message uses next to zWork's
@@ -15,10 +17,19 @@ import { useApp, EFFORTS } from "../lib/store";
  */
 const HOSTED_TIERS: Record<string, { multiplier: string; plan: 0 | 1 | 2 }> = {
   "zwork-auto": { multiplier: "", plan: 0 },
+  "zwork-free": { multiplier: "", plan: 0 },
   "zwork-apex": { multiplier: "30×", plan: 1 },
 };
 const PLAN_RANK = { free: 0, pro: 1, max: 2 } as const;
+/** Team-only models: listed by the cloud for zWork team accounts only. */
+const isTeam = (id: string) => id.startsWith("zwork-team-");
 const PLAN_NAME = ["Free", "Pro", "Max"] as const;
+/** zWork free's training warning is read once per install. */
+const FREE_NOTICE_KEY = "zwork:free-notice-accepted";
+/** Storage can throw (private mode, blocked storage); then the notice shows again. */
+function freeNoticeSeen() {
+  try { return !!localStorage.getItem(FREE_NOTICE_KEY); } catch { return false; }
+}
 
 export function ModelPicker() {
   const model = useApp((s) => s.model);
@@ -28,6 +39,51 @@ export function ModelPicker() {
   const effort = useApp((s) => s.effort);
   const setEffort = useApp((s) => s.setEffort);
   const plan = PLAN_RANK[useApp((s) => s.user?.tier) ?? "free"];
+  const teamAccepted = useApp((s) => !!s.user?.team_accepted);
+  const [confirmDialog, confirm] = useConfirm();
+
+  /** The first time someone picks a team model, they read and accept what it means. */
+  const pickTeam = async (id: string) => {
+    const ok = await confirm({
+      title: "Before you use team models",
+      body:
+        "These models are for the zWork team to test. They run on NVIDIA's free trial service, " +
+        "and NVIDIA may use what you send them to train its models, so don't send anything private. " +
+        "We'll only ask once.",
+      confirmLabel: "I understand",
+      variant: "primary",
+    });
+    if (!ok) return;
+    try {
+      await acceptTeamNotice();
+    } catch (e) {
+      await confirm({
+        title: "Couldn't save that",
+        body: `${e instanceof Error ? e.message : String(e)} Try again in a moment.`,
+        confirmLabel: "OK",
+        variant: "primary",
+      });
+      return;
+    }
+    useApp.setState((s) => ({ user: s.user && { ...s.user, team_accepted: true } }));
+    setModel(id);
+  };
+
+  /** The first time someone picks zWork free, they read that it may train on what they send. */
+  const pickFree = async (id: string) => {
+    const ok = await confirm({
+      title: "Before you use zWork free",
+      body:
+        "zWork free runs on free models from other AI companies. It doesn't use your allowance, " +
+        "but those companies may train their models on what you send, so don't send anything private. " +
+        "It has a daily limit and can't look at images. We'll only ask once.",
+      confirmLabel: "I understand",
+      variant: "primary",
+    });
+    if (!ok) return;
+    try { localStorage.setItem(FREE_NOTICE_KEY, "1"); } catch { /* private mode: ask again next time */ }
+    setModel(id);
+  };
 
   const [open, setOpen] = useState(false);
   // The side menu with the user's own models.
@@ -82,8 +138,8 @@ export function ModelPicker() {
   const effortLabel = EFFORTS.find((e) => e.id === effort)?.label ?? "Medium";
   // zWork's own models stay in the menu; the user's own models open to the side
   // so a long list doesn't push Effort off screen. The one in use stays visible.
-  const own = models.filter((m) => !HOSTED_TIERS[m.id]);
-  const main = models.filter((m) => HOSTED_TIERS[m.id] || m.id === model);
+  const own = models.filter((m) => !HOSTED_TIERS[m.id] && !isTeam(m.id));
+  const main = models.filter((m) => HOSTED_TIERS[m.id] || isTeam(m.id) || m.id === model);
 
   const row = (m: (typeof models)[number]) => {
     const selected = m.id === model;
@@ -100,16 +156,22 @@ export function ModelPicker() {
         key={m.id}
         role="option"
         data-glide=""
+        data-active={selected || undefined}
         aria-selected={selected}
         aria-disabled={disabled}
         onClick={() => {
           if (locked) { setOpen(false); setView("plan"); return; }
           if (disabled) return;
-          setModel(m.id);
           setOpen(false);
+          if (isTeam(m.id) && !teamAccepted) { void pickTeam(m.id); return; }
+          if (m.id === "zwork-free" && !freeNoticeSeen()) { void pickFree(m.id); return; }
+          setModel(m.id);
         }}
         className={cn(
           "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
+          // Keeps its fill on hover; the glide highlight steps aside (data-active) rather than
+          // stack on it. Text sits at 4.6:1 here in the tightest themes: a stronger hover fill
+          // would break AA in five of them.
           selected && "bg-ink/5",
           disabled && !locked && "cursor-not-allowed opacity-50",
         )}
@@ -118,12 +180,14 @@ export function ModelPicker() {
           <span className="flex items-center gap-1.5">
             <span className="truncate text-[12.5px] font-medium text-ink">{m.name}</span>
             {hosted?.multiplier && (
-              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-muted">
+              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-soft">
                 {hosted.multiplier}
               </span>
             )}
           </span>
-          <span className="block text-[11px] text-ink-muted truncate">
+          {/* zWork free's tag is the point of the row, so it wraps rather than cuts off.
+              Every tag uses ink-soft so it stays above 4.5:1 on the raised menu and the hover fill. */}
+          <span className={cn("block text-[11px] text-ink-soft", m.id === "zwork-free" ? "leading-4" : "truncate")}>
             {m.subtitle}
             {note && ` · ${note}`}
             {!m.configured && !m.subtitle?.includes("sign in") && " · needs a key"}
@@ -168,7 +232,7 @@ export function ModelPicker() {
         >
 
           {models.length === 0 && (
-            <div className="px-3 py-4 text-center text-[12px] text-ink-muted">
+            <div className="px-3 py-4 text-center text-[12px] text-ink-soft">
               No models configured.{" "}
               <button
                 type="button"
@@ -186,24 +250,26 @@ export function ModelPicker() {
             <button
               type="button"
               data-glide=""
+              data-active={moreOpen || undefined}
               aria-haspopup="listbox"
               aria-expanded={moreOpen}
               onPointerEnter={(e) => openMore(e.currentTarget)}
               onClick={(e) => (moreOpen ? setMoreOpen(false) : openMore(e.currentTarget))}
               className={cn(
                 "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none",
+                // Same as a selected row: keeps its fill on hover; a stronger one would break AA.
                 moreOpen && "bg-ink/5",
               )}
             >
               <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
               <span className="flex-1">Your models</span>
-              <span className="text-[11px] tabular-nums text-ink-faint">{own.length}</span>
+              <span className="text-[11px] tabular-nums text-ink-soft">{own.length}</span>
             </button>
           )}
 
           {/* z.ai's own API only switches thinking on or off, so every level would do the same. */}
           {!thinksOnOnly && <div className="mt-1 border-t border-line px-2.5 pt-2.5 pb-2">
-            <div className="pb-1.5 text-[12px] font-medium text-ink-muted">Effort</div>
+            <div className="pb-1.5 text-[12px] font-medium text-ink-soft">Effort</div>
             <div role="radiogroup" aria-label="Effort" className="grid grid-cols-5 gap-0.5 rounded-lg bg-paper-sunken p-0.5">
               {EFFORTS.map((e) => (
                 <button
@@ -214,21 +280,21 @@ export function ModelPicker() {
                   onClick={() => setEffort(e.id)}
                   className={cn(
                     "press rounded-md py-1 text-[11.5px] font-medium transition-colors",
-                    effort === e.id ? "bg-paper text-ink shadow-sm" : "text-ink-muted hover:text-ink",
+                    effort === e.id ? "bg-paper text-ink shadow-sm" : "text-ink-soft hover:text-ink",
                   )}
                 >
                   {e.label}
                 </button>
               ))}
             </div>
-            <div className="pt-1.5 text-[10.5px] leading-4 text-ink-faint">
+            <div className="pt-1.5 text-[10.5px] leading-4 text-ink-soft">
               Higher effort thinks longer and uses more of your allowance.
             </div>
           </div>}
 
           <div className="border-t border-line pt-1">
             {IS_WEB ? (
-              <div className="px-2.5 py-2 text-[11.5px] text-ink-muted">
+              <div className="px-2.5 py-2 text-[11.5px] text-ink-soft">
                 Apex and custom models are in the desktop app.
               </div>
             ) : (
@@ -236,7 +302,7 @@ export function ModelPicker() {
                 type="button"
                 data-glide=""
                 onClick={() => { setOpen(false); setView("settings"); }}
-                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-muted hover:text-ink focus-visible:outline-none"
+                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-soft hover:text-ink focus-visible:outline-none"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add custom model
@@ -256,6 +322,8 @@ export function ModelPicker() {
           {own.map(row)}
         </GlideGroup>
       )}
+      {/* The composer sits in a transformed box, which would trap a fixed overlay inside it. */}
+      {confirmDialog && createPortal(confirmDialog, document.body)}
     </div>
   );
 }

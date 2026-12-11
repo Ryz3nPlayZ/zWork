@@ -33,6 +33,27 @@ use super::tool_placement::{
     materialize_ready, read_tool_batch_source, staged_result_write, tool_call_for, with_tool_batch, ToolBatchSource,
 };
 
+/// Most tool calls of one batch that run at the same time.
+pub(crate) const MAX_PARALLEL_TOOLS: usize = 8;
+
+/// True when the batch has more than one call left to run and every one of
+/// them is a known read-only tool. Anything unknown or writing keeps the
+/// batch in sequence.
+fn all_read_only(batch: &ToolBatch, sources: &ToolBatchSource, tools: &[Arc<RuntimeTool>]) -> bool {
+    let open: Vec<_> = batch
+        .calls
+        .iter()
+        .filter(|call| !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::OutcomeReady))
+        .collect();
+    open.len() > 1
+        && open.iter().all(|call| {
+            call.status == ToolCallStatus::Planned
+                && sources.calls.get(&call.source_index).is_some_and(|source| {
+                    tools.iter().any(|tool| tool.read_only && tool.declaration.name == source.name)
+                })
+        })
+}
+
 const INTERRUPTION_MARKER: &str = "[Tool execution was interrupted. The preceding output is the latest durable progress snapshot; newer live output may be missing, and the external outcome is unknown.]";
 
 /// One settled tool outcome heading for staging.
@@ -653,6 +674,7 @@ async fn run_parallel(
     recovery: bool,
 ) -> SessionResult<ProcedureResult> {
     let Some(batch) = current_batch(lane) else { return Ok(ProcedureResult::Continue) };
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_TOOLS));
     let mut jobs = Vec::new();
     for call in &batch.calls {
         if matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::OutcomeReady) {
@@ -667,7 +689,20 @@ async fn run_parallel(
         let sources = sources.clone();
         let call = call.clone();
         let tools = tools.to_vec();
+        let slots = Arc::clone(&slots);
         let job = tokio::spawn(async move {
+            let _slot = slots.acquire_owned().await.expect("tool slots never close");
+            // Stopped while this call waited for a slot: end it as aborted
+            // without running it, as run_sequential does.
+            let stopped = matches!(
+                lane.operation_snapshot().map(|op| op.state.scope().control.clone()),
+                Some(Control::CancelRequested { .. })
+            );
+            if call.status == ToolCallStatus::Planned && stopped {
+                let tool_call = tool_call_for(&sources, &call)?.clone();
+                let outcome = aborted_outcome(&tool_call);
+                return publish_tool_outcome(&lane, &drive, &call, &tool_call, outcome, recovery).await;
+            }
             if call.status == ToolCallStatus::Planned {
                 start_tool_invocation(&lane, &drive, &sources, &call, &tools, recovery).await
             } else {
@@ -732,7 +767,7 @@ pub async fn run_tools(lane: &Arc<Lane>, drive: &Arc<Drive>) -> SessionResult<Pr
         run_scope.settings.tool_execution,
         crate::harness::session::types::ToolExecutionMode::Sequential
     );
-    if sequential {
+    if sequential && !(!recovery && all_read_only(&batch, &sources, &tools)) {
         run_sequential(lane, drive, &sources, Some(&tools), recovery).await
     } else {
         run_parallel(lane, drive, &sources, &tools, recovery).await
