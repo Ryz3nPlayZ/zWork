@@ -24,6 +24,7 @@ pub const KNOWN_CREDENTIALS: &[&str] = &[
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)] // one model saved by an older build must not fail the whole file
 pub struct CustomModel {
     pub id: String,
     pub name: String,
@@ -166,15 +167,7 @@ impl Default for Settings {
 }
 
 pub fn load() -> Settings {
-    let p = settings_path();
-    if !p.exists() {
-        return Settings::default();
-    }
-    let content = match fs::read_to_string(&p) {
-        Ok(c) => c,
-        Err(_) => return Settings::default(),
-    };
-    let mut data: Settings = serde_json::from_str(&content).unwrap_or_default();
+    let mut data: Settings = crate::paths::read_json_or_set_aside(&settings_path());
     
     // Load keys from secretstore
     // Every slot settings.json marks (save() writes a placeholder per key, so
@@ -228,7 +221,7 @@ pub fn save(settings: &mut Settings) {
     serialized_data.api_keys = placeholders;
     
     if let Ok(content) = serde_json::to_string_pretty(&serialized_data) {
-        let _ = fs::write(&p, content);
+        let _ = crate::paths::replace_private_file(&p, content.as_bytes());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -912,5 +905,71 @@ mod profile_tests {
         let p = Profile { name: "  Sam  ".into(), about: "x".repeat(PROFILE_FIELD_MAX + 50), ..Default::default() }.clamp();
         assert_eq!(p.name, "Sam");
         assert_eq!(p.about.chars().count(), PROFILE_FIELD_MAX);
+    }
+}
+
+#[cfg(test)]
+mod damaged_file_tests {
+    use super::*;
+
+    fn aside_files(dir: &std::path::Path, name: &str) -> Vec<String> {
+        let prefix = format!("{name}.unreadable-");
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect()
+    }
+
+    // ZWORK_HOME is process-global, so every case runs in one test under the lock.
+    #[test]
+    fn damaged_settings_and_keys_are_kept_not_overwritten() {
+        let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ZWORK_HOME");
+        let tmp = std::env::temp_dir().join(format!("zwork-damaged-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("ZWORK_HOME", &tmp);
+
+        // A custom model saved without newer fields no longer resets everything.
+        fs::write(
+            tmp.join("settings.json"),
+            r#"{"default_model":"kept","custom_models":[{"id":"m1","name":"Mine"}]}"#,
+        )
+        .unwrap();
+        let s = load();
+        assert_eq!(s.default_model, "kept");
+        assert_eq!(s.custom_models[0].name, "Mine");
+
+        // Half-written settings: defaults now, but the user's file is set aside, and saving
+        // writes a fresh file next to it instead of over it.
+        fs::write(tmp.join("settings.json"), r#"{"default_model":"mine","#).unwrap();
+        let mut s = load();
+        assert_eq!(s.default_model, Settings::default().default_model);
+        assert_eq!(aside_files(&tmp, "settings.json"), vec![r#"{"default_model":"mine","#.to_string()]);
+        s.default_model = "new".into();
+        save(&mut s);
+        assert_eq!(load().default_model, "new");
+
+        // Damaged keys file: saving one key keeps the others recoverable.
+        fs::write(tmp.join("secrets.json"), r#"{"api_keys":{"openai":"sk-old""#).unwrap();
+        secretstore::set_api_key("anthropic", "sk-new");
+        assert_eq!(secretstore::get_api_key("anthropic"), "sk-new");
+        assert_eq!(aside_files(&tmp, "secrets.json"), vec![r#"{"api_keys":{"openai":"sk-old""#.to_string()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(tmp.join("secrets.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // No temp files left behind.
+        assert!(fs::read_dir(&tmp).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

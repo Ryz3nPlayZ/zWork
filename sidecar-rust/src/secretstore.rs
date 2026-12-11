@@ -32,11 +32,7 @@ fn secret_file_path() -> PathBuf {
 }
 
 fn read_file_secrets() -> HashMap<String, String> {
-    let path = secret_file_path();
-    let Ok(content) = fs::read_to_string(&path) else {
-        return HashMap::new();
-    };
-    let data: SecretData = serde_json::from_str(&content).unwrap_or_default();
+    let data: SecretData = crate::paths::read_json_or_set_aside(&secret_file_path());
     data.api_keys
 }
 
@@ -49,7 +45,7 @@ fn write_file_secrets(keys: &HashMap<String, String>) -> bool {
     let Ok(content) = serde_json::to_string_pretty(&data) else {
         return false;
     };
-    if fs::write(&path, content).is_err() {
+    if crate::paths::replace_private_file(&path, content.as_bytes()).is_err() {
         return false;
     }
     #[cfg(unix)]

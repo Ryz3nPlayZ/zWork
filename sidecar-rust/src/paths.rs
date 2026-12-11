@@ -352,11 +352,34 @@ pub fn crew_path() -> PathBuf {
 /// fails while antivirus or the search indexer briefly holds the target open,
 /// so it is retried for a moment instead of dropping the save.
 pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace_file_inner(path, contents, false)
+}
+
+/// `replace_file` for files only the user may read (keys, settings): on Unix
+/// the temp file is created 0600, so the contents are never readable by others.
+pub fn replace_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace_file_inner(path, contents, true)
+}
+
+fn replace_file_inner(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, contents)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    if let Err(e) = opts.open(&tmp).and_then(|mut f| f.write_all(contents)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     let mut tries = 0;
     loop {
         match std::fs::rename(&tmp, path) {
@@ -370,6 +393,32 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
             }
+        }
+    }
+}
+
+/// Parse a JSON file that the app rewrites on every save (settings, keys).
+/// A missing file gives the default. A file that is there but won't parse is
+/// renamed to `<name>.unreadable-<unix secs>` first, so the next save can't
+/// overwrite the user's only copy with defaults.
+pub fn read_json_or_set_aside<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return T::default();
+    };
+    match serde_json::from_str(&content) {
+        Ok(v) => v,
+        Err(e) => {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let aside = path.with_file_name(format!("{name}.unreadable-{secs}"));
+            match std::fs::rename(path, &aside) {
+                Ok(()) => tracing::warn!("{name} could not be read ({e}); kept it as {}", aside.display()),
+                Err(re) => tracing::warn!("{name} could not be read ({e}) or set aside ({re})"),
+            }
+            T::default()
         }
     }
 }
