@@ -49,6 +49,7 @@ writeFileSync(
       // (store.ts needsManagedRouterMigration). If that lineup changes, update it here.
       ...[
         ["zwork-auto", "zWork"],
+        ["zwork-free", "zWork free"],
         ["zwork-apex", "Apex"],
       ].map(([id, name]) => ({ id, name, shape: "openai", credential: "zwork_router", model_id: id, base_url_override: modelUrl })),
     ],
