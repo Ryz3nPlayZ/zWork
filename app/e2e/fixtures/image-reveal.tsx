@@ -6,6 +6,17 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ImageCard } from "../../src/components/ImageCard";
 
+// ImageCard skips the reveal on CPU renderers (platform.ts reads WebGL1's
+// renderer string), and CI machines have no GPU. Pin that string so the
+// reveal runs here; ?cpu pins Windows' CPU fallback instead. The test's own
+// renderer probe uses WebGL2, so it still sees the real one.
+const UNMASKED_RENDERER = 0x9246;
+const getParameter = WebGLRenderingContext.prototype.getParameter;
+WebGLRenderingContext.prototype.getParameter = function (p: number) {
+  if (p !== UNMASKED_RENDERER) return getParameter.call(this, p);
+  return location.search.includes("cpu") ? "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11)" : "ANGLE (Test GPU)";
+};
+
 function Harness() {
   const [done, setDone] = useState(false);
   (window as unknown as { finishImage: () => void }).finishImage = () => setDone(true);

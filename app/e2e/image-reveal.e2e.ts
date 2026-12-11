@@ -287,3 +287,15 @@ test("the async read gives the same pixels as the old blocking one", async ({ pa
   expect(r.premulMaxDiff, "largest difference in one stored value, out of 255").toBeLessThanOrEqual(1);
   expect(r.framesToReady, "frames until the async copy is ready").toBeLessThan(30);
 });
+
+test("on Windows' CPU fallback renderer the card stays still, then shows the image", async ({ page }, testInfo) => {
+  // Remote Desktop and VMs draw WebGL on the CPU (WARP); the shader would crawl there.
+  await page.route("**/api/files/output-image", (r) => r.fulfill({ contentType: "image/svg+xml", body: SVG }));
+  await page.goto("/e2e/fixtures/image-reveal.html?cpu");
+  await expect(page.getByText("Making the image…")).toBeVisible();
+  await expect(page.locator("figure canvas")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { finishImage: () => void }).finishImage());
+  await expect(page.locator("figure img")).toBeVisible();
+  await expect(page.locator("figure canvas")).toHaveCount(0);
+  await shot(page, testInfo, "still card, image shown");
+});

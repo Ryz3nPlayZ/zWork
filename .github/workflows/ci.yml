@@ -124,6 +124,8 @@ jobs:
     # so this runs e2e/image-reveal.e2e.ts on it (no backend needed).
     name: Image reveal on Windows
     runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
