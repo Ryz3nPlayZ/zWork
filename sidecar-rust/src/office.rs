@@ -30,6 +30,43 @@ fn pylit(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// Find and replace across a Word file's body, tables, headers and footers,
+/// editing inside runs so bold, italics and fonts stay put. A match split
+/// across runs takes the first run's formatting. Expects P, F and R defined.
+const WORD_REPLACE: &str = r#"
+from docx import Document
+from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
+
+def replace_in(para):
+    count, start = 0, 0
+    while True:
+        runs = para.runs
+        i = ''.join(r.text for r in runs).find(F, start)
+        if i < 0:
+            return count
+        j, pos, first = i + len(F), 0, True
+        for r in runs:
+            a, b = pos, pos + len(r.text)
+            pos = b
+            if b <= i or a >= j:
+                continue
+            r.text = r.text[:max(i, a) - a] + (R if first else '') + r.text[min(j, b) - a:]
+            first = False
+        count, start = count + 1, i + len(R)
+
+d = Document(P)
+parts = [d.element.body]
+for s in d.sections:
+    for hf in (s.header, s.footer, s.first_page_header, s.first_page_footer, s.even_page_header, s.even_page_footer):
+        if not hf.is_linked_to_previous and all(hf._element is not x for x in parts):
+            parts.append(hf._element)
+count = sum(replace_in(Paragraph(p, None)) for part in parts for p in part.iter(qn('w:p')))
+if count:
+    d.save(P)
+print(f'Replaced {count} occurrence(s)' if count else 'No matches; the file is unchanged')
+"#;
+
 /// Dispatch an office action. Returns a human-readable result string.
 pub async fn execute(params: &Value) -> Result<String, String> {
     let kind = params.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -106,18 +143,10 @@ async fn word_action(action: &str, params: &Value, path: &str) -> Result<String,
         "replace" => {
             let find = params.get("find").and_then(|v| v.as_str()).unwrap_or("");
             let repl = params.get("replace").and_then(|v| v.as_str()).unwrap_or("");
-            let script = format!(
-                "from docx import Document\n\
-                 d = Document({p})\n\
-                 count = 0\n\
-                 for para in d.paragraphs:\n\
-                 \x20   if {find} in para.text:\n\
-                 \x20       count += para.text.count({find})\n\
-                 \x20       para.text = para.text.replace({find}, {repl})\n\
-                 d.save({p})\n\
-                 print(f'Replaced {{count}} occurrence(s)')\n",
-                p = p, find = pylit(find), repl = pylit(repl)
-            );
+            if find.is_empty() {
+                return Err("Missing 'find' text to replace".to_string());
+            }
+            let script = format!("P = {p}\nF = {}\nR = {}\n{WORD_REPLACE}", pylit(find), pylit(repl));
             let (out, err, ok) = run_python(&script).await;
             if ok { Ok(out.trim().to_string()) } else { Err(err) }
         }
@@ -223,5 +252,87 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
             if ok { Ok(out.trim().to_string()) } else { Err(err) }
         }
         _ => Err(format!("Unknown excel action '{}'", action)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// python-docx comes with zWork's runtime; CI installs it, so only a
+    /// developer machine without it skips.
+    async fn has_python_docx() -> bool {
+        let ok = crate::runtime::python().args(["-c", "import docx"]).output().await.map(|o| o.status.success()).unwrap_or(false);
+        // The Linux CI job installs python3-docx; elsewhere a missing module skips.
+        let linux_ci = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+        assert!(ok || !linux_ci, "Linux CI needs python3-docx for the Word tests");
+        ok
+    }
+
+    #[tokio::test]
+    async fn word_replace_keeps_formatting_and_reaches_tables_and_headers() {
+        if !has_python_docx().await {
+            eprintln!("skipped: python-docx not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Contract – draft.docx");
+        let path_s = path.to_string_lossy().to_string();
+        let build = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+d = Document()
+p = d.add_paragraph()
+p.add_run('Between ')
+p.add_run('Acme').bold = True
+p.add_run(' Corp and you, dated ')
+p.add_run('1 March').italic = True
+d.add_table(rows=1, cols=1).cell(0, 0).text = 'Party: Acme Corp'
+d.sections[0].header.paragraphs[0].text = 'Acme Corp, confidential'
+d.save(P)
+"#
+        );
+        let (_, err, ok) = run_python(&build).await;
+        assert!(ok, "{err}");
+
+        let out = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Acme Corp", "replace": "Globex Ltd"})).await;
+        assert_eq!(out.as_deref(), Ok("Replaced 3 occurrence(s)"));
+
+        let check = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+d = Document(P)
+print([(r.text, bool(r.bold), bool(r.italic)) for r in d.paragraphs[0].runs])
+print(d.tables[0].cell(0, 0).text)
+print(d.sections[0].header.paragraphs[0].text)
+"#
+        );
+        let (got, err, ok) = run_python(&check).await;
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = got.lines().collect();
+        // The match spanned a bold and a plain run: it takes the first run's bold,
+        // and the italic date stays italic.
+        assert_eq!(
+            lines[0],
+            "[('Between ', False, False), ('Globex Ltd', True, False), (' and you, dated ', False, False), ('1 March', False, True)]"
+        );
+        assert_eq!(lines[1], "Party: Globex Ltd");
+        assert_eq!(lines[2], "Globex Ltd, confidential");
+
+        // Nothing to find: say so, and leave the file alone.
+        let before = std::fs::read(&path).unwrap();
+        let none = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Initech", "replace": "x"})).await;
+        assert_eq!(none.as_deref(), Ok("No matches; the file is unchanged"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // A replacement that contains the search text doesn't loop.
+        let grow = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Globex", "replace": "Globex Globex"})).await;
+        assert_eq!(grow.as_deref(), Ok("Replaced 3 occurrence(s)"));
+        assert!(execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": ""})).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
