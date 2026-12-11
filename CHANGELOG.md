@@ -2,6 +2,21 @@
 
 All notable changes to zWork are documented in this file.
 
+## v0.8.1
+
+### New
+- **Jobs that start from an email.** A scheduled task can now start when a matching email arrives in your connected Gmail, not only at a set time.
+- **Error reports.** When something breaks, zWork can send a short report so it gets fixed. Reports carry the kind of error and your app version, never your chats, files or what tools returned. Turn them off in Settings, under Privacy.
+
+### Fixes
+- **Stop means stop.** Pressing Stop also stops any helper agents the assistant started.
+- **Scheduled tasks.** Tasks no longer get stuck showing as running, and a run you stopped no longer shows as finished.
+- **Plain error messages.** When a model provider fails, you see a sentence about what went wrong instead of raw code.
+- **Pages open instantly.** Finance, Connectors and the other pages no longer pause before they appear.
+- **Mail.** zWork stops offering Gmail in builds where it can't connect it.
+- **Mac title bar.** Search and the sidebar buttons line up with the window buttons at any zoom.
+- **Faster replies.** Each chat starts the same way every time, so providers can reuse their cache and answer sooner.
+
 ## v0.8.0
 
 ### New
