@@ -42,7 +42,9 @@ let softwareRenderingCache: boolean | null = null;
 
 /** Detect whether the browser is using a software (CPU) WebGL renderer.
  *  This is true on Linux when Tauri forces software rendering via
- *  WEBKIT_DISABLE_COMPOSITING_MODE + LIBGL_ALWAYS_SOFTWARE.
+ *  WEBKIT_DISABLE_COMPOSITING_MODE + LIBGL_ALWAYS_SOFTWARE, and on Windows
+ *  when WebView2 has no usable GPU driver (Remote Desktop, VMs, blocklisted
+ *  drivers) and falls back to WARP, the "Microsoft Basic Render Driver".
  */
 export function isSoftwareRendering(): boolean {
   if (softwareRenderingCache !== null) return softwareRenderingCache;
@@ -74,15 +76,15 @@ export function isSoftwareRendering(): boolean {
     debugInfo.UNMASKED_RENDERER_WEBGL,
   ) as string;
 
-  softwareRenderingCache = /software|llvmpipe|swiftshader|softpipe/i.test(
+  softwareRenderingCache = /software|llvmpipe|swiftshader|softpipe|basic render|warp/i.test(
     renderer,
   );
   return softwareRenderingCache;
 }
 
-/** True when the current platform is likely to struggle with GPU-heavy effects.
- *  Matches Linux + software rendering, which is the Tauri/WebKitGTK combo
- *  that forces CPU compositing in unpatched AppImages.
+/** True when the current platform is likely to struggle with GPU-heavy effects:
+ *  any software (CPU) WebGL renderer, e.g. Linux AppImages that force CPU
+ *  compositing or Windows falling back to the Basic Render Driver.
  */
 export function needsLightweightRendering(): boolean {
   return isSoftwareRendering();
