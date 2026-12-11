@@ -17,12 +17,19 @@ import { useConfirm } from "./page/Page";
  */
 const HOSTED_TIERS: Record<string, { multiplier: string; plan: 0 | 1 | 2 }> = {
   "zwork-auto": { multiplier: "", plan: 0 },
+  "zwork-free": { multiplier: "", plan: 0 },
   "zwork-apex": { multiplier: "30×", plan: 1 },
 };
 const PLAN_RANK = { free: 0, pro: 1, max: 2 } as const;
 /** Team-only models: listed by the cloud for zWork team accounts only. */
 const isTeam = (id: string) => id.startsWith("zwork-team-");
 const PLAN_NAME = ["Free", "Pro", "Max"] as const;
+/** zWork free's training warning is read once per install. */
+const FREE_NOTICE_KEY = "zwork:free-notice-accepted";
+/** Storage can throw (private mode, blocked storage); then the notice shows again. */
+function freeNoticeSeen() {
+  try { return !!localStorage.getItem(FREE_NOTICE_KEY); } catch { return false; }
+}
 
 export function ModelPicker() {
   const model = useApp((s) => s.model);
@@ -59,6 +66,22 @@ export function ModelPicker() {
       return;
     }
     useApp.setState((s) => ({ user: s.user && { ...s.user, team_accepted: true } }));
+    setModel(id);
+  };
+
+  /** The first time someone picks zWork free, they read that it may train on what they send. */
+  const pickFree = async (id: string) => {
+    const ok = await confirm({
+      title: "Before you use zWork free",
+      body:
+        "zWork free runs on free models from other AI companies. It doesn't use your allowance, " +
+        "but those companies may train their models on what you send, so don't send anything private. " +
+        "It has a daily limit and can't look at images. We'll only ask once.",
+      confirmLabel: "I understand",
+      variant: "primary",
+    });
+    if (!ok) return;
+    try { localStorage.setItem(FREE_NOTICE_KEY, "1"); } catch { /* private mode: ask again next time */ }
     setModel(id);
   };
 
@@ -141,6 +164,7 @@ export function ModelPicker() {
           if (disabled) return;
           setOpen(false);
           if (isTeam(m.id) && !teamAccepted) { void pickTeam(m.id); return; }
+          if (m.id === "zwork-free" && !freeNoticeSeen()) { void pickFree(m.id); return; }
           setModel(m.id);
         }}
         className={cn(
@@ -161,7 +185,9 @@ export function ModelPicker() {
               </span>
             )}
           </span>
-          <span className="block text-[11px] text-ink-soft truncate">
+          {/* zWork free's tag is the point of the row, so it wraps rather than cuts off.
+              Every tag uses ink-soft so it stays above 4.5:1 on the raised menu and the hover fill. */}
+          <span className={cn("block text-[11px] text-ink-soft", m.id === "zwork-free" ? "leading-4" : "truncate")}>
             {m.subtitle}
             {note && ` · ${note}`}
             {!m.configured && !m.subtitle?.includes("sign in") && " · needs a key"}

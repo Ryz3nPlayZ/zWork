@@ -505,6 +505,8 @@ pub async fn get_providers() -> impl IntoResponse {
             // Keyed on the lineup slot, not the upstream model it's pinned to.
             let blurb = match m.id.as_str() {
                 "zwork-apex" => "Smartest",
+                // Same words as the app's ModelPicker tag.
+                "zwork-free" => "Doesn't use your allowance · may train on your data",
                 id if id.starts_with("zwork-team-") => "Team only · for testing",
                 _ => "Picks the right model for each task",
             };
@@ -534,6 +536,7 @@ pub async fn get_providers() -> impl IntoResponse {
         let name = match (m.credential.as_str(), m.id.as_str()) {
             ("zwork_router", "zwork-auto") => "zWork",
             ("zwork_router", "zwork-apex") => "Apex",
+            ("zwork_router", "zwork-free") => "zWork free",
             _ => m.name.as_str(),
         };
         models.push(serde_json::json!({
@@ -1112,7 +1115,7 @@ pub async fn onboard_complete(Json(body): Json<OnboardBody>) -> impl IntoRespons
         }
         if !model_id.is_empty() {
             let custom_id = if credkey == "zwork_router"
-                || matches!(model_id.as_str(), "zwork-auto" | "zwork-apex" | "zwork-flash" | "zwork-pro" | "zwork-ultra")
+                || matches!(model_id.as_str(), "zwork-auto" | "zwork-apex" | "zwork-free" | "zwork-flash" | "zwork-pro" | "zwork-ultra")
             {
                 Some(model_id.clone())
             } else {

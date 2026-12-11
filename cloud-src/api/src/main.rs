@@ -291,9 +291,12 @@ struct HostedTier {
 /// The hosted lineup: `zwork-auto` (every plan) routes each run to the
 /// cheapest model that can do it; `zwork-apex` is the strongest model, for
 /// Pro and Max. Usage is metered in dollars of OpenRouter cost, so a route's
-/// weight is simply what it costs (see `enforce_usage`).
+/// weight is simply what it costs (see `enforce_usage`). `zwork-free` only
+/// ever runs on the `:free` models (no paid fallback, no escalation), so it
+/// never touches the allowance; see `zwork_free_gate`.
 const HOSTED_TIERS: &[HostedTier] = &[
     HostedTier { alias: "zwork-auto", plan: "free" },
+    HostedTier { alias: "zwork-free", plan: "free" },
     HostedTier { alias: "zwork-apex", plan: "pro" },
 ];
 
@@ -307,6 +310,7 @@ fn hosted_tier(model: &str) -> Option<&'static HostedTier> {
         | "z-ai/glm-5.3-flash" | "gemma4:31b" | "llama-3.2-90b-vision"
         | "meta-llama/llama-4-scout-17b-16e-instruct" => "zwork-auto",
         "zwork-apex" => "zwork-apex",
+        "zwork-free" => "zwork-free",
         _ => return None,
     };
     HOSTED_TIERS.iter().find(|t| t.alias == alias)
@@ -731,6 +735,42 @@ fn free_route_allowed(used_today: i64, cap: i64) -> bool {
     used_today < cap
 }
 
+/// `zwork-free` never falls back to a billed model, so whatever would have
+/// moved a `zwork-auto` run to Flash refuses it instead, with a code the app
+/// turns into plain words.
+async fn zwork_free_gate(state: &AppState, user: Option<&AppUser>, body: &Value) -> Result<(), (StatusCode, String)> {
+    let Some(user) = user else {
+        return Err((StatusCode::UNAUTHORIZED, "not_signed_in".to_string()));
+    };
+    if !state.gateway.free_models || state.gateway.free_model_list.is_empty() {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "free_models_off".to_string()));
+    }
+    // We can't confirm the free models read images, and a 404 would hold the
+    // model for everyone (`free_hold`).
+    if latest_has_images(body) {
+        return Err((StatusCode::BAD_REQUEST, "free_model_no_images".to_string()));
+    }
+    // Every free model on hold (say OpenRouter's account-wide limit): refuse
+    // before the request row is written, so a call that can't be answered
+    // doesn't use up one of the user's free calls for the day.
+    let all_on_hold = {
+        let holds = FREE_COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+        all_free_on_hold(&holds, &state.gateway.free_model_list, Utc::now())
+    };
+    if all_on_hold {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string()));
+    }
+    if !free_route_allowed(free_calls_today(state, &user.user_id).await, state.gateway.free_per_user_daily) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "free_daily_limit_reached".to_string()));
+    }
+    Ok(())
+}
+
+/// Whether no free model can be tried right now.
+fn all_free_on_hold(holds: &std::collections::BTreeMap<String, DateTime<Utc>>, models: &[String], now: DateTime<Utc>) -> bool {
+    !models.is_empty() && models.iter().all(|m| free_on_hold(holds, m, now).is_some())
+}
+
 /// The cheap route a run starts on. Signed-in free users run on the free
 /// models (unless `ROUTER_FREE_MODELS=0`); the public demo (no user) and
 /// paid plans stay on Flash. A call with an image in its newest messages
@@ -764,6 +804,9 @@ async fn choose_route(
 ) -> (Route, Value) {
     if tier.alias == "zwork-apex" {
         return (Route::Apex, serde_json::json!({ "reason": "apex" }));
+    }
+    if tier.alias == "zwork-free" {
+        return (Route::Free, serde_json::json!({ "reason": "zwork_free" }));
     }
     let has_tools = request_has_tools(body);
     // Every Flash model reads images, so a screenshot only moves a run to
@@ -906,9 +949,22 @@ fn cache_session_id(headers: &HeaderMap, run_id: &str) -> String {
 }
 
 /// A route's models in try order: a free run tries the free models first.
-fn route_models(gw: &GatewayConfig, route: Route) -> Vec<String> {
-    let free = if route == Route::Free { gw.free_model_list.clone() } else { Vec::new() };
+/// `zwork-free` gets only those, so it is never billed.
+fn route_models(free_list: &[String], route: Route, tier: &HostedTier) -> Vec<String> {
+    let free = if route == Route::Free { free_list.to_vec() } else { Vec::new() };
+    if tier.alias == "zwork-free" {
+        return free;
+    }
     free.into_iter().chain(route.candidates().iter().map(|m| m.to_string())).collect()
+}
+
+/// The error when every candidate failed. On `zwork-free` that means the
+/// free models are busy or rate-limited, which the app says in plain words.
+fn upstreams_failed(tier: &HostedTier, failures: &[String]) -> (StatusCode, String) {
+    if tier.alias == "zwork-free" {
+        return (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string());
+    }
+    (StatusCode::BAD_GATEWAY, format!("router_upstreams_failed: {}", failures.join(" | ")))
 }
 
 /// NVIDIA rejects OpenRouter's own request fields with a 400.
@@ -2802,6 +2858,11 @@ async fn enforce_usage(
 
     let limits = resolve_usage_limits(state, &user.tier).await;
     let headroom = if is_root { 1.0 } else { state.gateway.continuation_headroom };
+    // `zwork-free` only reaches the $0 free models (`route_models`), so the
+    // spend windows don't apply; its own daily cap is in `zwork_free_gate`.
+    if tier.alias == "zwork-free" {
+        return if is_root { enforce_concurrent_runs(state, user).await } else { Ok(()) };
+    }
     let spent_5h = spent_usd(state, &user.user_id, &user.tier, 5).await.map_err(internal)?;
     let spent_7d = spent_usd(state, &user.user_id, &user.tier, 24 * 7).await.map_err(internal)?;
     if spent_5h >= limits.five_hour_usd * headroom || spent_7d >= limits.weekly_usd * headroom {
@@ -3416,6 +3477,9 @@ async fn ai_proxy(
             )
         })?,
     };
+    if tier.alias == "zwork-free" {
+        zwork_free_gate(&state, app_user.as_ref(), &body_json).await?;
+    }
     match &app_user {
         _ if team.is_some() => {
             team_gate(!state.gateway.nvidia_api_key.is_empty(), app_user.as_ref())?;
@@ -3435,7 +3499,7 @@ async fn ai_proxy(
         None => {
             let (route, why) =
                 choose_route(&state, tier, app_user.as_ref(), &run_id, request_kind, &body_json).await;
-            (route.as_str(), why, route_models(&state.gateway, route), provider)
+            (route.as_str(), why, route_models(&state.gateway.free_model_list, route, tier), provider)
         }
     };
 
@@ -3649,10 +3713,7 @@ async fn ai_proxy(
         ).await;
     }
 
-    Err((
-        StatusCode::BAD_GATEWAY,
-        format!("router_upstreams_failed: {}", failures.join(" | ")),
-    ))
+    Err(upstreams_failed(tier, &failures))
 }
 
 /// Aspect ratios the image models accept (OpenRouter `image_config`).
@@ -3898,6 +3959,9 @@ async fn ai_proxy_anthropic(
             format!("unsupported_model: {requested_model}"),
         )
     })?;
+    if tier.alias == "zwork-free" {
+        zwork_free_gate(&state, app_user.as_ref(), &body_json).await?;
+    }
     match &app_user {
         Some(user) => enforce_usage(&state, user, tier, request_kind).await?,
         None if plan_rank(tier.plan) > 0 => {
@@ -3942,7 +4006,7 @@ async fn ai_proxy_anthropic(
         None
     };
 
-    let candidates = route_models(&state.gateway, route);
+    let candidates = route_models(&state.gateway.free_model_list, route, tier);
     let routing_decision = serde_json::json!({
         "requested_model": requested_model,
         "tier": tier.alias,
@@ -4086,10 +4150,7 @@ async fn ai_proxy_anthropic(
         ).await;
     }
 
-    Err((
-        StatusCode::BAD_GATEWAY,
-        format!("router_upstreams_failed: {}", failures.join(" | ")),
-    ))
+    Err(upstreams_failed(tier, &failures))
 }
 
 /// Public, no-login chat demo at `POST /api/demo/chat`.
@@ -9355,6 +9416,41 @@ mod router_tests {
         assert_eq!(first_generated_image(&gif).as_deref(), Some("data:image/gif;base64,R0lG"));
         assert_eq!(usage_cost(&gif), Some(0.04));
         assert_eq!(redact_image_data(&gif)["data"][0]["b64_json"], "[image data redacted]");
+    }
+
+    #[test]
+    fn zwork_free_refuses_when_every_free_model_is_on_hold() {
+        let now = Utc::now();
+        let models = vec!["a/x:free".to_string(), "b/y:free".to_string()];
+        let mut holds = std::collections::BTreeMap::new();
+        assert!(!all_free_on_hold(&holds, &models, now));
+        holds.insert("a/x:free".to_string(), now + Duration::seconds(60));
+        assert!(!all_free_on_hold(&holds, &models, now), "one model still free to try");
+        holds.insert("b/y:free".to_string(), now + Duration::seconds(60));
+        assert!(all_free_on_hold(&holds, &models, now));
+        let mut account = std::collections::BTreeMap::new();
+        account.insert(FREE_ROUTE.to_string(), now + Duration::seconds(60));
+        assert!(all_free_on_hold(&account, &models, now), "account-wide hold covers every model");
+        account.insert(FREE_ROUTE.to_string(), now - Duration::seconds(1));
+        assert!(!all_free_on_hold(&account, &models, now), "an expired hold doesn't count");
+    }
+
+    #[test]
+    fn zwork_free_only_tries_free_models() {
+        let free_tier = hosted_tier("zwork-free").unwrap();
+        assert_eq!(free_tier.plan, "free");
+        let list = free_model_list(None);
+        let models = route_models(&list, Route::Free, free_tier);
+        assert_eq!(models, list);
+        assert!(!models.is_empty() && models.iter().all(|m| m.ends_with(":free")));
+        // With nothing free to try it tries nothing, rather than paid Flash.
+        assert!(route_models(&[], Route::Free, free_tier).is_empty());
+        // zwork-auto keeps its paid fallback.
+        let auto = hosted_tier("zwork-auto").unwrap();
+        assert!(route_models(&list, Route::Free, auto).len() > list.len());
+        let (status, code) = upstreams_failed(free_tier, &["x".into()]);
+        assert_eq!((status, code.as_str()), (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy"));
+        assert_eq!(upstreams_failed(auto, &["x".into()]).0, StatusCode::BAD_GATEWAY);
     }
 
     #[test]

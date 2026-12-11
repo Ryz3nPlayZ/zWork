@@ -45,10 +45,12 @@ const LEGACY_MANAGED_MODEL_IDS = new Set([
 const ROUTER_BASE_URL = "https://api.tryzwork.app/api";
 /**
  * The hosted lineup: zWork picks the model for each task itself (cheap by
- * default, stronger when the task needs it); Apex is the strongest model.
+ * default, stronger when the task needs it); zWork free only uses free
+ * models, so it never touches the allowance; Apex is the strongest model.
  */
 const HOSTED_MODELS = [
   { id: "zwork-auto", name: "zWork" },
+  { id: "zwork-free", name: "zWork free" },
   { id: "zwork-apex", name: "Apex" },
 ] as const;
 
