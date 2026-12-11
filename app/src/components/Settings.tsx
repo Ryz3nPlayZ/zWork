@@ -1649,6 +1649,7 @@ function HelpSection() {
 
 function ComputerPanel() {
   const extensionConnected = useApp((s) => s.extensionConnected);
+  const extensionOutdated = useApp((s) => s.extensionOutdated);
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
   const setAutoApproveDestructive = useApp((s) => s.setAutoApproveDestructive);
@@ -1696,8 +1697,8 @@ function ComputerPanel() {
           label="Chrome extension"
           badge={
             extensionConnected !== null && (
-              <Badge tone={extensionConnected ? "success" : "neutral"}>
-                {extensionConnected ? "Connected" : "Not connected"}
+              <Badge tone={extensionConnected && !extensionOutdated ? "success" : "neutral"}>
+                {extensionConnected ? (extensionOutdated ? "Out of date" : "Connected") : "Not connected"}
               </Badge>
             )
           }
@@ -1709,6 +1710,15 @@ function ComputerPanel() {
             </Button>
           )}
         </Row>
+        {extensionConnected && extensionOutdated && (
+          // Warning-colored text misses AA on light themes, so the box carries the color and the text stays ink.
+          <div className="py-3">
+            <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] leading-5 text-ink-soft">
+              The zWork extension in Chrome is older than this app, so some things may not work. To update it, go to
+              chrome://extensions in Chrome and click the reload arrow on zWork.
+            </p>
+          </div>
+        )}
         {pairError && <p className="py-3 text-[11.5px] text-error">{pairError}</p>}
         {pairing && !extensionConnected && (
           <div className="space-y-3 py-3.5">

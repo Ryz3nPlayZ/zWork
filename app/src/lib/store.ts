@@ -841,6 +841,8 @@ interface AppState {
   setAutoApproveDestructive: (v: boolean) => void;
   /** Whether the zbctl Chrome extension WebSocket is connected to the backend. */
   extensionConnected: boolean | null;
+  /** The connected Chrome extension is older than the app. */
+  extensionOutdated: boolean;
   checkBrowserBridge: () => Promise<void>;
   webSearchEnabled: boolean;
   setWebSearchEnabled: (v: boolean) => void;
@@ -1207,6 +1209,7 @@ export const useApp = create<AppState>((set, get) => ({
   autoApproveDestructive: SECURITY_PRESET_META[INITIAL_PRESET].autoApproveDestructive,
   setAutoApproveDestructive: (v) => set({ autoApproveDestructive: v }),
   extensionConnected: null,
+  extensionOutdated: false,
   webSearchEnabled: SECURITY_PRESET_META[INITIAL_PRESET].webSearchEnabled,
   setWebSearchEnabled: (v) => set({ webSearchEnabled: v }),
   effort: loadEffort(),
@@ -1246,10 +1249,10 @@ export const useApp = create<AppState>((set, get) => ({
     if (IS_WEB) return;
     try {
       const st = await api.browserBridgeStatus();
-      set({ extensionConnected: st.connected });
+      set({ extensionConnected: st.connected, extensionOutdated: !!st.outdated });
     } catch (e) {
       console.error("Failed to check browser bridge:", e);
-      set({ extensionConnected: false });
+      set({ extensionConnected: false, extensionOutdated: false });
     }
   },
 
