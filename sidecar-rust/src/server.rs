@@ -3261,6 +3261,10 @@ pub async fn skills_store_shelf() -> impl IntoResponse {
     Json(crate::skills_store::office_shelf())
 }
 
+pub async fn skills_store_pack_progress() -> impl IntoResponse {
+    Json(crate::skills_store::pack_progress())
+}
+
 pub async fn skills_store_install_pack() -> axum::response::Response {
     store_result(crate::skills_store::install_pack().await)
 }

@@ -219,8 +219,17 @@ fn with_shared(files: Vec<(String, String)>, shared: &[(String, String)]) -> Vec
     out
 }
 
+/// How many of the pack's skills the running install has finished, for the
+/// Skills page to show progress while the one request is still out.
+static PACK_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn pack_progress() -> Value {
+    json!({ "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed), "total": OFFICE_PACK.len() })
+}
+
 async fn install_named(name: String) -> (String, Result<Value, String>) {
     let r = install(&pack_id(&name)).await;
+    PACK_DONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     (name, r)
 }
 
@@ -228,6 +237,7 @@ async fn install_named(name: String) -> (String, Result<Value, String>) {
 /// already has its name, or skills.sh didn't answer) is reported and the
 /// rest still go in.
 pub async fn install_pack() -> Result<Value, String> {
+    PACK_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
     pack_shared().await?;
     use futures_util::StreamExt;
     let results: Vec<_> = futures_util::stream::iter(OFFICE_PACK.iter().map(|n| n.to_string()).collect::<Vec<_>>())
