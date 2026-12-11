@@ -27,7 +27,8 @@ async fn run_python(script: &str) -> (String, String, bool) {
 
 /// Escape a string for safe embedding in a Python single-quoted literal.
 fn pylit(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+    let body = s.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n").replace('\r', "\\r");
+    format!("'{body}'")
 }
 
 /// Find and replace across a Word file's body, tables, headers and footers,
@@ -49,7 +50,9 @@ def replace_in(para):
         for r in runs:
             a, b = pos, pos + len(r.text)
             pos = b
-            if b <= i or a >= j:
+            # Runs with no text hold field markers, images or footnote
+            # references: setting their text would delete those.
+            if b <= i or a >= j or a == b:
                 continue
             r.text = r.text[:max(i, a) - a] + (R if first else '') + r.text[min(j, b) - a:]
             first = False
@@ -270,6 +273,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pylit_round_trips_quotes_backslashes_and_newlines() {
+        let tricky = "line one\nline 'two'\r\nC:\\path";
+        // Code points, not raw text: Windows would turn \n into \r\n on stdout.
+        let (out, err, ok) = run_python(&format!("print([ord(c) for c in {}])", pylit(tricky))).await;
+        assert!(ok, "{err}");
+        let want: Vec<u32> = tricky.chars().map(|c| c as u32).collect();
+        assert_eq!(out.trim(), format!("{want:?}"));
+    }
+
+    #[tokio::test]
     async fn word_replace_keeps_formatting_and_reaches_tables_and_headers() {
         if !has_python_docx().await {
             eprintln!("skipped: python-docx not installed");
@@ -290,6 +303,15 @@ p.add_run('Between ')
 p.add_run('Acme').bold = True
 p.add_run(' Corp and you, dated ')
 p.add_run('1 March').italic = True
+# A field begin marker sits in its own empty run inside the match.
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+q = d.add_paragraph()
+q.add_run('Acme ')
+fld = OxmlElement('w:fldChar')
+fld.set(qn('w:fldCharType'), 'begin')
+q.add_run()._r.append(fld)
+q.add_run('Corp')
 d.add_table(rows=1, cols=1).cell(0, 0).text = 'Party: Acme Corp'
 d.sections[0].header.paragraphs[0].text = 'Acme Corp, confidential'
 d.save(P)
@@ -299,7 +321,7 @@ d.save(P)
         assert!(ok, "{err}");
 
         let out = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Acme Corp", "replace": "Globex Ltd"})).await;
-        assert_eq!(out.as_deref(), Ok("Replaced 3 occurrence(s)"));
+        assert_eq!(out.as_deref(), Ok("Replaced 4 occurrence(s)"));
 
         let check = format!(
             "P = {}\n{}",
@@ -308,6 +330,7 @@ d.save(P)
 from docx import Document
 d = Document(P)
 print([(r.text, bool(r.bold), bool(r.italic)) for r in d.paragraphs[0].runs])
+print(d.paragraphs[1].text, len(d.paragraphs[1]._p.xpath('.//w:fldChar')))
 print(d.tables[0].cell(0, 0).text)
 print(d.sections[0].header.paragraphs[0].text)
 "#
@@ -321,8 +344,10 @@ print(d.sections[0].header.paragraphs[0].text)
             lines[0],
             "[('Between ', False, False), ('Globex Ltd', True, False), (' and you, dated ', False, False), ('1 March', False, True)]"
         );
-        assert_eq!(lines[1], "Party: Globex Ltd");
-        assert_eq!(lines[2], "Globex Ltd, confidential");
+        // The field marker inside the match survives.
+        assert_eq!(lines[1], "Globex Ltd 1");
+        assert_eq!(lines[2], "Party: Globex Ltd");
+        assert_eq!(lines[3], "Globex Ltd, confidential");
 
         // Nothing to find: say so, and leave the file alone.
         let before = std::fs::read(&path).unwrap();
@@ -331,7 +356,7 @@ print(d.sections[0].header.paragraphs[0].text)
         assert_eq!(std::fs::read(&path).unwrap(), before);
         // A replacement that contains the search text doesn't loop.
         let grow = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Globex", "replace": "Globex Globex"})).await;
-        assert_eq!(grow.as_deref(), Ok("Replaced 3 occurrence(s)"));
+        assert_eq!(grow.as_deref(), Ok("Replaced 4 occurrence(s)"));
         assert!(execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": ""})).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
