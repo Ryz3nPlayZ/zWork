@@ -342,13 +342,15 @@ export function whitelabelModelName(upstreamId: string | null | undefined): stri
   return undefined;
 }
 
+/** True when a backend is running after the command; false if it isn't, it failed, or there's no Tauri. */
 async function invokeBackendCommand(command: "ensure_backend" | "restart_backend", args?: { force: boolean }) {
-  if (!IS_TAURI) return;
+  if (!IS_TAURI) return false;
   try {
-    await invoke(command, args);
+    return (await invoke<boolean>(command, args)) === true;
   } catch {
     // The HTTP health check below is authoritative; ignore invoke failures in
     // browser/dev contexts where the command may not exist yet.
+    return false;
   }
 }
 
@@ -2519,11 +2521,10 @@ export async function streamChat(
         console.warn("chat stream lost after retries", error);
         // Every retry failed and nothing ever came back: the backend may pass its
         // health check but not serve chats. Closing the window only hides it, so restart it here.
-        const forced = IS_TAURI && !sawEvent;
-        if (forced) await invokeBackendCommand("restart_backend", { force: true });
+        const restarted = IS_TAURI && !sawEvent && (await invokeBackendCommand("restart_backend", { force: true }));
         onEvent({
           type: "error",
-          text: forced
+          text: restarted
             ? "zWork got stuck on this reply and restarted itself. Send your message again."
             : "zWork lost track of this reply. Try again. If it keeps happening, quit zWork from its icon in the menu bar or system tray, then open it again.",
         });

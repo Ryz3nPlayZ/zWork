@@ -165,9 +165,14 @@ fn probe_health(addr: &str, token: &str, timeout: Duration) -> Health {
 /// Whether `restart_backend` should replace the backend. A healthy one is
 /// left alone; Busy and Down are restarted as the window asked.
 /// `force` is for a backend that answers health checks but can't serve chats.
-fn restart_needed(health: Health, force: bool) -> bool {
-    force || health != Health::Healthy
+/// A forced restart skips a backend started under FORCED_RESTART_GRACE ago:
+/// two chats that time out together would otherwise kill each other's fresh one.
+fn restart_needed(health: Health, force: bool, age: Option<Duration>) -> bool {
+    let fresh = age.is_some_and(|a| a < FORCED_RESTART_GRACE);
+    (force && !fresh) || health != Health::Healthy
 }
+
+const FORCED_RESTART_GRACE: Duration = Duration::from_secs(20);
 
 fn is_timeout(e: &std::io::Error) -> bool {
     // Windows reports a read timeout as TimedOut, Unix as WouldBlock.
@@ -181,16 +186,27 @@ mod health_tests {
 
     #[test]
     fn restart_skips_a_healthy_backend() {
-        assert!(!restart_needed(Health::Healthy, false));
-        assert!(restart_needed(Health::Busy, false));
-        assert!(restart_needed(Health::Down, false));
+        assert!(!restart_needed(Health::Healthy, false, None));
+        assert!(restart_needed(Health::Busy, false, None));
+        assert!(restart_needed(Health::Down, false, None));
     }
 
     #[test]
     fn forced_restart_restarts_even_a_healthy_backend() {
         for h in [Health::Healthy, Health::Busy, Health::Down] {
-            assert!(restart_needed(h, true));
+            assert!(restart_needed(h, true, None));
+            assert!(restart_needed(h, true, Some(Duration::from_secs(21))));
         }
+    }
+
+    #[test]
+    fn forced_restart_spares_a_backend_started_moments_ago() {
+        let young = Some(Duration::from_secs(5));
+        assert!(!restart_needed(Health::Healthy, true, young));
+        assert!(!restart_needed(Health::Healthy, true, Some(FORCED_RESTART_GRACE - Duration::from_millis(1))));
+        assert!(restart_needed(Health::Healthy, true, Some(FORCED_RESTART_GRACE)));
+        // A young backend that doesn't answer at all is still replaced.
+        assert!(restart_needed(Health::Down, true, young));
     }
 
     #[test]
@@ -801,16 +817,19 @@ async fn restart_backend(app: tauri::AppHandle, force: bool) -> Result<bool, Str
         // event. If the backend still answers, the drop was elsewhere (sleep,
         // network blip): restarting would end every other running chat.
         // `force` comes after every retry failed: healthy but not serving chats.
-        let token = sidecar_token(&app);
-        if !restart_needed(backend_health(&token), force) {
-            append_log("Restart asked for, but the backend is healthy: leaving it running");
-            return Ok(true);
-        }
+        // Locked before the check, so two chats asking at once take turns and
+        // the second sees the backend the first just started.
         let backend = app.state::<Backend>();
         let mut guard = backend
             .0
             .lock()
             .map_err(|_| "backend state lock poisoned".to_string())?;
+        let token = sidecar_token(&app);
+        let age = guard.spawned_at.map(|t| t.elapsed());
+        if !restart_needed(backend_health(&token), force, age) {
+            append_log("Restart asked for, but the backend is healthy or just started: leaving it running");
+            return Ok(true);
+        }
         if let Some(child) = guard.child.take() {
             child.shutdown("the window lost its connection and asked for a restart");
         }
