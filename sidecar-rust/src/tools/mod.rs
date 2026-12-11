@@ -653,15 +653,16 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }
         schemas.push(json!({
             "name": "desktop_office",
-            "description": "Semantic Word (.docx) and Excel (.xlsx) editing without a GUI. Read paragraphs, append text, replace content, read sheets, write cells/ranges, or locate cells.",
+            "description": "Semantic Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) editing without a GUI. Read paragraphs, append text, replace content, read sheets, write cells/ranges, locate cells, list slides, or set a slide's title and body. replace keeps the text's formatting.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "type": { "type": "string", "enum": ["word", "excel", "libreoffice"], "description": "Document backend" },
-                    "action": { "type": "string", "enum": ["read", "inspect", "paragraphs", "append", "set-paragraph", "replace", "sheets", "write-cell", "write-range", "fill-table", "locate-cell", "fill-cell"], "description": "Editing action" },
-                    "path": { "type": "string", "description": "Path to the .docx or .xlsx file" },
-                    "text": { "type": "string", "description": "Text to insert/append" },
-                    "index": { "type": "integer", "description": "Paragraph index (for set-paragraph)" },
+                    "type": { "type": "string", "enum": ["word", "excel", "powerpoint", "libreoffice"], "description": "Document backend" },
+                    "action": { "type": "string", "enum": ["read", "inspect", "paragraphs", "append", "set-paragraph", "replace", "sheets", "write-cell", "write-range", "fill-table", "locate-cell", "fill-cell", "slides", "set-slide"], "description": "Editing action. PowerPoint: slides, replace, set-slide" },
+                    "path": { "type": "string", "description": "Path to the .docx, .xlsx or .pptx file" },
+                    "text": { "type": "string", "description": "Text to insert/append; for set-slide, the slide's body (one line per bullet)" },
+                    "title": { "type": "string", "description": "Slide title (set-slide)" },
+                    "index": { "type": "integer", "description": "Paragraph index (set-paragraph), or slide number from 1 (set-slide)" },
                     "sheet": { "type": "string", "description": "Sheet name (Excel)" },
                     "cell": { "type": "string", "description": "Cell reference e.g. 'A1'" },
                     "value": { "type": "string", "description": "Value to write (string for cells, JSON array-of-arrays for write-range/fill-table)" },

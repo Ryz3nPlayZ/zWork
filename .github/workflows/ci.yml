@@ -192,6 +192,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: sidecar-rust -> target
+      # python-pptx: the PowerPoint editing test (office.rs). Ubuntu has no apt package.
+      - name: Install python-pptx
+        run: python3 -m pip install --user --break-system-packages python-pptx
       # tesseract + poppler: scanned-PDF OCR on Linux (doc_extract).
       # python3-docx: the Word editing test (office.rs).
       - name: Install system dependencies
