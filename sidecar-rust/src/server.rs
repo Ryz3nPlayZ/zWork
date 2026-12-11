@@ -2829,22 +2829,41 @@ pub struct ScheduleCreate {
     pub model: Option<String>,
     #[serde(default)]
     pub crew_id: Option<String>,
+    /// `"time"` (default) or `"email"`.
+    #[serde(default)]
+    pub trigger_type: Option<String>,
+    #[serde(default)]
+    pub email_from: Option<String>,
+    #[serde(default)]
+    pub email_subject_contains: Option<String>,
 }
 
 pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoResponse {
-    // Mirror the tool's validation so the manual form path is equally safe.
-    match (req.interval_minutes, req.daily_time.as_ref()) {
-        (Some(_), Some(_)) => {
-            return Json(json!({ "error": "Specify either interval_minutes OR daily_time, not both" }))
+    let trigger = req.trigger_type.clone().unwrap_or_else(|| "time".to_string());
+    if trigger == "email" {
+        if req.interval_minutes.is_some() || req.daily_time.is_some() {
+            return Json(json!({ "error": "An email job runs when mail arrives: leave out interval_minutes and daily_time" }));
         }
-        (None, None) => {
-            return Json(json!({ "error": "A schedule is required: set interval_minutes or daily_time" }))
+        if let Err(e) = crate::schedulestore::check_email_filter(&req.email_from, &req.email_subject_contains) {
+            return Json(json!({ "error": e }));
         }
-        _ => {}
-    }
-    if let Some(m) = req.interval_minutes {
-        if m < 15 {
-            return Json(json!({ "error": format!("Minimum interval is 15 minutes. Got {}.", m) }));
+    } else if trigger != "time" {
+        return Json(json!({ "error": format!("Unknown trigger_type '{trigger}': use \"time\" or \"email\"") }));
+    } else {
+        // Mirror the tool's validation so the manual form path is equally safe.
+        match (req.interval_minutes, req.daily_time.as_ref()) {
+            (Some(_), Some(_)) => {
+                return Json(json!({ "error": "Specify either interval_minutes OR daily_time, not both" }))
+            }
+            (None, None) => {
+                return Json(json!({ "error": "A schedule is required: set interval_minutes or daily_time" }))
+            }
+            _ => {}
+        }
+        if let Some(m) = req.interval_minutes {
+            if m < 15 {
+                return Json(json!({ "error": format!("Minimum interval is 15 minutes. Got {}.", m) }));
+            }
         }
     }
     if req.title.trim().is_empty() || req.prompt.trim().is_empty() {
@@ -2860,7 +2879,7 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
     let task = crate::schedulestore::create(crate::schedulestore::CreateParams {
         title: req.title,
         prompt: req.prompt,
-        trigger_type: Some("time".to_string()),
+        trigger_type: Some(trigger),
         interval_minutes: req.interval_minutes,
         daily_time: req.daily_time,
         daily_weekdays: req.daily_weekdays,
@@ -2868,6 +2887,8 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
         notify_channel: Some("inbox".to_string()),
         model: req.model,
         crew_id: req.crew_id,
+        email_from: req.email_from,
+        email_subject_contains: req.email_subject_contains,
     });
     Json(json!({ "task": task }))
 }
@@ -2890,6 +2911,12 @@ pub struct ScheduleUpdate {
     pub model: Option<Option<String>>,
     #[serde(default)]
     pub crew_id: Option<String>,
+    #[serde(default)]
+    pub trigger_type: Option<String>,
+    #[serde(default)]
+    pub email_from: Option<Option<String>>,
+    #[serde(default)]
+    pub email_subject_contains: Option<Option<String>>,
 }
 
 pub async fn update_schedule(
@@ -2917,7 +2944,7 @@ pub async fn update_schedule(
         crate::schedulestore::UpdateParams {
             title: req.title,
             prompt: req.prompt,
-            trigger_type: None,
+            trigger_type: req.trigger_type,
             interval_minutes: req.interval_minutes,
             daily_time: req.daily_time,
             daily_weekdays: req.daily_weekdays,
@@ -2925,11 +2952,13 @@ pub async fn update_schedule(
             notify_channel: None,
             model: req.model,
             crew_id: req.crew_id,
+            email_from: req.email_from,
+            email_subject_contains: req.email_subject_contains,
         },
     );
     match updated {
-        Some(task) => Json(json!({ "task": task })),
-        None => Json(json!({ "error": "Scheduled task not found" })),
+        Ok(task) => Json(json!({ "task": task })),
+        Err(e) => Json(json!({ "error": e })),
     }
 }
 

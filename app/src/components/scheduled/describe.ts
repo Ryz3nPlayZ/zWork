@@ -36,8 +36,16 @@ export function describeDays(days: readonly number[] | null | undefined): string
   return d.map((i) => DAY_SHORT[i] ?? "?").join(", ");
 }
 
-/** Plain-language schedule: "Weekdays at 9:00 AM", "Every 2 hours". */
-export function describeSchedule(t: Pick<ScheduledTask, "interval_minutes" | "daily_time" | "daily_weekdays">): string {
+/** Plain-language schedule: "Weekdays at 9:00 AM", "Every 2 hours", "When an email from acme.com arrives". */
+export function describeSchedule(
+  t: Pick<ScheduledTask, "interval_minutes" | "daily_time" | "daily_weekdays"> &
+    Partial<Pick<ScheduledTask, "trigger_type" | "email_from" | "email_subject_contains">>,
+): string {
+  if (t.trigger_type === "email") {
+    const from = t.email_from ? ` from ${t.email_from}` : "";
+    const subject = t.email_subject_contains ? ` about “${t.email_subject_contains}”` : "";
+    return `When an email${from}${subject} arrives`;
+  }
   if (t.interval_minutes) return describeInterval(t.interval_minutes);
   if (t.daily_time) return `${describeDays(t.daily_weekdays)} at ${formatClock(t.daily_time)}`;
   return "On a schedule";
