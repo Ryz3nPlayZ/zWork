@@ -135,6 +135,7 @@ def replace_in(para):
 /// Find and replace across a Word file's body, tables, headers and footers.
 /// Expects P, F, R and REPLACE_IN.
 const WORD_REPLACE: &str = r#"
+import copy
 from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
@@ -145,7 +146,46 @@ for s in d.sections:
     for hf in (s.header, s.footer, s.first_page_header, s.first_page_footer, s.even_page_header, s.even_page_footer):
         if not hf.is_linked_to_previous and all(hf._element is not x for x in parts):
             parts.append(hf._element)
-count = sum(replace_in(Paragraph(p, None)) for part in parts for p in part.iter(qn('w:p')))
+
+# Line breaks in the replacement become paragraphs. They go in as a marker
+# first, so a soft line break already in the text is left alone. The marker
+# is a private-use character the document doesn't already contain.
+used = set(F + R).union(*(set(''.join(part.xpath('.//text()'))) for part in parts))
+NL = next(chr(c) for c in range(0xE000, 0xF900) if chr(c) not in used)
+R = R.replace('\n', NL)
+
+def split_lines(p):
+    while True:
+        runs = p.runs
+        k = next((n for n, r in enumerate(runs) if NL in r.text), None)
+        if k is None:
+            return
+        head, tail = runs[k].text.split(NL, 1)
+        kids = list(p._p)
+        at = kids.index(runs[k]._r)
+        new = copy.deepcopy(p._p)
+        p._p.addnext(new)
+        # A section break belongs to the last paragraph, not to every piece.
+        for sect in p._p.xpath('./w:pPr/w:sectPr'):
+            sect.getparent().remove(sect)
+        # Split by position: whatever sits after the run (content controls,
+        # bookmarks, fields) moves to the new paragraph, so nothing is doubled.
+        for el in kids[at + 1:]:
+            p._p.remove(el)
+        runs[k].text = head
+        for el in list(new)[:at]:
+            if el.tag != qn('w:pPr'):
+                new.remove(el)
+        p = Paragraph(new, None)
+        p.runs[0].text = tail
+
+count = 0
+for p in [p for part in parts for p in part.iter(qn('w:p'))]:
+    para = Paragraph(p, None)
+    n = replace_in(para)
+    if n and NL in R:
+        split_lines(para)
+    count += n
 if count:
     d.save(P)
 print(f'Replaced {count} occurrence(s)' if count else 'No matches; the file is unchanged')
@@ -378,11 +418,11 @@ async fn word_action(action: &str, params: &Value, path: &str) -> Result<String,
         }
         "replace" => {
             let find = params.get("find").and_then(|v| v.as_str()).unwrap_or("");
-            let repl = params.get("replace").and_then(|v| v.as_str()).unwrap_or("");
+            let repl = params.get("replace").and_then(|v| v.as_str()).unwrap_or("").replace("\r\n", "\n").replace('\r', "\n");
             if find.is_empty() {
                 return Err("Missing 'find' text to replace".to_string());
             }
-            let script = format!("P = {p}\nF = {}\nR = {}\n{REPLACE_IN}\n{WORD_REPLACE}", pylit(find), pylit(repl));
+            let script = format!("P = {p}\nF = {}\nR = {}\n{REPLACE_IN}\n{WORD_REPLACE}", pylit(find), pylit(&repl));
             let (out, err, ok) = run_python(&script).await;
             if ok { Ok(out.trim().to_string()) } else { Err(err) }
         }
@@ -625,6 +665,124 @@ print(d.sections[0].header.paragraphs[0].text)
         let grow = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "Globex", "replace": "Globex Globex"})).await;
         assert_eq!(grow.as_deref(), Ok("Replaced 4 occurrence(s)"));
         assert!(execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": ""})).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn word_replace_turns_line_breaks_into_paragraphs() {
+        if !has_module("docx").await {
+            eprintln!("skipped: python-docx not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Letter.docx");
+        let path_s = path.to_string_lossy().to_string();
+        let build = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+d = Document()
+p = d.add_paragraph(style='List Bullet')
+p.add_run('Next: ')
+r = p.add_run('TBD'); r.bold = True
+r = p.add_run(' (owner)'); r.italic = True
+q = d.add_paragraph('Line one')
+q.runs[0].add_break()
+q.runs[0].add_text('line two TBD')
+d.add_paragraph('Last')
+d.save(P)
+"#
+        );
+        let (_, err, ok) = run_python(&build).await;
+        assert!(ok, "{err}");
+        let out = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "TBD", "replace": "hire\r\nlaunch\nreview"})).await;
+        assert_eq!(out.as_deref(), Ok("Replaced 2 occurrence(s)"));
+
+        let check = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+d = Document(P)
+ps = d.paragraphs
+print([(p.text, p.style.name) for p in ps])
+print([[(r.text, bool(r.bold), bool(r.italic)) for r in p.runs] for p in ps[:3]])
+print(len(d.sections), '' in d.element.xml)
+"#
+        );
+        let (got, err, ok) = run_python(&check).await;
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = got.lines().collect();
+        // Each line is its own paragraph in the same style; the soft line break
+        // that was already there stays a line break.
+        assert_eq!(
+            lines[0],
+            "[('Next: hire', 'List Bullet'), ('launch', 'List Bullet'), ('review (owner)', 'List Bullet'), \
+             ('Line one\\nline two hire', 'Normal'), ('launch', 'Normal'), ('review', 'Normal'), ('Last', 'Normal')]"
+        );
+        assert_eq!(
+            lines[1],
+            "[[('Next: ', False, False), ('hire', True, False)], [('launch', True, False)], [('review', True, False), (' (owner)', False, True)]]"
+        );
+        assert_eq!(lines[2], "1 False");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn word_replace_split_keeps_bookmarks_controls_and_private_chars_once() {
+        if !has_module("docx").await {
+            eprintln!("skipped: python-docx not installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("zwork-office-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Form.docx");
+        let path_s = path.to_string_lossy().to_string();
+        // Para 1: a bookmark around TBD, then a content control after it.
+        // Para 2: the user's own U+E000 character (an icon font glyph).
+        let build = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
+d = Document()
+p = d.add_paragraph()
+p.add_run('Owner: ')
+p._p.append(parse_xml('<w:bookmarkStart %s w:id="7" w:name="owner"/>' % nsdecls('w')))
+p.add_run('TBD')
+p._p.append(parse_xml('<w:bookmarkEnd %s w:id="7"/>' % nsdecls('w')))
+p._p.append(parse_xml('<w:sdt %s><w:sdtContent><w:r><w:t>[date]</w:t></w:r></w:sdtContent></w:sdt>' % nsdecls('w')))
+p.add_run(' end')
+d.add_paragraph('icon  here TBD')
+d.save(P)
+"#
+        );
+        let (_, err, ok) = run_python(&build).await;
+        assert!(ok, "{err}");
+        let out = execute(&json!({"type": "word", "action": "replace", "path": path_s, "find": "TBD", "replace": "Ana\nBo"})).await;
+        assert_eq!(out.as_deref(), Ok("Replaced 2 occurrence(s)"));
+
+        let check = format!(
+            "P = {}\n{}",
+            pylit(&path_s),
+            r#"
+from docx import Document
+from docx.oxml.ns import qn
+d = Document(P)
+body = d.element.body
+print([''.join(p.xpath('.//w:t/text()')) for p in body.iter(qn('w:p'))])
+print(len(body.findall('.//' + qn('w:sdt'))), [b.get(qn('w:id')) for b in body.iter(qn('w:bookmarkStart'))], [b.get(qn('w:id')) for b in body.iter(qn('w:bookmarkEnd'))])
+"#
+        );
+        let (got, err, ok) = run_python(&check).await;
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines[0], "['Owner: Ana', 'Bo[date] end', 'icon \\ue000 here Ana', 'Bo']");
+        assert_eq!(lines[1], "1 ['7'] ['7']");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
