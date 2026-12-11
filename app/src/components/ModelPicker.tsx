@@ -133,6 +133,7 @@ export function ModelPicker() {
         key={m.id}
         role="option"
         data-glide=""
+        data-active={selected || undefined}
         aria-selected={selected}
         aria-disabled={disabled}
         onClick={() => {
@@ -144,8 +145,10 @@ export function ModelPicker() {
         }}
         className={cn(
           "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
-          // The hover highlight replaces the selected fill, so the two never stack below 4.5:1.
-          selected && "bg-ink/5 hover:bg-transparent",
+          // Keeps its fill on hover; the glide highlight steps aside (data-active) rather than
+          // stack on it. Text sits at 4.6:1 here in the tightest themes: a stronger hover fill
+          // would break AA in five of them.
+          selected && "bg-ink/5",
           disabled && !locked && "cursor-not-allowed opacity-50",
         )}
       >
@@ -221,13 +224,15 @@ export function ModelPicker() {
             <button
               type="button"
               data-glide=""
+              data-active={moreOpen || undefined}
               aria-haspopup="listbox"
               aria-expanded={moreOpen}
               onPointerEnter={(e) => openMore(e.currentTarget)}
               onClick={(e) => (moreOpen ? setMoreOpen(false) : openMore(e.currentTarget))}
               className={cn(
                 "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none",
-                moreOpen && "bg-ink/5 hover:bg-transparent",
+                // Same as a selected row: keeps its fill on hover; a stronger one would break AA.
+                moreOpen && "bg-ink/5",
               )}
             >
               <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />

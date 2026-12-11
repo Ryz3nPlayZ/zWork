@@ -178,7 +178,7 @@ const CATPPUCCIN_FRAPPE: TokenSet = {
   paperSunken: "41 44 60", // mantle    #292c3c
   paperSidebar: "44 47 65",
   ink: "198 208 245", // text       #c6d0f5
-  inkSoft: "182 192 226", // subtext1 #b5bfe2, lifted for 4.5:1 on menus
+  inkSoft: "181 191 226", // subtext1   #b5bfe2
   inkMuted: "165 172 201", // subtext0   #a5adce
   inkFaint: "148 153 187", // overlay1   #9499bb
   line: "115 121 153", // overlay0   #737994
@@ -498,7 +498,7 @@ const SOLARIZED_LIGHT: TokenSet = {
   paperRaised: "224 218 198", // derived
   paperSunken: "247 240 221",
   paperSidebar: "238 232 213",
-  ink: "7 54 66", // base02 #073642: base01 failed 4.5:1 even on paper
+  ink: "40 70 80", // between base02 #073642 and base01 #586e75: base01 failed 4.5:1 even on paper
   inkSoft: "74 92 98", // base00 #586e75 darkened for 4.5:1 on menus
   inkMuted: "131 148 150", // base1    #93a1a1
   inkFaint: "147 161 161",

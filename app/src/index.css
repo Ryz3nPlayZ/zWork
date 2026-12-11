@@ -432,6 +432,13 @@ html.plat-windows *:hover::-webkit-scrollbar-thumb {
     opacity 140ms ease;
 }
 
+/* GlideGroup: a hovered data-active item keeps its own tint; the sliding
+   highlight doesn't stack on it (the two together drop text below AA). */
+[data-glide-group]:has([data-active]:hover) > [data-glide-highlight] {
+  background-color: transparent;
+  transition-duration: 0s;
+}
+
 .press:active {
   transform: scale(0.97);
 }

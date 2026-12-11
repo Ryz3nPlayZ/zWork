@@ -112,8 +112,16 @@ for (const dark of [false, true]) {
     await settled();
     await scan("at rest");
     await shot(page, testInfo, `model-menu-${theme}`);
-    await menu.getByRole("option", { selected: true }).hover();
+    const selected = menu.getByRole("option", { selected: true });
+    const fill = () => selected.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const restFill = await fill();
+    await selected.hover();
     await settled();
+    // The selected row keeps its fill on hover rather than going blank.
+    expect(await fill()).toBe(restFill);
+    expect(restFill).not.toBe("rgba(0, 0, 0, 0)");
+    // ...and the hover highlight doesn't stack on it (together they fail AA in some themes).
+    await expect(menu.locator("[data-glide-highlight]")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await scan("hovering the selected row");
     await shot(page, testInfo, `model-menu-hover-${theme}`);
   });
