@@ -15,8 +15,18 @@ for (const { dark, width } of [
     await page.setViewportSize({ width, height: 700 });
     await openApp(page, { dark });
 
-    const security = page.getByRole("button", { name: "Security preset" });
+    const security = page.getByRole("button", { name: /^Security preset: / });
     await expect(security).toBeVisible();
+    // Labels show when there's room and hide when there isn't (not just "never overlap").
+    const securityLabel = security.getByText((await security.getAttribute("title"))!, { exact: true });
+    const effortLabel = page.getByRole("button", { name: /E2E model/ }).getByText(/^(Low|Medium|High|Extra|Max)$/);
+    if (width >= 1280) {
+      await expect(securityLabel).toBeVisible();
+      await expect(effortLabel).toBeVisible();
+    } else if (width <= 560) {
+      await expect(securityLabel).toBeHidden();
+      await expect(effortLabel).toBeHidden();
+    }
     const row = security.locator("xpath=ancestor::div[contains(@class,'justify-between')][1]");
     const composer = row.locator("xpath=..");
     const outer = (await composer.boundingBox())!;

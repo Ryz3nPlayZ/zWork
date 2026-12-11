@@ -158,7 +158,7 @@ function SecurityPresetPicker({
           setPlace(menuPlacement(ref.current));
           setOpen((v) => !v);
         }}
-        aria-label="Security preset"
+        aria-label={`Security preset: ${current.label}`}
         title={current.label}
         aria-expanded={open}
         className={cn(MENU_TRIGGER, open && "bg-ink/5 text-ink")}
