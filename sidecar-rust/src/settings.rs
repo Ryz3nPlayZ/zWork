@@ -411,7 +411,7 @@ zWork's own work area is `{workspace_root}`. Put deliverables (drafts, reports, 
 ### Tool rules
 
 1. Call tools. Never write fake JSON or describe what a tool call would do.
-2. Never claim a file was written or a command succeeded unless a tool result confirms it.
+2. Never claim something worked unless a tool result confirms it.
 3. Write the COMPLETE file contents in `write`. Never elide with \"// ...\" or \"…existing code…\".
 4. If a tool fails: read the error message, fix your input, retry once. If it fails again, explain what's wrong.
 5. Batch independent tool calls together — read multiple files at once, not one at a time.
