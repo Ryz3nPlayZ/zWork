@@ -51,13 +51,12 @@ impl BackendChild {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
+            let out = Command::new("taskkill")
                 .args(["/F", "/T", "/PID", &child.pid().to_string()])
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
                 .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-                .status();
+                .output();
+            log_taskkill_failure(&format!("pid {}", child.pid()), &out);
         }
         let _ = child.kill();
         // Clean the backend's PID lock so the next spawn doesn't refuse to
@@ -163,6 +162,12 @@ fn probe_health(addr: &str, token: &str, timeout: Duration) -> Health {
     if ok { Health::Healthy } else { Health::Down }
 }
 
+/// Whether `restart_backend` should replace the backend. A healthy one is
+/// left alone; Busy and Down are restarted as the window asked.
+fn restart_needed(health: Health) -> bool {
+    health != Health::Healthy
+}
+
 fn is_timeout(e: &std::io::Error) -> bool {
     // Windows reports a read timeout as TimedOut, Unix as WouldBlock.
     matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
@@ -172,6 +177,13 @@ fn is_timeout(e: &std::io::Error) -> bool {
 mod health_tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn restart_skips_a_healthy_backend() {
+        assert!(!restart_needed(Health::Healthy));
+        assert!(restart_needed(Health::Busy));
+        assert!(restart_needed(Health::Down));
+    }
 
     #[test]
     fn nothing_listening_is_down() {
@@ -410,8 +422,12 @@ fn kill_stale_on_port(port: u16) {
         ));
         c
     };
-    cmd.stdin(Stdio::null()).stderr(Stdio::null());
-    if let Ok(out) = cmd.output() {
+    cmd.stdin(Stdio::null());
+    let out = cmd.output();
+    if cfg!(windows) {
+        log_taskkill_failure("zwork-backend.exe", &out);
+    }
+    if let Ok(out) = out {
         let pids = String::from_utf8_lossy(&out.stdout);
         let pids: Vec<&str> = pids.split_whitespace().collect();
         if !pids.is_empty() && !cfg!(windows) {
@@ -420,6 +436,21 @@ fn kill_stale_on_port(port: u16) {
     }
     // Brief pause so the kernel releases the port before we bind.
     std::thread::sleep(Duration::from_millis(300));
+}
+
+/// taskkill's result goes to backend.log when it fails, so a backend that
+/// outlives a stop on Windows leaves a reason behind. Exit code 128 ("no such
+/// process") is the normal case for a backend that already exited.
+fn log_taskkill_failure(target: &str, out: &std::io::Result<std::process::Output>) {
+    match out {
+        Err(e) => append_log(&format!("taskkill {target} did not run: {e}")),
+        Ok(o) if !o.status.success() && o.status.code() != Some(128) => append_log(&format!(
+            "taskkill {target} failed ({}): {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Ok(_) => {}
+    }
 }
 
 /// Spawn a backend without cleaning the port. Used during normal operation
@@ -758,6 +789,14 @@ async fn ensure_backend(app: tauri::AppHandle) -> Result<bool, String> {
 #[tauri::command]
 async fn restart_backend(app: tauri::AppHandle) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        // The window asks for this when a chat stream drops before its first
+        // event. If the backend still answers, the drop was elsewhere (sleep,
+        // network blip): restarting would end every other running chat.
+        let token = sidecar_token(&app);
+        if !restart_needed(backend_health(&token)) {
+            append_log("Restart asked for, but the backend is healthy: leaving it running");
+            return Ok(true);
+        }
         let backend = app.state::<Backend>();
         let mut guard = backend
             .0
