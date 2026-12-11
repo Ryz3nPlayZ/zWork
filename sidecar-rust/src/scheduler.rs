@@ -309,7 +309,7 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     };
     let email_job = task.trigger_type == "email";
     let may_do = if email_job {
-        "- An email started this job, so this run can only read and report: mail, files, web \
+        "- An email started this job, so this run can only read and report: mail, files in the zWork workspace, web \
            search, `post_to_inbox`. Anything else (commands, writing files, memory, jobs, app \
            actions) waits in the user's inbox for their OK and does not happen now. Don't try \
            it; say in your report what you'd do.\n".to_string()
@@ -351,9 +351,10 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     // tools (`tools::email_run_may_use`), however they were started.
     let kind = if task.trigger_type == "email" { "sched_mail" } else { "sched" };
     let run_id = format!("{kind}_{}_{}", chrono::Local::now().format("%Y%m%d%H%M%S"), &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    crate::email_triggers::note_sender(&run_id, mail_from.as_deref());
     let stream = crate::agent::run_agent_turn(
         chat.id.clone(),
-        run_id,
+        run_id.clone(),
         model.clone(),
         task.prompt.clone(),
         Vec::new(), // no attachments
@@ -368,6 +369,7 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     );
 
     report_run(&task, &chat.id, stream, started_at, mail_from.as_deref()).await;
+    crate::email_triggers::forget_sender(&run_id);
 }
 
 /// The title of a failed run's inbox note, naming the email that started it.

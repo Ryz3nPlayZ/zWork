@@ -18,6 +18,27 @@ const EMAILS_PER_RUN: usize = 5;
 /// Characters of each email's body put in the prompt.
 const BODY_CHARS: usize = 1_500;
 
+/// Who sent the email behind each running email job, by run id, so the
+/// permission gate can name them on anything it leaves for the user.
+static SENDERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub fn note_sender(run_id: &str, from: Option<&str>) {
+    if let (Some(from), Ok(mut senders)) = (from, SENDERS.lock()) {
+        senders.insert(run_id.to_string(), from.to_string());
+    }
+}
+
+pub fn sender(run_id: &str) -> Option<String> {
+    SENDERS.lock().ok()?.get(run_id).cloned()
+}
+
+pub fn forget_sender(run_id: &str) {
+    if let Ok(mut senders) = SENDERS.lock() {
+        senders.remove(run_id);
+    }
+}
+
 /// Whether `m` passes the task's sender and subject filter (case-insensitive).
 pub fn matches(task: &ScheduledTask, m: &Message) -> bool {
     let from_ok = match task.email_from.as_deref().map(|f| f.trim().trim_start_matches('@').to_lowercase()) {

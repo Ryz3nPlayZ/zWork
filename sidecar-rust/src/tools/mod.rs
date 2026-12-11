@@ -88,6 +88,21 @@ pub fn email_run_may_use(name: &str) -> bool {
             && crate::connectors::composio::is_read_only_action(name))
 }
 
+/// For a run an email started: where a `read`/`ls`/`find`/`grep` call would
+/// look, when that is outside the zWork workspace. Links are followed, so a
+/// link in the workspace can't point the read at `~/.ssh`.
+pub fn email_read_outside_workspace(name: &str, params: &Value, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !matches!(name, "read" | "ls" | "find" | "grep") {
+        return None;
+    }
+    let path = params.get("path").and_then(|v| v.as_str()).filter(|p| !p.trim().is_empty()).unwrap_or(".");
+    let asked = crate::harness::tools::path_utils::resolve_to_cwd(path, cwd);
+    let real = asked.canonicalize().unwrap_or_else(|_| asked.clone());
+    let root = crate::paths::workspace_root();
+    let inside = real.starts_with(&root) || root.canonicalize().is_ok_and(|r| real.starts_with(r));
+    (!inside).then_some(asked)
+}
+
 fn tab_id(params: &Value) -> Option<u32> {
     params.get("tab_id").and_then(|v| v.as_u64()).map(|v| v as u32)
 }

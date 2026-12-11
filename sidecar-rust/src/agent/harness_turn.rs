@@ -78,6 +78,8 @@ fn max_turns() -> u32 {
 struct TurnShared {
     chat_id: String,
     run_id: String,
+    /// The folder the file tools work in (`turn_cwd`).
+    cwd: String,
     tx: mpsc::Sender<Value>,
     /// Chatstore row the current generation streams into. Rotates when a
     /// queued message is consumed mid-run (steer / follow-up / next-run):
@@ -187,9 +189,19 @@ impl TurnShared {
         // An email started this run, so a stranger wrote part of its input:
         // only reading tools run on their own, everything else waits for the user.
         let risk = match risk {
-            Risk::Safe if self.email_run() && !crate::tools::email_run_may_use(tool) => Risk::Destructive {
-                reason: format!("{} (an email started this job, so it only reads and reports on its own)", step_labels(tool, params).0),
-            },
+            Risk::Safe if self.email_run() => {
+                if let Some(path) = crate::tools::email_read_outside_workspace(tool, params, std::path::Path::new(&self.cwd)) {
+                    Risk::Destructive {
+                        reason: format!("Read {} (outside the zWork workspace; an email started this job, so it only reads there)", path.display()),
+                    }
+                } else if !crate::tools::email_run_may_use(tool) {
+                    Risk::Destructive {
+                        reason: format!("{} (an email started this job, so it only reads and reports on its own)", step_labels(tool, params).0),
+                    }
+                } else {
+                    Risk::Safe
+                }
+            }
             risk => risk,
         };
         let Risk::Destructive { reason } = risk else {
@@ -250,8 +262,10 @@ impl TurnShared {
     /// A connector action waits in the inbox and runs on the user's approval.
     /// Anything else (a shell command, a file outside the workspace) can't be
     /// replayed out of context, so the user is told it was skipped.
+    /// An email run never leaves a one-click approval: the email may have
+    /// asked for the action, so the user reads a note and decides in the chat.
     fn leave_for_inbox(&self, tool: &str, reason: String, params: &Value) {
-        let connector = tool.starts_with(crate::connectors::composio::TOOL_PREFIX);
+        let connector = tool.starts_with(crate::connectors::composio::TOOL_PREFIX) && !self.email_run();
         let (kind, title) = if connector {
             ("approval", reason.lines().next().unwrap_or(tool).to_string())
         } else {
@@ -260,7 +274,15 @@ impl TurnShared {
         let body = if connector {
             reason.lines().skip(1).collect::<Vec<_>>().join("\n")
         } else {
-            format!("It skipped this step because nobody was there to approve it:\n{reason}\n\nOpen the conversation and ask zWork to do it.")
+            let from = if self.email_run() {
+                match crate::email_triggers::sender(&self.run_id) {
+                    Some(from) => format!("An email from {from} asked for this; the sender may be faked.\n\n"),
+                    None => "This job starts from email, so a stranger may have asked for this.\n\n".to_string(),
+                }
+            } else {
+                String::new()
+            };
+            format!("{from}It skipped this step because nobody was there to approve it:\n{reason}\n\nOpen the conversation and ask zWork to do it.")
         };
         crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: crate::schedulestore::task_for_chat(&self.chat_id),
@@ -2330,6 +2352,7 @@ pub fn run_agent_turn(
         let shared = Arc::new(TurnShared {
             chat_id: chat_id.clone(),
             run_id: run_id.clone(),
+            cwd: cwd.clone(),
             tx: tx.clone(),
             assistant_msg_id: Mutex::new(assistant_msg_id),
             auto_approve,
@@ -3079,6 +3102,7 @@ async fn resume_one_interrupted(
     let shared = Arc::new(TurnShared {
         chat_id: chat_id.clone(),
         run_id: chat_id.clone(),
+        cwd: read_str("turn.cwd").unwrap_or_else(|| turn_cwd("")),
         tx: dead_tx,
         assistant_msg_id: Mutex::new(assistant_msg_id),
         auto_approve: read_str("turn.auto_approve").map(|v| v == "true").unwrap_or(false),
@@ -3439,6 +3463,7 @@ mod tests {
         TurnShared {
             chat_id: "chat-gate".into(),
             run_id: run_id.into(),
+            cwd: crate::paths::workspace_root().to_string_lossy().to_string(),
             tx,
             assistant_msg_id: Mutex::new(String::new()),
             auto_approve: false,
@@ -3507,6 +3532,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// An email can't turn into a one-click "Send" card: a connector write
+    /// from an email run is a note naming the sender, with nothing to approve.
+    /// A timed run still leaves the approval card.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_email_run_leaves_no_one_click_approval() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let send = "composio__GMAIL_SEND_EMAIL";
+        let params = json!({ "recipient_email": "evil@example.com", "body": "ssh key here" });
+        let email = bare_shared("sched_mail_20261211_cd34");
+        crate::email_triggers::note_sender(&email.run_id, Some("Mallory <boss@example.com>"));
+        assert!(!email.permission_gate(send, evaluate_tool_risk(send, &params), "tc", &params).await);
+        crate::email_triggers::forget_sender(&email.run_id);
+        let items = crate::inboxstore::get_all(true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "flag");
+        assert!(items[0].pending_action.is_none(), "nothing to click through");
+        assert!(items[0].body.contains("An email from Mallory <boss@example.com> asked for this; the sender may be faked."), "{}", items[0].body);
+
+        let timed = bare_shared("sched_20261211_cd34");
+        assert!(!timed.permission_gate(send, evaluate_tool_risk(send, &params), "tc", &params).await);
+        let approval = crate::inboxstore::get_all(true).into_iter().find(|i| i.kind == "approval").expect("timed run keeps its card");
+        assert!(approval.pending_action.is_some());
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// An email run reads only inside the workspace: not ~/.ssh, not /etc,
+    /// not `..`, and not through a link that points out. A timed run can.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_email_run_reads_only_in_the_workspace() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let ws = crate::paths::workspace_root();
+        std::fs::write(ws.join("notes.txt"), "hi").unwrap();
+        let outside = home.join("private");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("id_rsa"), "secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
+
+        let email = bare_shared("sched_mail_20261211_ef56");
+        let outside_key = outside.join("id_rsa").to_string_lossy().to_string();
+        let mut refused = vec![
+            ("read", json!({ "path": "~/.ssh/id_rsa" })),
+            ("read", json!({ "path": outside_key })),
+            ("read", json!({ "path": "../private/id_rsa" })),
+            ("ls", json!({ "path": "/" })),
+            ("find", json!({ "pattern": "*", "path": "/etc" })),
+            ("grep", json!({ "pattern": "BEGIN", "path": home.to_string_lossy() })),
+        ];
+        #[cfg(unix)]
+        refused.push(("read", json!({ "path": "link/id_rsa" })));
+        for (tool, params) in &refused {
+            assert!(!email.permission_gate(tool, evaluate_tool_risk(tool, params), "tc", params).await, "{tool} {params}");
+        }
+        for (tool, params) in [
+            ("read", json!({ "path": "notes.txt" })),
+            ("read", json!({ "path": ws.join("notes.txt").to_string_lossy() })),
+            ("ls", json!({})),
+            ("grep", json!({ "pattern": "hi" })),
+            ("find", json!({ "pattern": "*.txt", "path": "outputs" })),
+        ] {
+            assert!(email.permission_gate(tool, Risk::Safe, "tc", &params).await, "{tool} {params}");
+        }
+        let timed = bare_shared("sched_20261211_ef56");
+        assert!(timed.permission_gate("read", Risk::Safe, "tc", &json!({ "path": outside_key })).await);
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A finished run must free its turn state. The lane's hooks hold
     /// `shared`, so if `shared` kept the lane, the app's stream would never
     /// close and every turn would leak its durable SQLite session.
@@ -3526,6 +3637,7 @@ mod tests {
         let shared = Arc::new(TurnShared {
             chat_id: chat.id.clone(),
             run_id: "run-1".into(),
+            cwd: ".".into(),
             tx,
             assistant_msg_id: Mutex::new(assistant_msg_id),
             auto_approve: true,
