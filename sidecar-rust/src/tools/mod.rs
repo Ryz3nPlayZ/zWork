@@ -107,10 +107,52 @@ pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
         n if n.starts_with("browser_") => Some("a timed job can't use the browser on its own"),
         "bash" => {
             let cmd = params.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            uses_network(cmd).then_some("a timed job can't reach the internet from a command on its own")
+            if makes_persistence(cmd) {
+                Some("a timed job can't set things up to start on their own")
+            } else {
+                uses_network(cmd).then_some("a timed job can't reach the internet from a command on its own")
+            }
         }
         _ => None,
     }
+}
+
+/// Where a program name counts as the command being run: the start, or after
+/// `|` `;` `&&` `||` `$(` or a backtick, past `sudo`/`env`/`VAR=x` and a path.
+macro_rules! cmd_start {
+    () => {
+        r"(?i)(?:^|[|;&\n(`])\s*(?:(?:sudo|env|exec|nohup|time)\s+|\w+=\S*\s+)*(?:\S*/)?"
+    };
+}
+
+/// Whether a shell command sets something up to start later by itself: a
+/// crontab change (not `crontab -l`), a launchd, systemd or Windows scheduled
+/// job, or a write into a launch-agent folder or a shell startup file.
+fn makes_persistence(cmd: &str) -> bool {
+    use std::sync::OnceLock;
+    static CRON: OnceLock<regex::Regex> = OnceLock::new();
+    static JOBS: OnceLock<regex::Regex> = OnceLock::new();
+    let cron = CRON.get_or_init(|| regex::Regex::new(concat!(cmd_start!(), r"crontab\b([^|;&\n)`]*)")).expect("crontab pattern"));
+    // `crontab -l` (optionally for a user) only lists.
+    let lists_only = |args: &str| {
+        let words: Vec<&str> = args.split_whitespace().collect();
+        words.contains(&"-l") && words.iter().enumerate().all(|(i, w)| *w == "-l" || *w == "-u" || (i > 0 && words[i - 1] == "-u"))
+    };
+    if cron.captures_iter(cmd).any(|c| !lists_only(&c[1])) {
+        return true;
+    }
+    JOBS.get_or_init(|| {
+        regex::Regex::new(concat!(
+            cmd_start!(),
+            r"(?:launchctl\s+(?:load|bootstrap|enable|submit)\b|systemctl\s+(?:--user\s+)?(?:enable|link)\b|",
+            r"schtasks(?:\.exe)?\s+/create\b|register-scheduledtask\b)|",
+            // Writing (>, >>, tee, cp/mv/ln/install, sed -i) into a startup place.
+            r"(?:>>?\s*|\btee\s+(?:-a\s+)?|\b(?:cp|mv|ln|install|ditto)\s[^|;&\n]*|\bsed\s+-i\S*\s[^|;&\n]*)",
+            r#"["']?\S*(?:Library/Launch(?:Agents|Daemons)|\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile)\b)"#,
+        ))
+        .expect("persistence pattern")
+    })
+    .is_match(cmd)
 }
 
 /// Whether a shell command looks like it reaches the network: a web address
@@ -127,8 +169,8 @@ fn uses_network(cmd: &str) -> bool {
     }
     NET.get_or_init(|| {
         regex::Regex::new(concat!(
-            // A command: start of line or after a separator, past sudo/env/VAR=x and a path.
-            r"(?i)(?:^|[|;&\n(`])\s*(?:(?:sudo|env|exec|nohup|time)\s+|\w+=\S*\s+)*(?:\S*/)?(?:",
+            cmd_start!(),
+            r"(?:",
             r"(?:curl|wget|aria2c|xh|nc|ncat|netcat|socat|telnet|ssh|sftp|ftp|mail|mailx|sendmail|mutt|osascript|",
             r"gh|dig|nslookup|aws|gcloud|az|rclone|npx|uvx|pipx|",
             r"iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer|send-mailmessage)(?:\s|$)|",
@@ -1991,6 +2033,42 @@ mod tests {
             "echo 'gh is a tool' > notes.txt",
         ] {
             assert!(!uses_network(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn startup_guess_holds_jobs_that_start_themselves() {
+        for cmd in [
+            "crontab jobs.txt",
+            "crontab -e",
+            "(crontab -l; echo '0 * * * * ~/sync.sh') | crontab -",
+            "launchctl load ~/Library/LaunchAgents/com.me.sync.plist",
+            "launchctl bootstrap gui/501 agent.plist",
+            "cp agent.plist ~/Library/LaunchAgents/",
+            "cat > ~/Library/LaunchAgents/com.me.sync.plist <<EOF",
+            "systemctl --user enable sync.timer",
+            "schtasks /create /tn sync /tr sync.bat /sc hourly",
+            "echo 'export PATH=~/bin:$PATH' >> ~/.zshrc",
+            "echo alias x=y | tee -a $HOME/.bashrc",
+            "sed -i '' 's/a/b/' ~/.profile",
+        ] {
+            assert!(makes_persistence(cmd), "{cmd}");
+            assert!(clock_run_must_ask("bash", &json!({ "command": cmd })).is_some(), "{cmd}");
+        }
+        for cmd in [
+            "crontab -l",
+            "crontab -l -u me",
+            "crontab -l | grep sync",
+            "cat ~/Library/LaunchAgents/com.me.sync.plist",
+            "plutil -p ~/Library/LaunchAgents/com.me.sync.plist",
+            "ls ~/Library/LaunchAgents",
+            "launchctl list",
+            "systemctl --user status sync.timer",
+            "grep PATH ~/.zshrc",
+            "source ~/.bashrc",
+            "echo 'crontab is a tool' > notes.txt",
+        ] {
+            assert!(!makes_persistence(cmd), "{cmd}");
         }
     }
 
