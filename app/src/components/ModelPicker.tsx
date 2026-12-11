@@ -156,6 +156,7 @@ export function ModelPicker() {
         key={m.id}
         role="option"
         data-glide=""
+        data-active={selected || undefined}
         aria-selected={selected}
         aria-disabled={disabled}
         onClick={() => {
@@ -168,6 +169,9 @@ export function ModelPicker() {
         }}
         className={cn(
           "press group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left focus-visible:outline-none",
+          // Keeps its fill on hover; the glide highlight steps aside (data-active) rather than
+          // stack on it. Text sits at 4.6:1 here in the tightest themes: a stronger hover fill
+          // would break AA in five of them.
           selected && "bg-ink/5",
           disabled && !locked && "cursor-not-allowed opacity-50",
         )}
@@ -176,14 +180,14 @@ export function ModelPicker() {
           <span className="flex items-center gap-1.5">
             <span className="truncate text-[12.5px] font-medium text-ink">{m.name}</span>
             {hosted?.multiplier && (
-              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-muted">
+              <span className="shrink-0 rounded-full bg-paper-sunken px-1.5 py-px text-[10px] font-medium tabular-nums text-ink-soft">
                 {hosted.multiplier}
               </span>
             )}
           </span>
-          {/* zWork free's tag is the point of the row, so it wraps rather than cuts off,
-              and uses ink-soft so it stays above 4.5:1 on the raised menu and the hover fill. */}
-          <span className={cn("block text-[11px]", m.id === "zwork-free" ? "leading-4 text-ink-soft" : "truncate text-ink-muted")}>
+          {/* zWork free's tag is the point of the row, so it wraps rather than cuts off.
+              Every tag uses ink-soft so it stays above 4.5:1 on the raised menu and the hover fill. */}
+          <span className={cn("block text-[11px] text-ink-soft", m.id === "zwork-free" ? "leading-4" : "truncate")}>
             {m.subtitle}
             {note && ` · ${note}`}
             {!m.configured && !m.subtitle?.includes("sign in") && " · needs a key"}
@@ -228,7 +232,7 @@ export function ModelPicker() {
         >
 
           {models.length === 0 && (
-            <div className="px-3 py-4 text-center text-[12px] text-ink-muted">
+            <div className="px-3 py-4 text-center text-[12px] text-ink-soft">
               No models configured.{" "}
               <button
                 type="button"
@@ -246,24 +250,26 @@ export function ModelPicker() {
             <button
               type="button"
               data-glide=""
+              data-active={moreOpen || undefined}
               aria-haspopup="listbox"
               aria-expanded={moreOpen}
               onPointerEnter={(e) => openMore(e.currentTarget)}
               onClick={(e) => (moreOpen ? setMoreOpen(false) : openMore(e.currentTarget))}
               className={cn(
                 "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none",
+                // Same as a selected row: keeps its fill on hover; a stronger one would break AA.
                 moreOpen && "bg-ink/5",
               )}
             >
               <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
               <span className="flex-1">Your models</span>
-              <span className="text-[11px] tabular-nums text-ink-faint">{own.length}</span>
+              <span className="text-[11px] tabular-nums text-ink-soft">{own.length}</span>
             </button>
           )}
 
           {/* z.ai's own API only switches thinking on or off, so every level would do the same. */}
           {!thinksOnOnly && <div className="mt-1 border-t border-line px-2.5 pt-2.5 pb-2">
-            <div className="pb-1.5 text-[12px] font-medium text-ink-muted">Effort</div>
+            <div className="pb-1.5 text-[12px] font-medium text-ink-soft">Effort</div>
             <div role="radiogroup" aria-label="Effort" className="grid grid-cols-5 gap-0.5 rounded-lg bg-paper-sunken p-0.5">
               {EFFORTS.map((e) => (
                 <button
@@ -274,21 +280,21 @@ export function ModelPicker() {
                   onClick={() => setEffort(e.id)}
                   className={cn(
                     "press rounded-md py-1 text-[11.5px] font-medium transition-colors",
-                    effort === e.id ? "bg-paper text-ink shadow-sm" : "text-ink-muted hover:text-ink",
+                    effort === e.id ? "bg-paper text-ink shadow-sm" : "text-ink-soft hover:text-ink",
                   )}
                 >
                   {e.label}
                 </button>
               ))}
             </div>
-            <div className="pt-1.5 text-[10.5px] leading-4 text-ink-faint">
+            <div className="pt-1.5 text-[10.5px] leading-4 text-ink-soft">
               Higher effort thinks longer and uses more of your allowance.
             </div>
           </div>}
 
           <div className="border-t border-line pt-1">
             {IS_WEB ? (
-              <div className="px-2.5 py-2 text-[11.5px] text-ink-muted">
+              <div className="px-2.5 py-2 text-[11.5px] text-ink-soft">
                 Apex and custom models are in the desktop app.
               </div>
             ) : (
@@ -296,7 +302,7 @@ export function ModelPicker() {
                 type="button"
                 data-glide=""
                 onClick={() => { setOpen(false); setView("settings"); }}
-                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-muted hover:text-ink focus-visible:outline-none"
+                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-soft hover:text-ink focus-visible:outline-none"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add custom model
