@@ -282,9 +282,6 @@ fn read_claude_code_env() -> std::collections::HashMap<String, String> {
     out
 }
 
-/// The model Claude Code would use, by its rules: `ANTHROPIC_MODEL` (process
-/// env, then settings env) over the `model` setting, and aliases (`opus`,
-/// `sonnet[1m]`, ...) through `ANTHROPIC_DEFAULT_<ALIAS>_MODEL`.
 /// The name the app shows for a model, by its id in settings. The chat's
 /// backup note uses it too, so both say the same thing. None when the id
 /// isn't one of the user's models.
@@ -317,6 +314,9 @@ fn claude_code_name(cc_model: &str) -> String {
         .map_or_else(|| "Local credentials".to_string(), |m| m.name.clone())
 }
 
+/// The model Claude Code would use, by its rules: `ANTHROPIC_MODEL` (process
+/// env, then settings env) over the `model` setting, and aliases (`opus`,
+/// `sonnet[1m]`, ...) through `ANTHROPIC_DEFAULT_<ALIAS>_MODEL`.
 pub fn read_claude_code_model() -> Option<String> {
     let env = read_claude_code_env();
     let var = |k: &str| std::env::var(k).ok().or_else(|| env.get(k).cloned()).filter(|v| !v.trim().is_empty());

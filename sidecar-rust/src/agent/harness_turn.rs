@@ -4191,8 +4191,6 @@ mod tests {
         assert!(ran.events.iter().any(|e| e["type"] == "error"), "{:?}", ran.events);
     }
 
-    /// The backup is told its own name in the system prompt, not the chosen
-    /// model's.
     /// The note names the chosen model the way the app does, even when an
     /// older install saved the zWork model as "zwork-auto · zWork".
     #[tokio::test]
@@ -4236,6 +4234,8 @@ mod tests {
         assert_eq!(note[0]["text"], "zWork is out of credit, so Backup answered this one.");
     }
 
+    /// The backup is told its own name in the system prompt, not the chosen
+    /// model's.
     #[tokio::test]
     async fn the_backup_is_told_its_own_name() {
         use crate::harness::test_support::{model, Script};
