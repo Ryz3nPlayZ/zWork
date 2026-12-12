@@ -4,7 +4,7 @@
 // and broken or oversized files get a plain message.
 import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
-import { openApp, shot as rawShot } from "./helpers";
+import { openApp, removeCrew, shot as rawShot } from "./helpers";
 
 async function shot(page: Page, testInfo: TestInfo, name: string) {
   await page.waitForFunction(() =>
@@ -16,6 +16,10 @@ async function shot(page: Page, testInfo: TestInfo, name: string) {
 
 const file = (name: string, text: string) => ({ name, mimeType: "text/markdown", buffer: Buffer.from(text) });
 const job = "Every Friday, read this week's invoices.\nList anything unpaid, with who owes it and since when.\nDon't send reminders yourself.";
+
+// CI retries a failed test on the same backend: start each attempt without
+// the crew members an earlier attempt added.
+test.beforeEach(({ request }) => removeCrew(request, ["Invoice chaser", "Weekly numbers"]));
 
 async function openCrew(page: Page, dark: boolean) {
   await openApp(page, { dark, waitForModel: false });
