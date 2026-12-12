@@ -1221,6 +1221,7 @@ type SaveSettings = (patch: {
   use_claude_code_config?: boolean;
   telemetry_enabled?: boolean;
   error_reports_enabled?: boolean;
+  learn_from_runs?: boolean;
 }) => Promise<void>;
 
 type SettingsValue = ReturnType<typeof useApp.getState>["settings"];
@@ -1868,6 +1869,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
             label="Send error reports"
           />
         </Row>
+        <LearnRows on={!!settings?.learn_from_runs} onSave={onSave} />
         <Row
           label="Your content is never collected"
           badge={<Badge tone="success">Always</Badge>}
@@ -1901,6 +1903,90 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
           </a>
         </Row>
       </Group>
+    </>
+  );
+}
+
+/** "Learn from chats that went well": off by default. The notes are a plain
+ *  file on this computer the user can open, edit or delete (lessons.rs). */
+function LearnRows({ on, onSave }: { on: boolean; onSave: SaveSettings }) {
+  const [confirmNode, askFirst] = useConfirm();
+  const [learn, setLearn] = useState(on);
+  useEffect(() => setLearn(on), [on]);
+  const [status, setStatus] = useState<{ path: string; count: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = useCallback(() => {
+    api.lessonsStatus().then(setStatus, () => setStatus(null));
+  }, []);
+  useEffect(refresh, [refresh, learn]);
+
+  const show = async () => {
+    if (!status) return;
+    setError(null);
+    try {
+      await api.openFile(status.path, true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't show the file.");
+    }
+  };
+
+  const remove = async () => {
+    const ok = await askFirst({
+      title: "Delete what zWork learned?",
+      body: "zWork forgets the notes it saved from your chats. Your chats stay.",
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    setError(null);
+    try {
+      await api.clearLessons();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't delete it. Try again.");
+    }
+    refresh();
+  };
+
+  const count = status?.count ?? 0;
+  return (
+    <>
+      {confirmNode}
+      <Row
+        label="Learn from chats that went well"
+        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. Notes keep the first words of your request, minus passwords and keys it can spot, and never what's in your files or on web pages. They stay on this computer."
+      >
+        <Switch
+          checked={learn}
+          onChange={() => {
+            const next = !learn;
+            setLearn(next);
+            void onSave({ learn_from_runs: next });
+          }}
+          label="Learn from chats that went well"
+        />
+      </Row>
+      {(learn || count > 0) && (
+        <Row
+          label="What zWork learned"
+          hint={
+            error ? (
+              <span className="text-error">{error}</span>
+            ) : count === 0 ? (
+              "Nothing yet."
+            ) : count === 1 ? (
+              "1 note. You can read it, change it or delete it."
+            ) : (
+              `${count} notes. You can read them, change them or delete them.`
+            )
+          }
+        >
+          <Button onClick={show} disabled={count === 0}>
+            Show the file
+          </Button>
+          <Button onClick={remove} disabled={count === 0}>
+            Delete
+          </Button>
+        </Row>
+      )}
     </>
   );
 }
