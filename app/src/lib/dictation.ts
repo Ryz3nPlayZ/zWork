@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { useMicrophone } from "voice-glow";
 import { IS_TAURI, isWindows } from "./platform";
 
-type HostEvent = { kind: "partial" | "final"; text: string } | { kind: "error"; code: string } | { kind: "end" };
+type HostEvent = ({ kind: "partial" | "final"; text: string } | { kind: "error"; code: string } | { kind: "end" }) & {
+  session?: number;
+};
+
+/** Numbers each run, so the tail of a stopped run can't reach the next one. */
+let lastSession = 0;
 
 /**
  * WebView2 has no browser speech recognizer, so on Windows the desktop host
@@ -20,18 +25,27 @@ export class WindowsSpeech {
   private partial = "";
   private unlisten: (() => void) | null = null;
   private ended = false;
+  private stopped = false;
+  private session = 0;
 
   start() {
+    const session = (this.session = ++lastSession);
     void (async () => {
       try {
         const [{ invoke }, { listen }] = await Promise.all([
           import("@tauri-apps/api/core"),
           import("@tauri-apps/api/event"),
         ]);
-        const off = await listen<HostEvent>("dictation", (e) => this.handle(e.payload));
+        const off = await listen<HostEvent>("dictation", (e) => {
+          if (e.payload.session === session) this.handle(e.payload);
+        });
         if (this.ended) off();
         else this.unlisten = off;
-        await invoke("dictation_start", { lang: this.lang });
+        // Stopped before the host was even asked: don't start it.
+        if (this.stopped) return this.handle({ kind: "end" });
+        await invoke("dictation_start", { lang: this.lang, session });
+        // Stopped while the host was starting: that stop came too early to land.
+        if (this.stopped) await invoke("dictation_stop", { session });
       } catch {
         this.handle({ kind: "error", code: "audio-capture" });
         this.handle({ kind: "end" });
@@ -40,7 +54,9 @@ export class WindowsSpeech {
   }
 
   stop() {
-    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("dictation_stop")).catch(() => {});
+    this.stopped = true;
+    const session = this.session;
+    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("dictation_stop", { session })).catch(() => {});
   }
 
   abort() {
@@ -70,9 +86,10 @@ export class WindowsSpeech {
 // The Web Speech API has no lib.dom types; WebKit only ships the prefixed name.
 const SpeechCtor: any =
   typeof window !== "undefined"
-    ? (window as any).SpeechRecognition ||
-      (window as any).webkitSpeechRecognition ||
-      (IS_TAURI && isWindows() ? WindowsSpeech : null)
+    ? // WebView2 lists webkitSpeechRecognition, but it never hears anything.
+      (IS_TAURI && isWindows() ? WindowsSpeech : null) ||
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition
     : null;
 
 /** False only in older browsers; the mic button is hidden there. */

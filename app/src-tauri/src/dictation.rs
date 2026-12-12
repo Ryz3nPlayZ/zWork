@@ -4,6 +4,17 @@
 //! macOS and Linux keep using the browser's recognizer and never call this.
 
 use serde::Serialize;
+use std::sync::{mpsc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// One event of a dictation session, tagged with the session the window
+/// gave at start, so the tail of a stopped session can't reach the next one.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tagged {
+    pub session: u64,
+    #[serde(flatten)]
+    pub event: DictationEvent,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -38,67 +49,114 @@ pub fn end_error_code(status: i32) -> Option<&'static str> {
     }
 }
 
+/// The one recognizer the host runs: which session holds it, and how to
+/// wake that session's thread to stop it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Slot {
+    held: Mutex<Option<(u64, mpsc::Sender<()>)>>,
+    freed: Condvar,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Slot {
+    const fn new() -> Self {
+        Slot { held: Mutex::new(None), freed: Condvar::new() }
+    }
+
+    /// Take the slot for `session`. A session still holding it is told to
+    /// stop and waited for (Windows takes a moment to let go of the mic).
+    pub fn claim(&self, session: u64, stop: mpsc::Sender<()>, wait: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + wait;
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some((_, old)) = held.as_ref() {
+            let _ = old.send(());
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("busy".into());
+            }
+            held = self.freed.wait_timeout(held, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *held = Some((session, stop));
+        Ok(())
+    }
+
+    /// Stop `session` if it is the one running.
+    pub fn stop(&self, session: u64) {
+        if let Some((id, tx)) = self.held.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *id == session {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    /// The session's thread is done with the recognizer.
+    pub fn release(&self, session: u64) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if held.as_ref().is_some_and(|(id, _)| *id == session) {
+            *held = None;
+            self.freed.notify_all();
+        }
+    }
+}
+
+static SLOT: Slot = Slot::new();
+
 #[cfg(windows)]
-pub use win::{start, stop};
+pub use win::start;
 
 #[cfg(not(windows))]
-pub fn start(_app: tauri::AppHandle, _lang: String) -> Result<(), String> {
+pub fn start(_app: tauri::AppHandle, _lang: String, _session: u64) -> Result<(), String> {
     Err("dictation here uses the browser's speech recognition".into())
 }
 
-#[cfg(not(windows))]
-pub fn stop() {}
+pub fn stop(session: u64) {
+    SLOT.stop(session)
+}
 
 #[cfg(windows)]
 mod win {
-    use super::{end_error_code, start_error_code, DictationEvent};
-    use std::sync::{mpsc, Mutex};
+    use super::{end_error_code, start_error_code, DictationEvent, Tagged, SLOT};
+    use std::sync::mpsc;
+    use std::time::Duration;
     use tauri::{AppHandle, Emitter};
     use windows::core::HSTRING;
     use windows::Foundation::TypedEventHandler;
     use windows::Globalization::Language;
     use windows::Media::SpeechRecognition::{
         SpeechContinuousRecognitionCompletedEventArgs, SpeechContinuousRecognitionResultGeneratedEventArgs,
-        SpeechContinuousRecognitionSession, SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognizer,
+        SpeechContinuousRecognitionSession, SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionResultStatus,
+        SpeechRecognizer,
     };
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-    /// Wakes the running session's thread to stop it; `None` when idle.
-    static STOP: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
-
-    fn emit(app: &AppHandle, e: DictationEvent) {
-        let _ = app.emit("dictation", e);
+    fn emit(app: &AppHandle, session: u64, event: DictationEvent) {
+        let _ = app.emit("dictation", Tagged { session, event });
     }
 
-    pub fn start(app: AppHandle, lang: String) -> Result<(), String> {
-        let mut slot = STOP.lock().map_err(|e| e.to_string())?;
-        if slot.is_some() {
-            return Ok(());
+    /// Frees the slot and ends the session however the thread exits, a panic included.
+    struct Done(AppHandle, u64);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            SLOT.release(self.1);
+            emit(&self.0, self.1, DictationEvent::End);
         }
+    }
+
+    pub fn start(app: AppHandle, lang: String, session: u64) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
-        *slot = Some(tx.clone());
-        drop(slot);
+        SLOT.claim(session, tx.clone(), Duration::from_secs(3))?;
         // WinRT wants a COM apartment; a thread of its own keeps that away
         // from Tauri's threads and lets the session block until it's stopped.
         std::thread::spawn(move || {
-            if let Err(e) = run(&app, &lang, tx, rx) {
-                emit(&app, DictationEvent::Error { code: start_error_code(e.code().0 as u32) });
+            let _done = Done(app.clone(), session);
+            if let Err(e) = run(&app, session, &lang, tx, rx) {
+                emit(&app, session, DictationEvent::Error { code: start_error_code(e.code().0 as u32) });
             }
-            if let Ok(mut slot) = STOP.lock() {
-                slot.take();
-            }
-            emit(&app, DictationEvent::End);
         });
         Ok(())
     }
 
-    pub fn stop() {
-        if let Some(tx) = STOP.lock().ok().and_then(|s| s.clone()) {
-            let _ = tx.send(());
-        }
-    }
-
-    fn run(app: &AppHandle, lang: &str, done: mpsc::Sender<()>, stop: mpsc::Receiver<()>) -> windows::core::Result<()> {
+    fn run(app: &AppHandle, session: u64, lang: &str, done: mpsc::Sender<()>, stop: mpsc::Receiver<()>) -> windows::core::Result<()> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
@@ -106,48 +164,53 @@ mod win {
         let rec = Language::CreateLanguage(&HSTRING::from(lang))
             .and_then(|l| SpeechRecognizer::Create(&l))
             .or_else(|_| SpeechRecognizer::new())?;
-        rec.CompileConstraintsAsync()?.get()?;
+        let compiled = rec.CompileConstraintsAsync()?.get()?.Status()?;
+        if compiled != SpeechRecognitionResultStatus::Success {
+            // Most often the speech pack for this language isn't installed.
+            emit(app, session, DictationEvent::Error { code: end_error_code(compiled.0).unwrap_or("language-not-supported") });
+            return Ok(());
+        }
 
         let a = app.clone();
         rec.HypothesisGenerated(&TypedEventHandler::<SpeechRecognizer, SpeechRecognitionHypothesisGeneratedEventArgs>::new(
             move |_, args| {
                 if let Some(args) = args.as_ref() {
                     let text = args.Hypothesis()?.Text()?.to_string();
-                    emit(&a, DictationEvent::Partial { text });
+                    emit(&a, session, DictationEvent::Partial { text });
                 }
                 Ok(())
             },
         ))?;
 
-        let session = rec.ContinuousRecognitionSession()?;
+        let rec_session = rec.ContinuousRecognitionSession()?;
         let a = app.clone();
-        session.ResultGenerated(&TypedEventHandler::<
+        rec_session.ResultGenerated(&TypedEventHandler::<
             SpeechContinuousRecognitionSession,
             SpeechContinuousRecognitionResultGeneratedEventArgs,
         >::new(move |_, args| {
             if let Some(args) = args.as_ref() {
                 let text = args.Result()?.Text()?.to_string();
                 if !text.is_empty() {
-                    emit(&a, DictationEvent::Final { text });
+                    emit(&a, session, DictationEvent::Final { text });
                 }
             }
             Ok(())
         }))?;
         let a = app.clone();
-        session.Completed(&TypedEventHandler::<
+        rec_session.Completed(&TypedEventHandler::<
             SpeechContinuousRecognitionSession,
             SpeechContinuousRecognitionCompletedEventArgs,
         >::new(move |_, args| {
             if let Some(code) = args.as_ref().and_then(|a| a.Status().ok()).and_then(|s| end_error_code(s.0)) {
-                emit(&a, DictationEvent::Error { code });
+                emit(&a, session, DictationEvent::Error { code });
             }
             let _ = done.send(());
             Ok(())
         }))?;
 
-        session.StartAsync()?.get()?;
+        rec_session.StartAsync()?.get()?;
         let _ = stop.recv();
-        let _ = session.StopAsync().and_then(|op| op.get());
+        let _ = rec_session.StopAsync().and_then(|op| op.get());
         Ok(())
     }
 }
@@ -169,10 +232,42 @@ mod tests {
 
     #[test]
     fn events_reach_the_window_in_the_shape_it_reads() {
-        let j = |e: DictationEvent| serde_json::to_string(&e).unwrap();
-        assert_eq!(j(DictationEvent::Partial { text: "hel".into() }), r#"{"kind":"partial","text":"hel"}"#);
-        assert_eq!(j(DictationEvent::Final { text: "hello".into() }), r#"{"kind":"final","text":"hello"}"#);
-        assert_eq!(j(DictationEvent::Error { code: "not-allowed" }), r#"{"kind":"error","code":"not-allowed"}"#);
-        assert_eq!(j(DictationEvent::End), r#"{"kind":"end"}"#);
+        let j = |event: DictationEvent| serde_json::to_string(&Tagged { session: 7, event }).unwrap();
+        assert_eq!(j(DictationEvent::Partial { text: "hel".into() }), r#"{"session":7,"kind":"partial","text":"hel"}"#);
+        assert_eq!(j(DictationEvent::Final { text: "hello".into() }), r#"{"session":7,"kind":"final","text":"hello"}"#);
+        assert_eq!(j(DictationEvent::Error { code: "not-allowed" }), r#"{"session":7,"kind":"error","code":"not-allowed"}"#);
+        assert_eq!(j(DictationEvent::End), r#"{"session":7,"kind":"end"}"#);
+    }
+
+    #[test]
+    fn a_new_session_waits_for_the_stopping_one_to_let_go() {
+        let slot = std::sync::Arc::new(Slot::new());
+        let (tx1, rx1) = mpsc::channel();
+        slot.claim(1, tx1, Duration::ZERO).unwrap();
+        // Session 1's thread: stops when told, takes a moment, then lets go.
+        let s = slot.clone();
+        let t = std::thread::spawn(move || {
+            rx1.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            s.release(1);
+        });
+        let (tx2, _rx2) = mpsc::channel();
+        assert_eq!(slot.claim(2, tx2, Duration::from_secs(2)), Ok(()));
+        t.join().unwrap();
+        // Session 1's late release doesn't free session 2's slot.
+        slot.release(1);
+        let (tx3, _rx3) = mpsc::channel();
+        assert_eq!(slot.claim(3, tx3, Duration::ZERO), Err("busy".into()));
+    }
+
+    #[test]
+    fn stop_reaches_only_the_session_it_names() {
+        let slot = Slot::new();
+        let (tx, rx) = mpsc::channel();
+        slot.claim(5, tx, Duration::ZERO).unwrap();
+        slot.stop(4);
+        assert!(rx.try_recv().is_err(), "an old window session can't stop the new one");
+        slot.stop(5);
+        assert!(rx.try_recv().is_ok());
     }
 }

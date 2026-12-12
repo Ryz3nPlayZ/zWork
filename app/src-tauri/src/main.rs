@@ -770,14 +770,16 @@ fn windows_settings_url(pane: &str) -> Option<&'static str> {
 
 /// Start dictation with Windows' own speech recognizer; words arrive as
 /// `dictation` events. Errors on macOS and Linux, which use the browser's.
+/// `session` is the window's number for this run; events carry it back.
 #[tauri::command]
-fn dictation_start(app: tauri::AppHandle, lang: String) -> Result<(), String> {
-    dictation::start(app, lang)
+async fn dictation_start(app: tauri::AppHandle, lang: String, session: u64) -> Result<(), String> {
+    // May wait a moment for the previous session to let go of the mic.
+    tauri::async_runtime::spawn_blocking(move || dictation::start(app, lang, session)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn dictation_stop() {
-    dictation::stop()
+fn dictation_stop(session: u64) {
+    dictation::stop(session)
 }
 
 #[cfg(test)]
