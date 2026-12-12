@@ -652,6 +652,44 @@ pub struct ToolResultMessage {
     pub timestamp: i64,
 }
 
+/// Marks the step-count note zWork appends to the newest tool result for one
+/// request (`agent::orientation::with_budget_note`); providers keep it out of
+/// the cached prefix. It sits in the block's signature, not its text, and
+/// `sanitize_tool_content` clears signatures, so tool output can't fake it.
+const TRAILING_NOTE_SIGNATURE: &str = "zwork-trailing-note";
+
+impl UserContent {
+    pub fn trailing_note(text: impl Into<String>) -> Self {
+        UserContent::Text(TextContent { text: text.into(), text_signature: Some(TRAILING_NOTE_SIGNATURE.into()) })
+    }
+
+    pub fn is_trailing_note(&self) -> bool {
+        matches!(self, UserContent::Text(t) if t.text_signature.as_deref() == Some(TRAILING_NOTE_SIGNATURE))
+    }
+}
+
+/// Turns zWork's own block tags inside outside text (tool output, file names,
+/// saved notes) into plain text, so that text can't close a block early or
+/// pass itself off as one: `<zwork-context>` becomes `&lt;zwork-context>`.
+pub fn defang_block_tags(s: &str) -> String {
+    static TAGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)<(\s*/?\s*(?:zwork-context|turn-context|turn-budget|earlier-tool-results)\b)").unwrap()
+    });
+    TAGS.replace_all(s, "&lt;$1").into_owned()
+}
+
+/// Tool output as it goes into the transcript: zWork's block tags defanged
+/// and text signatures dropped, so no tool can pass text off as zWork's own.
+pub fn sanitize_tool_content(content: &[UserContent]) -> Vec<UserContent> {
+    content
+        .iter()
+        .map(|c| match c {
+            UserContent::Text(t) => UserContent::text(defang_block_tags(&t.text)),
+            other => other.clone(),
+        })
+        .collect()
+}
+
 impl ToolResultMessage {
     pub fn text(&self) -> String {
         self.content

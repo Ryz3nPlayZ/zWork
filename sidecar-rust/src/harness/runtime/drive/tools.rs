@@ -72,7 +72,7 @@ fn synthetic_message(
     ToolResultMessage {
         tool_call_id: tool_call.id.clone(),
         tool_name: tool_call.name.clone(),
-        content,
+        content: crate::harness::types::sanitize_tool_content(&content),
         details,
         usage,
         is_error: true,
@@ -149,7 +149,7 @@ fn synthetic_tool_message(
     ToolResultMessage {
         tool_call_id: tool_call.id.clone(),
         tool_name: tool_call.name.clone(),
-        content: result.content.clone(),
+        content: crate::harness::types::sanitize_tool_content(&result.content),
         details: (!result.details.is_null()).then(|| result.details.clone()),
         usage: result.usage.clone(),
         is_error,
