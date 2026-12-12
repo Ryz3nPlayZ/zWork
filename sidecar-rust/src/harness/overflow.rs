@@ -61,6 +61,12 @@ static NON_OVERFLOW_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 static CEREBRAS_BODYLESS_OVERFLOW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^4(?:00|13)\s*(?:status code)?\s*\(no body\)").unwrap());
 
+/// True when error text says the chat is too long for the model (and isn't a
+/// throttle phrased like one).
+pub fn is_overflow_text(err: &str) -> bool {
+    !NON_OVERFLOW_PATTERNS.iter().any(|p| p.is_match(err)) && OVERFLOW_PATTERNS.iter().any(|p| p.is_match(err))
+}
+
 /// True if an assistant message represents a context-overflow error. Three
 /// shapes are recognized:
 /// 1. Error text matching a provider overflow phrasing (and not a
@@ -75,7 +81,7 @@ pub fn is_context_overflow(message: &AssistantMessage, context_window: Option<u6
         if let Some(err) = &message.error_message {
             let is_non_overflow = NON_OVERFLOW_PATTERNS.iter().any(|p| p.is_match(err));
             if !is_non_overflow {
-                if OVERFLOW_PATTERNS.iter().any(|p| p.is_match(err)) {
+                if is_overflow_text(err) {
                     return true;
                 }
                 if message.provider.eq_ignore_ascii_case("cerebras") && CEREBRAS_BODYLESS_OVERFLOW.is_match(err) {
