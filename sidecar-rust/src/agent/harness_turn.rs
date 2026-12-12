@@ -1787,7 +1787,7 @@ async fn switch_model(shared: &TurnShared, why: fallback::Reason, from: &RunMode
         json!({ "from": from.product_id, "to": to.product_id, "reason": format!("{why:?}"), "error": error }),
     );
     let _ = shared.send(to.meta.clone()).await;
-    let text = fallback::note(why, &from.model.name, &to.model.name);
+    let text = fallback::note(why, &from.name, &to.name);
     let _ = shared.send(json!({ "type": "backup_model", "text": text, "from": from.product_id, "to": to.product_id })).await;
 }
 
@@ -2077,6 +2077,8 @@ fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
 struct RunModel {
     /// The id the user picked: the settings value and the bench key.
     product_id: String,
+    /// What the user calls it, for the chat note.
+    name: String,
     model: Model,
     compaction: Model,
     api_key: String,
@@ -2085,16 +2087,19 @@ struct RunModel {
 }
 
 impl RunModel {
-    fn new(product_id: &str, r: &Resolved, tag: &RouterTag) -> Self {
+    fn new(product_id: &str, r: &Resolved, tag: &RouterTag, s: &settings::Settings) -> Self {
         // A plan only offers its own list, so summarize on the same model.
         let compaction_id = if r.provider == crate::chatgpt::PROVIDER {
             r.real_model_id.clone()
         } else {
             compaction_model_id(r.shape(), &r.real_model_id)
         };
+        let model = build_model(r, &r.real_model_id, Some(tag));
         RunModel {
             product_id: product_id.to_string(),
-            model: build_model(r, &r.real_model_id, Some(tag)),
+            // A custom model's own name; else the catalog's.
+            name: s.custom_models.iter().find(|m| m.id == product_id).map_or_else(|| model.name.clone(), |m| m.name.clone()),
+            model,
             compaction: build_model(r, &compaction_id, Some(tag)),
             api_key: r.api_key.clone(),
             meta: json!({
@@ -2472,7 +2477,7 @@ pub fn run_agent_turn(
             return;
         }
         let tag = RouterTag { run_id: &run_id, chat_id: &chat_id, project_id: &project_id, trigger: trigger_for(&run_id) };
-        let chosen = RunModel::new(&model_id, &resolved, &tag);
+        let chosen = RunModel::new(&model_id, &resolved, &tag, &s);
         // Backups the user has set up, in their order; unconfigured ones skip.
         let backups: Vec<RunModel> = s
             .backup_models
@@ -2480,7 +2485,7 @@ pub fn run_agent_turn(
             .filter(|id| **id != model_id)
             .filter_map(|id| {
                 let r = resolve_model(id, &s);
-                r.configured.then(|| RunModel::new(id, &r, &tag))
+                r.configured.then(|| RunModel::new(id, &r, &tag, &s))
             })
             .collect();
         let model = &chosen.model;
@@ -3962,7 +3967,7 @@ mod tests {
 
     fn test_run_model(product_id: &str, model: Model) -> RunModel {
         let meta = json!({ "type": "meta", "resolved_model": model.id });
-        RunModel { product_id: product_id.into(), compaction: model.clone(), model, api_key: String::new(), meta }
+        RunModel { product_id: product_id.into(), name: model.name.clone(), compaction: model.clone(), model, api_key: String::new(), meta }
     }
 
     /// Runs one turn on `chosen` with `backups` against `scripts` and returns
