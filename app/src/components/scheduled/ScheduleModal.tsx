@@ -19,6 +19,7 @@ export interface ScheduleDraft {
   daily_weekdays?: number[];
   interval_minutes?: number;
   crew_id?: string;
+  only_when_changed?: boolean;
 }
 
 function initialRepeat(src: ScheduleDraft | ScheduledTask | null | undefined): Repeat {
@@ -56,6 +57,7 @@ export function ScheduleModal({
   const [amount, setAmount] = useState(String(startMinutes % 60 === 0 ? startMinutes / 60 : startMinutes));
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
   const [crewId, setCrewId] = useState(src?.crew_id ?? "");
+  const [onlyChanges, setOnlyChanges] = useState(src?.only_when_changed ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -97,13 +99,13 @@ export function ScheduleModal({
     setError(null);
     try {
       if (task) {
-        await updateSchedule(task.id, { title: name, prompt: prompt.trim(), enabled, crew_id: selectedCrewId, ...trigger });
+        await updateSchedule(task.id, { title: name, prompt: prompt.trim(), enabled, crew_id: selectedCrewId, only_when_changed: onlyChanges, ...trigger });
       } else {
         const body =
           trigger.interval_minutes !== null
             ? { interval_minutes: trigger.interval_minutes }
             : { daily_time: trigger.daily_time!, daily_weekdays: trigger.daily_weekdays! };
-        const res = await createSchedule({ title: name, prompt: prompt.trim(), enabled, crew_id: selectedCrewId, ...body });
+        const res = await createSchedule({ title: name, prompt: prompt.trim(), enabled, crew_id: selectedCrewId, only_when_changed: onlyChanges, ...body });
         if (res?.error) {
           setError(res.error);
           return;
@@ -219,9 +221,12 @@ export function ScheduleModal({
               ))}
             </select>
           </Row>
+          <Row label="Only tell me when something changed">
+            <Switch checked={onlyChanges} onChange={() => setOnlyChanges((v) => !v)} label="Only tell me when something changed" />
+          </Row>
         </div>
         <p className={cn("mt-1.5 text-[11.5px]", timingProblem ? "text-error" : "text-ink-faint")}>
-          {timingProblem ?? `${describeSchedule(trigger)}, while zWork is open and your computer is awake. Results go to your Inbox.`}
+          {timingProblem ?? `${describeSchedule(trigger)}, while zWork is open and your computer is awake. ${onlyChanges ? "You hear from it in your Inbox only when something changed." : "Results go to your Inbox."}`}
         </p>
       </div>
 

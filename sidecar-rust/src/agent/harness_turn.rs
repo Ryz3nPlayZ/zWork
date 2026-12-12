@@ -1597,6 +1597,39 @@ async fn run_durable_once(
         }));
     }
 
+    // Steps left: at a few checkpoints (halfway, three quarters, last five
+    // steps) the request ends with the step count; only then, to keep the cache.
+    {
+        let shared = shared.clone();
+        harness.hooks.on_transform_context(Arc::new(move |_ctx, event| {
+            let turn = orientation::step_of_request(&event.messages, shared.turn.load(Ordering::SeqCst));
+            Ok(orientation::with_budget_note(&event.messages, turn, shared.max_turns).map(|messages| {
+                crate::harness::runtime::hooks::TransformContextResult { messages: Some(messages), system_prompt: None }
+            }))
+        }));
+    }
+
+    // Don't finish with open to-dos: one follow-up per run, never in plan mode
+    // or once the run is out of steps or stopped for repeating itself.
+    if !shared.plan_mode {
+        let shared = shared.clone();
+        let nudged = Arc::new(AtomicBool::new(false));
+        harness.hooks.on_before_run_end(Arc::new(move |_ctx, event| {
+            let out_of_steps = shared.max_turns > 0 && shared.turn.load(Ordering::SeqCst) >= shared.max_turns;
+            if out_of_steps
+                || shared.doomed.load(Ordering::SeqCst)
+                || shared.hit_turn_cap.load(Ordering::SeqCst)
+                || nudged.load(Ordering::SeqCst)
+            {
+                return Ok(None);
+            }
+            let Some(follow_up) = crate::tools::todos::open_todos_follow_up(&event.messages) else { return Ok(None) };
+            nudged.store(true, Ordering::SeqCst);
+            log_agent_event(&shared.chat_id, &shared.run_id, "open_todos_follow_up", json!({}));
+            Ok(Some(crate::harness::runtime::hooks::BeforeRunEndResult { follow_up: Some(follow_up) }))
+        }));
+    }
+
     // Re-attach surface: while this run is live, `GET /api/chats/:id/run/live`
     // streams the bus (cursor-based) and Stop can durably abort the open
     // operation.
@@ -3689,9 +3722,9 @@ mod tests {
         std::env::remove_var("ZWORK_COMPACTION_MODEL");
     }
 
-    /// Env-mutating test: holds HOME_ENV_LOCK and cleans up after itself.
     /// A resumed run reads back plan mode the way the run saved it (a JSON bool), and
-    /// plan mode leaves out the coding tools that change things.
+    /// plan mode leaves out the coding tools that change things. Uses its own temp
+    /// folder and changes no environment variables, so it needs no lock.
     #[tokio::test]
     async fn resumed_plan_mode_keeps_write_tools_off() {
         use crate::harness::session::values::value;

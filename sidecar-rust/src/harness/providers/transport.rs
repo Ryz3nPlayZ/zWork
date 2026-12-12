@@ -6,6 +6,7 @@
 //! signal, and emitting the terminal `Done` / `Error` event are identical
 //! across protocols and live here.
 
+use crate::http_body::CappedBody;
 use std::collections::{BTreeMap, VecDeque};
 use std::pin::Pin;
 use std::time::Duration;
@@ -138,7 +139,7 @@ pub async fn open_sse(
                         .iter()
                         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
                         .collect();
-                    let body_txt = resp.text().await.unwrap_or_default();
+                    let body_txt = resp.error_text().await;
                     return Err(ProviderError {
                         status: Some(status.as_u16()),
                         message: status.canonical_reason().unwrap_or("HTTP error").to_string(),

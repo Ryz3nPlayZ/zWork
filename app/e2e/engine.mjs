@@ -8,11 +8,13 @@
 //   E2E_BACKEND_PORT   backend port (default 8799; never 8787, the real app's)
 //   ZWORK_BACKEND_BIN  backend binary (default ../sidecar-rust/target/debug/rwork-backend)
 //   E2E_TOKEN          sidecar token shared with vite (default "e2e")
+//   E2E_CLOUD_PORT     fake zWork Cloud Connected apps (default backend port + 2)
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { startFakeCloud } from "./fake-cloud.mjs";
 import { startFakeModel } from "./fake-model.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +34,9 @@ if (!existsSync(bin)) {
 
 const model = await startFakeModel(0);
 const modelUrl = `http://127.0.0.1:${model.address().port}/v1`;
+// Connected apps, for tests that sign in to zWork Cloud with a stand-in token.
+const cloudPort = Number(process.env.E2E_CLOUD_PORT || port + 2);
+const cloud = startFakeCloud(cloudPort);
 
 // A fresh home per run, so no real chats, keys or settings are touched.
 const home = mkdtempSync(join(tmpdir(), "zwork-e2e-"));
@@ -72,6 +77,7 @@ const backend = spawn(bin, [], {
     ZWORK_DISABLE_MODELS_FETCH: "1",
     // Skip the first-launch download of Python and Node (hundreds of MB).
     ZWORK_NO_RUNTIME: "1",
+    ZWORK_CLOUD_API_BASE: `http://127.0.0.1:${cloudPort}/api/composio`,
   },
 });
 console.log(`e2e engine: backend on ${port}, fake model at ${modelUrl}, home ${home}`);
@@ -82,6 +88,7 @@ function stop(code = 0) {
   stopping = true;
   backend.kill();
   model.close();
+  cloud.close();
   try {
     rmSync(home, { recursive: true, force: true });
   } catch {}

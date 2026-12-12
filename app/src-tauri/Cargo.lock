@@ -6016,4 +6016,5 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "uuid",
+ "windows 0.61.3",
 ]

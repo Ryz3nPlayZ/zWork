@@ -14,6 +14,9 @@ pub const MAX_MESSAGES: usize = 5_000;
 /// How far back the cache reaches.
 pub const RETENTION_DAYS: i64 = 90;
 
+/// Schema steps in order; see `sqlite_schema`. Add new steps at the end.
+const MIGRATIONS: &[&str] = &[SCHEMA];
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages (
@@ -87,10 +90,10 @@ pub fn path() -> PathBuf {
 }
 
 fn open() -> Result<Connection, String> {
-    let conn = Connection::open(path()).map_err(|e| e.to_string())?;
+    let mut conn = Connection::open(path()).map_err(|e| e.to_string())?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
-    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    crate::sqlite_schema::migrate(&mut conn, "mail cache", MIGRATIONS)?;
     Ok(conn)
 }
 

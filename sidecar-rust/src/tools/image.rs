@@ -2,6 +2,7 @@
 //! (`POST /api/images/generate`, billed to the user's plan) and saved to the
 //! workspace outputs folder.
 
+use crate::http_body::{self, CappedBody};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -41,7 +42,10 @@ async fn generate(base: &str, token: &str, params: &Value, chat_id: &str, out_di
         .await
         .map_err(|e| format!("Couldn't reach zWork to make the image: {e}"))?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = match resp.text_capped(http_body::LARGE).await {
+        Err(e @ http_body::BodyError::TooLarge(_)) => return Err(format!("Couldn't read the image zWork made: {e}")),
+        r => r.unwrap_or_default(),
+    };
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() {
         let detail = error_detail(&body, &text, status.as_u16());
@@ -90,8 +94,9 @@ async fn decode(image: &str) -> Result<Vec<u8>, String> {
     }
     if image.starts_with("https://") {
         let bytes = reqwest::get(image).await.and_then(|r| r.error_for_status()).map_err(|e| format!("Couldn't download the image: {e}"))?
-            .bytes().await.map_err(|e| format!("Couldn't download the image: {e}"))?;
-        return Ok(bytes.to_vec());
+            
+            .bytes_capped(http_body::LARGE).await.map_err(|e| format!("Couldn't download the image: {e}"))?;
+        return Ok(bytes);
     }
     Err("No image came back. Nothing was charged.".into())
 }

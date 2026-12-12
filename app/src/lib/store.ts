@@ -976,6 +976,7 @@ interface AppState {
     daily_weekdays?: number[];
     enabled?: boolean;
     crew_id?: string;
+    only_when_changed?: boolean;
   }) => Promise<{ error?: string } | undefined>;
   updateSchedule: (
     id: string,
@@ -987,6 +988,7 @@ interface AppState {
       daily_weekdays: number[] | null;
       enabled: boolean;
       crew_id: string;
+      only_when_changed: boolean;
     }>,
   ) => Promise<void>;
   deleteSchedule: (id: string) => Promise<void>;

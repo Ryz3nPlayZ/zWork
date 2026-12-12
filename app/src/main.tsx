@@ -10,6 +10,8 @@ import { initTheme } from "./lib/theme";
 import { applyTranslucency, loadTranslucencyPref } from "./lib/translucency";
 import { applyAppIcon, loadAppIconPref } from "./lib/appIcon";
 import { applyWallpaper } from "./lib/wallpaper";
+import { api } from "./lib/api";
+import { installWindowErrorReports } from "./lib/windowErrors";
 
 // Platform class on <html> for the few CSS rules that must diverge per-OS
 // (e.g. persistent scrollbar thumbs on Windows — see index.css).
@@ -39,6 +41,10 @@ if (typeof window !== "undefined") {
     document.documentElement.classList.add("overlay-window");
   }
 }
+
+// Errors outside React rendering (event handlers, timers, promises) go into
+// the error reports too; ErrorBoundary covers render errors.
+installWindowErrorReports((r) => void api.reportScreenCrash(r).catch(() => {}));
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -10,7 +10,7 @@ import {
   Search,
 } from "lucide-react";
 import { useApp } from "../lib/store";
-import { api, type SkillMeta, type StorePack, type StoreSkill, type StoreSkillDetail } from "../lib/api";
+import { api, type PackResult, type SkillMeta, type StorePack, type StoreSkill, type StoreSkillDetail } from "../lib/api";
 import { IconButton } from "./IconButton";
 import { SkillDoc } from "./SkillDoc";
 import {
@@ -77,6 +77,7 @@ function friendlyStoreError(raw: string, name?: string): string {
   if (code === "skill_too_large") return "This skill is too big to add.";
   if (code.startsWith("skill_md") || code === "skill_files_invalid" || code === "skill_name_invalid") return "This skill isn't set up in a way zWork can use.";
   if (code === "skill_write_failed") return "Couldn't save the skill on this computer. Try again.";
+  if (code === "skill_pack_running") return "The pack is already being added. Give it a moment.";
   if (code === "skill_not_removable") return "zWork didn't add this skill, so it can't remove it.";
   return "Something went wrong. Try again.";
 }
@@ -427,28 +428,78 @@ function PackSection({
 }) {
   const [busy, setBusy] = useState<"adding" | "removing" | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // The last install's outcome, from our own request or, when the page was
+  // reopened, from the backend, which keeps it after the run ends.
+  const [last, setLast] = useState<PackResult | { error: string } | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const total = pack.skills.length;
   const have = new Set(added.map((s) => s.name));
   const missing = total - pack.skills.filter((s) => have.has(s.name)).length;
 
+  // Set when this page found an install already running (it was left and
+  // reopened mid-install): no request of ours will say when it ends.
+  const watching = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    void api.skillStorePackProgress().then((p) => {
+      if (!live) return;
+      if (p.running) {
+        watching.current = true;
+        setProgress(p);
+        setBusy("adding");
+      } else {
+        setLast(p.last);
+      }
+    }, () => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
   // The install is one request; ask the backend how far it got while it runs.
   useEffect(() => {
     if (busy !== "adding") return setProgress(null);
-    const t = setInterval(() => void api.skillStorePackProgress().then(setProgress, () => {}), 500);
-    return () => clearInterval(t);
+    let live = true;
+    const t = setInterval(() => {
+      void api.skillStorePackProgress().then((p) => {
+        if (!live) return;
+        setProgress(p);
+        if (!p.running && watching.current) {
+          watching.current = false;
+          setLast(p.last);
+          void onChanged().finally(() => live && setBusy(null));
+        }
+      }, () => {});
+    }, 500);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [busy]);
   const adding = progress && progress.done > 0 ? `Adding ${Math.min(progress.done, progress.total)} of ${progress.total}` : "Adding";
 
+  // Only skills that are still missing: one added since, by hand or by a
+  // retry, no longer needs a word.
+  let lastNote: string | null = null;
+  if (last && "error" in last) {
+    if (missing > 0) lastNote = friendlyStoreError(`"error":"${last.error}"`);
+  } else if (last) {
+    const failed = last.failed.filter((f) => !have.has(f.name));
+    if (failed.length) {
+      const names = failed.map((f) => packTitle(f.name)).join(", ");
+      lastNote = `${plural(failed.length, "skill")} ${failed.length === 1 ? "wasn't" : "weren't"} added (${names}). ${friendlyStoreError(`"error":"${failed[0].error}"`, packTitle(failed[0].name))}`;
+    }
+  }
+  const shownNote = note ?? (busy ? null : lastNote);
+
   async function addAll() {
+    setProgress(null);
     setBusy("adding");
     setNote(null);
+    setLast(null);
     try {
-      const { failed } = await api.skillStoreInstallPack();
-      if (failed.length) {
-        const names = failed.map((f) => packTitle(f.name)).join(", ");
-        setNote(`${plural(failed.length, "skill")} ${failed.length === 1 ? "wasn't" : "weren't"} added (${names}). ${friendlyStoreError(`"error":"${failed[0].error}"`, packTitle(failed[0].name))}`);
-      }
+      setLast(await api.skillStoreInstallPack());
     } catch (e: any) {
       setNote(friendlyStoreError(String(e?.message ?? e)));
     } finally {
@@ -466,6 +517,7 @@ function PackSection({
     if (!ok) return;
     setBusy("removing");
     setNote(null);
+    setLast(null);
     try {
       for (const s of added) await api.skillStoreRemove(s.name);
     } catch (e: any) {
@@ -511,7 +563,7 @@ function PackSection({
             aria-label={`Adding the ${pack.title.toLowerCase()}`}
             aria-valuemin={0}
             aria-valuemax={progress?.total ?? total}
-            aria-valuenow={progress?.done ?? 0}
+            aria-valuenow={Math.min(progress?.done ?? 0, progress?.total ?? total)}
           >
             <div
               className="h-full origin-left bg-accent transition-transform duration-300 ease-smooth motion-reduce:transition-none"
@@ -544,8 +596,8 @@ function PackSection({
         <p className="mt-4 text-[12.5px] leading-relaxed text-ink-muted">
           Each skill adds a one-line note to every chat. zWork reads a skill in full only when a task needs it.
         </p>
-        {note && (
-          <p role="alert" className="mt-4 rounded-xl border border-error/20 bg-error/10 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-error">{note}</p>
+        {shownNote && (
+          <p role="alert" className="mt-4 rounded-xl border border-error/20 bg-error/10 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-error">{shownNote}</p>
         )}
       </div>
     </section>

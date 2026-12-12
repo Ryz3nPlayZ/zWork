@@ -11,6 +11,7 @@
 //! (`<ZWORK_HOME>/skills/<name>/`) with a `.zwork-source.json` note of where
 //! it came from; only skills with that note can be removed from the app.
 
+use crate::http_body::{self, CappedBody};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -26,6 +27,8 @@ const DOWNLOAD_TTL: Duration = Duration::from_secs(30 * 60);
 /// A skill bigger than this is almost certainly not instructions for paperwork.
 const MAX_TOTAL_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FILES: usize = 200;
+/// The download reply: every file JSON-escaped, so allow it twice the total.
+const MAX_DOWNLOAD_BYTES: usize = 2 * MAX_TOTAL_BYTES;
 /// Search results shown at once; each is fetched for its description.
 const SEARCH_SHOWN: usize = 18;
 pub const SOURCE_FILE: &str = ".zwork-source.json";
@@ -176,22 +179,28 @@ pub fn office_shelf() -> Value {
 
 /// One shared note, size-capped.
 async fn fetch_note(name: String) -> Result<(String, String), String> {
-    let resp = client()
-        .get(format!("{PACK_SHARED_URL}/{name}"))
-        .send()
-        .await
-        .map_err(|_| "skills_unreachable".to_string())?;
+    let bytes = fetch_capped(&format!("{PACK_SHARED_URL}/{name}"), MAX_NOTE_BYTES).await?;
+    // A note is shown to the model as-is, so one that isn't UTF-8 is refused.
+    let text = String::from_utf8(bytes).map_err(|_| "skills_invalid_response".to_string())?;
+    Ok((format!("shared/{name}"), text))
+}
+
+/// A reply of at most `max` bytes. The cap holds while reading, so a body
+/// without a Content-Length (chunked) stops at the limit too.
+async fn fetch_capped(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    let resp = client().get(url).send().await.map_err(|_| "skills_unreachable".to_string())?;
     if !resp.status().is_success() {
         return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
     }
-    if resp.content_length().is_some_and(|n| n as usize > MAX_NOTE_BYTES) {
-        return Err("skill_too_large".to_string());
+    resp.bytes_capped(max).await.map_err(skills_body_error)
+}
+
+/// The Skills page's error codes for a reply that's too big or unreadable.
+fn skills_body_error(e: http_body::BodyError) -> String {
+    match e {
+        http_body::BodyError::TooLarge(_) => "skill_too_large".to_string(),
+        _ => "skills_invalid_response".to_string(),
     }
-    let text = resp.text().await.map_err(|_| "skills_invalid_response".to_string())?;
-    if text.len() > MAX_NOTE_BYTES {
-        return Err("skill_too_large".to_string());
-    }
-    Ok((format!("shared/{name}"), text))
 }
 
 /// The pack's shared notes, fetched once per run of the app.
@@ -223,8 +232,45 @@ fn with_shared(files: Vec<(String, String)>, shared: &[(String, String)]) -> Vec
 /// Skills page to show progress while the one request is still out.
 static PACK_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// True while a pack install runs, so a second one (a double click, a reopened
+/// page, a second window) waits for it instead of sharing the counter.
+static PACK_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How the last finished install went (`{added, failed}` or `{error}`), so a
+/// Skills page opened after it ended can still say what happened.
+static PACK_LAST: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
 pub fn pack_progress() -> Value {
-    json!({ "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed), "total": OFFICE_PACK.len() })
+    json!({
+        "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed),
+        "total": OFFICE_PACK.len(),
+        "running": PACK_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
+        "last": PACK_LAST.lock().unwrap().clone(),
+    })
+}
+
+fn set_last(last: Option<Value>) {
+    *PACK_LAST.lock().unwrap() = last;
+}
+
+/// Holds PACK_RUNNING for one install; clears it however the install ends,
+/// including a dropped request.
+struct PackRun;
+
+impl PackRun {
+    fn start() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        PACK_RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| PackRun)
+            .map_err(|_| "skill_pack_running".to_string())
+    }
+}
+
+impl Drop for PackRun {
+    fn drop(&mut self) {
+        PACK_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 async fn install_named(name: String) -> (String, Result<Value, String>) {
@@ -237,7 +283,18 @@ async fn install_named(name: String) -> (String, Result<Value, String>) {
 /// already has its name, or skills.sh didn't answer) is reported and the
 /// rest still go in.
 pub async fn install_pack() -> Result<Value, String> {
+    let _run = PackRun::start()?;
     PACK_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
+    set_last(None);
+    let result = install_pack_run().await;
+    set_last(Some(match &result {
+        Ok(v) => v.clone(),
+        Err(e) => json!({ "error": e }),
+    }));
+    result
+}
+
+async fn install_pack_run() -> Result<Value, String> {
     pack_shared().await?;
     use futures_util::StreamExt;
     let results: Vec<_> = futures_util::stream::iter(OFFICE_PACK.iter().map(|n| n.to_string()).collect::<Vec<_>>())
@@ -281,7 +338,7 @@ pub async fn search(q: &str) -> Result<Value, String> {
     if !resp.status().is_success() {
         return Err(format!("skills_search_failed_{}", resp.status().as_u16()));
     }
-    let body: Value = resp.json().await.map_err(|_| "skills_invalid_response".to_string())?;
+    let body: Value = resp.json_capped(http_body::API).await.map_err(|_| "skills_invalid_response".to_string())?;
     let skills: Vec<Value> = body
         .get("skills")
         .and_then(|s| s.as_array())
@@ -372,18 +429,10 @@ async fn download(id: &str) -> Result<Value, String> {
     if let Some(v) = cached(&DOWNLOAD_CACHE, id, DOWNLOAD_TTL) {
         return Ok(v);
     }
-    let resp = client()
-        .get(format!("{BASE}/api/download/{id}"))
-        .send()
+    let bytes = fetch_capped(&format!("{BASE}/api/download/{id}"), MAX_DOWNLOAD_BYTES)
         .await
-        .map_err(|_| "skills_unreachable".to_string())?;
-    if resp.status().as_u16() == 404 {
-        return Err("skill_not_found".into());
-    }
-    if !resp.status().is_success() {
-        return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
-    }
-    let v: Value = resp.json().await.map_err(|_| "skills_invalid_response".to_string())?;
+        .map_err(|e| if e == "skills_download_failed_404" { "skill_not_found".to_string() } else { e })?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| "skills_invalid_response".to_string())?;
     remember(&DOWNLOAD_CACHE, id, &v);
     Ok(v)
 }
@@ -642,6 +691,11 @@ pub fn remove(name: &str) -> Result<Value, String> {
         return Err("skill_not_removable".into());
     }
     std::fs::remove_dir_all(&dir).map_err(|_| "skill_remove_failed".to_string())?;
+    // Removing a pack skill starts the pack over: the last install's report
+    // would only be stale now.
+    if OFFICE_PACK.contains(&name) {
+        set_last(None);
+    }
     Ok(json!({ "ok": true }))
 }
 
@@ -693,6 +747,28 @@ fn save_into(root: &Path, name: &str, description: &str, instructions: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_pack_install_waits_for_the_first() {
+        let first = PackRun::start().unwrap();
+        assert_eq!(pack_progress()["running"], true);
+        assert_eq!(PackRun::start().err().as_deref(), Some("skill_pack_running"));
+        drop(first);
+        assert_eq!(pack_progress()["running"], false);
+        drop(PackRun::start().unwrap());
+    }
+
+    #[test]
+    fn progress_keeps_the_last_result_after_the_run() {
+        set_last(Some(json!({ "added": ["a"], "failed": [{ "name": "b", "error": "skill_name_taken" }] })));
+        let p = pack_progress();
+        assert_eq!(p["last"]["failed"][0]["name"], "b");
+        assert_eq!(p["last"]["added"], json!(["a"]));
+        set_last(Some(json!({ "error": "skills_unreachable" })));
+        assert_eq!(pack_progress()["last"]["error"], "skills_unreachable");
+        set_last(None);
+        assert!(pack_progress()["last"].is_null());
+    }
 
     fn skill(files: &[(&str, &str)]) -> Value {
         json!({ "files": files.iter().map(|(p, c)| json!({ "path": p, "contents": c })).collect::<Vec<_>>(), "hash": "h" })
@@ -823,5 +899,20 @@ mod tests {
         assert!(save_into(&root, "Bad Name", "d", "steps").is_err());
         assert!(save_into(&root, "empty", "d", "  ").is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn chunked_notes_stop_at_the_cap_while_streaming() {
+        use crate::http_body::tests::{chunked_server, pieces_sent};
+        // 256 x 64 KB = 16 MB offered against the 256 KB cap.
+        let (url, server) = chunked_server(256, b'a').await;
+        assert_eq!(fetch_capped(&url, MAX_NOTE_BYTES).await.err().as_deref(), Some("skill_too_large"));
+        let sent = pieces_sent(server).await;
+        assert!(sent < 128, "read most of the body ({sent} of 256 pieces) before refusing it");
+
+        // A chunked note under the cap still arrives whole.
+        let (url, server) = chunked_server(2, b'a').await;
+        assert_eq!(fetch_capped(&url, MAX_NOTE_BYTES).await.unwrap().len(), 128 * 1024);
+        assert_eq!(pieces_sent(server).await, 2);
     }
 }
