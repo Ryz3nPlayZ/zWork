@@ -302,6 +302,12 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
                 or pick another model."
             .to_string();
     }
+    // The server named a wait longer than zWork sits through (see retry_wait_ms).
+    if let Some(secs) = crate::harness::retry::server_wait_secs(&all).filter(|s| *s > 60) {
+        let mins = secs.div_ceil(60);
+        let wait = if mins < 120 { format!("{mins} minutes") } else { format!("{} hours", mins.div_ceil(60)) };
+        return format!("The AI service asked to wait {wait} before the next try. Try again then, or pick another model in Settings → Models.");
+    }
     if status(&["429", "503", "529"])
         || says(&["rate limit", "rate_limit", "too many requests", "overloaded", "high demand", "unavailable", "retry delay"])
     {

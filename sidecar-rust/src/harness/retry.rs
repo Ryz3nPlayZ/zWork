@@ -54,8 +54,90 @@ impl ProviderError {
                 s.push_str(&truncate(b, 2000));
             }
         }
+        // The runtime retries from this text, not from the headers, so a busy
+        // server's own wait rides along in it (read back by `server_wait_secs`).
+        if matches!(self.status, Some(429 | 503)) {
+            if let Some(ms) = header_wait_ms(self, chrono::Utc::now().timestamp_millis()) {
+                s.push_str(&format!(" (retry after {}s)", ms.div_ceil(1000)));
+            }
+        }
         s
     }
+}
+
+/// How long the server asked us to wait, from `retry-after-ms`,
+/// `retry-after` (seconds or an HTTP date), or a rate-limit reset header
+/// whose limit is used up.
+fn header_wait_ms(err: &ProviderError, now_ms: i64) -> Option<u64> {
+    if let Some(v) = err.header("retry-after-ms").and_then(|v| v.trim().parse::<f64>().ok()) {
+        return Some(v.max(0.0) as u64);
+    }
+    if let Some(v) = err.header("retry-after") {
+        return parse_wait_ms(v, now_ms);
+    }
+    // A reset time only matters for the limit that ran out.
+    const RESETS: [(&str, &str); 6] = [
+        ("x-ratelimit-reset-requests", "x-ratelimit-remaining-requests"),
+        ("x-ratelimit-reset-tokens", "x-ratelimit-remaining-tokens"),
+        ("x-ratelimit-reset", "x-ratelimit-remaining"),
+        ("anthropic-ratelimit-requests-reset", "anthropic-ratelimit-requests-remaining"),
+        ("anthropic-ratelimit-input-tokens-reset", "anthropic-ratelimit-input-tokens-remaining"),
+        ("anthropic-ratelimit-output-tokens-reset", "anthropic-ratelimit-output-tokens-remaining"),
+    ];
+    RESETS
+        .iter()
+        .filter(|(_, remaining)| err.header(remaining).is_some_and(|v| v.trim() == "0"))
+        .filter_map(|(reset, _)| err.header(reset).and_then(|v| parse_wait_ms(v, now_ms)))
+        .max()
+}
+
+/// One wait or reset value, in any form providers send: seconds ("20"),
+/// a Unix time in seconds or milliseconds, a duration ("6m0s", "250ms"),
+/// an RFC 3339 time, or an HTTP date.
+fn parse_wait_ms(v: &str, now_ms: i64) -> Option<u64> {
+    let v = v.trim();
+    let until = |at_ms: i64| Some((at_ms - now_ms).max(0) as u64);
+    if let Ok(n) = v.parse::<f64>() {
+        return match n {
+            n if n >= 1e12 => until(n as i64),
+            n if n >= 1e9 => until((n * 1000.0) as i64),
+            n => Some((n.max(0.0) * 1000.0) as u64),
+        };
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(v) {
+        return until(dt.timestamp_millis());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(v) {
+        return until(dt.timestamp_millis());
+    }
+    parse_duration_ms(v)
+}
+
+/// Go-style durations as OpenAI sends them: "1s", "6m0s", "1h2m3.5s", "20ms".
+fn parse_duration_ms(v: &str) -> Option<u64> {
+    let mut total = 0.0;
+    let mut rest = v;
+    while !rest.is_empty() {
+        let num_end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+        let n: f64 = rest[..num_end].parse().ok()?;
+        rest = &rest[num_end..];
+        let unit_end = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
+        total += n * match &rest[..unit_end] {
+            "h" => 3_600_000.0,
+            "m" => 60_000.0,
+            "s" => 1_000.0,
+            "ms" => 1.0,
+            _ => return None,
+        };
+        rest = &rest[unit_end..];
+    }
+    Some(total as u64)
+}
+
+/// The server's wait carried in a formatted error, in seconds.
+pub fn server_wait_secs(error_message: &str) -> Option<u64> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(retry after (\d+)s\)").unwrap());
+    TAG.captures(error_message).and_then(|c| c[1].parse().ok())
 }
 
 impl std::fmt::Display for ProviderError {
@@ -105,17 +187,7 @@ fn validate_server_delay(delay_ms: u64, max_ms: Option<u64>, message: &str) -> R
 }
 
 fn retry_delay_ms(err: &ProviderError, retry_index: u32, max_ms: Option<u64>) -> Result<u64, ProviderError> {
-    if let Some(v) = err.header("retry-after-ms").and_then(|v| v.trim().parse::<f64>().ok()) {
-        return validate_server_delay(v.max(0.0) as u64, max_ms, &err.message);
-    }
-    if let Some(v) = err.header("retry-after") {
-        let delay = match v.trim().parse::<f64>() {
-            Ok(secs) => (secs * 1000.0).max(0.0) as u64,
-            Err(_) => match chrono::DateTime::parse_from_rfc2822(v.trim()) {
-                Ok(dt) => (dt.timestamp_millis() - chrono::Utc::now().timestamp_millis()).max(0) as u64,
-                Err(_) => 0,
-            },
-        };
+    if let Some(delay) = header_wait_ms(err, chrono::Utc::now().timestamp_millis()) {
         return validate_server_delay(delay, max_ms, &err.message);
     }
     let exp = (0.5 * 2f64.powi(retry_index as i32)).min(8.0) * 1000.0;
@@ -232,6 +304,52 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
+    fn busy(status: u16, headers: &[(&str, &str)]) -> ProviderError {
+        ProviderError {
+            status: Some(status),
+            message: "Too Many Requests".into(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            body: None,
+        }
+    }
+
+    #[test]
+    fn reads_the_servers_wait_in_every_common_form() {
+        let now = 1_700_000_000_000;
+        let wait = |h: &[(&str, &str)]| header_wait_ms(&busy(429, h), now);
+        assert_eq!(wait(&[("Retry-After", "20")]), Some(20_000));
+        assert_eq!(wait(&[("retry-after-ms", "1500")]), Some(1_500));
+        assert_eq!(wait(&[("retry-after", "Tue, 14 Nov 2023 22:13:50 GMT")]), Some(30_000));
+        // Reset headers count only for the limit that ran out.
+        assert_eq!(wait(&[("x-ratelimit-remaining-tokens", "0"), ("x-ratelimit-reset-tokens", "6m0s"),
+                          ("x-ratelimit-remaining-requests", "12"), ("x-ratelimit-reset-requests", "2h")]), Some(360_000));
+        assert_eq!(wait(&[("x-ratelimit-remaining-requests", "0"), ("x-ratelimit-reset-requests", "250ms")]), Some(250));
+        assert_eq!(wait(&[("anthropic-ratelimit-requests-remaining", "0"), ("anthropic-ratelimit-requests-reset", "2023-11-14T22:13:45Z")]), Some(25_000));
+        assert_eq!(wait(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1700000010000")]), Some(10_000));
+        assert_eq!(wait(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1700000005")]), Some(5_000));
+        assert_eq!(wait(&[("x-ratelimit-remaining-tokens", "500"), ("x-ratelimit-reset-tokens", "6m0s")]), None);
+        assert_eq!(wait(&[]), None);
+    }
+
+    #[test]
+    fn retries_follow_the_servers_wait_up_to_a_minute() {
+        // The wait rides in the error text, which is all the runtime keeps.
+        let msg = busy(429, &[("retry-after", "20")]).format();
+        assert_eq!(server_wait_secs(&msg), Some(20));
+        assert_eq!(retry_wait_ms(Some(&msg), 2_000, 60_000, 1), Some(20_000));
+        // Longer than a minute: don't retry; the user is told how long instead.
+        let long = busy(503, &[("retry-after", "300")]).format();
+        assert_eq!(retry_wait_ms(Some(&long), 2_000, 60_000, 1), None);
+        let friendly = crate::agent::friendly_upstream_error(&long, None, false);
+        assert!(friendly.contains("asked to wait 5 minutes"), "{friendly}");
+        // No header: the usual 2s, 4s, 8s backoff.
+        let plain = busy(429, &[]).format();
+        assert_eq!(server_wait_secs(&plain), None);
+        assert_eq!(retry_wait_ms(Some(&plain), 2_000, 60_000, 3), Some(8_000));
+        // Other statuses don't carry a wait.
+        assert_eq!(server_wait_secs(&busy(500, &[("retry-after", "20")]).format()), None);
+    }
+
     #[tokio::test]
     async fn rejects_huge_server_delay() {
         let err = retry_provider_request(
@@ -260,7 +378,7 @@ mod tests {
 use std::sync::LazyLock;
 use regex::Regex;
 
-use super::types::{now_ms, AssistantMessage, StopReason};
+use super::types::{AssistantMessage, StopReason};
 
 /// Subscription/account limits and exhausted budgets look like throttles
 /// but never recover by retrying.
@@ -325,10 +443,17 @@ pub fn policy_retry_delay_ms(base_delay_ms: u64, max_agent_delay_ms: u64, attemp
     delay.min(max_agent_delay_ms)
 }
 
-/// When the next attempt may start (pi `retryNotBefore`).
-pub fn retry_not_before(base_delay_ms: u64, max_agent_delay_ms: u64, attempt: u32) -> u64 {
-    (now_ms() as u64).saturating_add(policy_retry_delay_ms(base_delay_ms, max_agent_delay_ms, attempt))
+/// How long to wait before retrying a failed attempt: the server's own wait
+/// when it sent one, else the policy backoff. `None` when the server asked for
+/// longer than zWork waits; the turn then fails and says how long.
+pub fn retry_wait_ms(error_message: Option<&str>, base_delay_ms: u64, max_agent_delay_ms: u64, attempt: u32) -> Option<u64> {
+    match error_message.and_then(server_wait_secs) {
+        Some(secs) if secs * 1000 > DEFAULT_MAX_RETRY_DELAY_MS => None,
+        Some(secs) => Some(secs * 1000),
+        None => Some(policy_retry_delay_ms(base_delay_ms, max_agent_delay_ms, attempt)),
+    }
 }
+
 
 #[cfg(test)]
 mod assistant_error_tests {
