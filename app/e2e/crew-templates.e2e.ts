@@ -31,7 +31,6 @@ for (const c of cases) {
     const gallery = page.getByRole("region", { name: "Ready-made members" });
     const card = gallery.getByRole("button", { name: new RegExp(`^${c.name}`) });
     await expect(card).toBeVisible({ timeout: 15_000 });
-    await expect(gallery.getByRole("button")).not.toHaveCount(0);
     await card.scrollIntoViewIfNeeded();
     await shot(page, testInfo, "gallery");
 
@@ -58,3 +57,40 @@ for (const c of cases) {
     await shot(page, testInfo, "after-add");
   });
 }
+
+test("cancelling a ready-made member adds nothing, and a renamed one keeps its template", async ({ page }, testInfo) => {
+  await openApp(page, { waitForModel: false });
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  const gallery = page.getByRole("region", { name: "Ready-made members" });
+  const inGallery = (name: string) => gallery.getByRole("button", { name: new RegExp(`^${name}`) });
+  const anywhere = (name: string) => page.getByRole("button", { name: new RegExp(`^${name}`) });
+  await expect(inGallery("Researcher")).toBeVisible({ timeout: 15_000 });
+  // Member cards are the page's cards outside the ready-made gallery.
+  const memberCount = () => page.evaluate(() =>
+    [...document.querySelectorAll("main button")].filter((b) =>
+      b.className.includes("min-h-[136px]") && !b.closest('section[aria-label="Ready-made members"]')).length);
+  const membersBefore = await memberCount();
+
+  // Cancel: nothing is added and the template stays.
+  await inGallery("Researcher").click();
+  const editor = page.getByRole("dialog", { name: "New crew member" });
+  await expect(editor.getByLabel("Name")).toHaveValue("Researcher");
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(inGallery("Researcher")).toHaveCount(1);
+  await expect(anywhere("Researcher")).toHaveCount(1);
+  expect(await memberCount()).toBe(membersBefore);
+
+  // Renamed before Add: the member gets the new name and the template stays.
+  await inGallery("Recruiter").click();
+  await editor.getByLabel("Name").fill("Hiring helper");
+  await editor.getByRole("button", { name: "Next", exact: true }).click();
+  await editor.getByRole("button", { name: "Next", exact: true }).click();
+  await editor.getByRole("button", { name: "Add Hiring helper" }).click();
+  await expect(page.getByRole("heading", { name: "Hiring helper", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "All members" }).click();
+  await expect(anywhere("Hiring helper")).toHaveCount(1);
+  await expect(inGallery("Recruiter")).toHaveCount(1);
+  expect(await memberCount()).toBe(membersBefore + 1);
+  await shot(page, testInfo, "renamed-member");
+});
