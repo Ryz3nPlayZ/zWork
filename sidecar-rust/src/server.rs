@@ -285,6 +285,38 @@ fn read_claude_code_env() -> std::collections::HashMap<String, String> {
 /// The model Claude Code would use, by its rules: `ANTHROPIC_MODEL` (process
 /// env, then settings env) over the `model` setting, and aliases (`opus`,
 /// `sonnet[1m]`, ...) through `ANTHROPIC_DEFAULT_<ALIAS>_MODEL`.
+/// The name the app shows for a model, by its id in settings. The chat's
+/// backup note uses it too, so both say the same thing. None when the id
+/// isn't one of the user's models.
+pub(crate) fn model_display_name(product_id: &str, s: &crate::settings::Settings) -> Option<String> {
+    if product_id == "__claude_code__" {
+        return Some(claude_code_name(&read_claude_code_model().unwrap_or_default()));
+    }
+    if let Some(slug) = product_id.strip_prefix(crate::chatgpt::MODEL_PREFIX) {
+        return crate::chatgpt::models().into_iter().find(|m| m.slug == slug).map(|m| m.name);
+    }
+    s.custom_models.iter().find(|m| m.id == product_id).map(|m| saved_model_name(m).to_string())
+}
+
+/// Hosted lineup names are fixed (same as the app's HOSTED_MODELS); older
+/// onboarding saved the slug "zwork-auto · zWork" as the name.
+fn saved_model_name(m: &crate::settings::CustomModel) -> &str {
+    match (m.credential.as_str(), m.id.as_str()) {
+        ("zwork_router", "zwork-auto") => "zWork",
+        ("zwork_router", "zwork-apex") => "Apex",
+        ("zwork_router", "zwork-free") => "zWork free",
+        _ => m.name.as_str(),
+    }
+}
+
+/// Name the Claude Code sign-in after the model it runs when the catalog
+/// knows it; "Local credentials" says where it comes from, not what it is.
+fn claude_code_name(cc_model: &str) -> String {
+    catalog::global()
+        .find_model(cc_model)
+        .map_or_else(|| "Local credentials".to_string(), |m| m.name.clone())
+}
+
 pub fn read_claude_code_model() -> Option<String> {
     let env = read_claude_code_env();
     let var = |k: &str| std::env::var(k).ok().or_else(|| env.get(k).cloned()).filter(|v| !v.trim().is_empty());
@@ -483,12 +515,7 @@ pub async fn get_providers() -> impl IntoResponse {
         let existing = s.custom_models.iter().any(|m| m.credential == "claude_code");
         if !existing {
             let cc_model = read_claude_code_model().unwrap_or_default();
-            // Name it after the model it runs when the catalog knows it;
-            // "Local credentials" says where it comes from, not what it is.
-            let name = catalog::global()
-                .find_model(&cc_model)
-                .map(|m| m.name.clone())
-                .unwrap_or_else(|| "Local credentials".to_string());
+            let name = claude_code_name(&cc_model);
             synthesized_cc = Some(serde_json::json!({
                 "id": "__claude_code__",
                 "name": name,
@@ -535,14 +562,7 @@ pub async fn get_providers() -> impl IntoResponse {
             }
         };
 
-        // Hosted lineup names are fixed (same as the app's HOSTED_MODELS); older
-        // onboarding saved the slug "zwork-auto · zWork" as the name.
-        let name = match (m.credential.as_str(), m.id.as_str()) {
-            ("zwork_router", "zwork-auto") => "zWork",
-            ("zwork_router", "zwork-apex") => "Apex",
-            ("zwork_router", "zwork-free") => "zWork free",
-            _ => m.name.as_str(),
-        };
+        let name = saved_model_name(m);
         models.push(serde_json::json!({
             "id": m.id,
             "name": name,

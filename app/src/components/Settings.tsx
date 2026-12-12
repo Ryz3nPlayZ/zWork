@@ -1371,13 +1371,15 @@ const MAX_BACKUPS = 5;
 /** Models zWork tries, in order, when the chosen one is out of credit or busy. */
 function BackupModelsRow({ settings, onSave, defaultModel }: { settings: SettingsValue; onSave: SaveSettings; defaultModel: string }) {
   const models = useApp((s) => s.providers?.models) ?? [];
+  const openSettings = useApp((s) => s.openSettings);
   const saved = settings?.backup_models;
   const [backups, setBackups] = useState<string[]>(saved ?? []);
   useEffect(() => setBackups(saved ?? []), [saved]);
 
   const byId = new Map(models.map((m) => [m.id, m]));
-  // A model the person removed since has no name to show; saving drops it.
-  const shown = backups.filter((id) => byId.has(id));
+  // A model the person removed since has no name to show, and the chosen
+  // model can't back itself up; saving drops both.
+  const shown = backups.filter((id) => byId.has(id) && id !== defaultModel);
   const addable = models.filter((m) => m.configured && m.id !== defaultModel && !shown.includes(m.id));
 
   const save = (next: string[]) => {
@@ -1394,7 +1396,7 @@ function BackupModelsRow({ settings, onSave, defaultModel }: { settings: Setting
     <Row
       stack
       label="Backup models"
-      hint="If the model you picked is out of credit or busy, zWork asks these instead, in this order. You'll see a note on any reply they write."
+      hint="If the model you picked is out of credit or busy, zWork asks these instead, in this order. A note on the reply says when one stepped in."
     >
       {shown.length > 0 && (
         <ol aria-label="Backup models" className="divide-y divide-line-soft rounded-xl border border-line">
@@ -1454,9 +1456,11 @@ function BackupModelsRow({ settings, onSave, defaultModel }: { settings: Setting
         </Select>
       ) : (
         <p className="text-[12px] text-ink-muted">
-          {shown.length === 0
-            ? "Connect another model in Models to use it as a backup."
-            : "Connect another model in Models to add more."}
+          Connect another model in{" "}
+          <button type="button" onClick={() => openSettings("models")} className="font-medium text-ink underline-offset-2 hover:underline">
+            Models
+          </button>{" "}
+          {shown.length === 0 ? "to use it as a backup." : "to add more."}
         </p>
       )}
     </Row>

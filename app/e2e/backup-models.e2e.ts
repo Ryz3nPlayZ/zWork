@@ -46,6 +46,9 @@ for (const { dark, size } of [
         .poll(async () => (await (await request.get(`${backend}/api/settings`, { headers })).json()).backup_models)
         .toEqual([spareId]);
       await shot(page, testInfo, `backup-models-settings-${dark ? "dark" : "light"}`);
+      // "Models" in that line goes to the Models page.
+      await page.locator("p", { hasText: "Connect another model in" }).getByRole("button", { name: "Models" }).click();
+      await expect(page.getByRole("heading", { name: "Models", level: 2 })).toBeVisible();
 
       // Back in chat, the chosen model is out of credit: the backup answers.
       await page.getByRole("button", { name: "Back to chat" }).click();
