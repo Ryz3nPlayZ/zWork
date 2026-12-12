@@ -157,14 +157,39 @@ fn makes_persistence(cmd: &str) -> bool {
     if cron.captures_iter(cmd).any(|c| !lists_only(&c[1])) {
         return true;
     }
+    // The Windows Startup folder by its PowerShell or Explorer name, with
+    // something written there (often through a variable, so anywhere in the command).
+    static WIN_STARTUP: OnceLock<regex::Regex> = OnceLock::new();
+    static WIN_WRITE: OnceLock<regex::Regex> = OnceLock::new();
+    let win_startup = WIN_STARTUP.get_or_init(|| {
+        regex::Regex::new(r#"(?i)getfolderpath\(\s*['"]?(?:\[[\w.]+\]::)?(?:common)?startup\b|shell:(?:common\s+)?startup\b"#).expect("startup folder pattern")
+    });
+    let win_write = WIN_WRITE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:copy-item|move-item|new-item|set-content|add-content|out-file|copy|move|cp|mv|ln|xcopy|robocopy|mklink)\b|>").expect("write pattern")
+    });
+    if win_startup.is_match(cmd) && win_write.is_match(cmd) {
+        return true;
+    }
     JOBS.get_or_init(|| {
-        // Startup places: launch-agent folders, system cron, shell startup files, the PowerShell profile.
-        let dest = r#"["']?\S*(?:Library/Launch(?:Agents|Daemons)|/etc/cron(?:tab\b|\.d/)|\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile)\b|fish/config\.fish\b|\$(?i:profile)\b)"#;
+        // Startup places: launch-agent folders, systemd user units, XDG
+        // autostart, system cron (and its spool), shell startup files, the
+        // PowerShell profile.
+        let dest = concat!(
+            r#"["']?\S*(?:Library/Launch(?:Agents|Daemons)|\.config/systemd/user\b|/etc/systemd/system\b|\.config/autostart\b|"#,
+            r#"/etc/cron(?:tab\b|\.d/|\.(?:hourly|daily|weekly|monthly)\b)|/var/spool/cron\b|/etc/profile\.d\b|"#,
+            r#"\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile|kshrc|cshrc|tcshrc)\b|"#,
+            r#"fish/(?:config\.fish\b|conf\.d\b)|\$(?i:profile)\b)"#,
+        );
         regex::Regex::new(&format!(
             concat!(
                 "{start}",
                 r"(?:launchctl\s+(?:load|bootstrap|enable|submit)\b|systemctl\s+(?:--user\s+)?(?:enable|link)\b|",
+                // Starting a timer schedules it, even without `enable`.
+                r"systemctl\s+(?:--user\s+)?(?:start|restart)\s[^|;&\n]*\.timer\b|",
+                r"loginctl\s+enable-linger\b|pm2\s+startup\b|",
                 r"brew\s+services\s+(?:start|restart)\b|systemd-run\s[^|;&\n]*--on-|",
+                r"osascript\b[^\n]*(?i:make\s+(?:new\s+)?login\s+item)|",
+                r"(?i:sc(?:\.exe)?\s+create\b|new-service\b)|",
                 // `at` with a time, as in `echo x | at now + 1 hour`.
                 r"at\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:now|noon|midnight|teatime|today|tomorrow|\d)|",
                 r"(?i:schtasks(?:\.exe)?\s+/create\b|register-scheduled(?:task|job)\b|",
@@ -2341,6 +2366,30 @@ mod tests {
             "echo sync >> ~/.zlogin",
             "echo sync >> ~/.config/fish/config.fish",
             "cp agent.plist ~/Library/LaunchAgents/ && echo done",
+            // Third review.
+            "cp sync.service ~/.config/systemd/user/",
+            "cat > ~/.config/systemd/user/sync.service <<EOF\n[Service]\nExecStart=sync\nEOF",
+            "ln -s ~/.config/systemd/user/sync.timer ~/.config/systemd/user/timers.target.wants/sync.timer",
+            "systemctl --user start sync.timer",
+            "cp sync.desktop ~/.config/autostart/",
+            "cp sync.sh /etc/cron.daily/sync",
+            "cp sync.sh /etc/cron.hourly",
+            "echo '* * * * * sync' >> /var/spool/cron/crontabs/me",
+            "echo sync > /etc/profile.d/sync.sh",
+            "cp sync.fish ~/.config/fish/conf.d/",
+            "echo sync >> ~/.kshrc",
+            "echo sync >> ~/.cshrc",
+            "echo sync >> ~/.tcshrc",
+            "loginctl enable-linger me",
+            "pm2 startup",
+            "sc create sync binPath= C:\\sync.exe start= auto",
+            "sc.exe create sync binPath= C:\\sync.exe",
+            "New-Service -Name sync -BinaryPathName C:\\sync.exe",
+            "Copy-Item sync.lnk ([Environment]::GetFolderPath('Startup'))",
+            "$s = [Environment]::GetFolderPath(\"Startup\"); Copy-Item sync.lnk $s",
+            "copy sync.lnk shell:startup",
+            "osascript -e 'tell application \"System Events\" to make login item at end with properties {path:\"/Applications/Sync.app\"}'",
+            "osascript -e 'tell application \"System Events\" to make new login item with properties {path:\"/Applications/Sync.app\", hidden:false}'",
         ] {
             assert!(makes_persistence(cmd), "{cmd}");
             assert!(clock_run_must_ask("bash", &json!({ "command": cmd })).is_some(), "{cmd}");
@@ -2367,6 +2416,24 @@ mod tests {
             "brew services list",
             "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
             "systemd-run --user ./build.sh",
+            // Third review: ordinary commands stay quiet.
+            "ls ~/.config/systemd/user/",
+            "cat ~/.config/systemd/user/sync.service",
+            "systemctl --user start sync.service",
+            "systemctl --user list-timers",
+            "cp ~/.config/autostart/app.desktop ~/backup/",
+            "cat /etc/profile.d/locale.sh",
+            "ls /etc/cron.daily",
+            "grep alias ~/.kshrc",
+            "loginctl list-sessions",
+            "pm2 start app.js",
+            "pm2 list",
+            "sc query sync",
+            "Get-Service sync",
+            "[Environment]::GetFolderPath('Startup')",
+            "explorer shell:startup",
+            "osascript -e 'tell application \"System Events\" to get the name of every login item'",
+            "echo 'scan create report' > notes.txt",
         ] {
             assert!(!makes_persistence(cmd), "{cmd}");
         }
