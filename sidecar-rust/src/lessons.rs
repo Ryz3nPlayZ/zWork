@@ -109,7 +109,7 @@ fn scrub(text: &str) -> String {
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
     let out = crate::logs_report::redact(text, &secrets, home.as_deref());
     let said = SAID.get_or_init(|| {
-        regex::Regex::new(r"(?i)\b(password|passcode|passwd|pwd|token|api[ _-]?key|secret)\b(?:[^.\n]{0,30}?\b(?:is|was)\b\s*|\s*[:=]\s*|\s+)\S+")
+        regex::Regex::new(r"(?i)\b(password|passcode|passwd|pwd|token|api[ _-]?key|secret)\b(?:[^.\n]{0,30}?\b(?:is|was)\b\s*[:=]?\s*|\s*[:=]\s*|\s+-\s+|\s+)\S+")
             .expect("password pattern")
     });
     said.replace_all(&out, "$1 [removed]").into_owned()
@@ -326,10 +326,18 @@ mod tests {
         assert!(file.contains("Log in with password [removed]"), "{file}");
 
         // Other ways of typing a password lose the value too.
-        for typed in ["Sign in, password=hunter2", "Sign in, the password for gmail is hunter2"] {
+        for typed in [
+            "Sign in, password=hunter2",
+            "Sign in, the password for gmail is hunter2",
+            "Sign in, password is: hunter2",
+            "Sign in, password was : hunter2",
+            "Sign in, password - hunter2",
+        ] {
             let mut c = chat("thanks", &[("browser_navigate", true)]);
             c[0].content = json!(typed);
             learn(&c);
+            let file = std::fs::read_to_string(path()).unwrap();
+            assert!(!file.contains("hunter2"), "{typed}: {file}");
         }
         // A key that crosses the length limit is removed whole, not half-saved.
         let mut long = chat("thanks", &[("browser_navigate", true)]);
