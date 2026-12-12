@@ -66,4 +66,25 @@ export const CREW_TEMPLATES: CrewTemplate[] = [
       "Compare what they say, point out where they disagree, and give me a short summary with a link for every fact.\n" +
       "Say clearly when something is uncertain or out of date.",
   },
+  {
+    name: "Website Coach",
+    avatar: "hexagon",
+    color: "#c9a227",
+    when: "Once a week",
+    instructions:
+      "Once a week, look at my website the way someone arriving from a Google search would.\n" +
+      "Find pages that load slowly, have a vague title, or don't say in the first lines who they're for.\n" +
+      "Suggest the five changes most likely to bring more visitors, most useful first, with the exact new wording for each.\n" +
+      "Don't change the website yourself; I'll decide what to use.",
+  },
+  {
+    name: "Social Writer",
+    avatar: "clover",
+    color: "#a44a3f",
+    when: "When you have news",
+    instructions:
+      "When I give you news, a finished project or a link, draft posts for my social accounts.\n" +
+      "Read my earlier posts first and write the way I do. Fit each site's usual length.\n" +
+      "Give me two versions of each post to pick from. Never post anything yourself.",
+  },
 ];
