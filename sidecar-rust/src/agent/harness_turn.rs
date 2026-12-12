@@ -26,6 +26,7 @@ use crate::harness::agent_types::{
     ToolExecutionMode, ToolFuture,
 };
 use crate::harness::compaction as hcompaction;
+use crate::harness::fallback;
 use crate::harness::providers::catalog;
 use crate::harness::overflow as hoverflow;
 use crate::harness::types::{
@@ -1652,10 +1653,8 @@ async fn run_durable_once(
 #[allow(clippy::too_many_arguments)]
 async fn drive_durable(
     shared: &Arc<TurnShared>,
-    model: &Model,
-    model_product_id: &str,
-    compaction_model: &Model,
-    api_key: &str,
+    chosen: &RunModel,
+    backups: &[RunModel],
     stream_fn: StreamFn,
     system_prompt: &str,
     prompt_message: AgentMessage,
@@ -1664,19 +1663,7 @@ async fn drive_durable(
 ) -> bool {
     // A guard, so Stop (which drops this future mid-await) frees the lane too.
     let _lane = LaneGuard(shared);
-    drive_durable_attempts(
-        shared,
-        model,
-        model_product_id,
-        compaction_model,
-        api_key,
-        stream_fn,
-        system_prompt,
-        prompt_message,
-        history,
-        tools,
-    )
-    .await
+    drive_durable_attempts(shared, chosen, backups, stream_fn, system_prompt, prompt_message, history, tools).await
 }
 
 struct LaneGuard<'a>(&'a TurnShared);
@@ -1698,23 +1685,34 @@ fn release_lane(shared: &TurnShared) {
 #[allow(clippy::too_many_arguments)]
 async fn drive_durable_attempts(
     shared: &Arc<TurnShared>,
-    model: &Model,
-    model_product_id: &str,
-    compaction_model: &Model,
-    api_key: &str,
+    chosen: &RunModel,
+    backups: &[RunModel],
     stream_fn: StreamFn,
     system_prompt: &str,
     prompt_message: AgentMessage,
     mut history: Vec<AgentMessage>,
     tools: &[DynTool],
 ) -> bool {
+    use crate::harness::session::types::TerminalStatus;
     let mut compacted_on_overflow = false;
+    let mut cur = chosen;
+    // The chosen model is still sitting out from an earlier turn's failure:
+    // start on a backup instead of waiting out its retries again.
+    let early = {
+        let bench = fallback::bench();
+        let now = std::time::Instant::now();
+        bench.why_out(&chosen.product_id, now).zip(backups.iter().find(|b| !bench.is_out(&b.product_id, now)))
+    };
+    if let Some((why, next)) = early {
+        switch_model(shared, why, cur, next, "").await;
+        cur = next;
+    }
     loop {
         let record = run_durable_once(
             shared,
-            model,
-            model_product_id,
-            api_key,
+            &cur.model,
+            &cur.product_id,
+            &cur.api_key,
             system_prompt,
             prompt_message.clone(),
             &history,
@@ -1724,9 +1722,15 @@ async fn drive_durable_attempts(
         .await;
 
         let Some(record) = record else { return compacted_on_overflow };
-        if record.status != crate::harness::session::types::TerminalStatus::Failed {
+        if record.status == TerminalStatus::Completed {
+            fallback::bench().answered(&cur.product_id);
+        }
+        // Only an errored run can move to a backup: a Stop (aborted) or a
+        // declined run ends here, whatever its error text says.
+        if record.status != TerminalStatus::Failed {
             return compacted_on_overflow;
         }
+        let model = &cur.model;
         let error_message = record.error.map(|e| e.message).unwrap_or_default();
         let mut probe = AssistantMessage::pending(model);
         probe.stop_reason = StopReason::Error;
@@ -1734,7 +1738,7 @@ async fn drive_durable_attempts(
         if hoverflow::is_context_overflow(&probe, Some(model.context_window)) && !compacted_on_overflow {
             compacted_on_overflow = true;
             llm_trace(&shared.chat_id, shared.turn(), "context_overflow_compaction", json!({ "error": error_message }));
-            match compact_history(shared, compaction_model, api_key, &stream_fn, &history).await {
+            match compact_history(shared, &cur.compaction, &cur.api_key, &stream_fn, &history).await {
                 Some(compacted) => {
                     history = compacted;
                     continue;
@@ -1742,6 +1746,25 @@ async fn drive_durable_attempts(
                 None => {
                     llm_trace(&shared.chat_id, shared.turn(), "context_overflow_compaction_failed", json!({}));
                 }
+            }
+        }
+        if let Some(why) = fallback::fallback_reason(&error_message) {
+            let next = {
+                let mut bench = fallback::bench();
+                let now = std::time::Instant::now();
+                bench.sit_out(&cur.product_id, why, &error_message, now);
+                backups.iter().find(|b| !bench.is_out(&b.product_id, now))
+            };
+            // Starting over on another model would repeat what the user
+            // already saw or a tool already did.
+            let shown = !shared.accumulated_text.lock_unpoisoned().is_empty()
+                || !shared.activities.lock_unpoisoned().is_empty()
+                || !shared.call_args.lock_unpoisoned().is_empty();
+            if let (Some(next), false) = (next, shown) {
+                crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
+                switch_model(shared, why, cur, next, &error_message).await;
+                cur = next;
+                continue;
             }
         }
         let exhausted = classify_provider_error_with_raw(&error_message, None) == ErrorClass::Transient;
@@ -1752,6 +1775,20 @@ async fn drive_durable_attempts(
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }
+}
+
+/// Move the turn to a backup model: tell the app which model answers now and
+/// why, in one plain line (THE-126).
+async fn switch_model(shared: &TurnShared, why: fallback::Reason, from: &RunModel, to: &RunModel, error: &str) {
+    llm_trace(
+        &shared.chat_id,
+        shared.turn(),
+        "backup_model",
+        json!({ "from": from.product_id, "to": to.product_id, "reason": format!("{why:?}"), "error": error }),
+    );
+    let _ = shared.send(to.meta.clone()).await;
+    let text = fallback::note(why, &from.model.name, &to.model.name);
+    let _ = shared.send(json!({ "type": "backup_model", "text": text, "from": from.product_id, "to": to.product_id })).await;
 }
 
 /// Bridge-level history compaction on the cheap tier (pre-run and overflow).
@@ -2036,6 +2073,40 @@ fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
 /// the first call of a run counts against the user's message quota and the
 /// rest are continuations. Version, OS and trigger feed the admin dashboard
 /// (versions in use, platforms, scheduled vs interactive use).
+/// One model a turn can run on: the chosen one or a backup (THE-126).
+struct RunModel {
+    /// The id the user picked: the settings value and the bench key.
+    product_id: String,
+    model: Model,
+    compaction: Model,
+    api_key: String,
+    /// The `meta` event that tells the app which model is answering.
+    meta: Value,
+}
+
+impl RunModel {
+    fn new(product_id: &str, r: &Resolved, tag: &RouterTag) -> Self {
+        // A plan only offers its own list, so summarize on the same model.
+        let compaction_id = if r.provider == crate::chatgpt::PROVIDER {
+            r.real_model_id.clone()
+        } else {
+            compaction_model_id(r.shape(), &r.real_model_id)
+        };
+        RunModel {
+            product_id: product_id.to_string(),
+            model: build_model(r, &r.real_model_id, Some(tag)),
+            compaction: build_model(r, &compaction_id, Some(tag)),
+            api_key: r.api_key.clone(),
+            meta: json!({
+                "type": "meta",
+                "provider": r.provider_display_name,
+                "resolved_model": r.real_model_id,
+                "upstream_provider": r.shape(),
+            }),
+        }
+    }
+}
+
 struct RouterTag<'a> {
     run_id: &'a str,
     chat_id: &'a str,
@@ -2401,16 +2472,18 @@ pub fn run_agent_turn(
             return;
         }
         let tag = RouterTag { run_id: &run_id, chat_id: &chat_id, project_id: &project_id, trigger: trigger_for(&run_id) };
-        let model = build_model(&resolved, &resolved.real_model_id, Some(&tag));
-        let compaction_model = {
-            // A plan only offers its own list, so summarize on the same model.
-            let id = if resolved.provider == crate::chatgpt::PROVIDER {
-                resolved.real_model_id.clone()
-            } else {
-                compaction_model_id(resolved.shape(), &resolved.real_model_id)
-            };
-            build_model(&resolved, &id, Some(&tag))
-        };
+        let chosen = RunModel::new(&model_id, &resolved, &tag);
+        // Backups the user has set up, in their order; unconfigured ones skip.
+        let backups: Vec<RunModel> = s
+            .backup_models
+            .iter()
+            .filter(|id| **id != model_id)
+            .filter_map(|id| {
+                let r = resolve_model(id, &s);
+                r.configured.then(|| RunModel::new(id, &r, &tag))
+            })
+            .collect();
+        let model = &chosen.model;
 
         // ── System prompt + built-in tools: the cached prefix ───────────
         let cwd = turn_cwd(&project_id);
@@ -2498,7 +2571,7 @@ pub fn run_agent_turn(
             }
             _ => &chat.messages[..],
         };
-        let history = history_to_messages(history_rows, &model);
+        let history = history_to_messages(history_rows, model);
 
         // `/command args` → the prompt it stands for (the chat keeps what was typed).
         let prompt_text = crate::commands::expand(&user_message).unwrap_or_else(|| user_message.clone());
@@ -2586,17 +2659,15 @@ pub fn run_agent_turn(
         {
             let tokens = hcompaction::estimate_context_tokens(&seed_history).tokens;
             if hcompaction::should_compact(tokens, model.context_window, &hcompaction::CompactionSettings::default()) {
-                if let Some(compacted) = compact_history(&shared, &compaction_model, &resolved.api_key, &stream_fn, &seed_history).await {
+                if let Some(compacted) = compact_history(&shared, &chosen.compaction, &chosen.api_key, &stream_fn, &seed_history).await {
                     seed_history = compacted;
                 }
             }
         }
         let compacted_on_overflow = drive_durable(
             &shared,
-            &model,
-            &model_id,
-            &compaction_model,
-            &resolved.api_key,
+            &chosen,
+            &backups,
             stream_fn,
             &system_prompt,
             prompt_message,
@@ -3857,23 +3928,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// A finished run must free its turn state. The lane's hooks hold
-    /// `shared`, so if `shared` kept the lane, the app's stream would never
-    /// close and every turn would leak its durable SQLite session.
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn finished_run_frees_its_turn_state_and_closes_the_stream() {
-        use crate::harness::test_support::{model, scripted_stream, Script};
-
-        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::env::var("ZWORK_HOME").ok();
-        let home = std::env::temp_dir().join(format!("zwork-turn-{}", uuid::Uuid::new_v4().simple()));
-        std::env::set_var("ZWORK_HOME", &home);
-
+    /// Turn state for a test chat in the current `ZWORK_HOME`.
+    fn test_shared(tx: mpsc::Sender<Value>) -> Arc<TurnShared> {
         let chat = chatstore::create("t", "m", "");
         let assistant_msg_id = chatstore::append_message(&chat.id, "assistant", json!("")).unwrap().id;
-        let (tx, mut rx) = mpsc::channel(100);
-        let shared = Arc::new(TurnShared {
+        Arc::new(TurnShared {
             chat_id: chat.id.clone(),
             run_id: "run-1".into(),
             cwd: ".".into(),
@@ -3898,7 +3957,143 @@ mod tests {
             last_delta_persist: Mutex::new(None),
             deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
+        })
+    }
+
+    fn test_run_model(product_id: &str, model: Model) -> RunModel {
+        let meta = json!({ "type": "meta", "resolved_model": model.id });
+        RunModel { product_id: product_id.into(), compaction: model.clone(), model, api_key: String::new(), meta }
+    }
+
+    /// Runs one turn on `chosen` with `backups` against `scripts` and returns
+    /// the model id each request went to, and every event the app got. With
+    /// `press_stop`, the first request presses Stop the way the app does.
+    #[allow(clippy::await_holding_lock)]
+    async fn run_with_backups(
+        chosen: &RunModel,
+        backups: &[RunModel],
+        scripts: Vec<crate::harness::test_support::Script>,
+        press_stop: bool,
+    ) -> (Vec<String>, Vec<Value>) {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-turn-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let (tx, mut rx) = mpsc::channel(100);
+        let shared = test_shared(tx);
+        let reader = tokio::spawn(async move {
+            let mut events = Vec::new();
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+            events
         });
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let inner = crate::harness::test_support::scripted_stream(scripts, Arc::new(std::sync::Mutex::new(Vec::new())));
+        let log = asked.clone();
+        let chat_id = shared.chat_id.clone();
+        let stream: StreamFn = Arc::new(move |model, ctx, opts| {
+            let first = {
+                let mut log = log.lock().unwrap();
+                log.push(model.id.clone());
+                log.len() == 1
+            };
+            let mut events = inner(model, ctx, opts);
+            if !(press_stop && first) {
+                return events;
+            }
+            let (tx, rx) = mpsc::channel(64);
+            let chat_id = chat_id.clone();
+            tokio::spawn(async move {
+                assert!(super::run_state::request_stop(&chat_id).await.requested, "Stop reached the open run");
+                while let Some(event) = events.recv().await {
+                    let _ = tx.send(event).await;
+                }
+            });
+            rx
+        });
+        drive_durable(&shared, chosen, backups, stream, "system", AgentMessage::user_text("hello"), Vec::new(), &[]).await;
+        drop(shared);
+        let events = tokio::time::timeout(std::time::Duration::from_secs(5), reader).await.unwrap().unwrap();
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        let asked = asked.lock().unwrap().clone();
+        (asked, events)
+    }
+
+    /// Out of credit on the chosen model: the backup answers, the app is told
+    /// which model and why, and the chosen model sits out.
+    #[tokio::test]
+    async fn backup_answers_when_the_chosen_model_is_out_of_credit() {
+        use crate::harness::test_support::{model, Script};
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let chosen = test_run_model(&format!("chosen-{id}"), model());
+        let backup = test_run_model(&format!("backup-{id}"), Model { id: "m2".into(), name: "Backup".into(), ..model() });
+
+        let (asked, events) = run_with_backups(
+            &chosen,
+            std::slice::from_ref(&backup),
+            vec![Script::Error("402 Insufficient balance".into()), Script::Text("hi from the backup".into())],
+            false,
+        )
+        .await;
+
+        assert_eq!(asked, ["m", "m2"]);
+        let note: Vec<_> = events.iter().filter(|e| e["type"] == "backup_model").collect();
+        assert_eq!(note.len(), 1, "{events:?}");
+        assert_eq!(note[0]["text"], "m is out of credit, so Backup answered this one.");
+        assert!(events.iter().any(|e| e["type"] == "meta" && e["resolved_model"] == "m2"), "{events:?}");
+        assert!(events.iter().any(|e| e["type"] == "delta"), "{events:?}");
+        assert!(!events.iter().any(|e| e["type"] == "error"), "{events:?}");
+        let now = std::time::Instant::now();
+        assert_eq!(fallback::bench().why_out(&chosen.product_id, now), Some(fallback::Reason::OutOfCredit));
+        assert_eq!(fallback::bench().why_out(&backup.product_id, now), None);
+
+        // The next turn starts on the backup without asking the chosen model.
+        let (asked, events) = run_with_backups(&chosen, std::slice::from_ref(&backup), vec![Script::Text("again".into())], false).await;
+        assert_eq!(asked, ["m2"]);
+        assert!(events.iter().any(|e| e["type"] == "backup_model"), "{events:?}");
+    }
+
+    /// Stop ends the turn even when its error reads like a rate limit, and a
+    /// rejected request fails as before: neither moves to a backup.
+    #[tokio::test]
+    async fn stop_or_a_rejected_request_never_switches() {
+        use crate::harness::test_support::{model, Script};
+        for script in [Script::Aborted("429 Too Many Requests".into()), Script::Error("400 Bad Request: Provider returned error".into())] {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let chosen = test_run_model(&format!("chosen-{id}"), model());
+            let backup = test_run_model(&format!("backup-{id}"), Model { id: "m2".into(), ..model() });
+
+            let press_stop = matches!(script, Script::Aborted(_));
+            let (asked, events) = run_with_backups(&chosen, std::slice::from_ref(&backup), vec![script], press_stop).await;
+
+            assert_eq!(asked, ["m"], "{events:?}");
+            assert!(!events.iter().any(|e| e["type"] == "backup_model"), "{events:?}");
+            assert_eq!(fallback::bench().why_out(&chosen.product_id, std::time::Instant::now()), None);
+        }
+    }
+
+    /// A finished run must free its turn state. The lane's hooks hold
+    /// `shared`, so if `shared` kept the lane, the app's stream would never
+    /// close and every turn would leak its durable SQLite session.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn finished_run_frees_its_turn_state_and_closes_the_stream() {
+        use crate::harness::test_support::{model, scripted_stream, Script};
+
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-turn-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let (tx, mut rx) = mpsc::channel(100);
+        let shared = test_shared(tx);
         // The app's side of the stream: reads until the sender is gone.
         let reader = tokio::spawn(async move {
             let mut events = Vec::new();
@@ -3911,7 +4106,7 @@ mod tests {
         let m = model();
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let stream = scripted_stream(vec![Script::Text("hello back".into())], requests.clone());
-        drive_durable(&shared, &m, "m", &m, "", stream, "system", AgentMessage::user_text("hello"), Vec::new(), &[]).await;
+        drive_durable(&shared, &test_run_model("m", m), &[], stream, "system", AgentMessage::user_text("hello"), Vec::new(), &[]).await;
         assert_eq!(requests.lock().unwrap().len(), 1, "the scripted reply ran");
 
         let weak = Arc::downgrade(&shared);

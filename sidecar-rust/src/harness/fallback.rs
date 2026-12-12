@@ -1,14 +1,14 @@
 //! Backup models (THE-126): when the chosen model can't answer for a reason
 //! retrying won't fix, the turn moves to the next model in the user's
-//! `backup_models` list. This module holds the rules. Wiring into the turn
-//! loop is a later step.
+//! `backup_models` list. This module holds the rules; `agent::harness_turn`
+//! applies them.
 //!
 //! Only provider-side failures switch: down, overloaded, rate limited, out of
 //! credit. A rejected request, a bad key, a refusal or the user's Stop never
 //! does. Callers pass only errored turns (`StopReason::Error`), never aborts.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -68,7 +68,13 @@ pub fn fallback_reason(error: &str) -> Option<Reason> {
 /// Models sitting out after a failure, in memory for this app run.
 #[derive(Debug, Default)]
 pub struct Bench {
-    out: HashMap<String, (Instant, u32)>,
+    out: HashMap<String, (Instant, u32, Reason)>,
+}
+
+/// The app's one bench, keyed by the model id the user picked.
+pub fn bench() -> MutexGuard<'static, Bench> {
+    static BENCH: LazyLock<Mutex<Bench>> = LazyLock::new(Mutex::default);
+    BENCH.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Bench {
@@ -77,13 +83,13 @@ impl Bench {
     /// for no credit, and 30 s doubling per failure in a row (to 10 minutes)
     /// when it's down or overloaded.
     pub fn sit_out(&mut self, model: &str, reason: Reason, error: &str, now: Instant) -> Duration {
-        let strikes = self.out.get(model).map_or(0, |(_, s)| *s) + 1;
+        let strikes = self.out.get(model).map_or(0, |(_, s, _)| *s) + 1;
         let wait = match reason {
             Reason::RateLimited => Duration::from_secs(server_wait_secs(error).unwrap_or(60)),
             Reason::OutOfCredit => Duration::from_secs(30 * 60),
             Reason::Down | Reason::Overloaded => Duration::from_secs((30u64 << (strikes - 1).min(5)).min(600)),
         };
-        self.out.insert(model.to_string(), (now + wait, strikes));
+        self.out.insert(model.to_string(), (now + wait, strikes, reason));
         wait
     }
 
@@ -93,7 +99,12 @@ impl Bench {
     }
 
     pub fn is_out(&self, model: &str, now: Instant) -> bool {
-        self.out.get(model).is_some_and(|(until, _)| now < *until)
+        self.why_out(model, now).is_some()
+    }
+
+    /// Why `model` is sitting out right now, if it is.
+    pub fn why_out(&self, model: &str, now: Instant) -> Option<Reason> {
+        self.out.get(model).filter(|(until, _, _)| now < *until).map(|(_, _, r)| *r)
     }
 
     /// The model to ask: the chosen one if it's in, else the first backup
@@ -181,6 +192,7 @@ mod tests {
         let backups = vec!["b".to_string(), "c".to_string()];
         assert_eq!(b.pick("a", &backups, t), Some("a"));
         b.sit_out("a", Reason::Down, "", t);
+        assert_eq!(b.why_out("a", t), Some(Reason::Down));
         assert_eq!(b.pick("a", &backups, t), Some("b"));
         b.sit_out("b", Reason::OutOfCredit, "", t);
         assert_eq!(b.pick("a", &backups, t), Some("c"));
