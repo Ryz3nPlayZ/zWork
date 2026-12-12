@@ -152,8 +152,25 @@ pub fn render_summary(message: &str, component: &str) -> (String, String) {
         && component.len() <= 60
         && component.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
     let suffix = if named { format!(" in {component}") } else { String::new() };
+    let message = without_http_body(&message);
     let head = message.split(['`', '"', '\'', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}']).next().unwrap_or("");
     (head.trim().to_string(), suffix)
+}
+
+/// The app's API calls fail as "500 Internal Server Error: <response body>"
+/// (optionally after "Error: "), and a body can be prose the scrubber keeps.
+/// Keep the status, drop the body.
+fn without_http_body(message: &str) -> &str {
+    let skip = match message.split_once(": ") {
+        Some((name, _)) if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()) => name.len() + 2,
+        _ => 0,
+    };
+    let rest = message[skip..].as_bytes();
+    let status = rest.len() >= 3 && rest[..3].iter().all(u8::is_ascii_digit) && rest.get(3).is_none_or(|b| *b == b' ' || *b == b':');
+    match message[skip..].find(": ") {
+        Some(i) if status => message[..skip + i].trim_end(),
+        _ => message,
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -272,6 +289,16 @@ mod tests {
         assert_eq!(m, "Error: Minified React error #31");
         assert_eq!(s, "", "not a component name");
         assert!(render_summary(&"y".repeat(5000), "").0.chars().count() <= 1000);
+    }
+
+    #[test]
+    fn api_failures_keep_the_status_and_drop_the_response_body() {
+        let msg = |m: &str| render_summary(m, "").0;
+        assert_eq!(msg("Error: 500 Internal Server Error: Dear Ana, your contract draft failed"), "Error: 500 Internal Server Error");
+        assert_eq!(msg("Error: 404 : no crew member named Bob"), "Error: 404");
+        assert_eq!(msg("422 Unprocessable Entity: bad body"), "422 Unprocessable Entity");
+        assert_eq!(msg("TypeError: x is undefined: really"), "TypeError: x is undefined: really", "not an HTTP status");
+        assert_eq!(msg("Error: 5000 rows: too many"), "Error: 5000 rows: too many", "not a status code");
     }
 
     #[test]
