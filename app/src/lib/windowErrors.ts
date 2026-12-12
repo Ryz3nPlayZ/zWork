@@ -14,10 +14,11 @@ export interface WindowError {
 }
 
 /** Errors that aren't ours to report: ResizeObserver's harmless loop
- *  warning, cross-origin "Script error.", and anything from a browser
- *  extension or another site's script. */
+ *  warning, cancelled fetches, cross-origin "Script error.", and anything
+ *  from a browser extension or another site's script. */
 export function isNoise(e: WindowError, origin: string): boolean {
   if (/ResizeObserver loop/i.test(e.message)) return true;
+  if (/^AbortError\b/.test(e.message)) return true;
   if (/^Script error\.?$/i.test(e.message.trim())) return true;
   if (EXTENSION.test(e.filename ?? "") || EXTENSION.test(e.stack ?? "")) return true;
   // Scheme and host compared by hand: URL().origin is "null" for tauri://.
@@ -31,7 +32,9 @@ export function windowErrorReporter(send: (r: ScreenCrash) => void, origin: stri
   const seen = new Set<string>();
   return (e: WindowError, where: "window" | "promise") => {
     if (!e.message || isNoise(e, origin)) return;
-    const message = e.message.slice(0, 1000);
+    // A bare ErrorEvent message reads "Uncaught Error: 500 ...": without the
+    // prefix, the backend sees the status and drops the response body.
+    const message = e.message.replace(/^Uncaught /, "").slice(0, 1000);
     const key = `${where}|${message}`;
     if (seen.has(key) || seen.size >= MAX_PER_LOAD) return;
     seen.add(key);

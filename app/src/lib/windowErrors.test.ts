@@ -32,6 +32,13 @@ group("errors outside React", () => {
     expect(send).toHaveBeenCalledTimes(20);
   });
 
+  it("skips cancelled fetches and drops the Uncaught prefix", () => {
+    expect(isNoise({ message: "AbortError: signal is aborted without reason" }, ORIGIN)).toBe(true);
+    const send = vi.fn();
+    windowErrorReporter(send, ORIGIN)({ message: "Uncaught Error: 500 Internal Server Error: body" }, "window");
+    expect(send).toHaveBeenCalledWith({ message: "Error: 500 Internal Server Error: body", component: "window" });
+  });
+
   it("names a rejected non-Error only by its type, never its contents", () => {
     expect(describe(new RangeError("bad")).message).toBe("RangeError: bad");
     expect(describe("Dear Ana, about the contract").message).toBe("Unhandled rejection: string");
