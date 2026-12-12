@@ -407,7 +407,7 @@ function useProjectsByRecent() {
 function HomePane() {
   // The web app is chat only; everything else lives in the desktop app.
   const demo = IS_WEB;
-  // Mail needs Google sign-in built into the app; without it the page is a dead end.
+  // Mail needs Google sign-in built into the app or a zWork Cloud sign-in (Gmail via Connected apps).
   // Remembered so the item doesn't pop in after launch.
   const [mailOn, setMailOn] = useState(() => localStorage.getItem("zwork.mailConfigured") === "1");
   useEffect(() => {

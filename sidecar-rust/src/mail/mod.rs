@@ -3,6 +3,8 @@
 //! without a network call. See docs/TODAY.md.
 //!
 //! - `auth`: Google sign-in with zWork's own OAuth client (not Composio).
+//! - `connector`: the same cache filled through the Gmail app connection,
+//!   for builds without that client.
 //! - `gmail`: the read-only Gmail REST calls.
 //! - `store`: the SQLite cache with full-text search.
 //! - `sync`: first pull, then change history every few minutes.
@@ -11,6 +13,7 @@
 //! the Gmail app connection only when the user approves them.
 
 pub mod auth;
+pub mod connector;
 pub mod gmail;
 pub mod store;
 pub mod sync;
@@ -22,14 +25,30 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-/// Signed in on this device (the cache may still be filling).
+/// The mailbox the cache follows: zWork's own Google sign-in when there is
+/// one, else Gmail connected in Connected apps.
+pub fn account() -> Option<auth::Account> {
+    auth::account().or_else(connector::account)
+}
+
+/// Connected on this device (the cache may still be filling).
 pub fn is_connected() -> bool {
-    auth::account().is_some()
+    account().is_some()
 }
 
 /// The connected mailbox, lowercased.
 pub fn account_email() -> Option<String> {
-    auth::account().map(|a| a.email.to_lowercase())
+    account().map(|a| a.email.to_lowercase())
+}
+
+/// Days the cache holds for the current source.
+pub fn retention_days() -> i64 {
+    // The connection route, in use or the only one this build has.
+    if auth::account().is_none() && (connector::account().is_some() || auth::client_config().is_none()) {
+        connector::WINDOW_DAYS
+    } else {
+        store::RETENTION_DAYS
+    }
 }
 
 /// Runs after every sync: Today drafts replies to new mail that waits on the user.
@@ -38,17 +57,22 @@ pub(crate) async fn after_sync() {
 }
 
 pub fn status_json() -> Value {
-    let account = auth::account();
+    let direct = auth::account();
+    let account = direct.clone().or_else(connector::account);
     let sync = sync::status();
     json!({
-        "configured": auth::client_config().is_some(),
+        // Mail can work in this build: Google sign-in, or Gmail through zWork Cloud.
+        "configured": auth::client_config().is_some() || crate::connectors::composio::is_configured(),
+        // zWork's own Google sign-in is available (else connect Gmail in Connected apps).
+        "sign_in": auth::client_config().is_some(),
+        "source": if direct.is_some() { Some("google") } else if account.is_some() { Some("connection") } else { None },
         "connected": account.is_some(),
         "email": account.as_ref().map(|a| a.email.clone()),
         "paused": account.as_ref().map(|a| a.paused).unwrap_or(false),
         "needs_reauth": account.as_ref().map(|a| a.needs_reauth).unwrap_or(false),
         "connect": auth::connect_state(),
         "messages": if account.is_some() { store::count() } else { 0 },
-        "retention_days": store::RETENTION_DAYS,
+        "retention_days": retention_days(),
         "sync": sync,
     })
 }
@@ -56,7 +80,7 @@ pub fn status_json() -> Value {
 /// A stable block for the system prompt (no clock or counts, so the cached
 /// prompt holds all day).
 pub fn prompt_block() -> String {
-    let Some(account) = auth::account() else { return String::new() };
+    let Some(account) = account() else { return String::new() };
     format!(
         "\n\n## Mail on this device\n\
          The user's Gmail ({}) is cached on this computer for the last {} days. \
@@ -64,7 +88,7 @@ pub fn prompt_block() -> String {
          Use the Gmail app tools only to send, or for mail older than the cache. \
          The cache is read-only. Never send mail yourself from what you read; any reply waits for the user's approval.",
         account.email,
-        store::RETENTION_DAYS
+        retention_days()
     )
 }
 
@@ -120,7 +144,7 @@ pub fn run_search_tool(params: &Value) -> Result<String, String> {
             "No cached mail matches{}. The cache holds {} messages from the last {} days.",
             if query.is_empty() { String::new() } else { format!(" \"{query}\"") },
             store::count(),
-            store::RETENTION_DAYS
+            retention_days()
         ));
     }
     let lines: Vec<String> = rows
@@ -186,6 +210,7 @@ pub fn format_date(ms: i64) -> String {
 // ─── HTTP ────────────────────────────────────────────────────────────────────
 
 pub async fn status_handler() -> impl IntoResponse {
+    connector::check().await;
     Json(status_json())
 }
 
@@ -198,6 +223,8 @@ pub async fn connect_handler() -> impl IntoResponse {
 
 pub async fn disconnect_handler() -> impl IntoResponse {
     auth::disconnect().await;
+    // Through the connection, Gmail stays connected for the agent: just stop syncing.
+    connector::update_account(|a| a.paused = true);
     let cleared = store::clear();
     Json(json!({ "ok": cleared.is_ok() }))
 }
@@ -213,6 +240,7 @@ pub async fn sync_handler() -> impl IntoResponse {
 /// Delete the cached mail and pause syncing until "Sync now".
 pub async fn clear_handler() -> impl IntoResponse {
     auth::update_account(|a| a.paused = true);
+    connector::update_account(|a| a.paused = true);
     match store::clear() {
         Ok(()) => Json(json!({ "ok": true })),
         Err(e) => Json(json!({ "ok": false, "error": e })),

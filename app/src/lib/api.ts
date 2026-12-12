@@ -458,8 +458,12 @@ export interface InboxItem {
 // --- Mail cache, Today and Notes ---
 
 export interface MailStatus {
-  /** This build knows zWork's Google OAuth client. */
+  /** Mail can work here: zWork's own Google sign-in, or Gmail through Connected apps (zWork Cloud). */
   configured: boolean;
+  /** zWork's own Google sign-in is available; otherwise Mail follows Gmail in Connected apps. */
+  sign_in: boolean;
+  /** Where the cached mail comes from. */
+  source: "google" | "connection" | null;
   connected: boolean;
   email: string | null;
   paused: boolean;
