@@ -3,7 +3,7 @@
 // in the crew and takes the template out of the gallery.
 import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
-import { openApp, shot as rawShot } from "./helpers";
+import { openApp, removeCrew, shot as rawShot } from "./helpers";
 import { CREW_TEMPLATES } from "../src/components/crew/crewTemplates";
 
 // Screenshots wait for fades and avatar images, so the reviewer sees the final frame.
@@ -21,6 +21,10 @@ const cases = [
   { name: "Chief of Staff", dark: false, size: { width: 1280, height: 800 } },
   { name: "Bookkeeper", dark: true, size: { width: 760, height: 560 } },
 ];
+
+// The backend keeps one crew for the whole run, and CI retries a failed test
+// against it, so each test first removes the members this file adds.
+test.beforeEach(({ request }) => removeCrew(request, [...cases.map((c) => c.name), "Hiring helper"]));
 
 for (const c of cases) {
   test(`a ready-made member can be added (${c.dark ? "dark, small window" : "light"})`, async ({ page }, testInfo) => {

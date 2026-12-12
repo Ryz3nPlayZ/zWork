@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { expect, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 /**
  * Opens zWork fresh (browser dev mode: no sign-in, no onboarding) and waits for
@@ -87,4 +87,21 @@ export async function expectInsideViewport(page: Page, el: Locator, what: string
     b.x + b.width > vp.width + 1 && `right edge is ${Math.round(b.x + b.width - vp.width)}px off screen`,
   ].filter(Boolean);
   expect(off, `${what} is cut off`).toEqual([]);
+}
+
+/**
+ * Removes the crew members with these names. The backend keeps one crew for the
+ * whole run, so a crew test calls this first and a retry starts from the same crew.
+ */
+export async function removeCrew(request: APIRequestContext, names: string[]) {
+  const backend = `http://127.0.0.1:${process.env.E2E_BACKEND_PORT || 8799}`;
+  const headers = { "x-zwork-token": process.env.E2E_TOKEN || "e2e" };
+  const wanted = new Set(names.map((n) => n.toLowerCase()));
+  const res = await request.get(`${backend}/api/crew`, { headers });
+  expect(res.ok(), "list crew").toBe(true);
+  for (const m of (await res.json()) as { id: string; name: string }[]) {
+    if (!wanted.has(m.name.toLowerCase())) continue;
+    const del = await request.delete(`${backend}/api/crew/${m.id}`, { headers });
+    expect(del.ok(), `remove ${m.name}`).toBe(true);
+  }
 }
