@@ -3,6 +3,7 @@
 //! and the earnings and economic calendars. Keyless, but it wants a browser-like
 //! user agent and an Accept header.
 
+use crate::http_body::{self, CappedBody};
 use super::{cached, fail, num, Params};
 use axum::{extract::Query, response::IntoResponse, Json};
 use chrono::{Datelike, Duration as Days, NaiveDate, Weekday};
@@ -24,7 +25,7 @@ async fn nq(path: String, ttl_secs: u64) -> Result<Value, String> {
             super::back_off(&url);
             return Err("Nasdaq asked zWork to slow down. Try again in a minute.".into());
         }
-        let v: Value = resp.json().await.map_err(|e| format!("Nasdaq sent something unreadable: {e}"))?;
+        let v: Value = resp.json_capped(http_body::API).await.map_err(|e| format!("Nasdaq sent something unreadable: {e}"))?;
         if v["data"].is_null() {
             return Err("Nasdaq has no data for that.".into());
         }

@@ -5,6 +5,7 @@
 //! the history of changes since a history id. `ZWORK_GMAIL_API_BASE` points
 //! it at a local mock server in tests.
 
+use crate::http_body::{self, CappedBody};
 use base64::Engine;
 use serde_json::Value;
 
@@ -92,7 +93,7 @@ async fn get(token: &str, path: &str, query: &[(&str, String)]) -> Result<Value,
         };
         let status = res.status().as_u16();
         match status {
-            200..=299 => return res.json::<Value>().await.map_err(|e| GmailError::Other(e.to_string())),
+            200..=299 => return res.json_capped::<Value>(http_body::LARGE).await.map_err(|e| GmailError::Other(e.to_string())),
             401 => return Err(GmailError::Unauthorized),
             404 if path.starts_with("/history") => return Err(GmailError::HistoryGone),
             429 | 500..=599 if attempt < 4 => {
@@ -107,7 +108,7 @@ async fn get(token: &str, path: &str, query: &[(&str, String)]) -> Result<Value,
                 delay *= 2;
             }
             _ => {
-                let body = res.text().await.unwrap_or_default();
+                let body = res.error_text().await;
                 return Err(GmailError::Other(describe_error(status, &body)));
             }
         }

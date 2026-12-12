@@ -1,3 +1,4 @@
+use crate::http_body::{self, CappedBody};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -72,7 +73,7 @@ async fn exa_search(query: &str, max_results: usize) -> Option<String> {
         tracing::warn!("web_search: exa returned {}, falling back to Google News", resp.status());
         return None;
     }
-    parse_exa_reply(&resp.text().await.ok()?)
+    parse_exa_reply(&resp.text_capped(http_body::API).await.ok()?)
 }
 
 pub async fn execute_web_search(params: &Value) -> Result<String, String> {
@@ -98,7 +99,7 @@ async fn duckduckgo(query: &str, max_results: usize) -> Option<String> {
         .query(&[("q", query)])
         .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15")
         .send().await.ok()?
-        .text().await.ok()?;
+        .text_capped(http_body::API).await.ok()?;
     parse_duckduckgo(&html, max_results)
 }
 
@@ -149,7 +150,7 @@ async fn google_news(query: &str, max_results: usize) -> Result<String, String> 
         .await
         .map_err(|e| format!("Failed to connect to search engine: {}", e))?;
         
-    let xml = resp.text()
+    let xml = resp.text_capped(http_body::API)
         .await
         .map_err(|e| format!("Failed to read search response: {}", e))?;
         

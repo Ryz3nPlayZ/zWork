@@ -6,6 +6,7 @@ use axum::{
     routing::{delete, get, patch, post, put},
     Router,
 };
+use http_body::CappedBody;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::{Client, Url};
@@ -25,6 +26,7 @@ use uuid::Uuid;
 
 mod admin_insights;
 mod client_ip;
+mod http_body;
 mod log_reports;
 mod error_reports;
 
@@ -692,7 +694,7 @@ async fn classify_needs_strong_model(state: &AppState, text: &str) -> (bool, Opt
         .send()
         .await;
     let Ok(resp) = resp else { return (false, None) };
-    let Ok(json) = resp.json::<Value>().await else { return (false, None) };
+    let Ok(json) = resp.json_capped::<Value>(http_body::SMALL).await else { return (false, None) };
     let verdict = json
         .pointer("/choices/0/message/content")
         .and_then(|c| c.as_str())
@@ -2262,7 +2264,7 @@ async fn session_user_from_cookie(state: &AppState, headers: &HeaderMap) -> Opti
         return None;
     }
 
-    let body = response.text().await.ok()?;
+    let body = response.text_capped(http_body::SMALL).await.ok()?;
     let trimmed = body.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return None;
@@ -2661,7 +2663,7 @@ async fn better_auth_sign_in_email(
     if !response.status().is_success() {
         let status =
             StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let body = response.text().await.unwrap_or_default();
+        let body = response.error_text().await;
         return Err((status, body));
     }
 
@@ -2686,11 +2688,11 @@ async fn better_auth_sign_in_email(
     if !session_response.status().is_success() {
         let status = StatusCode::from_u16(session_response.status().as_u16())
             .unwrap_or(StatusCode::BAD_GATEWAY);
-        let body = session_response.text().await.unwrap_or_default();
+        let body = session_response.error_text().await;
         return Err((status, body));
     }
 
-    let body = session_response.text().await.unwrap_or_default();
+    let body = session_response.text_capped(http_body::SMALL).await.unwrap_or_default();
     let session = serde_json::from_str::<BetterAuthSession>(&body).map_err(|_| {
         (
             StatusCode::BAD_GATEWAY,
@@ -2737,7 +2739,7 @@ async fn better_auth_sign_up_email(
     } else {
         let status =
             StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let body = response.text().await.unwrap_or_default();
+        let body = response.error_text().await;
         Err((status, body))
     }
 }
@@ -3585,7 +3587,7 @@ async fn ai_proxy(
             Ok(resp) if !resp.status().is_success() => {
                 let status = resp.status();
                 let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
-                let text = resp.text().await.unwrap_or_default();
+                let text = resp.error_text().await;
                 note_free_failure(model_name, status, reset.as_deref(), &text);
                 let detail = text.chars().take(500).collect::<String>();
                 Some((Some(status.as_u16() as i32), "upstream_error", format!("{}:{} {} {}", provider.name, model_name, status.as_u16(), detail)))
@@ -3864,7 +3866,7 @@ async fn image_generate(
     let (status, json) = match result {
         Ok(resp) => {
             let status = resp.status();
-            (status, resp.json::<Value>().await.unwrap_or(Value::Null))
+            (status, resp.json_capped::<Value>(http_body::LARGE).await.unwrap_or(Value::Null))
         }
         Err(_) => (StatusCode::BAD_GATEWAY, Value::Null),
     };
@@ -4053,7 +4055,7 @@ async fn ai_proxy_anthropic(
                     Ok(resp) => {
                         let status = resp.status();
                         let reset = resp.headers().get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
-                        let text = resp.text().await.unwrap_or_default();
+                        let text = resp.error_text().await;
                         note_free_failure(model_name, status, reset.as_deref(), &text);
                         let detail = text.chars().take(500).collect::<String>();
                         tracing::warn!("Anthropic-shape upstream {}:{} returned {} {}", provider.name, model_name, status.as_u16(), detail);
@@ -4270,9 +4272,8 @@ async fn demo_chat(
     let status = resp.status();
     if !status.is_success() {
         let detail = resp
-            .text()
+            .error_text()
             .await
-            .unwrap_or_default()
             .chars()
             .take(300)
             .collect::<String>();
@@ -4444,11 +4445,11 @@ async fn ensure_stripe_customer(
         })?;
 
     if !response.status().is_success() {
-        let detail = response.text().await.unwrap_or_default();
+        let detail = response.error_text().await;
         return Err((StatusCode::BAD_GATEWAY, detail));
     }
 
-    let payload: Value = response.json().await.map_err(|_| {
+    let payload: Value = response.json_capped(http_body::API).await.map_err(|_| {
         (
             StatusCode::BAD_GATEWAY,
             "stripe_customer_payload_invalid".to_string(),
@@ -4695,11 +4696,11 @@ async fn billing_checkout(
         })?;
 
     if !response.status().is_success() {
-        let detail = response.text().await.unwrap_or_default();
+        let detail = response.error_text().await;
         return Err((StatusCode::BAD_GATEWAY, detail));
     }
 
-    let payload: Value = response.json().await.map_err(|_| {
+    let payload: Value = response.json_capped(http_body::API).await.map_err(|_| {
         (
             StatusCode::BAD_GATEWAY,
             "stripe_checkout_payload_invalid".to_string(),
@@ -4770,11 +4771,11 @@ async fn billing_portal(
         })?;
 
     if !response.status().is_success() {
-        let detail = response.text().await.unwrap_or_default();
+        let detail = response.error_text().await;
         return Err((StatusCode::BAD_GATEWAY, detail));
     }
 
-    let payload: Value = response.json().await.map_err(|_| {
+    let payload: Value = response.json_capped(http_body::API).await.map_err(|_| {
         (
             StatusCode::BAD_GATEWAY,
             "stripe_portal_payload_invalid".to_string(),
@@ -6204,7 +6205,7 @@ async fn compute_current_mrr(state: &AppState) -> (f64, i64) {
             warn!("Stripe MRR query non-2xx: {}", resp.status());
             return (0.0, 0);
         }
-        let body: Value = match resp.json().await {
+        let body: Value = match resp.json_capped(http_body::API).await {
             Ok(v) => v,
             Err(e) => {
                 warn!("Stripe MRR query json decode failed: {e}");
@@ -7088,7 +7089,7 @@ async fn composio_status(
                     .await
                 {
                     if resp.status().is_success() {
-                        if let Ok(body) = resp.json::<Value>().await {
+                        if let Ok(body) = resp.json_capped::<Value>(http_body::API).await {
                             let items = body
                                 .get("items")
                                 .and_then(|v| v.as_array())
@@ -7160,13 +7161,13 @@ async fn composio_accounts(
 
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp.error_text().await;
         tracing::warn!("Composio accounts failed: {} {}", status, body);
         return Err((StatusCode::BAD_GATEWAY, "composio_accounts_failed".into()));
     }
 
     let composio_body: Value = resp
-        .json()
+        .json_capped(http_body::API)
         .await
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_invalid_response".into()))?;
 
@@ -7253,7 +7254,7 @@ async fn composio_connect(
     }
 
     let auth_configs_body: Value = auth_configs_resp
-        .json()
+        .json_capped(http_body::API)
         .await
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_invalid_response".into()))?;
 
@@ -7293,7 +7294,7 @@ async fn composio_connect(
 
     if !link_resp.status().is_success() {
         let status = link_resp.status().as_u16();
-        let text = link_resp.text().await.unwrap_or_default();
+        let text = link_resp.error_text().await;
         tracing::warn!("Composio link failed: {} {}", status, text);
         return Err((
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -7302,7 +7303,7 @@ async fn composio_connect(
     }
 
     let link_data: Value = link_resp
-        .json()
+        .json_capped(http_body::SMALL)
         .await
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_invalid_link_response".into()))?;
 
@@ -7348,7 +7349,7 @@ async fn composio_disconnect(
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_unreachable".into()))?;
 
     let composio_body: Value = resp
-        .json()
+        .json_capped(http_body::API)
         .await
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_invalid_response".into()))?;
 
@@ -7499,7 +7500,7 @@ async fn composio_catalog(
             return Err((StatusCode::BAD_GATEWAY, "composio_catalog_failed".into()));
         }
         let page: Value = resp
-            .json()
+            .json_capped(http_body::API)
             .await
             .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_invalid_response".into()))?;
         if let Some(items) = page.get("items").and_then(|v| v.as_array()) {
@@ -7541,7 +7542,7 @@ async fn create_managed_auth_config(state: &AppState, slug: &str) -> Option<Stri
         tracing::warn!("Composio managed auth config for {} failed: {}", slug, resp.status());
         return None;
     }
-    let body: Value = resp.json().await.ok()?;
+    let body: Value = resp.json_capped(http_body::SMALL).await.ok()?;
     body.get("auth_config")
         .and_then(|a| a.get("id"))
         .or_else(|| body.get("id"))
@@ -7579,7 +7580,7 @@ async fn composio_tools(
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_unreachable".into()))?;
 
     let composio_body: Value = resp
-        .json()
+        .json_capped(http_body::API)
         .await
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_invalid_response".into()))?;
 
@@ -7631,7 +7632,7 @@ async fn composio_tools(
 
         if !tools_resp.status().is_success() {
             let status = tools_resp.status();
-            let body = tools_resp.text().await.unwrap_or_default();
+            let body = tools_resp.error_text().await;
             tracing::warn!(
                 "Composio tools non-success for {}: {} {}",
                 app,
@@ -7641,7 +7642,7 @@ async fn composio_tools(
             continue;
         }
 
-        let tools_body: Value = match tools_resp.json().await {
+        let tools_body: Value = match tools_resp.json_capped(http_body::API).await {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("Composio tools JSON parse failed for {}: {}", app, e);
@@ -7732,20 +7733,31 @@ async fn composio_execute(
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_unreachable".into()))?;
 
     let resp_status = resp.status();
-    let resp_text = resp.text().await.unwrap_or_default();
-
+    let resp_text = resp.text_capped(http_body::LARGE).await;
     if !resp_status.is_success() {
-        tracing::warn!("Composio execute {} failed: {}", slug, resp_text.chars().take(200).collect::<String>());
-        return Ok(Json(serde_json::json!({
-            "isError": true,
-            "content": [{"type": "text", "text": format!("Composio error: {}", resp_text.chars().take(500).collect::<String>())}]
-        })));
+        let text = resp_text.as_deref().unwrap_or_default();
+        tracing::warn!("Composio execute {} failed: {}", slug, text.chars().take(200).collect::<String>());
     }
+    Ok(Json(composio_execute_reply(resp_status.is_success(), resp_text)))
+}
 
-    Ok(Json(serde_json::json!({
-        "isError": false,
-        "content": [{"type": "text", "text": resp_text}]
-    })))
+/// The tool result for the agent. A reply that couldn't be read (too large,
+/// cut off) is an error, never an empty success.
+fn composio_execute_reply(ok: bool, text: Result<String, http_body::BodyError>) -> Value {
+    match (ok, text) {
+        (true, Ok(text)) => serde_json::json!({
+            "isError": false,
+            "content": [{"type": "text", "text": text}]
+        }),
+        (false, Ok(text)) => serde_json::json!({
+            "isError": true,
+            "content": [{"type": "text", "text": format!("Composio error: {}", text.chars().take(500).collect::<String>())}]
+        }),
+        (_, Err(e)) => serde_json::json!({
+            "isError": true,
+            "content": [{"type": "text", "text": format!("Composio error: {e}")}]
+        }),
+    }
 }
 
 /// OAuth callback endpoint that receives the redirect after a user
@@ -8060,7 +8072,7 @@ async fn desktop_google_callback(
     }
 
     let token_payload = token_response
-        .json::<GoogleTokenResponse>()
+        .json_capped::<GoogleTokenResponse>(http_body::SMALL)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
 
@@ -8083,7 +8095,7 @@ async fn desktop_google_callback(
     }
 
     let google_user = userinfo_response
-        .json::<GoogleUserInfo>()
+        .json_capped::<GoogleUserInfo>(http_body::SMALL)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
 
@@ -9195,6 +9207,16 @@ async fn main() {
 #[cfg(test)]
 mod router_tests {
     use super::*;
+
+    #[test]
+    fn composio_execute_reports_an_unreadable_reply_as_an_error() {
+        let too_big = composio_execute_reply(true, Err(http_body::BodyError::TooLarge(http_body::LARGE)));
+        assert_eq!(too_big["isError"], true);
+        assert_eq!(too_big["content"][0]["text"], "Composio error: reply over 32 MB, stopped reading");
+        let fine = composio_execute_reply(true, Ok("done".into()));
+        assert_eq!((fine["isError"].clone(), fine["content"][0]["text"].clone()), (false.into(), "done".into()));
+        assert_eq!(composio_execute_reply(false, Ok("nope".into()))["isError"], true);
+    }
 
     fn team_user(access: bool, accepted: bool) -> AppUser {
         AppUser {

@@ -6,6 +6,7 @@
 //! local sidecar only forwards the user's `zwork_router` bearer token — the
 //! cloud service (`cloud-src/api`) owns the real Composio SDK interaction.
 
+use crate::http_body::{self, CappedBody};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -72,7 +73,7 @@ pub async fn status() -> Value {
         }
     };
     match client.get(format!("{}/status", cloud_base())).send().await {
-        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.unwrap_or_else(|_| {
+        Ok(resp) if resp.status().is_success() => resp.json_capped::<Value>(http_body::API).await.unwrap_or_else(|_| {
             json!({
                 "enabled": true, "configured": true, "available": true,
                 "connected_apps": [], "tool_count": 0, "user_id": "",
@@ -96,7 +97,7 @@ pub async fn accounts() -> Value {
         .await
     {
         Ok(resp) if resp.status().is_success() => resp
-            .json::<Value>()
+            .json_capped::<Value>(http_body::API)
             .await
             .unwrap_or_else(|_| json!({ "accounts": [] })),
         _ => json!({ "accounts": [] }),
@@ -118,7 +119,7 @@ pub async fn connect(app: &str) -> Result<Value, String> {
         .map_err(|e| format!("Failed to reach zWork Cloud: {}", e))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp.error_text().await;
         // Translate the cloud's structured errors into a user-facing message.
         if status.as_u16() == 404 || body.contains("auth_config_not_found") {
             return Err(format!(
@@ -133,7 +134,7 @@ pub async fn connect(app: &str) -> Result<Value, String> {
             body.chars().take(200).collect::<String>()
         ));
     }
-    resp.json::<Value>()
+    resp.json_capped::<Value>(http_body::SMALL)
         .await
         .map_err(|e| format!("Invalid response from zWork Cloud: {}", e))
 }
@@ -155,7 +156,7 @@ pub async fn disconnect(app: &str) -> Result<Value, String> {
             resp.status().as_u16()
         ));
     }
-    resp.json::<Value>()
+    resp.json_capped::<Value>(http_body::SMALL)
         .await
         .map_err(|e| format!("Invalid response from zWork Cloud: {}", e))
 }
@@ -339,7 +340,7 @@ pub async fn catalog() -> Value {
     }
     let live = match authed_client() {
         Some(client) => match client.get(format!("{}/catalog", cloud_base())).send().await {
-            Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok().and_then(tidy_catalog),
+            Ok(resp) if resp.status().is_success() => resp.json_capped::<Value>(http_body::API).await.ok().and_then(tidy_catalog),
             _ => None,
         },
         None => None,
@@ -507,9 +508,18 @@ pub async fn all_tool_schemas() -> Vec<Value> {
     if !resp.status().is_success() {
         return Vec::new();
     }
-    let body: Value = match resp.json().await {
+    // Every connected app's tools in one reply, so it gets the large cap.
+    let body: Value = match resp.json_capped(http_body::LARGE).await {
         Ok(v) => v,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            let kind = match e {
+                http_body::BodyError::TooLarge(_) => "too large",
+                http_body::BodyError::Read(_) => "read failed",
+                http_body::BodyError::Json(_) => "not JSON",
+            };
+            eprintln!("[composio] tool list unusable ({kind}): {e}");
+            return Vec::new();
+        }
     };
     let tools = body
         .get("tools")
@@ -845,7 +855,7 @@ pub async fn call_tool(prefixed_name: &str, params: Value) -> Value {
     let params = apply_gmail_defaults(slug, params);
 
     let raw = match client.post(&endpoint).json(&params).send().await {
-        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+        Ok(resp) if resp.status().is_success() => match resp.json_capped::<Value>(http_body::LARGE).await {
             Ok(v) => v,
             Err(_) => {
                 return json!({
@@ -856,7 +866,7 @@ pub async fn call_tool(prefixed_name: &str, params: Value) -> Value {
         },
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = resp.error_text().await;
             return json!({
                 "isError": true,
                 "content": [{ "type": "text", "text":
@@ -910,7 +920,7 @@ pub async fn execute_raw(slug: &str, params: Value) -> Result<Value, String> {
     if !status.is_success() {
         return Err(format!("{slug}: {}", status.as_u16()));
     }
-    let raw = unwrap_proxy_reply(resp.json::<Value>().await.map_err(|e| e.to_string())?);
+    let raw = unwrap_proxy_reply(resp.json_capped::<Value>(http_body::LARGE).await.map_err(|e| e.to_string())?);
     if raw.get("isError").and_then(|v| v.as_bool()) == Some(true)
         || raw.get("successful").and_then(|v| v.as_bool()) == Some(false)
     {

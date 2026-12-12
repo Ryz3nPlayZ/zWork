@@ -7,6 +7,7 @@
 //! Switched off until OpenAI confirms zWork may offer it (it sells a paid
 //! plan): docs/research/subscription-signin-terms.md.
 
+use crate::http_body::{self, CappedBody};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -205,7 +206,7 @@ async fn token_request(form: &[(&str, &str)]) -> Result<Tokens, String> {
         .await
         .map_err(|e| format!("network error: {e}"))?;
     let status = res.status();
-    let body: Value = res.json().await.unwrap_or(Value::Null);
+    let body: Value = res.json_capped(http_body::SMALL).await.unwrap_or(Value::Null);
     if !status.is_success() {
         let code = body["error"]
             .as_str()
@@ -318,7 +319,7 @@ async fn refresh_models() -> Result<(), String> {
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("Couldn't read your ChatGPT models: {e}"))?
-        .json()
+        .json_capped(http_body::API)
         .await
         .map_err(|e| e.to_string())?;
     let _writer = WRITER.lock().await;
@@ -575,7 +576,7 @@ async fn verify_id_token(id_token: &str, client_id: &str, nonce: &str) -> Result
     };
     let discovery: Value = fetch(DISCOVERY_URL.into())
         .await?
-        .json()
+        .json_capped(http_body::SMALL)
         .await
         .map_err(|_| BAD)?;
     let jwks_uri = discovery["jwks_uri"]
@@ -584,7 +585,7 @@ async fn verify_id_token(id_token: &str, client_id: &str, nonce: &str) -> Result
         .ok_or(BAD)?;
     let keys: JwkSet = fetch(jwks_uri.into())
         .await?
-        .json()
+        .json_capped(http_body::SMALL)
         .await
         .map_err(|_| BAD)?;
     let header = decode_header(id_token).map_err(|_| BAD)?;
@@ -620,7 +621,7 @@ async fn sign_out() -> Result<(), String> {
     if s.signed_in() {
         // Best effort: forgetting the tokens locally is what matters.
         if let Ok(res) = http().get(DISCOVERY_URL).send().await {
-            let discovery: Value = res.json().await.unwrap_or(Value::Null);
+            let discovery: Value = res.json_capped(http_body::SMALL).await.unwrap_or(Value::Null);
             if let Some(url) = discovery["revocation_endpoint"]
                 .as_str()
                 .filter(|u| u.starts_with("https://"))

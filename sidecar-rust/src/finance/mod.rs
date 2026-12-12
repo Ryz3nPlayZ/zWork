@@ -7,6 +7,7 @@ pub mod portfolio;
 pub mod statements;
 pub mod universe;
 
+use crate::http_body::{self, CappedBody};
 use axum::{extract::Query, http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -114,7 +115,7 @@ pub async fn get_json(url: &str, ua: &str) -> Result<Value, String> {
     if !resp.status().is_success() {
         return Err(format!("The market data service answered {}", resp.status()));
     }
-    resp.json().await.map_err(|e| e.to_string())
+    resp.json_capped(http_body::API).await.map_err(|e| e.to_string())
 }
 
 /// Tickers go into URLs, so only the characters tickers use (`BRK-B`, `^GSPC`, `EURUSD=X`, `VOD.L`).
@@ -375,7 +376,7 @@ pub async fn news(query: &str, max: usize) -> Result<Vec<Value>, String> {
     let key = url.to_string();
     let v = cached(&key, Duration::from_secs(600), || async move {
         let resp = http("zWork/1.0 (+https://tryzwork.app)").get(url).send().await.map_err(|e| format!("Couldn't reach the news feed: {e}"))?;
-        let xml = resp.text().await.map_err(|e| e.to_string())?;
+        let xml = resp.text_capped(http_body::API).await.map_err(|e| e.to_string())?;
         Ok(json!(parse_news_rss(&xml, 30)))
     })
     .await?;
