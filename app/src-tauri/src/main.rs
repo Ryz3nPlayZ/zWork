@@ -949,7 +949,7 @@ fn save_file_name(name: &str) -> String {
     std::path::Path::new(name)
         .file_name()
         .and_then(|n| n.to_str())
-        .filter(|n| !n.trim().is_empty())
+        .filter(|n| !n.trim().trim_matches('.').is_empty())
         .unwrap_or("crew-member.md")
         .to_string()
 }
@@ -977,6 +977,15 @@ mod save_file_name_tests {
         assert_eq!(save_file_name(""), "crew-member.md");
         assert_eq!(save_file_name(".."), "crew-member.md");
         assert_eq!(save_file_name("folder/"), "folder");
+        assert_eq!(save_file_name("..."), "crew-member.md");
+        assert_eq!(save_file_name(" . "), "crew-member.md");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drops_windows_folders() {
+        assert_eq!(save_file_name(r"..\..\Startup\run.md"), "run.md");
+        assert_eq!(save_file_name(r"C:\Users\me\x.md"), "x.md");
     }
 }
 
