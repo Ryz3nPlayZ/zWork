@@ -99,10 +99,10 @@ pub fn delete_api_key(credential: &str) {
     let _ = set_api_key(credential, "");
 }
 
-/// Resolve the known credentials at settings-load time: file first, then the
-/// legacy in-place `api_keys` map from settings.json. A key found only in the
-/// legacy map is written into the file immediately so the plaintext-in-
-/// settings copy can eventually go away.
+/// Resolve the known credentials at settings-load time. A key still in plain
+/// text in settings.json wins over the file's: it is either from before the
+/// file existed or was saved while the file couldn't be written, so it is the
+/// newer one. It is moved into the file right away so the plaintext copy can go.
 pub fn load_api_keys(credentials: &HashMap<String, String>) -> HashMap<String, String> {
     let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut file_secrets, can_write) = match read_file_secrets() {
@@ -120,19 +120,15 @@ pub fn load_api_keys(credentials: &HashMap<String, String>) -> HashMap<String, S
         return out;
     }
     let mut changed = false;
-    for credential in credentials.keys() {
-        if let Some(val) = file_secrets.get(credential) {
-            if !val.is_empty() {
-                out.insert(credential.clone(), val.clone());
-                continue;
-            }
-        }
-        if let Some(legacy) = credentials.get(credential) {
-            if !legacy.is_empty() {
-                out.insert(credential.clone(), legacy.clone());
+    for (credential, legacy) in credentials {
+        if !legacy.is_empty() {
+            out.insert(credential.clone(), legacy.clone());
+            if file_secrets.get(credential) != Some(legacy) {
                 file_secrets.insert(credential.clone(), legacy.clone());
                 changed = true;
             }
+        } else if let Some(val) = file_secrets.get(credential).filter(|v| !v.is_empty()) {
+            out.insert(credential.clone(), val.clone());
         }
     }
     if changed && can_write {
@@ -171,15 +167,16 @@ mod tests {
         assert_eq!(get_api_key("openai"), "sk-keep");
         assert_eq!(get_api_key("groq"), "");
 
-        // load_api_keys: file hit wins, legacy-only key migrates into the
-        // file and survives a fresh load.
+        // load_api_keys: a plaintext key in settings.json is the newer one, so it
+        // wins and moves into the file; legacy-only keys migrate and survive a fresh load.
         set_api_key("zai", "zai-from-file");
         let mut credentials = HashMap::new();
         credentials.insert("zai".to_string(), "zai-from-legacy".to_string());
         credentials.insert("deepseek".to_string(), "ds-from-legacy".to_string());
         credentials.insert("ollama".to_string(), String::new());
         let loaded = load_api_keys(&credentials);
-        assert_eq!(loaded.get("zai").unwrap(), "zai-from-file");
+        assert_eq!(loaded.get("zai").unwrap(), "zai-from-legacy");
+        assert_eq!(get_api_key("zai"), "zai-from-legacy");
         assert_eq!(loaded.get("deepseek").unwrap(), "ds-from-legacy");
         assert!(!loaded.contains_key("ollama"));
         // Legacy key is now durable in the file even with an empty legacy map.

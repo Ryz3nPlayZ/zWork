@@ -1028,6 +1028,21 @@ mod damaged_file_tests {
             assert_eq!(load().api_keys["openai"], "sk-legacy");
             assert_eq!(secretstore::get_api_key("openai"), "sk-legacy");
             assert!(!fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-legacy"));
+
+            // A key saved while secrets.json was unreadable is newer than the one in
+            // it, so it wins once the file reads again, rather than being replaced.
+            assert!(secretstore::set_api_key("openai", "sk-old"));
+            fs::rename(tmp.join("secrets.json"), tmp.join("secrets.bak")).unwrap();
+            std::os::unix::fs::symlink(tmp.join("secrets.json"), tmp.join("secrets.json")).unwrap();
+            let mut s = load();
+            s.api_keys.insert("openai".into(), "sk-new".into());
+            save(&mut s);
+            assert!(fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-new"));
+            fs::remove_file(tmp.join("secrets.json")).unwrap();
+            fs::rename(tmp.join("secrets.bak"), tmp.join("secrets.json")).unwrap();
+            assert_eq!(load().api_keys["openai"], "sk-new");
+            assert_eq!(secretstore::get_api_key("openai"), "sk-new");
+            assert!(!fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-new"));
             fs::remove_file(tmp.join("secrets.json")).unwrap();
         }
         // No temp files left behind.

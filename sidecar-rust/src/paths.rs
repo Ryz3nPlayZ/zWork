@@ -368,7 +368,8 @@ fn replace_file_inner(path: &Path, contents: &[u8], private: bool) -> std::io::R
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
     let mut f = create_new_file(&tmp, private)?;
-    if let Err(e) = f.write_all(contents) {
+    // On disk before the rename, so a power cut can't leave an empty file in its place.
+    if let Err(e) = f.write_all(contents).and_then(|_| f.sync_all()) {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -406,7 +407,11 @@ fn create_new_file(path: &Path, private: bool) -> std::io::Result<std::fs::File>
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
     }
     #[cfg(not(unix))]
     let _ = private;
