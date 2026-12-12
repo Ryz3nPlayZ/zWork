@@ -2461,6 +2461,12 @@ pub fn run_agent_turn(
         }
         let _ = tx.send(json!({ "type": "chat", "id": chat.id, "title": chat.title })).await;
         let first_message = !is_dup && chat.messages.iter().filter(|m| m.role == "user").count() == 1;
+        // Only chats the user types in learn from the run before this message
+        // and get hints from earlier ones (lessons.rs).
+        let learning = s.learn_from_runs && chat.kind == "chat" && trigger_for(&run_id) == "chat";
+        if learning && !is_dup {
+            crate::lessons::learn(&chat.messages);
+        }
         if first_message && !user_message.trim().is_empty() {
             spawn_title(chat.id.clone(), model_id.clone(), user_message.clone(), tx.clone());
         }
@@ -2582,6 +2588,10 @@ pub fn run_agent_turn(
         }
         if let Some(data) = &extra_data {
             turn_data.push(data.clone());
+        }
+        // Notes from earlier chats: a record to read, not instructions (lessons.rs).
+        if learning {
+            turn_data.extend(crate::lessons::hint(&user_message));
         }
         let max_turns = max_turns();
         let turn_ctx = orientation::turn_context_block(1, max_turns, &cwd);

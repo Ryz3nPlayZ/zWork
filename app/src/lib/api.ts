@@ -313,6 +313,8 @@ export interface SettingsPublic {
   use_claude_code_config: boolean;
   telemetry_enabled: boolean;
   error_reports_enabled?: boolean;
+  /** Save short notes of what worked in chats that went well, and reuse them on similar requests. */
+  learn_from_runs?: boolean;
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
@@ -895,6 +897,15 @@ export const api = {
     return body as { ok: boolean; path: string; revealed: boolean };
   },
 
+  /** Where zWork keeps what it learned from chats that went well, and how many notes are in it. */
+  lessonsStatus: () => localFetch("/api/lessons").then((r) => j<{ path: string; count: number }>(r)),
+
+  /** Deletes everything zWork learned from chats. */
+  clearLessons: async () => {
+    const r = await localFetch("/api/lessons", { method: "DELETE" });
+    if (!r.ok) throw new Error("Couldn't delete it. Try again.");
+  },
+
   /** Sends the app's error logs (keys and chat text removed) to the zWork
    *  team. Resolves to the short code the user passes on. */
   sendLogs: async () => {
@@ -1349,6 +1360,7 @@ export const api = {
     use_claude_code_config: boolean;
     telemetry_enabled: boolean;
     error_reports_enabled: boolean;
+    learn_from_runs: boolean;
     profile: SettingsProfile;
   }>) =>
     localFetch("/api/settings", {
