@@ -313,7 +313,7 @@ export function CrewEditor({
               {restrictApps && (
                 <div className="mt-3 grid gap-1">
                   {leftOut.length > 0 && (
-                    <p className="mb-1 text-[12px] text-ink-muted">Not connected here, so left out: {leftOut.join(", ")}.</p>
+                    <p className="mb-1 text-[12px] text-ink-muted">zWork doesn't have these apps, so they're left out: {leftOut.join(", ")}.</p>
                   )}
                   {apps.length === 0 && <p className="text-[12.5px] text-ink-muted">No apps connected yet. Connect one in Connectors, then come back.</p>}
                   {apps.map((app) => (

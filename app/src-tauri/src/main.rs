@@ -940,12 +940,59 @@ async fn choose_folder(app: tauri::AppHandle, start_in: Option<String>) -> Optio
         .map(|p| p.to_string_lossy().to_string())
 }
 
+/// Largest text the save dialog writes: a crew member file is a few KB.
+const SAVE_TEXT_MAX: usize = 1024 * 1024;
+
+/// The suggested name in the save dialog, reduced to a bare file name so the
+/// page can't point the dialog at another folder.
+fn save_file_name(name: &str) -> String {
+    std::path::Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("crew-member.md")
+        .to_string()
+}
+
+#[cfg(test)]
+mod save_file_name_tests {
+    use super::save_file_name;
+
+    #[test]
+    fn keeps_a_plain_name() {
+        assert_eq!(save_file_name("chief-of-staff.md"), "chief-of-staff.md");
+    }
+
+    #[test]
+    fn drops_folders() {
+        assert_eq!(
+            save_file_name("../../.ssh/authorized_keys"),
+            "authorized_keys"
+        );
+        assert_eq!(save_file_name("/etc/passwd"), "passwd");
+    }
+
+    #[test]
+    fn falls_back_when_nothing_is_left() {
+        assert_eq!(save_file_name(""), "crew-member.md");
+        assert_eq!(save_file_name(".."), "crew-member.md");
+        assert_eq!(save_file_name("folder/"), "folder");
+    }
+}
+
 /// The system's "save" window for a small text file (a crew member saved as
 /// a file). False when cancelled.
 #[tauri::command]
 async fn save_text_file(app: tauri::AppHandle, name: String, text: String) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picker = app.dialog().file().set_file_name(&name).add_filter("Markdown", &["md"]);
+    if text.len() > SAVE_TEXT_MAX {
+        return Err("That's too big to save as a file.".into());
+    }
+    let picker = app
+        .dialog()
+        .file()
+        .set_file_name(save_file_name(&name))
+        .add_filter("Markdown", &["md"]);
     let Some(path) = tauri::async_runtime::spawn_blocking(move || picker.blocking_save_file())
         .await
         .ok()
