@@ -1,0 +1,434 @@
+//! Calls that need the person's input partway through (2026-07-28 "multi
+//! round-trip requests").
+//!
+//! A 2026-07-28 server can answer `tools/call` with
+//! `{resultType: "input_required", inputRequests?, requestState?}` instead of
+//! a result. The client answers each entry of `inputRequests` and sends the
+//! original request again (new id) with `inputResponses` (same keys) and
+//! `requestState` echoed back as given.
+//!
+//! zWork answers:
+//! - `elicitation/create` in form mode with at most one field, by showing the
+//!   question in the chat's existing question card ([`ASK_USER`]);
+//! - `roots/list` with no roots (zWork shares no folders with connectors).
+//!
+//! Everything else (`sampling/createMessage`, URL-mode elicitation, forms
+//! with several fields, a run nobody is watching) fails the call with a plain
+//! reason instead of guessing an answer.
+
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::transport::{Peer, RpcError};
+use crate::harness::types::AbortSignal;
+
+/// Rounds of "the server asks, zWork answers, zWork retries" before giving up.
+const MAX_ROUNDS: usize = 5;
+/// Times one question is asked again after an answer that doesn't fit.
+const MAX_ASKS: usize = 3;
+
+/// A question for the person, shown in the chat's question card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+/// Shows a question to the person and waits for the answer (`None`: no
+/// answer in time).
+pub type Asker = Arc<dyn Fn(Question) -> futures_util::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
+tokio::task_local! {
+    /// Set around a connector call when someone is watching the chat. Absent
+    /// in scheduled and email runs, where a question would go unanswered.
+    pub static ASK_USER: Asker;
+}
+
+pub enum CallError {
+    Rpc(RpcError),
+    /// The server wanted input zWork couldn't or didn't get. Ready to show.
+    Input(String),
+}
+
+/// `peer.request`, answering any `input_required` rounds on the way.
+pub async fn call(
+    server: &str,
+    peer: &Peer,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+    signal: Option<&AbortSignal>,
+) -> Result<Value, CallError> {
+    let asker = ASK_USER.try_with(Arc::clone).ok();
+    let mut next = params.clone();
+    for _ in 0..MAX_ROUNDS {
+        let result = peer.request(method, next, timeout, signal).await.map_err(CallError::Rpc)?;
+        if !peer.is_modern() || result.get("resultType").and_then(Value::as_str) != Some("input_required") {
+            return Ok(result);
+        }
+        next = params.clone();
+        if let Some(requests) = result.get("inputRequests").and_then(Value::as_object) {
+            let mut responses = Map::new();
+            for (key, request) in requests {
+                responses.insert(key.clone(), answer(server, request, asker.as_ref(), signal).await?);
+            }
+            if !responses.is_empty() {
+                next["inputResponses"] = Value::Object(responses);
+            }
+        }
+        if let Some(state) = result.get("requestState") {
+            next["requestState"] = state.clone();
+        }
+    }
+    Err(CallError::Input(format!("{server} kept asking for more input and never finished the call")))
+}
+
+async fn answer(server: &str, request: &Value, asker: Option<&Asker>, signal: Option<&AbortSignal>) -> Result<Value, CallError> {
+    let params = request.get("params").unwrap_or(&Value::Null);
+    match request.get("method").and_then(Value::as_str) {
+        Some("elicitation/create") => elicit(server, params, asker, signal).await,
+        Some("roots/list") => Ok(json!({ "roots": [] })),
+        Some("sampling/createMessage") => Err(CallError::Input(format!(
+            "{server} asked zWork's AI model to write something for it during the call, which zWork doesn't let connectors do"
+        ))),
+        Some(other) => Err(CallError::Input(format!("{server} asked zWork for `{other}` during the call, which zWork doesn't support"))),
+        None => Err(CallError::Input(format!("{server} asked for input during the call in a form zWork couldn't read"))),
+    }
+}
+
+async fn elicit(server: &str, params: &Value, asker: Option<&Asker>, signal: Option<&AbortSignal>) -> Result<Value, CallError> {
+    if params.get("mode").and_then(Value::as_str).unwrap_or("form") != "form" {
+        return Err(CallError::Input(format!(
+            "{server} asked the person to open a web page to continue, which zWork can't show yet"
+        )));
+    }
+    let message = params.get("message").and_then(Value::as_str).unwrap_or("").trim();
+    let form = Form::parse(server, params.get("requestedSchema").unwrap_or(&Value::Null)).map_err(CallError::Input)?;
+    let Some(asker) = asker else {
+        return Err(CallError::Input(format!(
+            "{server} asked a question during the call (\"{message}\"), but nobody is watching this run to answer it"
+        )));
+    };
+    let mut problem: Option<String> = None;
+    for _ in 0..MAX_ASKS {
+        let question = form.question(server, message, problem.as_deref());
+        let reply = tokio::select! {
+            a = asker(question) => a,
+            _ = cancelled(signal) => return Err(CallError::Rpc(RpcError::Cancelled)),
+        };
+        let Some(reply) = reply else {
+            return Err(CallError::Input(format!(
+                "{server} asked a question during the call and it wasn't answered, so the call didn't finish. Don't guess the answer: ask the person in your reply, and try again once they've answered."
+            )));
+        };
+        match form.read(&reply) {
+            Ok(Some(content)) => return Ok(json!({ "action": "accept", "content": content })),
+            Ok(None) => return Ok(json!({ "action": "decline" })),
+            Err(why) => problem = Some(why),
+        }
+    }
+    Err(CallError::Input(format!(
+        "{server} asked a question during the call and the answers didn't fit what it wanted, so the call didn't finish"
+    )))
+}
+
+async fn cancelled(signal: Option<&AbortSignal>) {
+    match signal {
+        Some(s) => s.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The one field a form asks for (`requestedSchema` allows flat objects of
+/// string, number, boolean and enum fields).
+#[derive(Debug, Clone, PartialEq)]
+enum Field {
+    /// No fields: the server only wants a go-ahead.
+    Confirm,
+    Bool,
+    Choice(Vec<(String, Value)>),
+    Text { min: Option<usize>, max: Option<usize>, format: Option<String>, default: Option<String> },
+    Number { integer: bool, min: Option<f64>, max: Option<f64>, default: Option<f64> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Form {
+    /// The property name the answer goes under (`None` for [`Field::Confirm`]).
+    name: Option<String>,
+    label: Option<String>,
+    field: Field,
+}
+
+const CONTINUE: &str = "Continue";
+const DONT_CONTINUE: &str = "Don't continue";
+const DONT_SHARE: &str = "Don't share this";
+
+impl Form {
+    fn parse(server: &str, schema: &Value) -> Result<Form, String> {
+        let props = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
+        if props.len() > 1 {
+            let names: Vec<&str> = props.keys().map(String::as_str).collect();
+            return Err(format!(
+                "{server} asked for a form with several fields ({}), which zWork can't show yet",
+                names.join(", ")
+            ));
+        }
+        let Some((name, prop)) = props.into_iter().next() else {
+            return Ok(Form { name: None, label: None, field: Field::Confirm });
+        };
+        let title = prop.get("title").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        let description = prop.get("description").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        let label = match (title, description) {
+            (Some(t), Some(d)) => Some(format!("{t}: {d}")),
+            (t, d) => t.or(d).map(str::to_string),
+        };
+        let field = if let Some(values) = prop.get("enum").and_then(Value::as_array) {
+            let names = prop.get("enumNames").and_then(Value::as_array).filter(|n| n.len() == values.len());
+            let choices = values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let label = names.and_then(|n| n[i].as_str()).map(str::to_string).unwrap_or_else(|| plain(v));
+                    (label, v.clone())
+                })
+                .collect();
+            Field::Choice(choices)
+        } else if let Some(options) = prop.get("oneOf").and_then(Value::as_array) {
+            let choices: Option<Vec<_>> = options
+                .iter()
+                .map(|o| {
+                    let value = o.get("const")?.clone();
+                    let label = o.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| plain(&value));
+                    Some((label, value))
+                })
+                .collect();
+            Field::Choice(choices.ok_or_else(|| format!("{server} asked a question with choices zWork couldn't read"))?)
+        } else {
+            match prop.get("type").and_then(Value::as_str) {
+                Some("boolean") => Field::Bool,
+                Some("string") => Field::Text {
+                    min: prop.get("minLength").and_then(Value::as_u64).map(|n| n as usize),
+                    max: prop.get("maxLength").and_then(Value::as_u64).map(|n| n as usize),
+                    format: prop.get("format").and_then(Value::as_str).map(str::to_string),
+                    default: prop.get("default").and_then(Value::as_str).map(str::to_string),
+                },
+                Some(t @ ("number" | "integer")) => Field::Number {
+                    integer: t == "integer",
+                    min: prop.get("minimum").and_then(Value::as_f64),
+                    max: prop.get("maximum").and_then(Value::as_f64),
+                    default: prop.get("default").and_then(Value::as_f64),
+                },
+                Some("array") => {
+                    return Err(format!("{server} asked the person to pick several options at once, which zWork can't show yet"))
+                }
+                _ => return Err(format!("{server} asked for a kind of answer zWork couldn't read (`{name}`)")),
+            }
+        };
+        Ok(Form { name: Some(name), label, field })
+    }
+
+    fn decline(&self) -> &'static str {
+        if self.field == Field::Confirm { DONT_CONTINUE } else { DONT_SHARE }
+    }
+
+    fn question(&self, server: &str, message: &str, problem: Option<&str>) -> Question {
+        let mut text = String::new();
+        if let Some(p) = problem {
+            text.push_str(p);
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!("{server} asks: {message}"));
+        if let Some(label) = &self.label {
+            text.push_str(&format!("\n\n{label}"));
+        }
+        let mut options: Vec<String> = match &self.field {
+            Field::Confirm => vec![CONTINUE.into()],
+            Field::Bool => vec!["Yes".into(), "No".into()],
+            Field::Choice(choices) => choices.iter().map(|(l, _)| l.clone()).collect(),
+            Field::Text { default, .. } => default.iter().cloned().collect(),
+            Field::Number { default, .. } => default.iter().map(|n| plain(&number(*n, false))).collect(),
+        };
+        options.push(self.decline().into());
+        Question { text, options }
+    }
+
+    /// The `content` to send back (`None`: the person declined), or why the
+    /// answer doesn't fit.
+    fn read(&self, answer: &str) -> Result<Option<Value>, String> {
+        let answer = answer.trim();
+        if answer.eq_ignore_ascii_case(self.decline()) {
+            return Ok(None);
+        }
+        let value = match &self.field {
+            Field::Confirm if answer.eq_ignore_ascii_case(CONTINUE) => return Ok(Some(json!({}))),
+            Field::Confirm => return Err(format!("Pick {CONTINUE} or {DONT_CONTINUE}.")),
+            Field::Bool => match answer.to_ascii_lowercase().as_str() {
+                "yes" | "true" => Value::Bool(true),
+                "no" | "false" => Value::Bool(false),
+                _ => return Err("Answer Yes or No.".into()),
+            },
+            Field::Choice(choices) => choices
+                .iter()
+                .find(|(label, value)| label.eq_ignore_ascii_case(answer) || plain(value).eq_ignore_ascii_case(answer))
+                .map(|(_, value)| value.clone())
+                .ok_or("Pick one of the options.")?,
+            Field::Text { min, max, format, .. } => {
+                let len = answer.chars().count();
+                if min.is_some_and(|m| len < m) {
+                    return Err(format!("That's too short: it needs at least {} characters.", min.unwrap()));
+                }
+                if max.is_some_and(|m| len > m) {
+                    return Err(format!("That's too long: it can be at most {} characters.", max.unwrap()));
+                }
+                check_format(format.as_deref(), answer)?;
+                Value::String(answer.to_string())
+            }
+            Field::Number { integer, min, max, .. } => {
+                let n: f64 = answer.parse().ok().filter(|n: &f64| n.is_finite()).ok_or("That isn't a number.")?;
+                if *integer && n.fract() != 0.0 {
+                    return Err("That needs to be a whole number.".into());
+                }
+                if min.is_some_and(|m| n < m) {
+                    return Err(format!("That's too small: the lowest it can be is {}.", plain(&number(min.unwrap(), false))));
+                }
+                if max.is_some_and(|m| n > m) {
+                    return Err(format!("That's too big: the highest it can be is {}.", plain(&number(max.unwrap(), false))));
+                }
+                number(n, *integer)
+            }
+        };
+        let name = self.name.clone().unwrap_or_default();
+        Ok(Some(json!({ name: value })))
+    }
+}
+
+fn check_format(format: Option<&str>, s: &str) -> Result<(), String> {
+    let ok = match format {
+        Some("email") => s
+            .split_once('@')
+            .is_some_and(|(user, host)| !user.is_empty() && host.contains('.') && !s.contains(char::is_whitespace)),
+        Some("uri") => reqwest::Url::parse(s).is_ok(),
+        Some("date") => chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok(),
+        Some("date-time") => chrono::DateTime::parse_from_rfc3339(s).is_ok(),
+        _ => true,
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(match format {
+        Some("email") => "That doesn't look like an email address.".into(),
+        Some("uri") => "That doesn't look like a web address (it should start with https://).".into(),
+        Some("date") => "Write the date as YYYY-MM-DD, for example 2026-03-31.".into(),
+        _ => "Write the date and time like 2026-03-31T14:30:00Z.".into(),
+    })
+}
+
+/// A number as JSON: whole numbers without a trailing `.0`.
+fn number(n: f64, integer: bool) -> Value {
+    if (integer || n.fract() == 0.0) && n.abs() < 9.0e15 {
+        json!(n as i64)
+    } else {
+        json!(n)
+    }
+}
+
+/// A JSON value as the person would read it.
+fn plain(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(schema: Value) -> Form {
+        Form::parse("Acme", &schema).unwrap()
+    }
+
+    #[test]
+    fn no_fields_asks_for_a_go_ahead() {
+        let f = form(json!({ "type": "object", "properties": {} }));
+        let q = f.question("Acme", "Delete the draft?", None);
+        assert_eq!(q.text, "Acme asks: Delete the draft?");
+        assert_eq!(q.options, vec!["Continue", "Don't continue"]);
+        assert_eq!(f.read("Continue"), Ok(Some(json!({}))));
+        assert_eq!(f.read("Don't continue"), Ok(None));
+        assert!(f.read("maybe").is_err());
+    }
+
+    #[test]
+    fn choices_map_labels_back_to_values() {
+        let legacy = form(json!({ "type": "object", "properties": {
+            "size": { "type": "string", "title": "Size", "enum": ["s", "l"], "enumNames": ["Small", "Large"] }
+        }}));
+        let q = legacy.question("Acme", "Which size?", None);
+        assert_eq!(q.options, vec!["Small", "Large", "Don't share this"]);
+        assert!(q.text.ends_with("\n\nSize"));
+        assert_eq!(legacy.read("large"), Ok(Some(json!({ "size": "l" }))));
+        assert_eq!(legacy.read("s"), Ok(Some(json!({ "size": "s" }))));
+        assert!(legacy.read("medium").is_err());
+
+        let titled = form(json!({ "type": "object", "properties": {
+            "color": { "type": "string", "oneOf": [{ "const": "#f00", "title": "Red" }, { "const": "#00f", "title": "Blue" }] }
+        }}));
+        assert_eq!(titled.read("Blue"), Ok(Some(json!({ "color": "#00f" }))));
+        assert_eq!(titled.read("Don't share this"), Ok(None));
+    }
+
+    #[test]
+    fn text_answers_are_checked() {
+        let email = form(json!({ "type": "object", "properties": {
+            "email": { "type": "string", "format": "email", "maxLength": 40, "default": "me@example.com" }
+        }}));
+        assert_eq!(email.question("Acme", "Your email?", None).options, vec!["me@example.com", "Don't share this"]);
+        assert_eq!(email.read(" a@b.co "), Ok(Some(json!({ "email": "a@b.co" }))));
+        assert!(email.read("not an email").is_err());
+        let short = form(json!({ "type": "object", "properties": { "code": { "type": "string", "minLength": 4 } } }));
+        assert!(short.read("abc").unwrap_err().contains("at least 4"));
+        let date = form(json!({ "type": "object", "properties": { "d": { "type": "string", "format": "date" } } }));
+        assert!(date.read("2026-02-30").is_err());
+        assert_eq!(date.read("2026-02-28"), Ok(Some(json!({ "d": "2026-02-28" }))));
+    }
+
+    #[test]
+    fn numbers_and_yes_no() {
+        let count = form(json!({ "type": "object", "properties": {
+            "count": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 }
+        }}));
+        assert_eq!(count.question("Acme", "How many?", None).options, vec!["3", "Don't share this"]);
+        assert_eq!(count.read("4"), Ok(Some(json!({ "count": 4 }))));
+        assert!(count.read("4.5").is_err());
+        assert!(count.read("11").unwrap_err().contains("10"));
+        assert!(count.read("NaN").is_err());
+        let price = form(json!({ "type": "object", "properties": { "p": { "type": "number" } } }));
+        assert_eq!(price.read("2.5"), Ok(Some(json!({ "p": 2.5 }))));
+        let ok = form(json!({ "type": "object", "properties": { "ok": { "type": "boolean" } } }));
+        assert_eq!(ok.read("yes"), Ok(Some(json!({ "ok": true }))));
+        assert_eq!(ok.read("No"), Ok(Some(json!({ "ok": false }))));
+    }
+
+    #[test]
+    fn forms_zwork_cant_show_say_why() {
+        let several = Form::parse("Acme", &json!({ "type": "object", "properties": {
+            "name": { "type": "string" }, "email": { "type": "string" }
+        }}))
+        .unwrap_err();
+        assert!(several.contains("several fields (email, name)"), "{several}");
+        let multi = Form::parse("Acme", &json!({ "type": "object", "properties": {
+            "tags": { "type": "array", "items": { "enum": ["a", "b"] } }
+        }}))
+        .unwrap_err();
+        assert!(multi.contains("several options"), "{multi}");
+    }
+
+    #[test]
+    fn a_bad_answer_is_explained_when_asking_again() {
+        let f = form(json!({ "type": "object", "properties": { "ok": { "type": "boolean" } } }));
+        let q = f.question("Acme", "Share it?", Some("Answer Yes or No."));
+        assert!(q.text.starts_with("Answer Yes or No.\n\nAcme asks: Share it?"));
+    }
+}

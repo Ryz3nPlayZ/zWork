@@ -45,6 +45,9 @@ use super::{
 
 const DEFAULT_MAX_TURNS: u32 = 80;
 const GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long a question a connector asks mid-call waits for an answer (the
+/// same as `ask_user`).
+const CONNECTOR_QUESTION_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 const MAX_TRANSIENT_RETRIES: u32 = 3;
 /// HTTP-level retries inside one provider call. Zero, as in pi: the runtime's
 /// assistant retry (`retry_policy`) already retries transient failures, and
@@ -818,7 +821,18 @@ impl GatedTool {
             let _ = shared.tx.try_send(json!({ "type": "status", "text": "Finishing first-time setup. This only happens once." }));
             crate::runtime::wait_for_setup().await;
         }
-        let outcome = self.inner.execute(tc_id, params, signal, forward).await;
+        let outcome = if self.is_connector() && !shared.unattended() && !shared.email_run() {
+            // A connector may ask the person something mid-call; it shows in
+            // the chat's question card (see `connectors::mcp::elicit`).
+            let (chat_id, tx) = (shared.chat_id.clone(), shared.tx.clone());
+            let asker: crate::connectors::mcp::elicit::Asker = Arc::new(move |q| {
+                let (chat_id, tx) = (chat_id.clone(), tx.clone());
+                Box::pin(async move { crate::agent::ask_user(&chat_id, &tx, q.text, q.options, CONNECTOR_QUESTION_WAIT).await })
+            });
+            crate::connectors::mcp::elicit::ASK_USER.scope(asker, self.inner.execute(tc_id, params, signal, forward)).await
+        } else {
+            self.inner.execute(tc_id, params, signal, forward).await
+        };
 
         let (ok, text) = match &outcome {
             Ok(r) => (true, r.text_content()),

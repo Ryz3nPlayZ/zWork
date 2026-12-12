@@ -10,7 +10,9 @@
 //!
 //! Before anything else the client probes for the stateless 2026-07-28
 //! revision with `server/discover` and falls back to the `initialize`
-//! handshake for older servers (see [`open`]).
+//! handshake for older servers (see [`open`]). A 2026-07-28 server only
+//! reports tool-list changes on a `subscriptions/listen` stream, which stays
+//! open for the life of the connection (see [`listen`]).
 //!
 //! All three feed the same dispatcher, which matches responses to pending
 //! requests by id, answers the few server→client requests a tool-only client
@@ -23,8 +25,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::harness::types::AbortSignal;
@@ -45,6 +47,11 @@ const MODERN_ERRORS: std::ops::RangeInclusive<i64> = -32022..=-32020;
 /// How long a stdio server gets to answer the `server/discover` probe.
 /// Older servers may stay silent; that counts as "use the handshake".
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Wait before reopening a `subscriptions/listen` stream that dropped,
+/// doubling up to the max; a stream that lasted longer than the max starts
+/// over at the min.
+const LISTEN_RETRY_MIN: Duration = Duration::from_secs(2);
+const LISTEN_RETRY_MAX: Duration = Duration::from_secs(60);
 const STDERR_TAIL_LINES: usize = 40;
 
 #[derive(Debug, Clone)]
@@ -98,6 +105,9 @@ struct Shared {
     /// Set when speaking the stateless revision: every request then carries
     /// the version in `_meta` (and in headers on HTTP).
     modern: AtomicBool,
+    /// Flips to true when the connection closes, so long-lived HTTP response
+    /// streams (`subscriptions/listen`) stop reading.
+    closed: watch::Sender<bool>,
 }
 
 impl Shared {
@@ -112,7 +122,21 @@ impl Shared {
             protocol_version: Mutex::new(None),
             session_id: Mutex::new(None),
             modern: AtomicBool::new(false),
+            closed: watch::Sender::new(false),
         })
+    }
+
+    /// Send a request and return the slot its reply will arrive in.
+    fn start(&self, method: &str, params: Value) -> (u64, oneshot::Receiver<Result<Value, RpcError>>) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        let params = if self.modern.load(Ordering::SeqCst) { with_modern_meta(params) } else { params };
+        let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        if self.outbound.send(msg).is_err() {
+            self.fail(id, RpcError::Transport("connection closed".into()));
+        }
+        (id, rx)
     }
 
     fn dispatch(&self, msg: Value) {
@@ -125,6 +149,11 @@ impl Shared {
                 let _ = self.outbound.send(answer_server_request(method, id.clone()));
             }
             (Some("notifications/tools/list_changed"), None) => self.tools_changed.store(true, Ordering::SeqCst),
+            (Some("notifications/subscriptions/acknowledged"), None) => {
+                if msg.pointer("/params/notifications/toolsListChanged") != Some(&Value::Bool(true)) {
+                    tracing::info!("mcp: the server won't report tool-list changes; new tools show up after a reconnect");
+                }
+            }
             (Some(_), None) => {}
             (None, Some(id)) => {
                 let Some(id) = id.as_u64().or_else(|| id.as_str().and_then(|s| s.parse().ok())) else { return };
@@ -148,6 +177,7 @@ impl Shared {
     /// The connection is gone: fail everything in flight.
     fn close(&self, reason: &str) {
         self.alive.store(false, Ordering::SeqCst);
+        self.closed.send_replace(true);
         let reason = self.with_stderr(reason);
         for (_, reply) in self.pending.lock().unwrap().drain() {
             let _ = reply.send(Err(RpcError::Transport(reason.clone())));
@@ -196,7 +226,9 @@ fn with_modern_meta(mut params: Value) -> Value {
     if let Some(meta) = meta.as_object_mut() {
         meta.insert("io.modelcontextprotocol/protocolVersion".into(), json!(MODERN_VERSION));
         meta.insert("io.modelcontextprotocol/clientInfo".into(), json!({ "name": "zWork", "version": env!("CARGO_PKG_VERSION") }));
-        meta.insert("io.modelcontextprotocol/clientCapabilities".into(), json!({}));
+        // Form-mode elicitation: a server may ask the person a question
+        // mid-call (see `elicit`).
+        meta.insert("io.modelcontextprotocol/clientCapabilities".into(), json!({ "elicitation": { "form": {} } }));
     }
     params
 }
@@ -244,6 +276,11 @@ impl Peer {
         self.shared.alive.load(Ordering::SeqCst)
     }
 
+    /// Speaking the 2026-07-28 revision.
+    pub fn is_modern(&self) -> bool {
+        self.shared.modern.load(Ordering::SeqCst)
+    }
+
     /// True once after the server announced its tool list changed.
     pub fn take_tools_changed(&self) -> bool {
         self.shared.tools_changed.swap(false, Ordering::SeqCst)
@@ -264,15 +301,7 @@ impl Peer {
         if !self.is_alive() {
             return Err(RpcError::Transport("connection closed".into()));
         }
-        let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        self.shared.pending.lock().unwrap().insert(id, tx);
-        let modern = self.shared.modern.load(Ordering::SeqCst);
-        let params = if modern { with_modern_meta(params) } else { params };
-        let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if self.shared.outbound.send(msg).is_err() {
-            self.shared.fail(id, RpcError::Transport("connection closed".into()));
-        }
+        let (id, rx) = self.shared.start(method, params);
         let aborted = async {
             match signal {
                 Some(s) => s.cancelled().await,
@@ -284,18 +313,7 @@ impl Peer {
         let outcome = tokio::select! {
             r = rx => {
                 guard.id = u64::MAX;
-                let r = r.unwrap_or_else(|_| Err(RpcError::Transport("connection closed".into())));
-                // Multi round-trip requests (the server asking us for input
-                // mid-call) aren't supported yet; say so instead of handing
-                // the model an interim result.
-                if modern && r.as_ref().is_ok_and(|v| v.get("resultType").and_then(Value::as_str) == Some("input_required")) {
-                    return Err(RpcError::Remote {
-                        code: -32601,
-                        message: "the server asked zWork for more input during the call, which zWork can't answer yet".into(),
-                        data: None,
-                    });
-                }
-                return r;
+                return r.unwrap_or_else(|_| Err(RpcError::Transport("connection closed".into())));
             }
             _ = tokio::time::sleep(timeout) => RpcError::Timeout,
             _ = aborted => RpcError::Cancelled,
@@ -426,7 +444,7 @@ enum Probe {
 }
 
 async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
-    let (peer, http) = match spec {
+    let (mut peer, http) = match spec {
         TransportSpec::Stdio { command, args, env, cwd } => match spawn_stdio(command, args, env, cwd.as_deref()) {
             Ok(p) => (p, false),
             Err(e) => return Probe::Failed(e),
@@ -442,7 +460,10 @@ async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
     let probe_timeout = if http { timeout } else { PROBE_TIMEOUT.min(timeout) };
     let outcome = peer.request("server/discover", json!({}), probe_timeout, None).await;
     match classify(outcome, http) {
-        Era::Modern(info) => Probe::Modern(peer, info),
+        Era::Modern(info) => {
+            peer.tasks.push(tokio::spawn(listen(peer.shared.clone())));
+            Probe::Modern(peer, info)
+        }
         Era::Failed(e) => Probe::Failed(peer.explain(&e)),
         Era::Unsupported(msg) => Probe::Failed(msg),
         Era::Legacy if http => Probe::Legacy(None),
@@ -451,6 +472,39 @@ async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
             *peer.shared.protocol_version.lock().unwrap() = None;
             Probe::Legacy(Some(peer))
         }
+    }
+}
+
+/// Keep a `subscriptions/listen` stream open for tool-list changes: a
+/// 2026-07-28 server sends `notifications/tools/list_changed` only to a
+/// client that asked for it there. Reopened after a drop (changes may have
+/// been missed meanwhile, so the tool list is refetched); a server that
+/// refuses the request is left alone. Ends with the connection.
+async fn listen(shared: Arc<Shared>) {
+    let mut wait = LISTEN_RETRY_MIN;
+    loop {
+        let opened = Instant::now();
+        let (_, reply) = shared.start("subscriptions/listen", json!({ "notifications": { "toolsListChanged": true } }));
+        let outcome = reply.await.unwrap_or_else(|_| Err(RpcError::Transport("connection closed".into())));
+        if !shared.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        match outcome {
+            // The server ended it on purpose (e.g. shutting down), or the
+            // stream dropped: open a new one.
+            Ok(_) | Err(RpcError::Transport(_)) => {}
+            Err(RpcError::Http(status, _)) if status >= 500 => {}
+            Err(e) => {
+                tracing::info!("mcp: the server refused to report tool-list changes ({e}); new tools show up after a reconnect");
+                return;
+            }
+        }
+        shared.tools_changed.store(true, Ordering::SeqCst);
+        if opened.elapsed() > LISTEN_RETRY_MAX {
+            wait = LISTEN_RETRY_MIN;
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(LISTEN_RETRY_MAX);
     }
 }
 
@@ -837,9 +891,16 @@ async fn post_streamable(shared: &Shared, client: &reqwest::Client, url: &str, h
     if is_sse {
         let mut parser = SseParser::default();
         let mut stream = resp.bytes_stream();
+        let mut closed = shared.closed.subscribe();
         use futures_util::StreamExt;
-        while let Some(chunk) = stream.next().await {
-            let Ok(chunk) = chunk else { break };
+        loop {
+            // A `subscriptions/listen` stream never ends on its own: stop
+            // reading when the connection is dropped, which closes it.
+            let chunk = tokio::select! {
+                c = stream.next() => c,
+                _ = closed.wait_for(|c| *c) => None,
+            };
+            let Some(Ok(chunk)) = chunk else { break };
             for event in parser.push(&chunk) {
                 if let Ok(msg) = serde_json::from_str::<Value>(&event.data) {
                     shared.dispatch(msg);

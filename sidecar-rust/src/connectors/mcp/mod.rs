@@ -9,6 +9,7 @@
 //! for a short backoff so one broken entry cannot stall every turn.
 
 pub mod config;
+pub mod elicit;
 pub mod search;
 pub mod tool;
 mod transport;
@@ -186,20 +187,24 @@ pub async fn call_tool(server: &str, tool: &str, args: Value, signal: Option<&Ab
             let read_only = s.tools.iter().any(|t| t.remote_name == tool && t.read_only);
             (s.peer.clone(), timeout, read_only)
         };
-        match peer.request("tools/call", params.clone(), timeout, signal).await {
+        let e = match elicit::call(server, &peer, "tools/call", params.clone(), timeout, signal).await {
             Ok(result) => return Ok(result),
-            Err(e) if e.is_connection_lost() && attempt == 0 && read_only => {
+            Err(elicit::CallError::Input(why)) => return Err(why),
+            Err(elicit::CallError::Rpc(e)) => e,
+        };
+        match e {
+            e if e.is_connection_lost() && attempt == 0 && read_only => {
                 tracing::warn!(server, tool, "mcp: connection lost mid-call, reconnecting: {e}");
                 continue;
             }
-            Err(e @ RpcError::Remote { .. }) => return Err(format!("{server} rejected the call: {e}")),
-            Err(e) if e.is_connection_lost() => {
+            e @ RpcError::Remote { .. } => return Err(format!("{server} rejected the call: {e}")),
+            e if e.is_connection_lost() => {
                 return Err(format!(
                     "lost the connection to `{server}` during the call ({}). It may or may not have completed — check before retrying.",
                     peer.explain(&e)
                 ))
             }
-            Err(e) => return Err(format!("{server}: {e}")),
+            e => return Err(format!("{server}: {e}")),
         }
     }
     Err(format!("could not reach `{server}`"))
