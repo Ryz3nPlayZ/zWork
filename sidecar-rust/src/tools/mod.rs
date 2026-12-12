@@ -114,16 +114,19 @@ pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
 }
 
 /// Where a program name counts as the command being run: the start, after
-/// `|` `;` `&` `(` a backtick `{` `!` `=` a newline, after `-c '` (as in
-/// `bash -c '...'`), after `-exec`, or after `if`/`then`/`do`/`else`/`while`/
-/// `until`; past `sudo`, `env`, `nice`, `command`, `timeout 5`, `xargs -n1`,
-/// `VAR=x` and a path. Case-sensitive: Unix names are lowercase.
+/// `|` `;` `&` `(` a backtick `{` a newline (then an optional `!` or
+/// PowerShell `$x =`), after a shell's `-c`/`-lc`/`-Command`/`/c` (as in
+/// `bash -c '...'`, `cmd /c ...`), after `eval '`, after `-exec`, or after
+/// `if`/`then`/`do`/`else`/`while`/`until`; past `sudo -u bob`, `env`,
+/// `nice`, `command`, `eval`, `timeout -s KILL 5`, `xargs -n1`, `VAR=x` and a
+/// path, quoted or not. Case-sensitive: Unix names are lowercase.
 macro_rules! cmd_start {
     () => {
         concat!(
-            r#"(?:^|[|;&\n(`{!=]|\s-exec(?:dir)?\s|\s-c\s+['"]|\b(?:if|then|do|else|elif|while|until)\s)\s*"#,
-            r"(?:(?:sudo|env|exec|nohup|time|nice|command|builtin|xargs)\s+(?:-\S+\s+(?:\d+\s+)?)*|",
-            r"timeout\s+(?:-\S+\s+)*\S+\s+|\w+=\S*\s+)*(?:\S*[/\\])?",
+            r#"(?:(?:^|[|;&\n(`{])\s*(?:!\s*|\$\w+\s*=\s*)?|\s-exec(?:dir)?\s|"#,
+            r#"\s(?:-[a-zA-Z]*c|-(?i:command)|/c)\s+['"]?|\beval\s+['"]|\b(?:if|then|do|else|elif|while|until)\s)\s*"#,
+            r"(?:(?:sudo|env|exec|nohup|time|nice|command|builtin|xargs|eval)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*|",
+            r#"timeout\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*\S+\s+|\w+=\S*\s+)*['"]?(?:[^\s'"]*[/\\])?"#,
         )
     };
 }
@@ -144,15 +147,19 @@ fn uses_network(cmd: &str) -> bool {
     // osascript can send mail or drive a browser; showing a notification,
     // a dialog or speaking is fine.
     let osa = OSA.get_or_init(|| regex::Regex::new(concat!(cmd_start!(), r"osascript\b([^|;&\n]*)")).expect("osascript pattern"));
+    // Only plain `-e '<script>'` arguments, each one on the harmless list.
+    static OSA_ARGS: OnceLock<regex::Regex> = OnceLock::new();
+    static OSA_SCRIPT: OnceLock<regex::Regex> = OnceLock::new();
+    let args_ok = OSA_ARGS.get_or_init(|| regex::Regex::new(r#"^(?:\s+-e\s*(?:'[^'\n]*'|"[^"\n]*"))+\s*$"#).expect("osascript args"));
+    let script = OSA_SCRIPT.get_or_init(|| regex::Regex::new(r#"-e\s*(?:'([^'\n]*)'|"([^"\n]*)")"#).expect("osascript script"));
     let harmless = |args: &str| {
-        let scripts: Vec<&str> = args.split(" -e ").skip(1).collect();
-        !scripts.is_empty()
-            && scripts.iter().all(|s| {
-                let s = s.trim_start_matches(['\'', '"', ' ']);
+        args_ok.is_match(args)
+            && script.captures_iter(args).all(|c| {
+                let s = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
                 ["display notification", "display dialog", "display alert", "say ", "beep"].iter().any(|ok| s.starts_with(ok))
             })
     };
-    if osa.captures_iter(cmd).any(|c| !harmless(&format!(" {}", &c[1]))) {
+    if osa.captures_iter(cmd).any(|c| !harmless(&c[1])) {
         return true;
     }
     NET.get_or_init(|| {
@@ -163,7 +170,7 @@ fn uses_network(cmd: &str) -> bool {
             // Short or common-word names: only where a command starts.
             cmd_start!(),
             r"(?:",
-            r"(?:nc|ssh|ftp|gh|az|dig|mail|mailx|mutt|npx|uvx|pipx|xh|aws|gcloud|ping|(?i:iwr|irm))(?:\s|$)|",
+            r#"(?:nc|ssh|ftp|gh|az|dig|mail|mailx|mutt|npx|uvx|pipx|xh|aws|gcloud|ping|(?i:iwr|irm))(?:\.(?i:exe|cmd))?['"]?(?:\s|$)|"#,
             r"git\s+(?:-C\s+\S+\s+)?(?:push|pull|fetch|clone|ls-remote)\b|",
             r"(?:pip3?|uv|npm|pnpm|yarn|brew|apt(?:-get)?|gem|cargo)\s+(?:install|add|publish|update|upgrade)\b|",
             r"docker\s+(?:pull|push|run)\b|",
@@ -2031,6 +2038,22 @@ mod tests {
             "if dig example.com; then echo up; fi",
             "osascript -e 'tell application \"Mail\" to send m'",
             "rsync -a docs/ nas:/srv/docs",
+            // Second review: shell wrappers, value flags, .exe, quoted paths.
+            "bash -lc 'ssh h'",
+            "bash -ec 'gh api x'",
+            "eval 'ssh h'",
+            "eval ssh h",
+            "powershell -Command \"iwr x\"",
+            "cmd /c ssh h",
+            "sudo -u bob ssh h",
+            "timeout -s KILL 5 ssh h",
+            "ssh.exe h",
+            "az.cmd login",
+            "\"/usr/bin/ssh\" h",
+            "osascript -e'tell app \"Mail\" to send m'",
+            "osascript send.scpt -e 'display notification \"x\"'",
+            "osascript -e 'display notification \"x\"\ntell app \"Mail\" to send m'",
+            "osascript",
         ] {
             assert!(uses_network(cmd), "{cmd}");
         }
@@ -2053,6 +2076,9 @@ mod tests {
             "rsync -a C:/docs/ D:/backup/",
             "python3 -m venv .venv",
             "node -e \"require('fs').readFileSync(f)\"",
+            "echo \"Done! ping me\"",
+            "git log --author=gh",
+            "osascript -e 'display notification \"a\"' -e 'say \"done\"'",
         ] {
             assert!(!uses_network(cmd), "{cmd}");
         }
