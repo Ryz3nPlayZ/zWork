@@ -107,6 +107,9 @@ struct TurnShared {
     /// call, a steer) or a tool ran. A backup would start the turn over and
     /// repeat it, so once this is set the turn never switches models.
     shown: AtomicBool,
+    /// Whether the model answering now can see images. The read tool asks
+    /// this per call, so it follows a switch to a backup (THE-126).
+    sees_images: Arc<AtomicBool>,
     doom: Mutex<DoomLoopDetector>,
     /// Tool-call args by id, so `ToolExecutionEnd` can build a trace entry.
     call_args: Mutex<HashMap<String, Value>>,
@@ -1800,6 +1803,10 @@ async fn switch_model(shared: &TurnShared, why: fallback::Reason, from: &RunMode
         "backup_model",
         json!({ "from": from.product_id, "to": to.product_id, "reason": format!("{why:?}"), "error": error }),
     );
+    // A backup that can't see images gets text in their place: the read
+    // tool describes image files, and each provider swaps images already
+    // in the chat for a short note.
+    shared.sees_images.store(to.model.supports_images(), Ordering::SeqCst);
     let _ = shared.send(to.meta.clone()).await;
     let text = fallback::note(why, &from.name, &to.name);
     let _ = shared.send(json!({ "type": "backup_model", "text": text, "from": from.product_id, "to": to.product_id })).await;
@@ -2636,6 +2643,7 @@ pub fn run_agent_turn(
             hit_turn_cap: AtomicBool::new(false),
             thinking_open: AtomicBool::new(false),
             shown: AtomicBool::new(false),
+            sees_images: Arc::new(AtomicBool::new(model.supports_images())),
             doom: Mutex::new(DoomLoopDetector::new()),
             call_args: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
@@ -2659,8 +2667,8 @@ pub fn run_agent_turn(
         tools.push(Arc::new(ShowCardTool { connected: all_connected_apps, shared: shared.clone() }) as DynTool);
         // pi core tools. Plan mode keeps only the read-only ones.
         let supports_images: crate::harness::tools::SupportsImagesFn = {
-            let has_image = model.input.contains(&InputType::Image);
-            Arc::new(move || has_image)
+            let sees = shared.sees_images.clone();
+            Arc::new(move || sees.load(Ordering::SeqCst))
         };
         for tool in coding_tools(&cwd, supports_images, plan_mode) {
             tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
@@ -3388,6 +3396,7 @@ async fn resume_one_interrupted(
         hit_turn_cap: AtomicBool::new(false),
         thinking_open: AtomicBool::new(false),
         shown: AtomicBool::new(false),
+        sees_images: Arc::new(AtomicBool::new(model.supports_images())),
         doom: Mutex::new(DoomLoopDetector::new()),
         call_args: Mutex::new(HashMap::new()),
         traces: Mutex::new(Vec::new()),
@@ -3414,8 +3423,8 @@ async fn resume_one_interrupted(
     let connected = crate::connectors::composio::connected_apps().await;
     tools.push(Arc::new(ShowCardTool { connected, shared: shared.clone() }) as DynTool);
     let supports_images: crate::harness::tools::SupportsImagesFn = {
-        let has_image = model.input.contains(&InputType::Image);
-        Arc::new(move || has_image)
+        let sees = shared.sees_images.clone();
+        Arc::new(move || sees.load(Ordering::SeqCst))
     };
     for tool in coding_tools(&cwd, supports_images, plan_mode) {
         tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
@@ -3814,6 +3823,7 @@ mod tests {
             hit_turn_cap: AtomicBool::new(false),
             thinking_open: AtomicBool::new(false),
             shown: AtomicBool::new(false),
+            sees_images: Arc::new(AtomicBool::new(true)),
             doom: Mutex::new(DoomLoopDetector::new()),
             call_args: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
@@ -3979,6 +3989,7 @@ mod tests {
             hit_turn_cap: AtomicBool::new(false),
             thinking_open: AtomicBool::new(false),
             shown: AtomicBool::new(false),
+            sees_images: Arc::new(AtomicBool::new(true)),
             doom: Mutex::new(DoomLoopDetector::new()),
             call_args: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
@@ -4007,6 +4018,8 @@ mod tests {
         system: String,
         /// Called with the model id of each request before it streams.
         on_ask: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+        /// The user's message; "hello" when unset.
+        prompt: Option<AgentMessage>,
     }
 
     /// What a turn did: the model id each request went to, every event the
@@ -4015,6 +4028,8 @@ mod tests {
         asked: Vec<String>,
         events: Vec<Value>,
         contexts: Vec<crate::harness::types::TranscriptContext>,
+        /// What the read tool would be told at the end of the turn.
+        sees_images: bool,
     }
 
     async fn run_with_backups(
@@ -4078,7 +4093,9 @@ mod tests {
             shared.consume_queued_message("also this").await;
         }
         let system = if opts.system.is_empty() { "system" } else { opts.system.as_str() };
-        drive_durable(&shared, chosen, backups, stream, system, AgentMessage::user_text("hello"), Vec::new(), &[]).await;
+        let prompt = opts.prompt.unwrap_or_else(|| AgentMessage::user_text("hello"));
+        drive_durable(&shared, chosen, backups, stream, system, prompt, Vec::new(), &[]).await;
+        let sees_images = shared.sees_images.load(Ordering::SeqCst);
         drop(shared);
         let events = tokio::time::timeout(std::time::Duration::from_secs(5), reader).await.unwrap().unwrap();
 
@@ -4089,7 +4106,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let asked = asked.lock().unwrap().clone();
         let contexts = std::mem::take(&mut *contexts.lock().unwrap());
-        Ran { asked, events, contexts }
+        Ran { asked, events, contexts, sees_images }
     }
 
     /// Out of credit on the chosen model: the backup answers, the app is told
@@ -4212,6 +4229,41 @@ mod tests {
         let sent: Vec<String> = ran.contexts.iter().map(|c| format!("{:?}", c.messages)).collect();
         assert!(sent[0].contains(&chosen.identity), "{}", sent[0]);
         assert!(sent[1].contains(&backup.identity) && !sent[1].contains(&chosen.identity), "{}", sent[1]);
+    }
+
+    /// A backup that can't see images still answers a message with a picture:
+    /// its request carries a short note where the image was, and the read
+    /// tool stops sending it images.
+    #[tokio::test]
+    async fn a_backup_that_cant_see_images_gets_a_note_instead() {
+        use crate::harness::test_support::{model, Script};
+        use crate::harness::transform_messages::transform_messages;
+        use crate::harness::types::{ImageContent, InputType};
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let sees = Model { input: vec![InputType::Text, InputType::Image], ..model() };
+        let blind = Model { id: "m2".into(), input: vec![InputType::Text], ..model() };
+        let chosen = test_run_model(&format!("chosen-{id}"), sees.clone());
+        let backup = test_run_model(&format!("backup-{id}"), blind.clone());
+        let prompt = AgentMessage::user_blocks(vec![
+            UserContent::text("What's in this picture?"),
+            UserContent::Image(ImageContent { data: "QUJD".into(), mime_type: "image/png".into() }),
+        ]);
+        let ran = run_turn(
+            &chosen,
+            std::slice::from_ref(&backup),
+            vec![Script::Error("402 Insufficient balance".into()), Script::Text("I can't see it, but".into())],
+            Opts { prompt: Some(prompt), ..Opts::default() },
+        )
+        .await;
+
+        assert_eq!(ran.asked, ["m", "m2"]);
+        assert!(!ran.events.iter().any(|e| e["type"] == "error"), "{:?}", ran.events);
+        // What each provider sends, after it fits the chat to its model.
+        let sent = |i: usize, m: &Model| format!("{:?}", transform_messages(ran.contexts[i].messages.clone(), m, None));
+        assert!(sent(0, &sees).contains("QUJD"), "the chosen model gets the picture");
+        let to_backup = sent(1, &blind);
+        assert!(!to_backup.contains("QUJD") && to_backup.contains("image omitted"), "{to_backup}");
+        assert!(!ran.sees_images, "the read tool follows the backup");
     }
 
     /// A finished run must free its turn state. The lane's hooks hold
