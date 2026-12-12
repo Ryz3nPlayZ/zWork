@@ -74,6 +74,13 @@ pub struct ScheduledTask {
     /// The most recent run's automation chat id.
     #[serde(default)]
     pub last_chat_id: Option<String>,
+    /// Post to the inbox only when the result differs from `last_result`
+    /// (a "watch": tell me when the price drops, when the page changes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_when_changed: bool,
+    /// What the latest posted run found, for the next run to compare with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_result: Option<String>,
 }
 
 fn default_trigger_time() -> String { "time".to_string() }
@@ -147,6 +154,7 @@ pub struct CreateParams {
     pub crew_id: Option<String>,
     pub email_from: Option<String>,
     pub email_subject_contains: Option<String>,
+    pub only_when_changed: Option<bool>,
 }
 
 pub fn create(p: CreateParams) -> ScheduledTask {
@@ -170,6 +178,7 @@ pub fn create(p: CreateParams) -> ScheduledTask {
         last_run_at: None,
         next_run_at: None,
         last_chat_id: None,
+        only_when_changed: p.only_when_changed.unwrap_or(false),
         ..Default::default()
     };
     if task.trigger_type == "email" {
@@ -200,6 +209,7 @@ pub struct UpdateParams {
     pub crew_id: Option<String>,
     pub email_from: Option<Option<String>>,
     pub email_subject_contains: Option<Option<String>>,
+    pub only_when_changed: Option<bool>,
 }
 
 /// Update a scheduled task. The `Option<Option<T>>` fields let callers
@@ -223,6 +233,11 @@ pub fn update(task_id: &str, p: UpdateParams) -> Result<ScheduledTask, String> {
     if let Some(id) = p.crew_id { task.crew_id = id; }
     if let Some(f) = p.email_from { task.email_from = clean(f); }
     if let Some(s) = p.email_subject_contains { task.email_subject_contains = clean(s); }
+    if let Some(w) = p.only_when_changed {
+        // Switching it off and on again starts the comparison afresh.
+        if w != task.only_when_changed { task.last_result = None; }
+        task.only_when_changed = w;
+    }
     let now = now_ms();
     if task.trigger_type == "email" {
         // An email job has no clock.
@@ -339,6 +354,19 @@ pub fn set_last_chat(task_id: &str, chat_id: &str) {
     let mut data = load_data();
     if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
         task.last_chat_id = Some(chat_id.to_string());
+        save_data(&data);
+    }
+}
+
+/// Longest `last_result` kept, in characters.
+pub const LAST_RESULT_MAX_CHARS: usize = 2000;
+
+/// Remember what a watch job's run found, for the next run to compare with.
+pub fn set_last_result(task_id: &str, text: &str) {
+    let _write = write_lock();
+    let mut data = load_data();
+    if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
+        task.last_result = Some(text.trim().chars().take(LAST_RESULT_MAX_CHARS).collect());
         save_data(&data);
     }
 }
