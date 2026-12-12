@@ -103,6 +103,10 @@ struct TurnShared {
     doomed: AtomicBool,
     hit_turn_cap: AtomicBool,
     thinking_open: AtomicBool,
+    /// The user has seen something of this turn (text, thinking, a tool
+    /// call, a steer) or a tool ran. A backup would start the turn over and
+    /// repeat it, so once this is set the turn never switches models.
+    shown: AtomicBool,
     doom: Mutex<DoomLoopDetector>,
     /// Tool-call args by id, so `ToolExecutionEnd` can build a trace entry.
     call_args: Mutex<HashMap<String, Value>>,
@@ -167,6 +171,8 @@ impl TurnShared {
     /// faithful. The usage baseline resets so row 2 doesn't re-attribute
     /// row 1's tokens (per-chat totals only ever see each delta once).
     async fn consume_queued_message(&self, text: &str) {
+        // The user's steer is in the run now: a backup can't start over.
+        self.shown.store(true, Ordering::SeqCst);
         close_thinking(self).await;
         let new_row = {
             let _guard = self.db_lock.lock().await;
@@ -765,6 +771,8 @@ impl GatedTool {
         let shared = self.shared.clone();
         let name = self.inner.name().to_string();
         let turn = shared.turn();
+        // Even a denied call was asked about: a backup must not ask again.
+        shared.shown.store(true, Ordering::SeqCst);
         llm_trace(&shared.chat_id, turn, "tool_dispatch", json!({ "id": tc_id, "name": name, "input": params }));
 
         if !shared.permission_gate(&name, self.risk(&params), tc_id, &params).await {
@@ -1696,6 +1704,10 @@ async fn drive_durable_attempts(
     use crate::harness::session::types::TerminalStatus;
     let mut compacted_on_overflow = false;
     let mut cur = chosen;
+    // Each model gets one go per turn, so two backups can't take turns
+    // failing once a short bench runs out.
+    let mut tried: Vec<&str> = vec![&chosen.product_id];
+    let mut system = system_prompt.to_string();
     // The chosen model is still sitting out from an earlier turn's failure:
     // start on a backup instead of waiting out its retries again.
     let early = {
@@ -1705,6 +1717,8 @@ async fn drive_durable_attempts(
     };
     if let Some((why, next)) = early {
         switch_model(shared, why, cur, next, "").await;
+        system = system.replacen(&cur.identity, &next.identity, 1);
+        tried.push(&next.product_id);
         cur = next;
     }
     loop {
@@ -1713,7 +1727,7 @@ async fn drive_durable_attempts(
             &cur.model,
             &cur.product_id,
             &cur.api_key,
-            system_prompt,
+            &system,
             prompt_message.clone(),
             &history,
             tools,
@@ -1753,16 +1767,16 @@ async fn drive_durable_attempts(
                 let mut bench = fallback::bench();
                 let now = std::time::Instant::now();
                 bench.sit_out(&cur.product_id, why, &error_message, now);
-                backups.iter().find(|b| !bench.is_out(&b.product_id, now))
+                backups.iter().find(|b| !tried.contains(&b.product_id.as_str()) && !bench.is_out(&b.product_id, now))
             };
             // Starting over on another model would repeat what the user
             // already saw or a tool already did.
-            let shown = !shared.accumulated_text.lock_unpoisoned().is_empty()
-                || !shared.activities.lock_unpoisoned().is_empty()
-                || !shared.call_args.lock_unpoisoned().is_empty();
+            let shown = shared.shown.load(Ordering::SeqCst) || !shared.accumulated_text.lock_unpoisoned().is_empty();
             if let (Some(next), false) = (next, shown) {
                 crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
                 switch_model(shared, why, cur, next, &error_message).await;
+                system = system.replacen(&cur.identity, &next.identity, 1);
+                tried.push(&next.product_id);
                 cur = next;
                 continue;
             }
@@ -1855,6 +1869,7 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
             if delta.is_empty() {
                 return;
             }
+            shared.shown.store(true, Ordering::SeqCst);
             shared.accumulated_text.lock_unpoisoned().push_str(&delta);
             let due = {
                 let mut last = shared.last_delta_persist.lock_unpoisoned();
@@ -1874,10 +1889,12 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                 return;
             }
             shared.thinking_open.store(true, Ordering::SeqCst);
+            shared.shown.store(true, Ordering::SeqCst);
             shared.send_seq(seq, json!({ "type": "thinking_delta", "text": delta })).await;
         }
         AssistantMessageEvent::ThinkingEnd { .. } => close_thinking(shared).await,
         AssistantMessageEvent::ToolcallEnd { tool_call, .. } => {
+            shared.shown.store(true, Ordering::SeqCst);
             // A tool_use part implicitly closes the preceding thinking
             // segment in the frontend timeline.
             close_thinking(shared).await;
@@ -2084,6 +2101,9 @@ struct RunModel {
     api_key: String,
     /// The `meta` event that tells the app which model is answering.
     meta: Value,
+    /// The system prompt's "Under the hood" line for this model, swapped in
+    /// when a backup takes over.
+    identity: String,
 }
 
 impl RunModel {
@@ -2108,6 +2128,7 @@ impl RunModel {
                 "resolved_model": r.real_model_id,
                 "upstream_provider": r.shape(),
             }),
+            identity: settings::model_identity(&r.real_model_id, &r.provider_display_name),
         }
     }
 }
@@ -2614,6 +2635,7 @@ pub fn run_agent_turn(
             doomed: AtomicBool::new(false),
             hit_turn_cap: AtomicBool::new(false),
             thinking_open: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
             doom: Mutex::new(DoomLoopDetector::new()),
             call_args: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
@@ -3365,6 +3387,7 @@ async fn resume_one_interrupted(
         doomed: AtomicBool::new(false),
         hit_turn_cap: AtomicBool::new(false),
         thinking_open: AtomicBool::new(false),
+        shown: AtomicBool::new(false),
         doom: Mutex::new(DoomLoopDetector::new()),
         call_args: Mutex::new(HashMap::new()),
         traces: Mutex::new(Vec::new()),
@@ -3790,6 +3813,7 @@ mod tests {
             doomed: AtomicBool::new(false),
             hit_turn_cap: AtomicBool::new(false),
             thinking_open: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
             doom: Mutex::new(DoomLoopDetector::new()),
             call_args: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
@@ -3954,6 +3978,7 @@ mod tests {
             doomed: AtomicBool::new(false),
             hit_turn_cap: AtomicBool::new(false),
             thinking_open: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
             doom: Mutex::new(DoomLoopDetector::new()),
             call_args: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
@@ -3967,19 +3992,44 @@ mod tests {
 
     fn test_run_model(product_id: &str, model: Model) -> RunModel {
         let meta = json!({ "type": "meta", "resolved_model": model.id });
-        RunModel { product_id: product_id.into(), name: model.name.clone(), compaction: model.clone(), model, api_key: String::new(), meta }
+        let identity = settings::model_identity(&model.id, "Test");
+        RunModel { product_id: product_id.into(), name: model.name.clone(), compaction: model.clone(), model, api_key: String::new(), meta, identity }
     }
 
-    /// Runs one turn on `chosen` with `backups` against `scripts` and returns
-    /// the model id each request went to, and every event the app got. With
-    /// `press_stop`, the first request presses Stop the way the app does.
-    #[allow(clippy::await_holding_lock)]
+    /// How `run_turn` drives its turn.
+    #[derive(Default)]
+    struct Opts {
+        /// The first request presses Stop the way the app does.
+        press_stop: bool,
+        /// A steer message lands before the first request.
+        steer: bool,
+        /// System prompt; "system" when empty.
+        system: String,
+        /// Called with the model id of each request before it streams.
+        on_ask: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    }
+
+    /// What a turn did: the model id each request went to, every event the
+    /// app got, and the context each request carried.
+    struct Ran {
+        asked: Vec<String>,
+        events: Vec<Value>,
+        contexts: Vec<crate::harness::types::TranscriptContext>,
+    }
+
     async fn run_with_backups(
         chosen: &RunModel,
         backups: &[RunModel],
         scripts: Vec<crate::harness::test_support::Script>,
         press_stop: bool,
     ) -> (Vec<String>, Vec<Value>) {
+        let ran = run_turn(chosen, backups, scripts, Opts { press_stop, ..Opts::default() }).await;
+        (ran.asked, ran.events)
+    }
+
+    /// Runs one turn on `chosen` with `backups` against `scripts`.
+    #[allow(clippy::await_holding_lock)]
+    async fn run_turn(chosen: &RunModel, backups: &[RunModel], scripts: Vec<crate::harness::test_support::Script>, opts: Opts) -> Ran {
         let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("ZWORK_HOME").ok();
         let home = std::env::temp_dir().join(format!("zwork-turn-{}", uuid::Uuid::new_v4().simple()));
@@ -3995,16 +4045,22 @@ mod tests {
             events
         });
         let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let inner = crate::harness::test_support::scripted_stream(scripts, Arc::new(std::sync::Mutex::new(Vec::new())));
+        let contexts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inner = crate::harness::test_support::scripted_stream(scripts, contexts.clone());
         let log = asked.clone();
         let chat_id = shared.chat_id.clone();
-        let stream: StreamFn = Arc::new(move |model, ctx, opts| {
+        let press_stop = opts.press_stop;
+        let on_ask = opts.on_ask.clone();
+        let stream: StreamFn = Arc::new(move |model, ctx, stream_opts| {
+            if let Some(f) = &on_ask {
+                f(&model.id);
+            }
             let first = {
                 let mut log = log.lock().unwrap();
                 log.push(model.id.clone());
                 log.len() == 1
             };
-            let mut events = inner(model, ctx, opts);
+            let mut events = inner(model, ctx, stream_opts);
             if !(press_stop && first) {
                 return events;
             }
@@ -4018,7 +4074,11 @@ mod tests {
             });
             rx
         });
-        drive_durable(&shared, chosen, backups, stream, "system", AgentMessage::user_text("hello"), Vec::new(), &[]).await;
+        if opts.steer {
+            shared.consume_queued_message("also this").await;
+        }
+        let system = if opts.system.is_empty() { "system" } else { opts.system.as_str() };
+        drive_durable(&shared, chosen, backups, stream, system, AgentMessage::user_text("hello"), Vec::new(), &[]).await;
         drop(shared);
         let events = tokio::time::timeout(std::time::Duration::from_secs(5), reader).await.unwrap().unwrap();
 
@@ -4028,7 +4088,8 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&home);
         let asked = asked.lock().unwrap().clone();
-        (asked, events)
+        let contexts = std::mem::take(&mut *contexts.lock().unwrap());
+        Ran { asked, events, contexts }
     }
 
     /// Out of credit on the chosen model: the backup answers, the app is told
@@ -4082,6 +4143,75 @@ mod tests {
             assert!(!events.iter().any(|e| e["type"] == "backup_model"), "{events:?}");
             assert_eq!(fallback::bench().why_out(&chosen.product_id, std::time::Instant::now()), None);
         }
+    }
+
+    /// Once the user has seen part of a reply, or steered the run, a backup
+    /// would start over and repeat it: the error stands instead.
+    #[tokio::test]
+    async fn a_reply_already_under_way_never_switches() {
+        use crate::harness::test_support::{model, Script};
+        for steer in [false, true] {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let chosen = test_run_model(&format!("chosen-{id}"), model());
+            let backup = test_run_model(&format!("backup-{id}"), Model { id: "m2".into(), ..model() });
+            let scripts = if steer {
+                vec![Script::Error("402 Insufficient balance".into()), Script::Text("from the backup".into())]
+            } else {
+                vec![Script::TextThenError("Here is the start".into(), "402 Insufficient balance".into()), Script::Text("from the backup".into())]
+            };
+            let ran = run_turn(&chosen, std::slice::from_ref(&backup), scripts, Opts { steer, ..Opts::default() }).await;
+
+            assert_eq!(ran.asked, ["m"], "steer={steer} {:?}", ran.events);
+            assert!(!ran.events.iter().any(|e| e["type"] == "backup_model"), "steer={steer} {:?}", ran.events);
+            assert!(ran.events.iter().any(|e| e["type"] == "error"), "steer={steer} {:?}", ran.events);
+        }
+    }
+
+    /// Each model gets one go per turn: once B has failed, it isn't asked
+    /// again in that turn even if its bench runs out mid-turn.
+    #[tokio::test]
+    async fn a_turn_asks_each_backup_once() {
+        use crate::harness::test_support::{model, Script};
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let chosen = test_run_model(&format!("chosen-{id}"), model());
+        let b = test_run_model(&format!("b-{id}"), Model { id: "m2".into(), ..model() });
+        let c = test_run_model(&format!("c-{id}"), Model { id: "m3".into(), ..model() });
+        let b_id = b.product_id.clone();
+        // B's bench ends just as C is asked.
+        let on_ask: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |m| {
+            if m == "m3" {
+                fallback::bench().answered(&b_id);
+            }
+        });
+        let out = || Script::Error("402 Insufficient balance".into());
+        let ran = run_turn(&chosen, &[b, c], vec![out(), out(), out(), Script::Text("again".into())], Opts { on_ask: Some(on_ask), ..Opts::default() })
+            .await;
+
+        assert_eq!(ran.asked, ["m", "m2", "m3"], "{:?}", ran.events);
+        assert!(ran.events.iter().any(|e| e["type"] == "error"), "{:?}", ran.events);
+    }
+
+    /// The backup is told its own name in the system prompt, not the chosen
+    /// model's.
+    #[tokio::test]
+    async fn the_backup_is_told_its_own_name() {
+        use crate::harness::test_support::{model, Script};
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let chosen = test_run_model(&format!("chosen-{id}"), model());
+        let backup = test_run_model(&format!("backup-{id}"), Model { id: "m2".into(), ..model() });
+        let system = format!("You help people. {} Be kind.", chosen.identity);
+        let ran = run_turn(
+            &chosen,
+            std::slice::from_ref(&backup),
+            vec![Script::Error("402 Insufficient balance".into()), Script::Text("hi".into())],
+            Opts { system, ..Opts::default() },
+        )
+        .await;
+
+        assert_eq!(ran.asked, ["m", "m2"]);
+        let sent: Vec<String> = ran.contexts.iter().map(|c| format!("{:?}", c.messages)).collect();
+        assert!(sent[0].contains(&chosen.identity), "{}", sent[0]);
+        assert!(sent[1].contains(&backup.identity) && !sent[1].contains(&chosen.identity), "{}", sent[1]);
     }
 
     /// A finished run must free its turn state. The lane's hooks hold
