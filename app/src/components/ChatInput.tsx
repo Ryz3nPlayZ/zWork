@@ -33,7 +33,7 @@ import { dictationSupported, useDictation } from "../lib/dictation";
 import { useResolvedTheme } from "../lib/theme";
 import { cn } from "../lib/cn";
 import { MENU_PANEL, MENU_TRIGGER, menuPlacement, type MenuPlacement } from "../lib/menu";
-import { needsLightweightRendering } from "../lib/platform";
+import { isWindows, needsLightweightRendering } from "../lib/platform";
 import { useApp } from "../lib/store";
 import type { SecurityPreset } from "../lib/store";
 import { api, IS_WEB, type QueuedItem, type UploadedFile } from "../lib/api";
@@ -1432,8 +1432,12 @@ export function ChatInput({
           {voice.blocked === "mic"
             ? IS_WEB
               ? "zWork can't hear you. Allow the microphone for this site in your browser."
-              : "zWork can't hear you. Allow the microphone for zWork in System Settings."
-            : "Speech recognition is off for zWork. Turn it on in System Settings."}
+              : isWindows()
+                ? "zWork can't hear you. Allow microphone access for desktop apps in Windows Settings."
+                : "zWork can't hear you. Allow the microphone for zWork in System Settings."
+            : isWindows()
+              ? "Online speech recognition is off. Turn it on in Windows Settings to dictate."
+              : "Speech recognition is off for zWork. Turn it on in System Settings."}
         </span>
         {!IS_WEB && (
           <button

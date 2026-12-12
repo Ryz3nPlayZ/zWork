@@ -24,6 +24,7 @@ pub const KNOWN_CREDENTIALS: &[&str] = &[
 ];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)] // one model saved by an older build must not fail the whole file
 pub struct CustomModel {
     pub id: String,
     pub name: String,
@@ -63,6 +64,12 @@ pub struct Settings {
     pub account_tier: String,
     #[serde(default)]
     pub profile: Profile,
+    /// Defaults standing in for a settings.json that couldn't be read. save()
+    /// refuses these, so they never replace the user's file. Never stored.
+    /// Only load() can set it: a Settings deserialized from a request always
+    /// has it false and bypasses this guard, so build saves from load().
+    #[serde(skip)]
+    pub loaded_unreadable: bool,
 }
 
 /// What the user tells zWork about themselves in Settings → Profile.
@@ -161,20 +168,22 @@ impl Default for Settings {
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
             profile: Profile::default(),
+            loaded_unreadable: false,
         }
     }
 }
 
+/// One save at a time, so two writers can't interleave the keys and the file.
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn load() -> Settings {
-    let p = settings_path();
-    if !p.exists() {
-        return Settings::default();
-    }
-    let content = match fs::read_to_string(&p) {
-        Ok(c) => c,
-        Err(_) => return Settings::default(),
+    let mut data: Settings = match crate::paths::read_json_or_set_aside(&settings_path()) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("settings.json could not be read ({}); using defaults and not saving over it", e.kind());
+            Settings { loaded_unreadable: true, ..Settings::default() }
+        }
     };
-    let mut data: Settings = serde_json::from_str(&content).unwrap_or_default();
     
     // Load keys from secretstore
     // Every slot settings.json marks (save() writes a placeholder per key, so
@@ -204,6 +213,11 @@ pub fn load() -> Settings {
 }
 
 pub fn save(settings: &mut Settings) {
+    let _lock = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if settings.loaded_unreadable {
+        tracing::warn!("these settings are defaults standing in for an unreadable settings.json; not saving over it");
+        return;
+    }
     if (settings.telemetry_enabled || settings.error_reports_enabled) && settings.telemetry_install_id.is_empty() {
         settings.telemetry_install_id = Uuid::new_v4().simple().to_string();
     }
@@ -211,12 +225,11 @@ pub fn save(settings: &mut Settings) {
     // Persist api_keys to secret store and write empty strings to JSON as presence markers
     let mut placeholders = HashMap::new();
     for (k, v) in &settings.api_keys {
-        if !v.is_empty() {
-            secretstore::set_api_key(k, v);
-        }
-        // Always insert a placeholder (empty string) to mark that this credential
-        // slot exists. This prevents load() from losing entries.
-        placeholders.insert(k.clone(), String::new());
+        // An empty placeholder marks the slot so load() keeps it. A key
+        // secrets.json wouldn't take (unreadable, disk full) stays in
+        // settings.json as before, rather than vanishing from both files.
+        let kept = if !v.is_empty() && !secretstore::set_api_key(k, v) { v.clone() } else { String::new() };
+        placeholders.insert(k.clone(), kept);
     }
     // Also ensure all known credential slots have a placeholder even if never set
     for cred in KNOWN_CREDENTIALS {
@@ -228,7 +241,7 @@ pub fn save(settings: &mut Settings) {
     serialized_data.api_keys = placeholders;
     
     if let Ok(content) = serde_json::to_string_pretty(&serialized_data) {
-        let _ = fs::write(&p, content);
+        let _ = crate::paths::replace_private_file(&p, content.as_bytes());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -912,5 +925,133 @@ mod profile_tests {
         let p = Profile { name: "  Sam  ".into(), about: "x".repeat(PROFILE_FIELD_MAX + 50), ..Default::default() }.clamp();
         assert_eq!(p.name, "Sam");
         assert_eq!(p.about.chars().count(), PROFILE_FIELD_MAX);
+    }
+}
+
+#[cfg(test)]
+mod damaged_file_tests {
+    use super::*;
+
+    fn aside_files(dir: &std::path::Path, name: &str) -> Vec<String> {
+        let prefix = format!("{name}.unreadable-");
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect()
+    }
+
+    // ZWORK_HOME is process-global, so every case runs in one test under the lock.
+    #[test]
+    fn damaged_settings_and_keys_are_kept_not_overwritten() {
+        let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ZWORK_HOME");
+        let tmp = std::env::temp_dir().join(format!("zwork-damaged-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("ZWORK_HOME", &tmp);
+
+        // A custom model saved without newer fields no longer resets everything.
+        fs::write(
+            tmp.join("settings.json"),
+            r#"{"default_model":"kept","custom_models":[{"id":"m1","name":"Mine"}]}"#,
+        )
+        .unwrap();
+        let s = load();
+        assert_eq!(s.default_model, "kept");
+        assert_eq!(s.custom_models[0].name, "Mine");
+
+        // Half-written settings: defaults now, but the user's file is set aside, and saving
+        // writes a fresh file next to it instead of over it.
+        fs::write(tmp.join("settings.json"), r#"{"default_model":"mine","#).unwrap();
+        let mut s = load();
+        assert_eq!(s.default_model, Settings::default().default_model);
+        assert_eq!(aside_files(&tmp, "settings.json"), vec![r#"{"default_model":"mine","#.to_string()]);
+        s.default_model = "new".into();
+        save(&mut s);
+        assert_eq!(load().default_model, "new");
+
+        // Damaged keys file: saving one key keeps the others recoverable.
+        fs::write(tmp.join("secrets.json"), r#"{"api_keys":{"openai":"sk-old""#).unwrap();
+        secretstore::set_api_key("anthropic", "sk-new");
+        assert_eq!(secretstore::get_api_key("anthropic"), "sk-new");
+        assert_eq!(aside_files(&tmp, "secrets.json"), vec![r#"{"api_keys":{"openai":"sk-old""#.to_string()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(tmp.join("secrets.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // A file that can't be read at all (here a symlink loop; a Windows lock or
+        // missing permission in real life) is never saved over: not by a key save,
+        // and not by a settings save after load() fell back to defaults.
+        #[cfg(unix)]
+        {
+            let is_link = |n: &str| fs::symlink_metadata(tmp.join(n)).unwrap().file_type().is_symlink();
+            for n in ["secrets.json", "settings.json"] {
+                fs::remove_file(tmp.join(n)).unwrap();
+                std::os::unix::fs::symlink(tmp.join(n), tmp.join(n)).unwrap();
+            }
+            secretstore::set_api_key("openai", "sk-other");
+            assert!(is_link("secrets.json"));
+
+            // Request A loads while the file can't be read and gets defaults; request B
+            // loads after it reads again. A's save must not replace B's good file.
+            let mut a = load();
+            assert!(a.loaded_unreadable);
+            assert_eq!(a.default_model, Settings::default().default_model);
+            fs::remove_file(tmp.join("settings.json")).unwrap();
+            fs::write(tmp.join("settings.json"), r#"{"default_model":"good","api_keys":{"my-provider":""}}"#).unwrap();
+            let mut b = load();
+            assert!(!b.loaded_unreadable);
+            save(&mut a);
+            assert_eq!(load().default_model, "good");
+
+            // Keys still unreadable: the custom provider's slot stays in view and in
+            // the saved file, so its key comes back once secrets.json reads.
+            assert!(b.api_keys.contains_key("my-provider"));
+            b.default_model = "back".into();
+            save(&mut b);
+            let saved = fs::read_to_string(tmp.join("settings.json")).unwrap();
+            assert!(saved.contains("my-provider") && saved.contains("back"), "{saved}");
+
+            // An older settings.json still holding a key in plain text: load()
+            // moves keys into secrets.json, which can't be written now, so the
+            // key must stay where it was instead of vanishing from both files.
+            fs::write(tmp.join("settings.json"), r#"{"api_keys":{"openai":"sk-legacy"}}"#).unwrap();
+            assert_eq!(load().api_keys["openai"], "sk-legacy");
+            assert!(fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-legacy"));
+            assert!(is_link("secrets.json"));
+            // Once secrets.json works again, the key moves there on the next load.
+            fs::remove_file(tmp.join("secrets.json")).unwrap();
+            assert_eq!(load().api_keys["openai"], "sk-legacy");
+            assert_eq!(secretstore::get_api_key("openai"), "sk-legacy");
+            assert!(!fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-legacy"));
+
+            // A key saved while secrets.json was unreadable is newer than the one in
+            // it, so it wins once the file reads again, rather than being replaced.
+            assert!(secretstore::set_api_key("openai", "sk-old"));
+            fs::rename(tmp.join("secrets.json"), tmp.join("secrets.bak")).unwrap();
+            std::os::unix::fs::symlink(tmp.join("secrets.json"), tmp.join("secrets.json")).unwrap();
+            let mut s = load();
+            s.api_keys.insert("openai".into(), "sk-new".into());
+            save(&mut s);
+            assert!(fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-new"));
+            fs::remove_file(tmp.join("secrets.json")).unwrap();
+            fs::rename(tmp.join("secrets.bak"), tmp.join("secrets.json")).unwrap();
+            assert_eq!(load().api_keys["openai"], "sk-new");
+            assert_eq!(secretstore::get_api_key("openai"), "sk-new");
+            assert!(!fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-new"));
+            fs::remove_file(tmp.join("secrets.json")).unwrap();
+        }
+        // No temp files left behind.
+        assert!(fs::read_dir(&tmp).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

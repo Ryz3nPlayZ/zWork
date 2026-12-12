@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::harness::agent_types::StreamFn;
 use crate::harness::compaction::{generate_summary_with_usage, SummarizationOptions};
-use crate::harness::retry::{is_retryable_assistant_error, retry_not_before};
+use crate::harness::retry::{is_retryable_assistant_error, retry_wait_ms};
 use crate::harness::session::commit::{insert_entry, insert_usage, NewEntry, UsageRowNoSeq, Write};
 use crate::harness::session::types::{
     DurableStructuralPreparation, EntryBody, GenerationRequestRef, OperationError, OperationScope, OperationState,
@@ -388,14 +388,12 @@ async fn execute_structural_generation(
             let mut probe = crate::harness::types::AssistantMessage::pending(&model);
             probe.stop_reason = crate::harness::types::StopReason::Error;
             probe.error_message = Some(message.clone());
-            if is_retryable_assistant_error(&probe) && attempt < summary.retry_policy.max_attempts {
+            let policy = &summary.retry_policy;
+            let wait = retry_wait_ms(Some(&message), policy.base_delay_ms, policy.max_agent_delay_ms, attempt);
+            if let (true, true, Some(wait)) = (is_retryable_assistant_error(&probe), attempt < policy.max_attempts, wait) {
                 let retry = crate::harness::session::types::RetryWait {
                     next_attempt: attempt + 1,
-                    not_before: retry_not_before(
-                        summary.retry_policy.base_delay_ms,
-                        summary.retry_policy.max_agent_delay_ms,
-                        attempt,
-                    ),
+                    not_before: (crate::harness::types::now_ms() as u64).saturating_add(wait),
                     error_message: message,
                 };
                 let outcome = lane

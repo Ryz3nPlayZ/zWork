@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::harness::agent_types::AgentMessage;
 use crate::harness::overflow::{is_context_overflow, is_recoverable_length};
-use crate::harness::retry::{is_retryable_assistant_error, policy_retry_delay_ms, retry_not_before};
+use crate::harness::retry::{is_retryable_assistant_error, retry_wait_ms};
 use crate::harness::session::commit::{insert_entry, insert_usage, NewEntry, UsageRowNoSeq, Write};
 use crate::harness::session::types::{
     CheckpointData, Continuation, Control, EntryBody, GenerationContext, LaneConfiguration, OperationError,
@@ -257,17 +257,16 @@ pub async fn publish_response(
                 failure = Some(provider_error(source, &committed));
             } else if response.stop_reason == StopReason::Error {
                 let retryable = is_recovery || is_retryable_assistant_error(&response);
-                if retryable && intent_for_plan.attempt < intent_for_plan.generation.retry_policy.max_attempts {
+                let policy = &intent_for_plan.generation.retry_policy;
+                // None: the server asked for a longer wait than zWork sits through.
+                let wait = retry_wait_ms(response.error_message.as_deref(), policy.base_delay_ms, policy.max_agent_delay_ms, intent_for_plan.attempt);
+                if let (true, true, Some(wait)) = (retryable, intent_for_plan.attempt < policy.max_attempts, wait) {
                     settled = Some(OperationState::AssistantRetryWait {
                         scope: scope.clone(),
                         generation: intent_for_plan.generation.clone(),
                         retry: crate::harness::session::types::RetryWait {
                             next_attempt: intent_for_plan.attempt + 1,
-                            not_before: retry_not_before(
-                                intent_for_plan.generation.retry_policy.base_delay_ms,
-                                intent_for_plan.generation.retry_policy.max_agent_delay_ms,
-                                intent_for_plan.attempt,
-                            ),
+                            not_before: (crate::harness::types::now_ms() as u64).saturating_add(wait),
                             error_message: response
                                 .error_message
                                 .clone()
@@ -429,7 +428,7 @@ pub async fn publish_response(
                                 step: turn_id.clone(),
                                 attempt: retry.next_attempt,
                                 max_attempts,
-                                delay_ms: policy_retry_delay_ms(base_delay, max_delay, attempt),
+                                delay_ms: retry_wait_ms(Some(&retry.error_message), base_delay, max_delay, attempt).unwrap_or(0),
                                 not_before: retry.not_before,
                                 error_message: retry.error_message.clone(),
                                 recovery: None,

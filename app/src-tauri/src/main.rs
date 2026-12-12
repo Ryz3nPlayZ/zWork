@@ -4,6 +4,7 @@
 #[cfg(target_os = "macos")]
 #[path = "capture.rs"]
 mod capture;
+mod dictation;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -718,8 +719,9 @@ fn log_event(msg: String) {
 /// Open a macOS Privacy & Security pane in System Settings. The Settings
 /// permission UI uses this to deep-link the user to the right pane to grant
 /// CuaDriver a permission the driver's own grant flow can't reliably raise
-/// (Screen Recording). The pane name is validated; macOS opens it via `open`,
-/// other platforms resolve the name but do nothing.
+/// (Screen Recording). The pane name is validated; macOS opens it via `open`.
+/// On Windows the microphone and speech panes open the matching page of
+/// Windows Settings (the dictation hint links there); other names do nothing.
 #[tauri::command]
 fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
     let url = match pane.as_str() {
@@ -742,11 +744,52 @@ fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
             .status()
             .map_err(|e| format!("failed to open System Settings: {e}"))?;
     }
+    #[cfg(windows)]
+    if let Some(page) = windows_settings_url(&pane) {
+        Command::new("explorer")
+            .arg(page)
+            .spawn()
+            .map_err(|e| format!("failed to open Windows Settings: {e}"))?;
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = url;
     }
     Ok(())
+}
+
+/// The Windows Settings page for a privacy pane, where Windows has one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_settings_url(pane: &str) -> Option<&'static str> {
+    match pane {
+        "microphone" => Some("ms-settings:privacy-microphone"),
+        "speech_recognition" => Some("ms-settings:privacy-speech"),
+        _ => None,
+    }
+}
+
+/// Start dictation with Windows' own speech recognizer; words arrive as
+/// `dictation` events. Errors on macOS and Linux, which use the browser's.
+/// `session` is the window's number for this run; events carry it back.
+#[tauri::command]
+async fn dictation_start(app: tauri::AppHandle, lang: String, session: u64) -> Result<(), String> {
+    // May wait a moment for the previous session to let go of the mic.
+    tauri::async_runtime::spawn_blocking(move || dictation::start(app, lang, session)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn dictation_stop(session: u64) {
+    dictation::stop(session)
+}
+
+#[cfg(test)]
+mod windows_settings_tests {
+    #[test]
+    fn dictation_hints_open_the_matching_windows_settings_page() {
+        assert_eq!(super::windows_settings_url("microphone"), Some("ms-settings:privacy-microphone"));
+        assert_eq!(super::windows_settings_url("speech_recognition"), Some("ms-settings:privacy-speech"));
+        assert_eq!(super::windows_settings_url("screen_recording"), None);
+    }
 }
 
 #[tauri::command]
@@ -1376,9 +1419,123 @@ fn allow_speech_recognition(webview: *mut std::ffi::c_void) {
     }
 }
 
+/// host-crashes.jsonl rolls over to host-crashes.old.jsonl past this size.
+const HOST_CRASH_LOG_CAP: u64 = 1_000_000;
+/// Byte limits per field, so one record can't blow the cap by itself.
+const HOST_CRASH_BACKTRACE_MAX: usize = 16_000;
+const HOST_CRASH_TEXT_MAX: usize = 4_000;
+
+/// The first `max` bytes of `s`, cut back to a char boundary.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// One crash record as a JSON line. Only what the panic itself says: no
+/// environment variables or launch arguments, which can hold keys.
+fn host_crash_line(ts_secs: u64, thread: &str, message: &str, location: &str, backtrace: &str) -> String {
+    let record = serde_json::json!({
+        "ts": ts_secs.to_string(),
+        "kind": "panic",
+        "process": "tauri-host",
+        "thread": cut(thread, HOST_CRASH_TEXT_MAX),
+        "message": cut(message, HOST_CRASH_TEXT_MAX),
+        "location": cut(location, HOST_CRASH_TEXT_MAX),
+        "backtrace": cut(backtrace, HOST_CRASH_BACKTRACE_MAX),
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    format!("{record}\n")
+}
+
+/// Appends `line`, first moving a file that would pass `cap` to `<name>.old.jsonl`
+/// (replacing the previous one), so the log never grows past about 2 × cap on disk.
+/// If that move fails (say the old file is locked), the file starts over instead.
+fn append_capped(path: &std::path::Path, line: &str, cap: u64) {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let roll = size > 0 && size + line.len() as u64 > cap;
+    let start_over = roll && std::fs::rename(path, path.with_extension("old.jsonl")).is_err();
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true);
+    if start_over {
+        open.write(true).truncate(true);
+    } else {
+        open.append(true);
+    }
+    if let Ok(mut f) = open.open(path) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod host_crash_log_tests {
+    use super::*;
+
+    #[test]
+    fn a_record_carries_message_location_and_version_only() {
+        let line = host_crash_line(42, "main", "boom", "src/main.rs:1:2", &"x".repeat(50_000));
+        assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["message"], "boom");
+        assert_eq!(v["location"], "src/main.rs:1:2");
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["backtrace"].as_str().unwrap().len(), HOST_CRASH_BACKTRACE_MAX);
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["backtrace", "kind", "location", "message", "process", "thread", "ts", "version"]);
+    }
+
+    #[test]
+    fn huge_fields_are_cut_by_bytes_on_a_char_boundary() {
+        // 3-byte chars: a char count would let 3x the bytes through.
+        let wide = "\u{20AC}".repeat(100_000);
+        let line = host_crash_line(1, &wide, &wide, &wide, &wide);
+        assert!(line.len() < HOST_CRASH_BACKTRACE_MAX + 3 * HOST_CRASH_TEXT_MAX + 500, "{}", line.len());
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let msg = v["message"].as_str().unwrap();
+        assert!(msg.len() <= HOST_CRASH_TEXT_MAX && msg.len() > HOST_CRASH_TEXT_MAX - 3);
+        assert!(v["backtrace"].as_str().unwrap().len() <= HOST_CRASH_BACKTRACE_MAX);
+        assert_eq!(cut("ab\u{20AC}", 3), "ab");
+    }
+
+    #[test]
+    fn a_failed_roll_over_starts_the_file_over() {
+        let dir = std::env::temp_dir().join(format!("zwork-host-crash-{}", uuid::Uuid::new_v4().simple()));
+        // A non-empty folder where the old file goes makes the rename fail.
+        std::fs::create_dir_all(dir.join("host-crashes.old.jsonl").join("x")).unwrap();
+        let path = dir.join("host-crashes.jsonl");
+        std::fs::write(&path, "a".repeat(990)).unwrap();
+        append_capped(&path, "new record\n", 1_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new record\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_rolls_over_at_the_cap() {
+        let dir = std::env::temp_dir().join(format!("zwork-host-crash-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("host-crashes.jsonl");
+        let old = dir.join("host-crashes.old.jsonl");
+        let line = format!("{}\n", "a".repeat(99));
+        for _ in 0..10 {
+            append_capped(&path, &line, 1_000);
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1_000, "fits exactly");
+        assert!(!old.exists());
+        append_capped(&path, "new\n", 1_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        assert_eq!(std::fs::metadata(&old).unwrap().len(), 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn main() {
     // Install a panic hook so a crash in the Tauri host process (the GUI
     // itself, not the sidecar) is captured to <data>/host-crashes.jsonl
+    // (next to backend.log, capped at about 1 MB; Send logs includes this file,
+    // not the rolled-over host-crashes.old.jsonl)
     // instead of vanishing. Chains to the default hook so stderr output is
     // preserved. This is the foundation any future Sentry/minidump sink
     // plugs into. Must run before anything that can panic.
@@ -1398,37 +1555,15 @@ fn main() {
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_default();
             let thread = std::thread::current();
-            let thread_name = thread.name().unwrap_or("<unnamed>").to_string();
-            let backtrace = format!("{}", std::backtrace::Backtrace::force_capture());
-            // RFC3339-ish timestamp without a chrono dep. std::time gives unix
-            // seconds; we format the UTC wall-clock via SystemTime + a manual
-            // breakdown only if needed — for crash logs, unix + local iso is fine.
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
             let ts_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let record = serde_json::json!({
-                "ts": format!("{ts_secs}"),
-                "kind": "panic",
-                "process": "tauri-host",
-                "thread": thread_name,
-                "message": msg,
-                "location": location,
-                "backtrace": backtrace,
-                "version": env!("CARGO_PKG_VERSION"),
-            });
-            if let Ok(line) = serde_json::to_string(&record) {
-                let dir = zwork_data_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join("host-crashes.jsonl");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
-                }
-            }
+            let line = host_crash_line(ts_secs, thread.name().unwrap_or("<unnamed>"), &msg, &location, &backtrace);
+            let dir = zwork_data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            append_capped(&dir.join("host-crashes.jsonl"), &line, HOST_CRASH_LOG_CAP);
             prev(info);
         }));
     }
@@ -1488,7 +1623,9 @@ fn main() {
             get_overlay_shortcut,
             get_sidecar_token,
             get_launch_at_login,
-            set_launch_at_login
+            set_launch_at_login,
+            dictation_start,
+            dictation_stop
         ])
         .setup(|app| {
             // shortcut: the window can flash before this hide; start it hidden if anyone notices.

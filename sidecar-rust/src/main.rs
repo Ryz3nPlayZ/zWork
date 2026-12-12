@@ -104,11 +104,13 @@ fn cors_layer() -> CorsLayer {
 }
 
 mod paths;
+mod http_body;
 mod sync_util;
 mod crash;
 mod secretstore;
 mod settings;
 mod chatstore;
+mod sqlite_schema;
 mod cards;
 mod skills;
 mod skills_store;

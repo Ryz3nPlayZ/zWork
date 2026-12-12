@@ -13,6 +13,7 @@
 //! Every file then has known keys, key-shaped strings and the user's home
 //! folder path removed.
 
+use crate::http_body::{self, CappedBody};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -224,7 +225,7 @@ pub async fn send_logs() -> impl IntoResponse {
         Err(_) => return err(StatusCode::BAD_GATEWAY, "Couldn't reach zWork. Check your internet connection and try again."),
     };
     let status = resp.status();
-    let reply: Value = resp.json().await.unwrap_or(Value::Null);
+    let reply: Value = resp.json_capped(http_body::SMALL).await.unwrap_or(Value::Null);
     match reply.get("code").and_then(Value::as_str) {
         Some(code) if status.is_success() => (StatusCode::OK, Json(json!({ "code": code }))),
         _ if status.as_u16() == 429 => err(StatusCode::TOO_MANY_REQUESTS, "Logs were sent a moment ago. Wait a minute, then try again."),
