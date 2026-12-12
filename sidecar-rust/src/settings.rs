@@ -51,6 +51,9 @@ pub struct Settings {
     /// Send a scrubbed report when something breaks (Settings → Privacy).
     #[serde(default = "default_true")]
     pub error_reports_enabled: bool,
+    /// Learn from chats that went well (Settings → Privacy, `lessons.rs`).
+    #[serde(default)]
+    pub learn_from_runs: bool,
     #[serde(default)]
     pub custom_models: Vec<CustomModel>,
     #[serde(default)]
@@ -157,6 +160,7 @@ impl Default for Settings {
             telemetry_enabled: true,
             telemetry_install_id: String::new(),
             error_reports_enabled: true,
+            learn_from_runs: false,
             custom_models: Vec::new(),
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
@@ -253,6 +257,7 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
         use_claude_code_config: s.use_claude_code_config,
         telemetry_enabled: s.telemetry_enabled,
         error_reports_enabled: s.error_reports_enabled,
+        learn_from_runs: s.learn_from_runs,
         api_keys: s.api_keys.iter()
             .filter(|(_, v)| !v.is_empty())
             .map(|(k, v)| (k.clone(), mask(v)))

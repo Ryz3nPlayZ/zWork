@@ -134,6 +134,7 @@ mod browser_bridge;
 mod browser_scope;
 mod extension_pair;
 mod memory;
+mod lessons;
 mod telegram;
 mod connectors;
 mod deploy;
@@ -213,6 +214,7 @@ async fn run() {
         .route("/api/providers/catalog", get(server::get_provider_catalog))
         .route("/api/providers/catalog/:id", get(server::get_provider_catalog_models))
         .route("/api/settings", get(server::get_settings).put(server::put_settings))
+        .route("/api/lessons", get(server::lessons_status).delete(server::lessons_clear))
         .route("/api/chats", get(server::list_chats).post(server::create_chat))
         .route(
             "/api/chats/:chat_id",

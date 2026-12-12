@@ -648,6 +648,7 @@ pub struct SettingsPatch {
     pub use_claude_code_config: Option<bool>,
     pub telemetry_enabled: Option<bool>,
     pub error_reports_enabled: Option<bool>,
+    pub learn_from_runs: Option<bool>,
     pub telegram_chat_id: Option<String>,
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
@@ -688,6 +689,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(on) = patch.error_reports_enabled {
         s.error_reports_enabled = on;
     }
+    if let Some(on) = patch.learn_from_runs {
+        s.learn_from_runs = on;
+    }
     if let Some(chat_id) = patch.telegram_chat_id {
         s.telegram_chat_id = chat_id;
     }
@@ -715,6 +719,7 @@ pub struct SettingsPublic {
     pub use_claude_code_config: bool,
     pub telemetry_enabled: bool,
     pub error_reports_enabled: bool,
+    pub learn_from_runs: bool,
     pub api_keys: HashMap<String, String>,
     pub provider_config: HashMap<String, HashMap<String, String>>,
     pub custom_models: Vec<settings::CustomModel>,
@@ -725,6 +730,18 @@ pub struct SettingsPublic {
     pub display_name: String,
     /// `memory::ENABLED`: the UI hides its memory screens when false.
     pub memory_enabled: bool,
+}
+
+/// Settings → Privacy: where zWork keeps what it learned, and how many notes.
+pub async fn lessons_status() -> impl IntoResponse {
+    Json(json!({ "path": crate::lessons::path(), "count": crate::lessons::count() }))
+}
+
+pub async fn lessons_clear() -> impl IntoResponse {
+    match crate::lessons::clear() {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
 }
 
 pub async fn list_chats() -> impl IntoResponse {
