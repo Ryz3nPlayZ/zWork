@@ -46,6 +46,7 @@ Source: [badlogic/pi-mono @ 742d49f](https://github.com/badlogic/pi-mono/tree/74
 - The cut point walks back from the end until about 20k tokens are kept, and never splits at a tool result.
 - If the cut lands inside a turn, the turn's prefix gets its own summary (`TURN_PREFIX_SUMMARIZATION_PROMPT`).
 - The summary prompt asks for a structured checkpoint with these sections: Goal; Constraints & Preferences; Progress (Done / In Progress / Blocked); Key Decisions; Next Steps; Critical Context.
+  - zWork has since rewritten it for office work: Request (the user's instructions word for word; long pasted material is described, not copied); Done, sent or written; Preferences; Figures and facts; Still to do; Open questions.
 - A later compaction updates the previous summary instead of starting fresh (`UPDATE_SUMMARIZATION_INSTRUCTIONS`).
 - Tool results are cut to 2000 chars before they go to the summarizer (`TOOL_RESULT_MAX_CHARS`).
 - A summary that stopped on length is rejected.
@@ -373,7 +374,7 @@ Sources: platform.claude.com docs: [context editing](https://platform.claude.com
 
 ### Fit for zWork: a non-technical office agent on GLM 5.3 and DeepSeek
 
-zWork keeps pi's defaults: a 16,384-token reserve, a 20k recent tail, 2000 lines / 50 KB output caps, and the structured summary prompt (`sidecar-rust/src/harness/compaction.rs`, `harness/tools/truncate.rs`). It adds three things of its own:
+zWork keeps pi's defaults: a 16,384-token reserve, a 20k recent tail, 2000 lines / 50 KB output caps, and pi's structured summary approach, with its own office-work sections (`sidecar-rust/src/harness/compaction.rs`, `harness/tools/truncate.rs`). It adds three things of its own:
 - a doom-loop guard that steers once, then stops (`agent/mod.rs`)
 - an 80-turn cap with a turn-budget line meant to appear after 50%, the same idea as Goose (`agent/harness_turn.rs`, `agent/orientation.rs`). In practice the line never appears: the bridge always passes turn 1 (see M1 in [zwork-context-audit.md](zwork-context-audit.md)).
 - 39 tool definitions on a normal turn, 50 with the specialist keyword tools (counted in [zwork-tool-audit.md](zwork-tool-audit.md))
