@@ -71,6 +71,38 @@ struct BackendState {
     /// When the current child was last spawned. Used to avoid killing a
     /// freshly started backend before it has time to bind to the port.
     spawned_at: Option<Instant>,
+    /// Set once zWork is quitting, so a backend that exits then stays down.
+    quitting: bool,
+    /// Respawns in a row after the backend exited on its own soon after starting.
+    crash_respawns: u32,
+}
+
+impl BackendState {
+    fn new() -> Self {
+        BackendState { child: None, spawned_at: None, quitting: false, crash_respawns: 0 }
+    }
+}
+
+/// Waits before each respawn after the backend exits on its own. After the
+/// last one it stays down: the window shows its usual "can't reach" error, and
+/// a request from the window (ensure_backend / restart_backend) can still start it.
+const RESPAWN_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30)];
+
+/// A backend that ran this long before exiting wasn't crash-looping, so the
+/// backoff starts over.
+const RESPAWN_RESET_AFTER: Duration = Duration::from_secs(120);
+
+/// What to do when the backend exits on its own. Returns the wait before a
+/// respawn (None: stay down) and the new count of crash respawns.
+fn respawn_plan(quitting: bool, crash_respawns: u32, lived: Option<Duration>) -> (Option<Duration>, u32) {
+    if quitting {
+        return (None, crash_respawns);
+    }
+    let so_far = if lived.is_some_and(|l| l >= RESPAWN_RESET_AFTER) { 0 } else { crash_respawns };
+    match RESPAWN_DELAYS.get(so_far as usize) {
+        Some(d) => (Some(*d), so_far + 1),
+        None => (None, so_far),
+    }
 }
 
 /// Managed handle to the Python or packaged backend process.
@@ -177,6 +209,39 @@ const FORCED_RESTART_GRACE: Duration = Duration::from_secs(20);
 fn is_timeout(e: &std::io::Error) -> bool {
     // Windows reports a read timeout as TimedOut, Unix as WouldBlock.
     matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+}
+
+#[cfg(test)]
+mod respawn_tests {
+    use super::*;
+
+    #[test]
+    fn backs_off_then_gives_up() {
+        let quick = Some(Duration::from_secs(3));
+        let mut count = 0;
+        let mut waits = vec![];
+        for _ in 0..4 {
+            let (wait, c) = respawn_plan(false, count, quick);
+            waits.push(wait.map(|w| w.as_secs()));
+            count = c;
+        }
+        assert_eq!(waits, vec![Some(1), Some(5), Some(30), None]);
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn a_long_run_starts_the_backoff_over() {
+        assert_eq!(respawn_plan(false, 3, Some(Duration::from_secs(600))), (Some(Duration::from_secs(1)), 1));
+        // Unknown start time counts as a quick exit.
+        assert_eq!(respawn_plan(false, 3, None), (None, 3));
+    }
+
+    #[test]
+    fn never_respawns_while_quitting() {
+        for count in 0..4 {
+            assert_eq!(respawn_plan(true, count, Some(Duration::from_secs(600))).0, None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -392,8 +457,22 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
                 append_log(&format!("Packaged backend output stream closed pid={pid}"));
                 if let Some(backend) = app_handle.try_state::<Backend>() {
                     if let Ok(mut guard) = backend.0.lock() {
+                        // Only the current child counts: a restart or quit takes the
+                        // child out of the state before stopping it, so those never respawn.
                         if guard.child.as_ref().map(|c| c.pid()) == Some(pid) {
                             guard.child = None;
+                            let lived = guard.spawned_at.map(|t| t.elapsed());
+                            let (wait, count) = respawn_plan(guard.quitting, guard.crash_respawns, lived);
+                            guard.crash_respawns = count;
+                            match wait {
+                                Some(wait) => {
+                                    append_log(&format!("Backend exited on its own; starting it again in {}s ({count}/{})", wait.as_secs(), RESPAWN_DELAYS.len()));
+                                    let app = app_handle.clone();
+                                    std::thread::spawn(move || respawn_after(app, wait));
+                                }
+                                None if !guard.quitting => append_log("Backend keeps exiting; leaving it stopped until the window asks for it"),
+                                None => {}
+                            }
                         }
                     }
                 }
@@ -404,6 +483,25 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
             append_log(&format!("Packaged sidecar spawn failed: {err}"));
             None
         }
+    }
+}
+
+/// The delayed half of a respawn. Skips it if zWork started quitting or
+/// something else (the window, the watchdog) already started a backend.
+fn respawn_after(app: tauri::AppHandle, wait: Duration) {
+    std::thread::sleep(wait);
+    let Some(backend) = app.try_state::<Backend>() else { return };
+    let Ok(mut guard) = backend.0.lock() else { return };
+    if guard.quitting || guard.child.is_some() {
+        return;
+    }
+    if backend_health(&sidecar_token(&app)) == Health::Healthy {
+        return;
+    }
+    kill_stale_on_port(8787);
+    guard.child = spawn_backend(&app);
+    if guard.child.is_some() {
+        guard.spawned_at = Some(Instant::now());
     }
 }
 
@@ -588,6 +686,10 @@ fn start_backend_watchdog(app: tauri::AppHandle) {
                     std::thread::sleep(Duration::from_secs(3));
                     if backend_health(&token) == Health::Healthy {
                         append_log("Backend watchdog: second health check passed, backend is alive");
+                    } else if backend.0.lock().is_ok_and(|g| g.quitting || (g.child.is_none() && g.crash_respawns > 0)) {
+                        // Quitting, or the backend exited on its own and the respawn
+                        // backoff owns it (waiting, or gave up): restarting here would
+                        // skip the backoff and loop every 30s. The window can still ask.
                     } else {
                         append_log("Backend watchdog: second health check failed, restarting backend");
                         let _ = ensure_backend_running(&app, &backend, false);
@@ -1485,7 +1587,7 @@ fn main() {
 
             Ok(())
         })
-        .manage(Backend(Mutex::new(BackendState { child: None, spawned_at: None })))
+        .manage(Backend(Mutex::new(BackendState::new())))
         .manage(SidecarToken(uuid::Uuid::new_v4().to_string()))
         .build(tauri::generate_context!())
         .expect("error while building zWork");
@@ -1516,6 +1618,7 @@ fn main() {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             if let Some(backend) = app_handle.try_state::<Backend>() {
                 if let Ok(mut guard) = backend.0.lock() {
+                    guard.quitting = true;
                     if let Some(child) = guard.child.take() {
                         child.shutdown("zWork is quitting");
                         eprintln!("[zwork] backend stopped");
