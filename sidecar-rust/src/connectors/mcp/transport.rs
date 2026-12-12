@@ -8,6 +8,10 @@
 //! * **legacy SSE** — a long-lived GET stream that first announces a POST
 //!   `endpoint`, then carries every reply.
 //!
+//! Before anything else the client probes for the stateless 2026-07-28
+//! revision with `server/discover` and falls back to the `initialize`
+//! handshake for older servers (see [`open`]).
+//!
 //! All three feed the same dispatcher, which matches responses to pending
 //! requests by id, answers the few server→client requests a tool-only client
 //! needs (`ping`, `roots/list`), and records `tools/list_changed`.
@@ -25,14 +29,28 @@ use tokio::task::JoinHandle;
 
 use crate::harness::types::AbortSignal;
 
-/// Newest revision we speak; servers may negotiate down.
+/// Newest handshake revision we speak; servers may negotiate down.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// The stateless revision: no handshake, the version rides on every request.
+pub const MODERN_VERSION: &str = "2026-07-28";
+/// Newest revision that still uses `initialize`; anything at or below it in a
+/// server's supported list can be reached through the handshake.
+const LAST_HANDSHAKE_VERSION: &str = "2025-11-25";
+/// `UnsupportedProtocolVersionError`.
+const UNSUPPORTED_VERSION: i64 = -32022;
+/// Codes only the 2026-07-28 revision defines (`HeaderMismatch`,
+/// `MissingRequiredClientCapability`, `UnsupportedProtocolVersion`): seeing
+/// one proves the server is modern.
+const MODERN_ERRORS: std::ops::RangeInclusive<i64> = -32022..=-32020;
+/// How long a stdio server gets to answer the `server/discover` probe.
+/// Older servers may stay silent; that counts as "use the handshake".
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const STDERR_TAIL_LINES: usize = 40;
 
 #[derive(Debug, Clone)]
 pub enum RpcError {
     /// The server answered with a JSON-RPC error.
-    Remote { code: i64, message: String },
+    Remote { code: i64, message: String, data: Option<Value> },
     /// Non-success HTTP status from a remote server.
     Http(u16, String),
     /// The connection is gone (process exited, stream closed, network error).
@@ -51,7 +69,7 @@ impl RpcError {
 impl fmt::Display for RpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RpcError::Remote { code, message } => write!(f, "{message} (code {code})"),
+            RpcError::Remote { code, message, .. } => write!(f, "{message} (code {code})"),
             RpcError::Http(401, _) | RpcError::Http(403, _) => {
                 write!(f, "the server rejected our credentials — check the Authorization header or API key for this connector")
             }
@@ -77,6 +95,9 @@ struct Shared {
     stderr: Mutex<VecDeque<String>>,
     protocol_version: Mutex<Option<String>>,
     session_id: Mutex<Option<String>>,
+    /// Set when speaking the stateless revision: every request then carries
+    /// the version in `_meta` (and in headers on HTTP).
+    modern: AtomicBool,
 }
 
 impl Shared {
@@ -90,6 +111,7 @@ impl Shared {
             stderr: Mutex::new(VecDeque::new()),
             protocol_version: Mutex::new(None),
             session_id: Mutex::new(None),
+            modern: AtomicBool::new(false),
         })
     }
 
@@ -108,10 +130,7 @@ impl Shared {
                 let Some(id) = id.as_u64().or_else(|| id.as_str().and_then(|s| s.parse().ok())) else { return };
                 let Some(reply) = self.pending.lock().unwrap().remove(&id) else { return };
                 let outcome = match msg.get("error") {
-                    Some(err) => Err(RpcError::Remote {
-                        code: err.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-                        message: err.get("message").and_then(Value::as_str).unwrap_or("unknown error").to_string(),
-                    }),
+                    Some(err) => Err(remote_error(err)),
                     None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                 };
                 let _ = reply.send(outcome);
@@ -150,6 +169,50 @@ impl Shared {
         }
         let lines: Vec<&str> = tail.iter().rev().take(8).map(String::as_str).collect::<Vec<_>>().into_iter().rev().collect();
         format!("{reason}\nserver output:\n{}", lines.join("\n"))
+    }
+}
+
+fn remote_error(err: &Value) -> RpcError {
+    RpcError::Remote {
+        code: err.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+        message: err.get("message").and_then(Value::as_str).unwrap_or("unknown error").to_string(),
+        data: err.get("data").cloned(),
+    }
+}
+
+/// A modern server's JSON-RPC error inside a non-2xx HTTP body. Anything
+/// else (an older server's error, HTML, nothing) stays an HTTP error.
+fn modern_http_error(body: &str) -> Option<RpcError> {
+    let err = serde_json::from_str::<Value>(body).ok()?.get("error")?.clone();
+    MODERN_ERRORS.contains(&err.get("code")?.as_i64()?).then(|| remote_error(&err))
+}
+
+/// The per-request fields the stateless revision requires in `_meta`.
+fn with_modern_meta(mut params: Value) -> Value {
+    if !params.is_object() {
+        params = json!({});
+    }
+    let meta = params.as_object_mut().unwrap().entry("_meta").or_insert_with(|| json!({}));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.insert("io.modelcontextprotocol/protocolVersion".into(), json!(MODERN_VERSION));
+        meta.insert("io.modelcontextprotocol/clientInfo".into(), json!({ "name": "zWork", "version": env!("CARGO_PKG_VERSION") }));
+        meta.insert("io.modelcontextprotocol/clientCapabilities".into(), json!({}));
+    }
+    params
+}
+
+/// A header value as the spec allows it: plain visible ASCII, else the
+/// `=?base64?…?=` sentinel (also for values that look like the sentinel).
+fn header_value(v: &str) -> String {
+    use base64::Engine;
+    let plain = !v.is_empty()
+        && v.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        && v.trim() == v
+        && !(v.starts_with("=?base64?") && v.ends_with("?="));
+    if plain {
+        v.to_string()
+    } else {
+        format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode(v))
     }
 }
 
@@ -204,6 +267,8 @@ impl Peer {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.shared.pending.lock().unwrap().insert(id, tx);
+        let modern = self.shared.modern.load(Ordering::SeqCst);
+        let params = if modern { with_modern_meta(params) } else { params };
         let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if self.shared.outbound.send(msg).is_err() {
             self.shared.fail(id, RpcError::Transport("connection closed".into()));
@@ -219,7 +284,18 @@ impl Peer {
         let outcome = tokio::select! {
             r = rx => {
                 guard.id = u64::MAX;
-                return r.unwrap_or_else(|_| Err(RpcError::Transport("connection closed".into())));
+                let r = r.unwrap_or_else(|_| Err(RpcError::Transport("connection closed".into())));
+                // Multi round-trip requests (the server asking us for input
+                // mid-call) aren't supported yet; say so instead of handing
+                // the model an interim result.
+                if modern && r.as_ref().is_ok_and(|v| v.get("resultType").and_then(Value::as_str) == Some("input_required")) {
+                    return Err(RpcError::Remote {
+                        code: -32601,
+                        message: "the server asked zWork for more input during the call, which zWork can't answer yet".into(),
+                        data: None,
+                    });
+                }
+                return r;
             }
             _ = tokio::time::sleep(timeout) => RpcError::Timeout,
             _ = aborted => RpcError::Cancelled,
@@ -283,8 +359,158 @@ pub struct ServerInfo {
     pub instructions: Option<String>,
 }
 
-/// Connect and complete the MCP handshake.
+/// Servers known to speak only the `initialize` handshake, by [`era_key`].
+/// Kept for the life of the app so an older server pays for the
+/// `server/discover` probe once, not on every reconnect.
+fn handshake_only() -> &'static Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// Which server a spec points at: the command line for stdio, the URL for HTTP.
+fn era_key(spec: &TransportSpec) -> Option<String> {
+    match spec {
+        TransportSpec::Stdio { command, args, cwd, .. } => {
+            Some(format!("stdio\0{command}\0{}\0{}", args.join("\0"), cwd.as_deref().unwrap_or_default()))
+        }
+        TransportSpec::Http { url, .. } => Some(format!("http\0{url}")),
+        TransportSpec::Sse { .. } => None,
+    }
+}
+
+/// Connect, working out which revision the server speaks: probe with
+/// `server/discover` (2026-07-28), fall back to the `initialize` handshake.
+/// A server already known to need the handshake skips the probe.
 pub async fn open(spec: &TransportSpec, timeout: Duration) -> Result<(Peer, ServerInfo), String> {
+    let key = era_key(spec);
+    if key.as_ref().is_some_and(|k| handshake_only().lock().unwrap().contains(k)) {
+        return open_handshake(spec, timeout).await;
+    }
+    let (opened, modern) = match open_modern(spec, timeout).await {
+        Probe::Modern(peer, info) => (Ok((peer, info)), true),
+        Probe::Failed(err) => (Err(err), false),
+        Probe::Legacy(peer) => {
+            let opened = match peer {
+                // Same process: answer the handshake now. If the probe
+                // knocked it over, start a fresh one.
+                Some(peer) => match initialize(&peer, timeout).await {
+                    Ok(info) => Ok((peer, info)),
+                    Err(_) if !peer.is_alive() => {
+                        drop(peer);
+                        open_handshake(spec, timeout).await
+                    }
+                    Err(e) => Err(peer.explain(&e)),
+                },
+                None => open_handshake(spec, timeout).await,
+            };
+            (opened, false)
+        }
+    };
+    if let (Some(key), true) = (key, opened.is_ok()) {
+        let mut known = handshake_only().lock().unwrap();
+        if modern {
+            known.remove(&key);
+        } else {
+            known.insert(key);
+        }
+    }
+    opened
+}
+
+enum Probe {
+    Modern(Peer, ServerInfo),
+    /// Use the handshake: on the same stdio process, or (HTTP) a fresh connection.
+    Legacy(Option<Peer>),
+    /// A real failure (won't start, crashed, rejected credentials, …): today's error.
+    Failed(String),
+}
+
+async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
+    let (peer, http) = match spec {
+        TransportSpec::Stdio { command, args, env, cwd } => match spawn_stdio(command, args, env, cwd.as_deref()) {
+            Ok(p) => (p, false),
+            Err(e) => return Probe::Failed(e),
+        },
+        TransportSpec::Http { url, headers, .. } => match streamable_http(url, headers) {
+            Ok(p) => (p, true),
+            Err(e) => return Probe::Failed(e),
+        },
+        TransportSpec::Sse { .. } => return Probe::Legacy(None),
+    };
+    peer.shared.modern.store(true, Ordering::SeqCst);
+    *peer.shared.protocol_version.lock().unwrap() = Some(MODERN_VERSION.into());
+    let probe_timeout = if http { timeout } else { PROBE_TIMEOUT.min(timeout) };
+    let outcome = peer.request("server/discover", json!({}), probe_timeout, None).await;
+    match classify(outcome, http) {
+        Era::Modern(info) => Probe::Modern(peer, info),
+        Era::Failed(e) => Probe::Failed(peer.explain(&e)),
+        Era::Unsupported(msg) => Probe::Failed(msg),
+        Era::Legacy if http => Probe::Legacy(None),
+        Era::Legacy => {
+            peer.shared.modern.store(false, Ordering::SeqCst);
+            *peer.shared.protocol_version.lock().unwrap() = None;
+            Probe::Legacy(Some(peer))
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Era {
+    Modern(ServerInfo),
+    Legacy,
+    Failed(RpcError),
+    /// Modern, but no version in common with us.
+    Unsupported(String),
+}
+
+/// Read the probe's outcome per the spec's backward-compatibility rules.
+fn classify(outcome: Result<Value, RpcError>, http: bool) -> Era {
+    let versions = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+    };
+    match outcome {
+        Ok(result) => {
+            let supported = versions(result.get("supportedVersions"));
+            if supported.iter().any(|v| v == MODERN_VERSION) {
+                let str_at = |ptr: &str| result.pointer(ptr).and_then(Value::as_str).unwrap_or_default().to_string();
+                return Era::Modern(ServerInfo {
+                    name: str_at("/_meta/io.modelcontextprotocol~1serverInfo/name"),
+                    version: str_at("/_meta/io.modelcontextprotocol~1serverInfo/version"),
+                    protocol_version: MODERN_VERSION.into(),
+                    instructions: result.get("instructions").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string),
+                });
+            }
+            pick_handshake(&supported)
+        }
+        Err(RpcError::Remote { code: UNSUPPORTED_VERSION, data, .. }) => {
+            pick_handshake(&versions(data.as_ref().and_then(|d| d.get("supported"))))
+        }
+        Err(e @ RpcError::Remote { code, .. }) if MODERN_ERRORS.contains(&code) => Era::Failed(e),
+        // Older servers answer unknown pre-handshake requests with some error.
+        Err(RpcError::Remote { .. }) => Era::Legacy,
+        Err(RpcError::Http(401 | 403, _)) => Era::Failed(outcome.unwrap_err()),
+        // HTTP: a 4xx/5xx without a modern error body is an older server.
+        Err(RpcError::Http(..)) => Era::Legacy,
+        // stdio: older servers may simply not answer.
+        Err(RpcError::Timeout) if !http => Era::Legacy,
+        Err(e) => Era::Failed(e),
+    }
+}
+
+/// A modern server that doesn't take 2026-07-28: use the handshake if it
+/// lists a handshake revision, else say which versions it wants.
+fn pick_handshake(supported: &[String]) -> Era {
+    if supported.is_empty() || supported.iter().any(|v| v.as_str() <= LAST_HANDSHAKE_VERSION) {
+        return Era::Legacy;
+    }
+    Era::Unsupported(format!(
+        "this connector needs MCP version {}, and zWork speaks {MODERN_VERSION} and {PROTOCOL_VERSION}",
+        supported.join(", ")
+    ))
+}
+
+/// The `initialize` handshake (revisions up to 2025-11-25), as before the probe.
+async fn open_handshake(spec: &TransportSpec, timeout: Duration) -> Result<(Peer, ServerInfo), String> {
     match spec {
         TransportSpec::Stdio { command, args, env, cwd } => {
             let peer = spawn_stdio(command, args, env, cwd.as_deref())?;
@@ -568,6 +794,17 @@ async fn post_streamable(shared: &Shared, client: &reqwest::Client, url: &str, h
     let mut req = with_headers(client.post(url), headers)
         .header("accept", "application/json, text/event-stream")
         .json(&msg);
+    if shared.modern.load(Ordering::SeqCst) {
+        if let Some(method) = msg.get("method").and_then(Value::as_str) {
+            req = req.header("mcp-method", method);
+            if matches!(method, "tools/call" | "resources/read" | "prompts/get") {
+                let name = msg.pointer("/params/name").or_else(|| msg.pointer("/params/uri")).and_then(Value::as_str);
+                if let Some(name) = name {
+                    req = req.header("mcp-name", header_value(name));
+                }
+            }
+        }
+    }
     if let Some(session) = shared.session_id.lock().unwrap().clone() {
         req = req.header("mcp-session-id", session);
     }
@@ -587,7 +824,7 @@ async fn post_streamable(shared: &Shared, client: &reqwest::Client, url: &str, h
     }
     if !status.is_success() {
         let body = resp.error_text().await;
-        return fail(RpcError::Http(status.as_u16(), body.chars().take(300).collect()));
+        return fail(modern_http_error(&body).unwrap_or_else(|| RpcError::Http(status.as_u16(), body.chars().take(300).collect())));
     }
     if status.as_u16() == 202 || status.as_u16() == 204 {
         return;
@@ -782,6 +1019,7 @@ mod tests {
   case "$line" in
     *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"sh","version":"1"},"instructions":"be nice"}}\n' "$id" ;;
     *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    *'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id" ;;
   esac
 done"#;
         let spec = TransportSpec::Stdio { command: "sh".into(), args: vec!["-c".into(), script.into()], env: BTreeMap::new(), cwd: None };
@@ -789,6 +1027,200 @@ done"#;
         assert_eq!((info.name.as_str(), info.instructions.as_deref()), ("sh", Some("be nice")));
         let tools = peer.request("tools/list", json!({}), Duration::from_secs(5), None).await.unwrap();
         assert_eq!(tools["tools"][0]["name"], "echo");
+    }
+
+    fn sh(script: &str) -> TransportSpec {
+        TransportSpec::Stdio { command: "sh".into(), args: vec!["-c".into(), script.into()], env: BTreeMap::new(), cwd: None }
+    }
+
+    /// A 2026-07-28-only server: answers `server/discover`, refuses
+    /// `initialize`, and only serves requests that carry the version in `_meta`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_modern_server_gets_discover_and_meta() {
+        let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"supports 2026-07-28 only"}}\n' "$id" ;;
+    *'"io.modelcontextprotocol/protocolVersion":"2026-07-28"'*)
+      case "$line" in
+        *'"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"modern","version":"2"}},"instructions":"new style"}}\n' "$id" ;;
+        *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+        *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"input_required","inputRequests":{}}}\n' "$id" ;;
+      esac ;;
+    *'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"missing _meta"}}\n' "$id" ;;
+  esac
+done"#;
+        let (peer, info) = open(&sh(script), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(
+            (info.name.as_str(), info.version.as_str(), info.protocol_version.as_str(), info.instructions.as_deref()),
+            ("modern", "2", MODERN_VERSION, Some("new style"))
+        );
+        let tools = peer.request("tools/list", json!({}), Duration::from_secs(5), None).await.unwrap();
+        assert_eq!(tools["tools"][0]["name"], "echo");
+        let err = peer.request("tools/call", json!({ "name": "echo" }), Duration::from_secs(5), None).await.unwrap_err();
+        assert!(err.to_string().contains("more input"), "{err}");
+    }
+
+    /// An older server that ignores the probe entirely: after the probe
+    /// times out we still get the handshake, on the same process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_silent_legacy_server_falls_back_after_the_probe_times_out() {
+        let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"quiet","version":"1"}}}\n' "$id" ;;
+  esac
+done"#;
+        let (_peer, info) = open(&sh(script), Duration::from_millis(800)).await.unwrap();
+        assert_eq!((info.name.as_str(), info.protocol_version.as_str()), ("quiet", "2025-06-18"));
+    }
+
+    /// Error -32022 listing a handshake revision means: use `initialize`.
+    /// Listing only versions we don't know means: say so, don't fall back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_unsupported_version_picks_from_the_supported_list() {
+        let script = |supported: &str| {
+            format!(
+                r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"server/discover"'*) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32022,"message":"Unsupported protocol version","data":{{"supported":[{supported}],"requested":"2026-07-28"}}}}}}\n' "$id" ;;
+    *'"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-06-18","capabilities":{{}},"serverInfo":{{"name":"dual","version":"1"}}}}}}\n' "$id" ;;
+  esac
+done"#
+            )
+        };
+        let (_peer, info) = open(&sh(&script(r#""2027-01-01","2025-06-18""#)), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(info.name, "dual");
+        let err = open(&sh(&script(r#""2027-01-01""#)), Duration::from_secs(5)).await.err().unwrap();
+        assert_eq!(err, "this connector needs MCP version 2027-01-01, and zWork speaks 2026-07-28 and 2025-06-18");
+    }
+
+    /// The second connect to a known handshake-only server skips the probe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_legacy_answer_is_remembered_across_reconnects() {
+        let log = std::env::temp_dir().join(format!("zwork-mcp-era-{}-{:?}.log", std::process::id(), std::time::SystemTime::now()));
+        let script = format!(
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p' >> '{}'
+  case "$line" in
+    *'"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-06-18","capabilities":{{}},"serverInfo":{{"name":"old","version":"1"}}}}}}\n' "$id" ;;
+    *'"id"'*) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32601,"message":"Method not found"}}}}\n' "$id" ;;
+  esac
+done"#,
+            log.display()
+        );
+        for _ in 0..2 {
+            let (peer, _) = open(&sh(&script), Duration::from_secs(5)).await.unwrap();
+            // Let the `initialized` notification reach the log, then reconnect.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(peer);
+        }
+        let methods = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(methods.matches("server/discover").count(), 1, "{methods}");
+        assert_eq!(methods.matches("\ninitialize\n").count() + methods.starts_with("initialize\n") as usize, 2, "{methods}");
+    }
+
+    /// A server that dies on start still shows why, as before the probe.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_crash_still_shows_the_server_output() {
+        let err = open(&sh("echo 'boom: missing API key' >&2; sleep 0.3; exit 1"), Duration::from_secs(5)).await.err().unwrap();
+        assert!(err.contains("the server process exited") && err.contains("boom: missing API key"), "{err}");
+    }
+
+    #[test]
+    fn header_values_use_the_base64_sentinel_when_needed() {
+        assert_eq!(header_value("get_weather"), "get_weather");
+        assert_eq!(header_value("Hello, 世界"), "=?base64?SGVsbG8sIOS4lueVjA==?=");
+        assert_eq!(header_value(" padded "), "=?base64?IHBhZGRlZCA=?=");
+        assert_eq!(header_value("=?base64?literal?="), "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=");
+    }
+
+    /// One-route HTTP server that records each POST's headers and body and
+    /// answers with `reply(method, headers)`.
+    async fn http_server(
+        reply: fn(&str, &axum::http::HeaderMap) -> (u16, Value),
+    ) -> (String, Arc<Mutex<Vec<(axum::http::HeaderMap, Value)>>>) {
+        use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+        type Seen = Arc<Mutex<Vec<(axum::http::HeaderMap, Value)>>>;
+        let seen: Seen = Default::default();
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(move |State(seen): State<Seen>, headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                    seen.lock().unwrap().push((headers.clone(), body.clone()));
+                    let method = body.get("method").and_then(Value::as_str).unwrap_or_default();
+                    if body.get("id").is_none() {
+                        return (StatusCode::ACCEPTED, Json(Value::Null));
+                    }
+                    let (status, mut msg) = reply(method, &headers);
+                    msg["jsonrpc"] = json!("2.0");
+                    msg["id"] = body["id"].clone();
+                    (StatusCode::from_u16(status).unwrap(), Json(msg))
+                }),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, seen)
+    }
+
+    fn http(url: &str) -> TransportSpec {
+        TransportSpec::Http { url: url.into(), headers: BTreeMap::new(), fallback_sse: true }
+    }
+
+    #[tokio::test]
+    async fn http_modern_server_gets_the_required_headers() {
+        let (url, seen) = http_server(|method, headers| {
+            let version = headers.get("mcp-protocol-version").and_then(|v| v.to_str().ok());
+            if version != Some(MODERN_VERSION) || headers.get("mcp-method").and_then(|v| v.to_str().ok()) != Some(method) {
+                return (400, json!({ "error": { "code": -32020, "message": "Header mismatch" } }));
+            }
+            match method {
+                "server/discover" => (200, json!({ "result": { "resultType": "complete", "supportedVersions": [MODERN_VERSION], "capabilities": {}, "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "web", "version": "3" } } } })),
+                _ => (200, json!({ "result": { "resultType": "complete", "content": [] } })),
+            }
+        })
+        .await;
+        let (peer, info) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        assert_eq!((info.name.as_str(), info.protocol_version.as_str()), ("web", MODERN_VERSION));
+        peer.request("tools/call", json!({ "name": "météo", "arguments": {} }), Duration::from_secs(5), None).await.unwrap();
+        let seen = seen.lock().unwrap();
+        let (headers, body) = seen.last().unwrap();
+        assert_eq!(headers["mcp-name"], header_value("météo").as_str());
+        assert_eq!(body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"], MODERN_VERSION);
+        assert!(seen.iter().all(|(_, b)| b["method"] != "initialize"));
+    }
+
+    #[tokio::test]
+    async fn http_legacy_server_400_falls_back_to_initialize() {
+        // What the 2025 TypeScript SDK answers to anything before `initialize`.
+        let (url, seen) = http_server(|method, _| match method {
+            "initialize" => (200, json!({ "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "old-web", "version": "1" } } })),
+            _ => (400, json!({ "error": { "code": -32000, "message": "Bad Request: Server not initialized" } })),
+        })
+        .await;
+        let (_peer, info) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        assert_eq!((info.name.as_str(), info.protocol_version.as_str()), ("old-web", "2025-06-18"));
+        let seen = seen.lock().unwrap();
+        let init = seen.iter().find(|(_, b)| b["method"] == "initialize").unwrap();
+        assert!(init.0.get("mcp-method").is_none() && init.1["params"].get("_meta").is_none());
+    }
+
+    #[tokio::test]
+    async fn http_rejected_credentials_show_todays_error() {
+        let (url, seen) = http_server(|_, _| (401, json!({ "error": { "code": -32001, "message": "no" } }))).await;
+        let err = open(&http(&url), Duration::from_secs(5)).await.err().unwrap();
+        assert!(err.contains("rejected our credentials"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no fallback after a 401");
     }
 
     #[tokio::test]
