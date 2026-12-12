@@ -898,6 +898,16 @@ export const api = {
     return body.code as string;
   },
 
+  /** Reports a screen crash (a React render error) to the error reports.
+   *  The backend drops it when error reports are off in Settings. */
+  reportScreenCrash: async (crash: { message: string; component: string }) => {
+    await localFetch("/api/errors/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(crash),
+    });
+  },
+
   /** Opens the folder that holds zWork's log files. */
   openLogFolder: async () => {
     const r = await localFetch("/api/logs/open", { method: "POST" });

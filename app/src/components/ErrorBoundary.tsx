@@ -1,5 +1,7 @@
 import { Component } from "react";
 import type { ReactNode, ErrorInfo } from "react";
+import { api } from "../lib/api";
+import { screenCrash } from "../lib/screenCrash";
 
 interface Props {
   children: ReactNode;
@@ -22,6 +24,8 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("zWork render error:", error, info.componentStack);
+    // Into the error reports, so a crash screen doesn't go unseen.
+    api.reportScreenCrash(screenCrash(error, info.componentStack)).catch(() => {});
   }
 
   render() {

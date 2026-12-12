@@ -140,6 +140,38 @@ pub fn report_crash(message: &str, location: &str) {
     send("crash", "", &crash_summary(message), &format!(" at {place}"));
 }
 
+/// A screen crash (a React render error, sent by the ErrorBoundary): the
+/// error text up to its first quote, and the nearest component name when it
+/// looks like one. JS errors quote values ("reading 'title'") and English
+/// apostrophes pair up wrongly with quotes, so everything from the first
+/// quote mark goes, not just the quoted parts.
+pub fn render_summary(message: &str, component: &str) -> (String, String) {
+    let message: String = message.chars().take(1000).collect();
+    let component = component.trim();
+    let named = !component.is_empty()
+        && component.len() <= 60
+        && component.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    let suffix = if named { format!(" in {component}") } else { String::new() };
+    let head = message.split(['`', '"', '\'', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}']).next().unwrap_or("");
+    (head.trim().to_string(), suffix)
+}
+
+#[derive(serde::Deserialize)]
+pub struct RenderCrash {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    component: String,
+}
+
+/// `POST /api/errors/render` → 204. Sent as kind `crash` from provider
+/// `screen`, a kind the cloud already takes.
+pub async fn render_handler(axum::Json(r): axum::Json<RenderCrash>) -> axum::http::StatusCode {
+    let (message, suffix) = render_summary(&r.message, &r.component);
+    send("crash", "screen", &message, &suffix);
+    axum::http::StatusCode::NO_CONTENT
+}
+
 fn send(kind: &str, provider: &str, message: &str, suffix: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
     let mut settings = crate::settings::load();
@@ -227,6 +259,19 @@ mod tests {
         assert!(!t.allow("one-more", now), "over the hourly total");
         let later = now + Duration::from_secs(3601);
         assert!(t.allow("a", later), "a new hour starts over");
+    }
+
+    #[test]
+    fn screen_crashes_drop_quoted_text_and_odd_component_names() {
+        let (m, s) = render_summary("TypeError: can't read 'my secret plan' of undefined", "ChatView");
+        assert_eq!(m, "TypeError: can");
+        let (m, _) = render_summary("TypeError: Cannot read properties of undefined (reading 'Dear Ana')", "");
+        assert_eq!(m, "TypeError: Cannot read properties of undefined (reading");
+        assert_eq!(s, " in ChatView");
+        let (m, s) = render_summary("Error: Minified React error #31", "x (http://a/b.js)");
+        assert_eq!(m, "Error: Minified React error #31");
+        assert_eq!(s, "", "not a component name");
+        assert!(render_summary(&"y".repeat(5000), "").0.chars().count() <= 1000);
     }
 
     #[test]
