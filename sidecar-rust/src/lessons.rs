@@ -109,7 +109,7 @@ fn scrub(text: &str) -> String {
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
     let out = crate::logs_report::redact(text, &secrets, home.as_deref());
     let said = SAID.get_or_init(|| {
-        regex::Regex::new(r"(?i)\b(password|passcode|passwd|pwd|token|api[ _-]?key|secret)(\s+(?:is|was|of|=|:))?\s*[:=]?\s+\S+")
+        regex::Regex::new(r"(?i)\b(password|passcode|passwd|pwd|token|api[ _-]?key|secret)\b(?:[^.\n]{0,30}?\b(?:is|was)\b\s*|\s*[:=]\s*|\s+)\S+")
             .expect("password pattern")
     });
     said.replace_all(&out, "$1 [removed]").into_owned()
@@ -147,15 +147,15 @@ fn worked(messages: &[ChatMessage]) -> Option<Lesson> {
             steps.push(name);
         }
     }
-    let request = one_line(&content_to_text(&before[start].content));
+    // Scrub before clipping, so a key cut in half at the limit is still found.
+    let request = one_line(&scrub(&content_to_text(&before[start].content)));
     (!steps.is_empty() && !request.is_empty()).then(|| Lesson { request, steps: steps.join(" → ") })
 }
 
 /// Save a note for the previous run if it worked. `messages` is the chat,
 /// ending with the user's new message.
 pub fn learn(messages: &[ChatMessage]) {
-    let Some(mut lesson) = worked(messages) else { return };
-    lesson.request = scrub(&lesson.request);
+    let Some(lesson) = worked(messages) else { return };
     let mut lessons = read();
     lessons.retain(|l| !l.request.eq_ignore_ascii_case(&lesson.request));
     lessons.push(lesson);
@@ -324,6 +324,20 @@ mod tests {
             assert!(!file.contains(leaked), "{leaked} in {file}");
         }
         assert!(file.contains("Log in with password [removed]"), "{file}");
+
+        // Other ways of typing a password lose the value too.
+        for typed in ["Sign in, password=hunter2", "Sign in, the password for gmail is hunter2"] {
+            let mut c = chat("thanks", &[("browser_navigate", true)]);
+            c[0].content = json!(typed);
+            learn(&c);
+        }
+        // A key that crosses the length limit is removed whole, not half-saved.
+        let mut long = chat("thanks", &[("browser_navigate", true)]);
+        long[0].content = json!(format!("{} sk-abcdefghijklmnopqrstuvwxyz0123", "word ".repeat(57)));
+        learn(&long);
+        let file = std::fs::read_to_string(path()).unwrap();
+        assert!(!file.contains("hunter2"), "{file}");
+        assert!(!file.contains("sk-abc"), "{file}");
         clear().unwrap();
         clear().unwrap();
         match prev {
