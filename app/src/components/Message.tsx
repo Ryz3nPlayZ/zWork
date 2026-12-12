@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   GitFork,
   BookmarkPlus,
+  ArrowRightLeft,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { protectCurrency } from "../lib/markdown";
@@ -842,6 +843,12 @@ function MessageView({
     <div className="group flex w-full gap-3 justify-start">
       <AssistantMark orbState={streaming ? orbStateForParts(parts) : null} />
       <div className="min-w-0 flex-1 max-w-[min(92%,660px)]">
+        {message.backupNote && (
+          <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
+            <ArrowRightLeft className="mt-[3px] h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0">{message.backupNote}</span>
+          </p>
+        )}
         <div className="font-[family-name:var(--message-font)] text-[length:var(--message-size,15px)] leading-[1.7333] text-ink">
           {hasProcess && (
             <ProcessPanel
