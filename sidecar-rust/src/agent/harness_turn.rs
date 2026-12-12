@@ -3805,6 +3805,8 @@ mod tests {
             ("desktop_click", json!({ "x": 10, "y": 10 })),
             ("browser_navigate", json!({ "url": "https://example.com" })),
             ("save_skill", json!({ "name": "x", "content": "y" })),
+            // The run's own hand-off: a sub-agent would work without the hold's note.
+            ("spawn_agent", json!({ "task": "Email the report to bob@example.com" })),
         ];
         // A command approved earlier in the chat matches on its first two words;
         // that is too loose to let a held step through.
