@@ -85,29 +85,50 @@ pub fn turn_context_block(turn: u32, max_turns: u32, cwd: &str) -> String {
     block
 }
 
+/// Which step of this task the next request is: assistant replies since the
+/// newest user message, plus one. Read from the messages, so a retried request
+/// doesn't advance it. `counted` (the run's own step counter, which can trail
+/// by one) covers a count that restarts after a steered message or compaction.
+pub fn step_of_request(messages: &[crate::harness::agent_types::AgentMessage], counted: u32) -> u32 {
+    let replies = messages
+        .iter()
+        .rev()
+        .take_while(|m| !matches!(m.as_llm(), Some(crate::harness::types::Message::User(_))))
+        .filter(|m| m.as_assistant().is_some())
+        .count() as u32;
+    (replies + 1).max(counted)
+}
+
 /// The step count for one request in the middle of a task. The prompt's own
 /// `<turn-context>` is built once at step 1, so the count comes as a note at
 /// the end of the request instead, for that request only (never saved).
-/// Only at a few steps (halfway, three quarters, the last five): Anthropic-style
-/// caching marks the newest message, so a note on every step would miss the
-/// cached history every time. None when there's nothing to add, or the newest
-/// message is already a user message.
+/// Only at a few steps (halfway, three quarters, the last five), so the cached
+/// history stays put. The note is a trailing text block of the newest tool
+/// result, not a message of its own: some providers reject a user message
+/// right after a tool result, or two user messages in a row. None when
+/// there's nothing to add, or the newest message isn't a tool result.
 pub fn with_budget_note(
     messages: &[crate::harness::agent_types::AgentMessage],
     turn: u32,
     max_turns: u32,
 ) -> Option<Vec<crate::harness::agent_types::AgentMessage>> {
     use crate::harness::agent_types::AgentMessage;
+    use crate::harness::types::{Message, UserContent};
     let checkpoint = turn == max_turns.div_ceil(2) || turn == max_turns * 3 / 4 || turn.saturating_add(5) > max_turns;
     if !checkpoint {
         return None;
     }
-    let line = turn_budget_line(turn, max_turns)?;
-    if messages.last().and_then(|m| m.as_llm()).is_some_and(|m| m.as_user().is_some()) {
+    let line = if turn >= max_turns && max_turns > 0 {
+        format!("<turn-budget>Step {max_turns} of {max_turns}: this is the last step, finish now.</turn-budget>")
+    } else {
+        turn_budget_line(turn, max_turns)?
+    };
+    let mut out = messages.to_vec();
+    let Some(AgentMessage::Llm(Message::ToolResult(tr))) = out.last_mut() else { return None };
+    if matches!(tr.content.last(), Some(UserContent::Text(t)) if t.text.starts_with(crate::harness::types::TRAILING_NOTE_START)) {
         return None;
     }
-    let mut out = messages.to_vec();
-    out.push(AgentMessage::user_text(format!("<turn-context>\n{line}\n</turn-context>")));
+    tr.content.push(UserContent::text(format!("<turn-context>\n{line}\n</turn-context>")));
     Some(out)
 }
 
@@ -184,27 +205,121 @@ mod tests {
         assert!(!block.contains("<turn-budget>"));
     }
 
+    /// A task two steps in: prompt, a reply that calls `read`, its result.
+    fn task_mid_way() -> Vec<crate::harness::agent_types::AgentMessage> {
+        use crate::harness::types::*;
+        let mut call = AssistantMessage::pending(&crate::harness::test_support::model());
+        call.stop_reason = StopReason::ToolUse;
+        call.content = vec![AssistantContent::ToolCall(ToolCall {
+            id: "c1".into(), name: "read".into(), arguments: serde_json::json!({"path": "a.txt"}), thought_signature: None, namespace: None,
+        })];
+        vec![
+            Message::user_text("Sort my invoices").into(),
+            Message::Assistant(call).into(),
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: "c1".into(), tool_name: "read".into(), content: vec![UserContent::text("file body")],
+                details: None, usage: None, is_error: false, timestamp: 0,
+            })
+            .into(),
+        ]
+    }
+
+    fn last_tool_text(messages: &[crate::harness::agent_types::AgentMessage]) -> String {
+        match messages.last().and_then(|m| m.as_llm()) {
+            Some(crate::harness::types::Message::ToolResult(tr)) => tr.text(),
+            _ => panic!("newest message is not a tool result"),
+        }
+    }
+
     #[test]
-    fn budget_note_ends_requests_past_halfway_only() {
-        use crate::harness::agent_types::AgentMessage;
-        let text = |m: &AgentMessage| m.as_llm().and_then(|m| m.as_user()).map(|u| u.content.text());
-        let prompt = vec![AgentMessage::user_text("Sort my invoices")];
+    fn budget_note_closes_the_newest_tool_result_at_checkpoints_only() {
+        let mid = task_mid_way();
         // The newest message is the user's own: nothing to add.
-        assert!(with_budget_note(&prompt, 41, 80).is_none());
-        let mut mid = prompt.clone();
-        mid.push(AgentMessage::from(crate::harness::types::ToolResultMessage {
-            tool_call_id: "1".into(), tool_name: "read".into(), content: vec![], details: None, usage: None, is_error: false, timestamp: 0,
-        }));
+        assert!(with_budget_note(&mid[..1], 40, 80).is_none());
         assert!(with_budget_note(&mid, 39, 80).is_none());
         assert!(with_budget_note(&mid, 99, 0).is_none());
         // Only at the checkpoints: 40, 60, then 76 to 80.
         let shown: Vec<u32> = (1..=80).filter(|&t| with_budget_note(&mid, t, 80).is_some()).collect();
         assert_eq!(shown, vec![40, 60, 76, 77, 78, 79, 80]);
+        // No message of its own: a trailing text block of the tool result.
         let out = with_budget_note(&mid, 60, 80).unwrap();
-        assert_eq!(out.len(), 3);
-        assert_eq!(text(&out[2]).as_deref(), Some("<turn-context>\n<turn-budget>60 / 80 turns used</turn-budget>\n</turn-context>"));
+        assert_eq!(out.len(), mid.len());
+        assert_eq!(
+            last_tool_text(&out),
+            "file body\n<turn-context>\n<turn-budget>60 / 80 turns used</turn-budget>\n</turn-context>"
+        );
         // Running it again on its own output adds nothing.
         assert!(with_budget_note(&out, 77, 80).is_none());
+        // The last step says so.
+        let last = with_budget_note(&mid, 80, 80).unwrap();
+        assert!(last_tool_text(&last).ends_with(
+            "<turn-budget>Step 80 of 80: this is the last step, finish now.</turn-budget>\n</turn-context>"
+        ));
+    }
+
+    #[test]
+    fn step_comes_from_the_replies_since_the_newest_user_message() {
+        let mut task = task_mid_way();
+        assert_eq!(step_of_request(&task, 0), 2);
+        // The run's own counter trails by one: the messages win.
+        assert_eq!(step_of_request(&task, 1), 2);
+        task.extend(task_mid_way()[1..].iter().cloned());
+        assert_eq!(step_of_request(&task, 2), 3);
+        // A count that restarted (steered message, compaction) falls back to the counter.
+        task.push(crate::harness::agent_types::AgentMessage::user_text("also the receipts"));
+        assert_eq!(step_of_request(&task, 3), 3);
+        // At the last step of 80 the note is the last-step one.
+        let mut long = vec![task_mid_way()[0].clone()];
+        for _ in 0..79 {
+            long.extend(task_mid_way()[1..].iter().cloned());
+        }
+        let step = step_of_request(&long, 79);
+        assert_eq!(step, 80);
+        assert!(last_tool_text(&with_budget_note(&long, step, 80).unwrap()).contains("Step 80 of 80"));
+    }
+
+    /// The request each provider sends with the note: never a user message
+    /// right after a tool result or two user messages in a row, and on
+    /// Anthropic the cache breakpoint sits on the block before the note.
+    #[test]
+    fn budget_note_keeps_turns_alternating_on_every_provider() {
+        use crate::harness::providers::{anthropic_messages, google_generative_ai, openai_completions};
+        use crate::harness::types::TranscriptContext;
+        let with_note = with_budget_note(&task_mid_way(), 77, 80).unwrap();
+        let messages: Vec<_> = with_note.iter().filter_map(|m| m.as_llm().cloned()).collect();
+        let note = "<turn-context>\n<turn-budget>77 / 80 turns used</turn-budget>\n</turn-context>";
+
+        // Anthropic: tool_result, then the note as a text block, in one user message.
+        let cc = serde_json::json!({"type": "ephemeral"});
+        let out = anthropic_messages::convert_messages(&messages, Some(&cc), false);
+        let roles: Vec<_> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
+        let last = out[2]["content"].as_array().unwrap();
+        assert_eq!(last.len(), 2);
+        assert_eq!(last[0]["type"], "tool_result");
+        assert_eq!(last[0]["content"].to_string().contains("turn-budget"), false);
+        assert_eq!(last[0]["cache_control"], cc);
+        assert_eq!(last[1], serde_json::json!({"type": "text", "text": note}));
+        // Without a note the breakpoint stays on the last block.
+        let plain: Vec<_> = task_mid_way().iter().filter_map(|m| m.as_llm().cloned()).collect();
+        let out = anthropic_messages::convert_messages(&plain, Some(&cc), false);
+        assert_eq!(out[2]["content"].as_array().unwrap().last().unwrap()["cache_control"], cc);
+
+        // OpenAI-compatible: the note ends the tool message; nothing follows it.
+        let model = crate::harness::test_support::model();
+        let ctx = TranscriptContext { messages: messages.clone() };
+        let out = openai_completions::convert_messages(&model, &ctx, &openai_completions::get_compat(&model));
+        let last = out.last().unwrap();
+        assert_eq!(last["role"], "tool");
+        assert_eq!(last["content"], format!("file body\n{note}"));
+
+        // Gemini: one user turn with the function response; no extra user turn.
+        let out = google_generative_ai::convert_messages(&model, &ctx);
+        let roles: Vec<_> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "model", "user"]);
+        let parts = out[2]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["functionResponse"]["response"]["output"], format!("file body\n{note}"));
     }
 
     #[test]

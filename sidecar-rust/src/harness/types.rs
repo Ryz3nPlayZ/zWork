@@ -652,6 +652,11 @@ pub struct ToolResultMessage {
     pub timestamp: i64,
 }
 
+/// Start of the step-count note zWork appends to the newest tool result for
+/// one request (`agent::orientation::with_budget_note`). Providers keep it
+/// out of the cached prefix.
+pub const TRAILING_NOTE_START: &str = "<turn-context>\n<turn-budget>";
+
 impl ToolResultMessage {
     pub fn text(&self) -> String {
         self.content

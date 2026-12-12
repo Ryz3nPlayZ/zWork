@@ -26,7 +26,7 @@ use crate::harness::transform_messages::transform_messages;
 use crate::harness::types::{
     AssistantContent, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model,
     StopReason, StreamOptions, TextContent, ThinkingContent, ThinkingLevel, Tool, ToolCall, ToolResultMessage,
-    TranscriptContext, UserContent, UserMessageContent,
+    TranscriptContext, UserContent, UserMessageContent, TRAILING_NOTE_START,
 };
 
 use super::openai_completions::USER_AGENT;
@@ -309,11 +309,27 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
                 // (required by z.ai's Anthropic endpoint).
                 let mut results: Vec<Value> = Vec::new();
                 let mut j = i;
+                let mut note: Option<String> = None;
                 while let Some(Message::ToolResult(tr)) = transformed.get(j) {
-                    results.push(convert_tool_result(tr));
+                    // zWork's step-count note rides on the newest tool result;
+                    // here it becomes a text block after the tool results, in
+                    // the same user message, so the cache can stop before it.
+                    let split = match tr.content.split_last() {
+                        Some((UserContent::Text(t), rest))
+                            if j + 1 == transformed.len() && !rest.is_empty() && t.text.starts_with(TRAILING_NOTE_START) =>
+                        {
+                            note = Some(t.text.clone());
+                            Some(ToolResultMessage { content: rest.to_vec(), ..tr.clone() })
+                        }
+                        _ => None,
+                    };
+                    results.push(convert_tool_result(split.as_ref().unwrap_or(tr)));
                     j += 1;
                 }
                 i = j - 1;
+                if let Some(note) = note {
+                    results.push(json!({"type":"text","text": note}));
+                }
                 params.push(json!({"role":"user","content": results}));
             }
         }
@@ -327,7 +343,13 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
         if role == "user" || role == "system" {
             match last.get_mut("content") {
                 Some(Value::Array(arr)) => {
-                    if let Some(lb) = arr.last_mut() {
+                    // A trailing step-count note is new on every request: cache up to the block before it.
+                    let is_note = |b: &Value| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.starts_with(TRAILING_NOTE_START));
+                    let at = match arr.len() {
+                        n if n >= 2 && is_note(&arr[n - 1]) => n - 2,
+                        n => n.wrapping_sub(1),
+                    };
+                    if let Some(lb) = arr.get_mut(at) {
                         let ty = lb["type"].as_str().unwrap_or("");
                         if matches!(ty, "text" | "image" | "tool_result") {
                             lb["cache_control"] = cc.clone();
