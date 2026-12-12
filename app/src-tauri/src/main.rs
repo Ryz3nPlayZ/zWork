@@ -1274,9 +1274,81 @@ fn allow_speech_recognition(webview: *mut std::ffi::c_void) {
     }
 }
 
+/// host-crashes.jsonl rolls over to host-crashes.old.jsonl past this size.
+const HOST_CRASH_LOG_CAP: u64 = 1_000_000;
+/// A deep backtrace is cut here so one record can't blow the cap by itself.
+const HOST_CRASH_BACKTRACE_MAX: usize = 16_000;
+
+/// One crash record as a JSON line. Only what the panic itself says: no
+/// environment variables or launch arguments, which can hold keys.
+fn host_crash_line(ts_secs: u64, thread: &str, message: &str, location: &str, backtrace: &str) -> String {
+    let backtrace: String = backtrace.chars().take(HOST_CRASH_BACKTRACE_MAX).collect();
+    let record = serde_json::json!({
+        "ts": ts_secs.to_string(),
+        "kind": "panic",
+        "process": "tauri-host",
+        "thread": thread,
+        "message": message,
+        "location": location,
+        "backtrace": backtrace,
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    format!("{record}\n")
+}
+
+/// Appends `line`, first moving a file that would pass `cap` to `<name>.old.jsonl`
+/// (replacing the previous one), so the log never grows past about 2 × cap on disk.
+fn append_capped(path: &std::path::Path, line: &str, cap: u64) {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if size > 0 && size + line.len() as u64 > cap {
+        let _ = std::fs::rename(path, path.with_extension("old.jsonl"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod host_crash_log_tests {
+    use super::*;
+
+    #[test]
+    fn a_record_carries_message_location_and_version_only() {
+        let line = host_crash_line(42, "main", "boom", "src/main.rs:1:2", &"x".repeat(50_000));
+        assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["message"], "boom");
+        assert_eq!(v["location"], "src/main.rs:1:2");
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["backtrace"].as_str().unwrap().len(), HOST_CRASH_BACKTRACE_MAX);
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["backtrace", "kind", "location", "message", "process", "thread", "ts", "version"]);
+    }
+
+    #[test]
+    fn the_log_rolls_over_at_the_cap() {
+        let dir = std::env::temp_dir().join(format!("zwork-host-crash-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("host-crashes.jsonl");
+        let old = dir.join("host-crashes.old.jsonl");
+        let line = format!("{}\n", "a".repeat(99));
+        for _ in 0..10 {
+            append_capped(&path, &line, 1_000);
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1_000, "fits exactly");
+        assert!(!old.exists());
+        append_capped(&path, "new\n", 1_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        assert_eq!(std::fs::metadata(&old).unwrap().len(), 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn main() {
     // Install a panic hook so a crash in the Tauri host process (the GUI
     // itself, not the sidecar) is captured to <data>/host-crashes.jsonl
+    // (next to backend.log, size-capped, and included in Send logs)
     // instead of vanishing. Chains to the default hook so stderr output is
     // preserved. This is the foundation any future Sentry/minidump sink
     // plugs into. Must run before anything that can panic.
@@ -1296,37 +1368,15 @@ fn main() {
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_default();
             let thread = std::thread::current();
-            let thread_name = thread.name().unwrap_or("<unnamed>").to_string();
-            let backtrace = format!("{}", std::backtrace::Backtrace::force_capture());
-            // RFC3339-ish timestamp without a chrono dep. std::time gives unix
-            // seconds; we format the UTC wall-clock via SystemTime + a manual
-            // breakdown only if needed — for crash logs, unix + local iso is fine.
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
             let ts_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let record = serde_json::json!({
-                "ts": format!("{ts_secs}"),
-                "kind": "panic",
-                "process": "tauri-host",
-                "thread": thread_name,
-                "message": msg,
-                "location": location,
-                "backtrace": backtrace,
-                "version": env!("CARGO_PKG_VERSION"),
-            });
-            if let Ok(line) = serde_json::to_string(&record) {
-                let dir = zwork_data_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join("host-crashes.jsonl");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
-                }
-            }
+            let line = host_crash_line(ts_secs, thread.name().unwrap_or("<unnamed>"), &msg, &location, &backtrace);
+            let dir = zwork_data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            append_capped(&dir.join("host-crashes.jsonl"), &line, HOST_CRASH_LOG_CAP);
             prev(info);
         }));
     }
