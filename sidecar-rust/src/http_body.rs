@@ -73,7 +73,12 @@ impl CappedBody for reqwest::Response {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .and_then(|ct| ct.split(';').skip(1).find_map(|p| p.trim().strip_prefix("charset=")))
+            .and_then(|ct| {
+                ct.split(';').skip(1).find_map(|p| {
+                    let (key, value) = p.split_once('=')?;
+                    key.trim().eq_ignore_ascii_case("charset").then_some(value.trim())
+                })
+            })
             .and_then(|label| encoding_rs::Encoding::for_label(label.trim_matches('"').as_bytes()))
             .unwrap_or(encoding_rs::UTF_8);
         let body = self.bytes_capped(max).await?;
@@ -183,7 +188,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn text_follows_the_charset_and_replaces_bad_bytes() {
         // Latin-1 declared: decoded, not mangled.
-        let url = fixed_server("text/html; charset=ISO-8859-1", b"caf\xe9").await;
+        let url = fixed_server("text/html; Charset=ISO-8859-1", b"caf\xe9").await;
         assert_eq!(reqwest::get(&url).await.unwrap().text_capped(SMALL).await.unwrap(), "caf\u{e9}");
         // No charset, invalid UTF-8: kept, with the bad byte replaced.
         let url = fixed_server("text/plain", b"ok \xff end").await;

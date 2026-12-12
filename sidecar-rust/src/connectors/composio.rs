@@ -508,9 +508,18 @@ pub async fn all_tool_schemas() -> Vec<Value> {
     if !resp.status().is_success() {
         return Vec::new();
     }
-    let body: Value = match resp.json_capped(http_body::API).await {
+    // Every connected app's tools in one reply, so it gets the large cap.
+    let body: Value = match resp.json_capped(http_body::LARGE).await {
         Ok(v) => v,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            let kind = match e {
+                http_body::BodyError::TooLarge(_) => "too large",
+                http_body::BodyError::Read(_) => "read failed",
+                http_body::BodyError::Json(_) => "not JSON",
+            };
+            eprintln!("[composio] tool list unusable ({kind}): {e}");
+            return Vec::new();
+        }
     };
     let tools = body
         .get("tools")

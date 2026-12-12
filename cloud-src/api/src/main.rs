@@ -7741,20 +7741,31 @@ async fn composio_execute(
         .map_err(|_| (StatusCode::BAD_GATEWAY, "composio_unreachable".into()))?;
 
     let resp_status = resp.status();
-    let resp_text = resp.text_capped(http_body::LARGE).await.unwrap_or_default();
-
+    let resp_text = resp.text_capped(http_body::LARGE).await;
     if !resp_status.is_success() {
-        tracing::warn!("Composio execute {} failed: {}", slug, resp_text.chars().take(200).collect::<String>());
-        return Ok(Json(serde_json::json!({
-            "isError": true,
-            "content": [{"type": "text", "text": format!("Composio error: {}", resp_text.chars().take(500).collect::<String>())}]
-        })));
+        let text = resp_text.as_deref().unwrap_or_default();
+        tracing::warn!("Composio execute {} failed: {}", slug, text.chars().take(200).collect::<String>());
     }
+    Ok(Json(composio_execute_reply(resp_status.is_success(), resp_text)))
+}
 
-    Ok(Json(serde_json::json!({
-        "isError": false,
-        "content": [{"type": "text", "text": resp_text}]
-    })))
+/// The tool result for the agent. A reply that couldn't be read (too large,
+/// cut off) is an error, never an empty success.
+fn composio_execute_reply(ok: bool, text: Result<String, http_body::BodyError>) -> Value {
+    match (ok, text) {
+        (true, Ok(text)) => serde_json::json!({
+            "isError": false,
+            "content": [{"type": "text", "text": text}]
+        }),
+        (false, Ok(text)) => serde_json::json!({
+            "isError": true,
+            "content": [{"type": "text", "text": format!("Composio error: {}", text.chars().take(500).collect::<String>())}]
+        }),
+        (_, Err(e)) => serde_json::json!({
+            "isError": true,
+            "content": [{"type": "text", "text": format!("Composio error: {e}")}]
+        }),
+    }
 }
 
 /// OAuth callback endpoint that receives the redirect after a user
@@ -9202,6 +9213,16 @@ async fn main() {
 #[cfg(test)]
 mod router_tests {
     use super::*;
+
+    #[test]
+    fn composio_execute_reports_an_unreadable_reply_as_an_error() {
+        let too_big = composio_execute_reply(true, Err(http_body::BodyError::TooLarge(http_body::LARGE)));
+        assert_eq!(too_big["isError"], true);
+        assert_eq!(too_big["content"][0]["text"], "Composio error: reply over 32 MB, stopped reading");
+        let fine = composio_execute_reply(true, Ok("done".into()));
+        assert_eq!((fine["isError"].clone(), fine["content"][0]["text"].clone()), (false.into(), "done".into()));
+        assert_eq!(composio_execute_reply(false, Ok("nope".into()))["isError"], true);
+    }
 
     fn team_user(access: bool, accepted: bool) -> AppUser {
         AppUser {
