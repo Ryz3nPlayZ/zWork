@@ -31,14 +31,16 @@ fn secret_file_path() -> PathBuf {
     home_dir().join("secrets.json")
 }
 
-fn read_file_secrets() -> HashMap<String, String> {
-    let path = secret_file_path();
-    let Ok(content) = fs::read_to_string(&path) else {
-        return HashMap::new();
-    };
-    let data: SecretData = serde_json::from_str(&content).unwrap_or_default();
-    data.api_keys
+/// The keys on disk. An error means secrets.json is there but couldn't be
+/// read (locked, no permission): nothing may be written over it then.
+fn read_file_secrets() -> std::io::Result<HashMap<String, String>> {
+    let data: SecretData = crate::paths::read_json_or_set_aside(&secret_file_path())?;
+    Ok(data.api_keys)
 }
+
+/// Held around every read-modify-write of secrets.json, so two saves at once
+/// can't each drop the other's key.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn write_file_secrets(keys: &HashMap<String, String>) -> bool {
     let path = secret_file_path();
@@ -49,7 +51,7 @@ fn write_file_secrets(keys: &HashMap<String, String>) -> bool {
     let Ok(content) = serde_json::to_string_pretty(&data) else {
         return false;
     };
-    if fs::write(&path, content).is_err() {
+    if crate::paths::replace_private_file(&path, content.as_bytes()).is_err() {
         return false;
     }
     #[cfg(unix)]
@@ -66,52 +68,70 @@ pub fn get_api_key(credential: &str) -> String {
     if credential.is_empty() {
         return String::new();
     }
-    read_file_secrets().get(credential).cloned().unwrap_or_default()
+    read_file_secrets().ok().and_then(|k| k.get(credential).cloned()).unwrap_or_default()
 }
 
 /// Write a key, or delete it when `value` is empty.
-pub fn set_api_key(credential: &str, value: &str) {
+/// Save one key into secrets.json. False when it wasn't saved, so the caller
+/// can keep the key somewhere rather than lose it.
+pub fn set_api_key(credential: &str, value: &str) -> bool {
     if credential.is_empty() {
-        return;
+        return false;
     }
-    let mut current = read_file_secrets();
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = match read_file_secrets() {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::warn!("secrets.json could not be read ({}); not saving the {credential} key over it", e.kind());
+            return false;
+        }
+    };
     if value.is_empty() {
         current.remove(credential);
     } else {
         current.insert(credential.to_string(), value.to_string());
     }
-    write_file_secrets(&current);
+    write_file_secrets(&current)
 }
 
 #[allow(dead_code)]
 pub fn delete_api_key(credential: &str) {
-    set_api_key(credential, "");
+    let _ = set_api_key(credential, "");
 }
 
-/// Resolve the known credentials at settings-load time: file first, then the
-/// legacy in-place `api_keys` map from settings.json. A key found only in the
-/// legacy map is written into the file immediately so the plaintext-in-
-/// settings copy can eventually go away.
+/// Resolve the known credentials at settings-load time. A key still in plain
+/// text in settings.json wins over the file's: it is either from before the
+/// file existed or was saved while the file couldn't be written, so it is the
+/// newer one. It is moved into the file right away so the plaintext copy can go.
 pub fn load_api_keys(credentials: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut file_secrets = read_file_secrets();
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut file_secrets, can_write) = match read_file_secrets() {
+        Ok(k) => (k, true),
+        Err(_) => (HashMap::new(), false),
+    };
     let mut out = HashMap::new();
-    let mut changed = false;
-    for credential in credentials.keys() {
-        if let Some(val) = file_secrets.get(credential) {
-            if !val.is_empty() {
-                out.insert(credential.clone(), val.clone());
-                continue;
-            }
+    if !can_write {
+        // Keys unknown for now: keep every slot settings.json names (empty), so
+        // a custom provider's slot isn't dropped from the next settings save
+        // and its key shows again once secrets.json reads.
+        for (credential, legacy) in credentials {
+            out.insert(credential.clone(), legacy.clone());
         }
-        if let Some(legacy) = credentials.get(credential) {
-            if !legacy.is_empty() {
-                out.insert(credential.clone(), legacy.clone());
+        return out;
+    }
+    let mut changed = false;
+    for (credential, legacy) in credentials {
+        if !legacy.is_empty() {
+            out.insert(credential.clone(), legacy.clone());
+            if file_secrets.get(credential) != Some(legacy) {
                 file_secrets.insert(credential.clone(), legacy.clone());
                 changed = true;
             }
+        } else if let Some(val) = file_secrets.get(credential).filter(|v| !v.is_empty()) {
+            out.insert(credential.clone(), val.clone());
         }
     }
-    if changed {
+    if changed && can_write {
         write_file_secrets(&file_secrets);
     }
     out
@@ -147,15 +167,16 @@ mod tests {
         assert_eq!(get_api_key("openai"), "sk-keep");
         assert_eq!(get_api_key("groq"), "");
 
-        // load_api_keys: file hit wins, legacy-only key migrates into the
-        // file and survives a fresh load.
+        // load_api_keys: a plaintext key in settings.json is the newer one, so it
+        // wins and moves into the file; legacy-only keys migrate and survive a fresh load.
         set_api_key("zai", "zai-from-file");
         let mut credentials = HashMap::new();
         credentials.insert("zai".to_string(), "zai-from-legacy".to_string());
         credentials.insert("deepseek".to_string(), "ds-from-legacy".to_string());
         credentials.insert("ollama".to_string(), String::new());
         let loaded = load_api_keys(&credentials);
-        assert_eq!(loaded.get("zai").unwrap(), "zai-from-file");
+        assert_eq!(loaded.get("zai").unwrap(), "zai-from-legacy");
+        assert_eq!(get_api_key("zai"), "zai-from-legacy");
         assert_eq!(loaded.get("deepseek").unwrap(), "ds-from-legacy");
         assert!(!loaded.contains_key("ollama"));
         // Legacy key is now durable in the file even with an empty legacy map.

@@ -352,11 +352,29 @@ pub fn crew_path() -> PathBuf {
 /// fails while antivirus or the search indexer briefly holds the target open,
 /// so it is retried for a moment instead of dropping the save.
 pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace_file_inner(path, contents, false)
+}
+
+/// `replace_file` for files only the user may read (keys, settings): on Unix
+/// the temp file is created 0600, so the contents are never readable by others.
+pub fn replace_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace_file_inner(path, contents, true)
+}
+
+fn replace_file_inner(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, contents)?;
+    let mut f = create_new_file(&tmp, private)?;
+    // On disk before the rename, so a power cut can't leave an empty file in its place.
+    if let Err(e) = f.write_all(contents).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(f);
     let mut tries = 0;
     loop {
         match std::fs::rename(&tmp, path) {
@@ -371,6 +389,148 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
                 return Err(e);
             }
         }
+    }
+}
+
+/// Create `path`, failing if anything is already there. A private file is
+/// made 0600 when it's created (and again on the handle, in case the umask or
+/// filesystem differs), before a single byte is written.
+fn create_new_file(path: &Path, private: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let f = opts.open(path)?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    Ok(f)
+}
+
+/// Parse a JSON file that the app rewrites on every save (settings, keys).
+/// - Missing: the default.
+/// - There but won't parse (cut off mid-write, bad UTF-8, wrong shape): a copy
+///   is kept as `<name>.unreadable-<hash of its bytes>`, then the default.
+///   The same damaged file read again keeps no second copy.
+/// - Can't be read at all (locked, no permission), or the copy can't be made:
+///   an error. The caller must not save over the file then: it would replace
+///   the user's data with defaults.
+pub fn read_json_or_set_aside<T: serde::de::DeserializeOwned + Default>(path: &Path) -> std::io::Result<T> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(e),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let why = unreadable_reason(&e);
+            match keep_aside(path, &name, &bytes) {
+                Ok(aside) => {
+                    tracing::warn!("{name} could not be read ({why}); kept a copy as {}", aside.display());
+                    Ok(T::default())
+                }
+                Err(ce) => {
+                    tracing::warn!("{name} could not be read ({why}) and no copy could be kept ({ce}); leaving it as is");
+                    Err(ce)
+                }
+            }
+        }
+    }
+}
+
+/// Where a parse failed, without serde's message: that quotes the bad value,
+/// which can be an API key, and backend.log goes out with "Send logs".
+fn unreadable_reason(e: &serde_json::Error) -> String {
+    format!("{:?} error at line {} column {}", e.classify(), e.line(), e.column())
+}
+
+/// Copy a damaged file next to itself, named after a hash of its bytes.
+/// Copied, not renamed: if this fails the original is still in place, and the
+/// caller refuses to save over it. One copy per distinct content, however
+/// often the file is read (settings and keys are read on most requests).
+fn keep_aside(path: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let aside = path.with_file_name(format!("{name}.unreadable-{hash}"));
+    // Kept by an earlier read. Anything else under this name (a copy from an
+    // older build cut short by a crash) is rewritten, through temp+rename so
+    // no reader ever sees half a copy.
+    if std::fs::read(&aside).is_ok_and(|kept| kept == bytes) {
+        return Ok(aside);
+    }
+    replace_private_file(&aside, bytes)?;
+    Ok(aside)
+}
+
+#[cfg(test)]
+mod read_json_tests {
+    use super::*;
+
+    #[test]
+    fn the_logged_reason_never_quotes_the_bad_value() {
+        #[derive(serde::Deserialize, Default)]
+        #[allow(dead_code)]
+        struct Keys { api_keys: std::collections::HashMap<String, String> }
+        let e = serde_json::from_str::<Keys>(r#"{"api_keys":"sk-ant-secret-123"}"#).err().unwrap();
+        assert!(e.to_string().contains("sk-ant-secret-123")); // serde's own message would leak it
+        let why = unreadable_reason(&e);
+        assert!(!why.contains("sk-ant"), "{why}");
+        assert!(why.contains("line 1"), "{why}");
+    }
+
+    #[test]
+    fn one_copy_per_damaged_content() {
+        let dir = std::env::temp_dir().join(format!("zwork-aside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.json");
+        for bad in [&b"{\"a\":"[..], &b"\xff\xfe not utf-8"[..]] {
+            std::fs::write(&path, bad).unwrap();
+            // Read many times, as the app does: still one copy per content.
+            for _ in 0..5 {
+                let v: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+                assert!(v.is_empty());
+            }
+        }
+        let mut kept: Vec<Vec<u8>> = std::fs::read_dir(&dir).unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".unreadable-"))
+            .map(|p| std::fs::read(p).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, vec![b"{\"a\":".to_vec(), b"\xff\xfe not utf-8".to_vec()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cut_short_copy_is_rewritten_not_a_dead_end() {
+        let dir = std::env::temp_dir().join(format!("zwork-aside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let bad = b"{\"default_model\":\"x\",";
+        std::fs::write(&path, bad).unwrap();
+        // First load makes the copy; then a crash leaves only half of it.
+        let _: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+        let aside = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains(".unreadable-")).unwrap();
+        std::fs::write(&aside, &bad[..5]).unwrap();
+        // Later loads still start on defaults and repair the copy.
+        let v: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+        assert!(v.is_empty());
+        assert_eq!(std::fs::read(&aside).unwrap(), bad.to_vec());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

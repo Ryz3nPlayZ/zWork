@@ -110,6 +110,7 @@ mod crash;
 mod secretstore;
 mod settings;
 mod chatstore;
+mod sqlite_schema;
 mod cards;
 mod skills;
 mod skills_store;

@@ -18,7 +18,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower_governor::governor::GovernorConfigBuilder;
-use tower_governor::key_extractor::SmartIpKeyExtractor;
 use tower_governor::GovernorLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -26,6 +25,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 mod admin_insights;
+mod client_ip;
 mod http_body;
 mod log_reports;
 mod error_reports;
@@ -4170,6 +4170,7 @@ async fn ai_proxy_anthropic(
 /// reconstructed from the prior messages array).
 async fn demo_chat(
     State(state): State<AppState>,
+    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     headers: HeaderMap,
     Json(body): Json<DemoChatBody>,
 ) -> Result<Response, (StatusCode, String)> {
@@ -4198,7 +4199,7 @@ async fn demo_chat(
 
     // Per-IP daily cap. Hash the IP so the raw value is never stored.
     let today = Utc::now().ordinal();
-    let ip_key = demo_ip_key(&headers, &state.demo.system_prompt);
+    let ip_key = demo_ip_key(peer.map(|p| p.0.ip()), &headers, &state.demo.system_prompt);
     {
         let counter = &state.demo.daily_counts;
         counter.prune(today);
@@ -4328,19 +4329,10 @@ struct DemoChatMessage {
 /// Derive a stable, salted hash of the client IP for daily-limit accounting.
 /// Falls back to a fixed bucket when no IP can be determined (e.g. a misconfigured
 /// proxy) — that bucket shares the cap, which is the safe direction.
-fn demo_ip_key(headers: &HeaderMap, salt_source: &str) -> String {
-    // Prefer the leftmost X-Forwarded-For (set by Caddy) — that's the real client.
-    let raw = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-        })
+fn demo_ip_key(peer: Option<std::net::IpAddr>, headers: &HeaderMap, salt_source: &str) -> String {
+    // The client behind Caddy, never a header a client picked (client_ip.rs).
+    let raw = peer
+        .map(|p| client_ip::client_ip(p, headers).to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
     // Mix in the router label (or any app secret) so the stored hash can't be
@@ -8987,14 +8979,14 @@ async fn main() {
     // Per-IP rate limit applied only to the credential-handling auth endpoints.
     // 1 token/sec replenish with a burst of 5 covers normal interactive use
     // (typo + retry, going through the OAuth flow) and shuts down the pace
-    // needed for credential stuffing or signup spam. SmartIpKeyExtractor
-    // looks at X-Forwarded-For first so the layer keys off the real client
-    // IP behind Caddy, not the proxy hop.
+    // needed for credential stuffing or signup spam. ProxyAwareIp keys off
+    // the real client IP behind Caddy, and trusts X-Forwarded-For only when
+    // the request came through Caddy (see client_ip.rs).
     let auth_governor_conf = Arc::new(
         GovernorConfigBuilder::default()
             .per_second(1)
             .burst_size(5)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(client_ip::ProxyAwareIp)
             .finish()
             .expect("valid governor config"),
     );
@@ -9036,7 +9028,7 @@ async fn main() {
         GovernorConfigBuilder::default()
             .per_second(1)
             .burst_size(3)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(client_ip::ProxyAwareIp)
             .finish()
             .expect("valid demo governor config"),
     );
@@ -9060,7 +9052,7 @@ async fn main() {
         GovernorConfigBuilder::default()
             .per_second(20)
             .burst_size(3)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(client_ip::ProxyAwareIp)
             .finish()
             .expect("valid log report governor config"),
     );
@@ -9084,7 +9076,7 @@ async fn main() {
         GovernorConfigBuilder::default()
             .per_second(6)
             .burst_size(5)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(client_ip::ProxyAwareIp)
             .finish()
             .expect("valid error report governor config"),
     );
@@ -9207,7 +9199,9 @@ async fn main() {
 
     let listener = TcpListener::bind("0.0.0.0:8080").await.unwrap();
     info!("Server running on 0.0.0.0:8080");
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await
+        .unwrap();
 }
 
 #[cfg(test)]
