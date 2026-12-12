@@ -80,7 +80,10 @@ pub fn open_todos_follow_up(messages: &[crate::harness::agent_types::AgentMessag
         .map_or(0, |i| i + 1);
     let this_task = &messages[start..];
     let last = this_task.last()?.as_assistant()?;
-    if last.stop_reason != StopReason::Stop || last.text().trim_end().ends_with('?') {
+    // A reply with no text can be dropped when the request is built, which
+    // would leave the follow-up as a second user message in a row.
+    let text = last.text();
+    if last.stop_reason != StopReason::Stop || text.trim().is_empty() || text.trim_end().ends_with('?') {
         return None;
     }
     let list = this_task
@@ -167,6 +170,44 @@ mod tests {
         assert_eq!(open_todos_follow_up(&task("pending", "Which month should I use?  ")), None);
         // No list at all.
         assert_eq!(open_todos_follow_up(&[AgentMessage::user_text("hi"), reply("Hello!", None)]), None);
+    }
+
+    /// The request each provider sends with the follow-up: the reply, then
+    /// the follow-up, never two user messages in a row.
+    #[test]
+    fn follow_up_keeps_turns_alternating_on_every_provider() {
+        use crate::harness::providers::{anthropic_messages, google_generative_ai, openai_completions};
+        use crate::harness::types::TranscriptContext;
+        let mut task = vec![
+            AgentMessage::user_text("Sum up my invoices"),
+            reply("On it.", Some(list("pending"))),
+            tool_result(),
+            reply("All done.", None),
+        ];
+        let follow_up = open_todos_follow_up(&task).unwrap();
+        task.push(AgentMessage::user_text(follow_up));
+        let messages: Vec<Message> = task.iter().filter_map(|m| m.as_llm().cloned()).collect();
+
+        let out = anthropic_messages::convert_messages(&messages, None, false);
+        let roles: Vec<_> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"]);
+
+        let model = crate::harness::test_support::model();
+        let ctx = TranscriptContext { messages };
+        let out = openai_completions::convert_messages(&model, &ctx, &openai_completions::get_compat(&model));
+        let roles: Vec<_> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles.last(), Some(&"user"));
+        assert_eq!(roles[roles.len() - 2], "assistant");
+        assert!(roles.windows(2).all(|w| w != ["user", "user"] && w != ["tool", "user"]), "{roles:?}");
+
+        let out = google_generative_ai::convert_messages(&model, &ctx);
+        let roles: Vec<_> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "model", "user", "model", "user"]);
+
+        // A final reply with no text gets no follow-up, since it may be dropped.
+        let mut silent = task[..3].to_vec();
+        silent.push(reply("  ", None));
+        assert_eq!(open_todos_follow_up(&silent), None);
     }
 
     #[test]
