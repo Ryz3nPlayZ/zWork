@@ -1952,7 +1952,7 @@ function LearnRows({ on, onSave }: { on: boolean; onSave: SaveSettings }) {
       {confirmNode}
       <Row
         label="Learn from chats that went well"
-        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. It never notes what's in your files or on web pages. The notes stay on this computer."
+        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. Notes keep the first words of your request, minus passwords and keys it can spot, and never what's in your files or on web pages. They stay on this computer."
       >
         <Switch
           checked={learn}

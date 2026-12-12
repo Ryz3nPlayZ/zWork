@@ -2447,9 +2447,6 @@ pub fn run_agent_turn(
                 turn_extras.push(extra.clone());
             }
         }
-        if learning {
-            turn_extras.extend(crate::lessons::hint(&user_message));
-        }
         // What quotes the outside world (earlier tool results, notes saved on
         // earlier scheduled runs) goes in its own block that the model reads
         // as data. Only zWork's own notes go in <zwork-context>, which it follows.
@@ -2459,6 +2456,10 @@ pub fn run_agent_turn(
         }
         if let Some(data) = &extra_data {
             turn_data.push(data.clone());
+        }
+        // Notes from earlier chats: a record to read, not instructions (lessons.rs).
+        if learning {
+            turn_data.extend(crate::lessons::hint(&user_message));
         }
         let max_turns = max_turns();
         let turn_ctx = orientation::turn_context_block(1, max_turns, &cwd);
