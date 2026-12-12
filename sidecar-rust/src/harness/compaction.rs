@@ -436,8 +436,12 @@ const SUMMARIZATION_PROMPT: &str = r#"The messages above are a conversation to s
 
 Use this EXACT format:
 
-## Request (word for word)
-> [The user's latest request, quoted exactly as they wrote it. Add earlier requests that still apply, also quoted.]
+## Request
+> [The user's own instructions in their latest request, quoted exactly as they wrote them. Add earlier requests that still apply, also quoted. If they pasted material over about 200 words (an email thread, a document), don't copy it: say in one line what it is and where it is (e.g. "the email thread pasted in their first message").]
+
+## Done, sent or written
+- [x] [Each email sent (to whom, subject), message posted, file written or changed (exact path), booking or form submitted, and other action already taken]
+- [Or "(nothing yet)"]
 
 ## Preferences
 - [Constraints, tone, format, deadlines or people to include or avoid that the user mentioned]
@@ -447,10 +451,6 @@ Use this EXACT format:
 - [Every amount, total, date, time, name, recipient, email address, phone number, ID, reference number and file name the work depends on, copied exactly with units and currency]
 - [Or "(none)"]
 
-## Done, sent or written
-- [x] [Each email sent (to whom, subject), message posted, file written or changed (exact path), booking or form submitted, and other action already taken]
-- [Or "(nothing yet)"]
-
 ## Still to do
 1. [Ordered list of what is left, starting with what was in progress]
 
@@ -458,13 +458,13 @@ Use this EXACT format:
 - [Anything waiting on the user, blockers, and errors met (exact message)]
 - [Or "(none)"]
 
-Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again."#;
+Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again unless the user asks again."#;
 
 const UPDATE_SUMMARIZATION_PROMPT: &str = r#"The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 Update the existing structured summary with new information. RULES:
 - PRESERVE all existing information from the previous summary
-- If the user made a new request, quote it word for word under "Request", keeping earlier ones that still apply
+- If the user made a new request, quote their instructions word for word under "Request", keeping earlier ones that still apply; describe pasted material over about 200 words instead of copying it
 - ADD new figures and facts, copied exactly
 - MOVE finished items from "Still to do" to "Done, sent or written", and add every new email sent, file written (exact path) and action taken
 - UPDATE "Still to do" and "Open questions" based on what happened
@@ -472,8 +472,11 @@ Update the existing structured summary with new information. RULES:
 
 Use this EXACT format:
 
-## Request (word for word)
+## Request
 > [Quoted requests that still apply]
+
+## Done, sent or written
+- [x] [Previously done items AND newly done items]
 
 ## Preferences
 - [Preserve existing, add new ones]
@@ -481,29 +484,26 @@ Use this EXACT format:
 ## Figures and facts
 - [Preserve existing, add new ones, copied exactly]
 
-## Done, sent or written
-- [x] [Previously done items AND newly done items]
-
 ## Still to do
 1. [Update based on current state]
 
 ## Open questions
 - [Current questions and blockers; remove resolved ones]
 
-Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again."#;
+Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again unless the user asks again."#;
 
 const TURN_PREFIX_SUMMARIZATION_PROMPT: &str = r#"This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is retained.
 
 Summarize the prefix to provide context for the retained suffix:
 
-## Request (word for word)
-> [What the user asked for in this turn, quoted exactly]
+## Request
+> [The user's instructions for this turn, quoted exactly; describe pasted material over about 200 words instead of copying it]
+
+## Done, sent or written
+- [Emails sent, files written (exact path) and actions taken in the prefix; these must not be done again unless the user asks again]
 
 ## Figures and facts
 - [Amounts, dates, names, recipients, addresses, IDs and file paths found so far, copied exactly]
-
-## Done, sent or written
-- [Emails sent, files written (exact path) and actions taken in the prefix; these must not be done again]
 
 ## Context for the suffix
 - [Anything else needed to understand the retained recent work]
@@ -1198,7 +1198,7 @@ mod tests {
         assert!(prompt.starts_with("<conversation>\n[User]: aaaa"));
         assert!(prompt.contains("Additional focus: focus on tests"));
         assert!(!prompt.contains("<previous-summary>"));
-        assert!(prompt.contains("## Request (word for word)") && prompt.contains("## Done, sent or written"));
+        assert!(prompt.contains("## Request") && prompt.contains("## Done, sent or written"));
         drop(reqs);
 
         let after = apply_compaction(&msgs, &result);
@@ -1242,20 +1242,27 @@ mod tests {
         let reqs = requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         let second = reqs[1].messages[1].as_user().unwrap().content.text();
-        assert!(second.contains("This is the PREFIX of a turn") && second.contains("## Request (word for word)"));
+        assert!(second.contains("This is the PREFIX of a turn") && second.contains("## Request"));
     }
 
     #[test]
     fn summary_prompts_keep_the_request_figures_and_what_was_sent() {
         for prompt in [SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT] {
-            for section in ["## Request (word for word)", "## Figures and facts", "## Done, sent or written"] {
+            for section in ["## Request", "## Figures and facts", "## Done, sent or written"] {
                 assert!(prompt.contains(section), "missing {section}");
             }
             assert!(prompt.contains("never round or paraphrase a figure"));
-            assert!(prompt.contains("must not be done again"));
+            assert!(prompt.contains("must not be done again unless the user asks again"));
             assert!(!prompt.contains("function names"), "written for code");
+            // Done comes right after the request, so it survives a summary cut short.
+            let (req, done) = (prompt.find("## Request").unwrap(), prompt.find("## Done, sent or written").unwrap());
+            assert!(req < done && !prompt[req..done].contains("\n## Figures"));
         }
         assert!(UPDATE_SUMMARIZATION_PROMPT.contains("never drop an item from \"Done, sent or written\""));
+        // A long pasted email thread is pointed to, not copied, so the summary stays under its cap.
+        for prompt in [SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT] {
+            assert!(prompt.contains("pasted material over about 200 words"));
+        }
     }
 
     #[tokio::test]
