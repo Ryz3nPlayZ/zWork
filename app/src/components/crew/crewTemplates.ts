@@ -53,7 +53,8 @@ export const CREW_TEMPLATES: CrewTemplate[] = [
     instructions:
       "When I give you a role, read the applications that come in for it.\n" +
       "For each applicant, write three lines: relevant experience, what stands out, and what to ask in an interview.\n" +
-      "Rank them against what the role needs, and say why. Don't contact applicants or reject anyone yourself.",
+      "Rank them against what the role needs, and say why. Rank on the role's requirements only.\n" +
+      "Don't contact applicants or reject anyone yourself.",
   },
   {
     name: "Researcher",
