@@ -637,6 +637,10 @@ export interface StoreSkillDetail {
   truncated: boolean;
   files: string[];
   scripts: number;
+  /** What a quick scan of the scripts spotted: online, secrets, ai_settings, startup. */
+  flags: string[];
+  /** The scan hit its size caps and only read part of the scripts. */
+  scan_partial: boolean;
   installed: { source: string; from_store: boolean } | null;
 }
 

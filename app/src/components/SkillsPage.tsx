@@ -82,6 +82,14 @@ function friendlyStoreError(raw: string, name?: string): string {
   return "Something went wrong. Try again.";
 }
 
+/** Plain words for what the install scan spotted in a skill's programs. */
+const SCAN_FLAG_TEXT: Record<string, string> = {
+  online: "can go online",
+  secrets: "can read saved passwords and keys",
+  ai_settings: "can change the settings of zWork or other AI apps",
+  startup: "can set themselves to start on their own",
+};
+
 function plural(n: number, one: string, many = `${one}s`) {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
@@ -731,9 +739,24 @@ function SkillDetail({
               {detail.scripts > 0 && (
                 <div className="mt-6 flex gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-4 text-[13px] leading-relaxed text-ink-soft">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
-                  <p>
-                    This skill comes with {plural(detail.scripts, "small program")} zWork may run on your computer. Only add it if you trust who shared it.
-                  </p>
+                  <div data-testid="skill-scan">
+                    <p>
+                      This skill comes with {plural(detail.scripts, "small program")} zWork may run on your computer.{" "}
+                      {detail.flags?.length
+                        ? `A quick look at ${detail.scripts === 1 ? "it found it" : "them found they"}:`
+                        : `A quick look at ${detail.scripts === 1 ? "it" : "them"} found nothing that stood out.`}
+                    </p>
+                    {!!detail.flags?.length && (
+                      <ul className="mt-1.5 list-disc pl-5 text-ink">
+                        {detail.flags.map((f) => (
+                          <li key={f}>{SCAN_FLAG_TEXT[f] ?? f}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="mt-1.5">
+                      This is a quick check, not a guarantee{detail.scan_partial ? `, and it only looked at part of ${detail.scripts === 1 ? "it" : "them"}` : ""}. Only add it if you trust who shared it.
+                    </p>
+                  </div>
                 </div>
               )}
 

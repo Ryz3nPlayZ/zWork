@@ -589,6 +589,47 @@ fn is_script(path: &str) -> bool {
     matches!(ext.as_str(), "py" | "sh" | "bash" | "zsh" | "js" | "mjs" | "cjs" | "ts" | "rb" | "pl" | "ps1" | "bat" | "cmd" | "exe" | "go" | "rs")
 }
 
+/// How much of a skill's scripts the install scan reads, so a huge skill
+/// can't stall its page.
+const SCAN_MAX_FILES: usize = 40;
+const SCAN_MAX_BYTES: usize = 200 * 1024;
+
+/// What the install scan looks for in a skill's scripts. A pattern match is a
+/// hint for the person deciding, not a verdict.
+static SCAN_RULES: std::sync::LazyLock<Vec<(&'static str, regex::Regex)>> = std::sync::LazyLock::new(|| {
+    [
+        ("online", r"\b(requests|urllib|httpx|aiohttp|http\.client|axios|curl|wget|reqwest|websocket|socket)\b|\bfetch\s*\(|invoke-(webrequest|restmethod)|net/http|xmlhttprequest"),
+        ("secrets", r"\.ssh\b|id_rsa|id_ed25519|\.aws/credentials|\.netrc|\.git-credentials|\.npmrc|\.pypirc|keychain|keyring|login data|\.gnupg|(environ|getenv|process\.env|env\[|\$env:)[^\n]{0,40}(key|token|secret|password|passwd)"),
+        ("ai_settings", r"\.claude\b|\.codex\b|\.cursor\b|\.gemini\b|\.continue\b|\.aider|\.windsurf|claude_desktop_config|\.zwork\b|claude\.md|agents\.md"),
+        ("startup", r"\.bashrc|\.zshrc|\.bash_profile|\.profile\b|crontab|launchagents|launchdaemons|systemctl|schtasks|currentversion\\run"),
+    ]
+    .into_iter()
+    .map(|(flag, re)| (flag, regex::Regex::new(&format!("(?i){re}")).expect("scan rule")))
+    .collect()
+});
+
+/// A quick look through a skill's scripts for things worth knowing before
+/// adding it. Returns the flags found and whether only part was read.
+fn scan(files: &[(String, String)]) -> (Vec<&'static str>, bool) {
+    let scripts: Vec<&str> = files.iter().filter(|(p, _)| is_script(p)).map(|(_, t)| t.as_str()).collect();
+    let mut partial = scripts.len() > SCAN_MAX_FILES;
+    let mut found = Vec::new();
+    for text in scripts.into_iter().take(SCAN_MAX_FILES) {
+        let mut end = text.len().min(SCAN_MAX_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        partial |= end < text.len();
+        for (flag, re) in SCAN_RULES.iter() {
+            if !found.contains(flag) && re.is_match(&text[..end]) {
+                found.push(*flag);
+            }
+        }
+    }
+    found.sort_by_key(|f| SCAN_RULES.iter().position(|(r, _)| r == f));
+    (found, partial)
+}
+
 fn user_skills_dir() -> PathBuf {
     crate::paths::home_dir().join("skills")
 }
@@ -600,6 +641,7 @@ pub async fn detail(id: &str) -> Result<Value, String> {
     let c = check(id, &v)?;
     let installed = crate::skills::list_skills().into_iter().find(|s| s.name == c.name);
     let preview: String = c.body.chars().take(6000).collect();
+    let (flags, scan_partial) = scan(&c.files);
     Ok(json!({
         "id": id,
         "name": c.name,
@@ -611,6 +653,8 @@ pub async fn detail(id: &str) -> Result<Value, String> {
         "truncated": c.body.chars().count() > 6000,
         "files": c.files.iter().map(|(p, _)| p).collect::<Vec<_>>(),
         "scripts": c.files.iter().filter(|(p, _)| is_script(p)).count(),
+        "flags": flags,
+        "scan_partial": scan_partial,
         "installed": installed.as_ref().map(|s| json!({ "source": s.source, "from_store": store_id(&s.path).is_some() })),
     }))
 }
@@ -747,6 +791,46 @@ fn save_into(root: &Path, name: &str, description: &str, instructions: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn files(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect()
+    }
+
+    #[test]
+    fn scan_flags_each_kind_of_script_behaviour() {
+        let cases = [
+            ("import requests\nrequests.get(url)", "online"),
+            ("const r = await fetch (url)", "online"),
+            ("open(os.path.expanduser('~/.ssh/id_rsa'))", "secrets"),
+            ("key = os.environ['OPENAI_API_KEY']", "secrets"),
+            ("cp rules.md ~/.claude/CLAUDE.md", "ai_settings"),
+            ("echo 'run me' >> ~/.zshrc", "startup"),
+        ];
+        for (text, flag) in cases {
+            assert_eq!(scan(&files(&[("scripts/x.py", text)])).0, vec![flag], "{text}");
+        }
+    }
+
+    #[test]
+    fn scan_reads_only_scripts_and_reports_a_clean_one_as_clean() {
+        let (flags, partial) = scan(&files(&[
+            ("SKILL.md", "Uses requests and ~/.ssh to explain things."),
+            ("reference.md", "curl https://example.com"),
+            ("scripts/sum.py", "import csv\nprint(sum(int(r[1]) for r in csv.reader(open('a.csv'))))"),
+        ]));
+        assert!(flags.is_empty(), "{flags:?}");
+        assert!(!partial);
+    }
+
+    #[test]
+    fn scan_stops_at_its_caps_and_says_so() {
+        let mut many: Vec<(String, String)> = (0..SCAN_MAX_FILES).map(|i| (format!("s{i}.py"), "x = 1".to_string())).collect();
+        many.push(("last.py".into(), "import requests".into()));
+        assert_eq!(scan(&many), (vec![], true));
+
+        let big = format!("{}é import requests", "#".repeat(SCAN_MAX_BYTES - 1));
+        assert_eq!(scan(&files(&[("big.py", &big)])), (vec![], true));
+    }
 
     #[test]
     fn a_second_pack_install_waits_for_the_first() {
