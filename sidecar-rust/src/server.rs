@@ -2847,6 +2847,9 @@ pub struct ScheduleCreate {
     pub email_from: Option<String>,
     #[serde(default)]
     pub email_subject_contains: Option<String>,
+    /// Post only when the result changed since the last run.
+    #[serde(default)]
+    pub only_when_changed: Option<bool>,
 }
 
 pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoResponse {
@@ -2900,6 +2903,7 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
         crew_id: req.crew_id,
         email_from: req.email_from,
         email_subject_contains: req.email_subject_contains,
+        only_when_changed: req.only_when_changed,
     });
     Json(json!({ "task": task }))
 }
@@ -2928,6 +2932,8 @@ pub struct ScheduleUpdate {
     pub email_from: Option<Option<String>>,
     #[serde(default)]
     pub email_subject_contains: Option<Option<String>>,
+    #[serde(default)]
+    pub only_when_changed: Option<bool>,
 }
 
 pub async fn update_schedule(
@@ -2965,6 +2971,7 @@ pub async fn update_schedule(
             crew_id: req.crew_id,
             email_from: req.email_from,
             email_subject_contains: req.email_subject_contains,
+            only_when_changed: req.only_when_changed,
         },
     );
     match updated {
