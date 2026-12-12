@@ -43,6 +43,15 @@ pub fn update_account(f: impl FnOnce(&mut Account)) {
     }
 }
 
+/// Before the Google sign-in is disconnected: when Gmail is also connected in
+/// Connected apps, note that mailbox as paused, or `check` would start
+/// syncing it through the connection right away and refill the cache.
+pub fn pause_before_sign_out(email: &str, connected: Option<bool>) {
+    if account().is_none() && connected == Some(true) {
+        save(&Account { email: email.to_string(), connected_at: chrono::Utc::now().timestamp_millis(), paused: true, ..Default::default() });
+    }
+}
+
 /// Stop syncing through the connection and delete its copy of the mail.
 pub fn forget() {
     let _ = std::fs::remove_file(account_path());
@@ -99,7 +108,7 @@ pub async fn check() {
     }
 }
 
-async fn profile_email() -> Result<String, String> {
+pub async fn profile_email() -> Result<String, String> {
     let v = composio::execute_raw("GMAIL_GET_PROFILE", json!({ "user_id": "me" })).await?;
     let email = v["emailAddress"].as_str().or_else(|| v["response_data"]["emailAddress"].as_str()).unwrap_or("").trim().to_lowercase();
     if email.is_empty() {
@@ -141,6 +150,10 @@ async fn fetch(q: &str) -> Result<(usize, std::collections::HashSet<String>), St
         let v = composio::execute_raw("GMAIL_FETCH_EMAILS", params).await?;
         let batch: Vec<store::Message> = v["messages"].as_array().into_iter().flatten().map(to_message).filter(|m| !m.id.is_empty()).collect();
         seen.extend(batch.iter().map(|m| m.id.clone()));
+        // Disconnected or cleared while this page was on its way: don't refill the cache.
+        if !account().is_some_and(|a| !a.paused) {
+            break;
+        }
         let keep: Vec<store::Message> = batch.into_iter().filter(super::sync::keep).collect();
         stored += store::upsert(&keep)?;
         page = v["nextPageToken"].as_str().filter(|p| !p.is_empty()).map(str::to_string);
@@ -191,6 +204,35 @@ pub fn to_message(v: &Value) -> store::Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signing_out_with_gmail_also_connected_leaves_it_paused() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ZWORK_HOME");
+        let home = std::env::temp_dir().join(format!("zwork-conn-pause-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        // Not connected, or zWork Cloud couldn't be asked: nothing is noted.
+        pause_before_sign_out("me@example.com", Some(false));
+        pause_before_sign_out("me@example.com", None);
+        assert!(account().is_none());
+        // Connected: the mailbox is noted as paused, so `check` leaves it alone
+        // and the sync loop skips it.
+        pause_before_sign_out("me@example.com", Some(true));
+        let a = account().expect("noted");
+        assert!(a.paused);
+        assert_eq!(a.email, "me@example.com");
+        // An existing connection keeps its own state.
+        update_account(|a| a.paused = false);
+        pause_before_sign_out("other@example.com", Some(true));
+        assert_eq!(account().unwrap().email, "me@example.com");
+
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn reads_a_connection_message_with_or_without_gmails_payload() {

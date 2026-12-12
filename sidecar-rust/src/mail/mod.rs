@@ -222,6 +222,18 @@ pub async fn connect_handler() -> impl IntoResponse {
 }
 
 pub async fn disconnect_handler() -> impl IntoResponse {
+    // Signed in with Google and Gmail also connected in Connected apps: keep the
+    // connection's mailbox paused, or it would sync right back in.
+    if let Some(signed_in) = auth::account() {
+        if connector::account().is_none() {
+            let connected = connector::gmail_connected().await;
+            let email = match connected {
+                Some(true) => connector::profile_email().await.unwrap_or(signed_in.email),
+                _ => signed_in.email,
+            };
+            connector::pause_before_sign_out(&email, connected);
+        }
+    }
     auth::disconnect().await;
     // Through the connection, Gmail stays connected for the agent: just stop syncing.
     connector::update_account(|a| a.paused = true);
