@@ -130,7 +130,8 @@ pub fn invoke(slug: &str, instructions: Option<&str>) -> Option<String> {
 }
 
 /// The files that come with a skill besides `SKILL.md`, relative to its
-/// folder: a few levels deep, hidden ones skipped, at most [`FILES_LIMIT`].
+/// folder: a few levels deep, hidden ones and links skipped. It collects one
+/// more than [`FILES_LIMIT`] so the listing can say there are more.
 fn skill_files(dir: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -140,12 +141,17 @@ fn skill_files(dir: &Path) -> Vec<String> {
             if out.len() > FILES_LIMIT {
                 return;
             }
+            // Links are skipped, so the list never shows what's outside the folder.
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
             let name = e.file_name().to_string_lossy().to_string();
             if name.starts_with('.') || name == "node_modules" || name == "__pycache__" {
                 continue;
             }
             let path = e.path();
-            if path.is_dir() {
+            if kind.is_dir() {
                 if depth < 3 {
                     walk(root, &path, depth + 1, out);
                 }
@@ -167,27 +173,42 @@ fn files_note(name: &str, files: &[String]) -> String {
     if files.is_empty() {
         return String::new();
     }
+    format!(
+        "\n\n---\nThis skill comes with these files: {}. Load a text file with `read_skill(\"{name}/<file>\")` when the task needs it.",
+        file_list(files)
+    )
+}
+
+/// At most [`FILES_LIMIT`] file names, quoted, then "and more" if cut.
+fn file_list(files: &[String]) -> String {
     let mut list: Vec<String> = files.iter().take(FILES_LIMIT).map(|f| format!("`{f}`")).collect();
     if files.len() > FILES_LIMIT {
         list.push("and more".into());
     }
-    format!(
-        "\n\n---\nThis skill comes with these files: {}. Load a text file with `read_skill(\"{name}/<file>\")` when the task needs it.",
-        list.join(", ")
-    )
+    list.join(", ")
 }
 
 /// One of a skill's files as text, if it's inside the skill's folder.
 fn skill_file(dir: &Path, rel: &str) -> Result<String, String> {
-    const MAX: u64 = 2_000_000;
+    // About what the `read` tool returns in one go.
+    const MAX: u64 = 50_000;
+    // Checked as text before touching the disk: plain names only, nothing
+    // hidden, no `..`, roots, drive letters or UNC prefixes.
+    let plain = !rel.is_empty()
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.')));
     let inside = |p: &Path| dir.canonicalize().ok().zip(p.canonicalize().ok()).is_some_and(|(d, p)| p.starts_with(d));
     let path = dir.join(rel);
-    if !path.is_file() || !inside(&path) {
+    if !plain || !path.is_file() || !inside(&path) {
         let files = skill_files(dir);
-        return Err(format!("This skill has no file \"{rel}\". Its files: {}.", if files.is_empty() { "none".into() } else { files.join(", ") }));
+        return Err(format!("This skill has no file \"{rel}\". Its files: {}.", if files.is_empty() { "none".into() } else { file_list(&files) }));
     }
     if path.metadata().map(|m| m.len()).unwrap_or(0) > MAX {
-        return Err(format!("\"{rel}\" is too big to load whole. Use `read` on {} instead.", path.display()));
+        return Err(format!(
+            "\"{rel}\" is too big to load at once. Use `read` on {} with offset and limit to see it in parts.",
+            path.display()
+        ));
     }
     std::fs::read(&path)
         .ok()
@@ -495,6 +516,43 @@ mod tests {
         assert!(missing.contains("no file \"nope.md\"") && missing.contains("reference.md"), "{missing}");
         let escape = format!("../{}", outside.file_name().unwrap().to_string_lossy());
         assert!(skill_file(&dir, &escape).is_err(), "stays inside the skill's folder");
+        assert!(skill_file(&dir, &outside.to_string_lossy()).is_err(), "no absolute paths");
+
+        // Hidden files stay hidden, even when asked for by name.
+        std::fs::write(dir.join(".env"), "KEY=1").unwrap();
+        assert!(skill_file(&dir, ".env").is_err());
+        assert!(skill_file(&dir, "scripts/.cache/junk").is_err());
+
+        // A big file points to `read` instead of loading.
+        std::fs::write(dir.join("big.json"), "x".repeat(60_000)).unwrap();
+        assert!(skill_file(&dir, "big.json").unwrap_err().contains("offset and limit"));
+        std::fs::remove_file(dir.join("big.json")).unwrap();
+
+        // Links out of the folder are neither listed nor loaded.
+        #[cfg(unix)]
+        {
+            let away = dir.with_extension("away");
+            std::fs::create_dir_all(&away).unwrap();
+            std::fs::write(away.join("private.md"), "secret").unwrap();
+            std::os::unix::fs::symlink(&away, dir.join("linked")).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("link.md")).unwrap();
+            let files = skill_files(&dir);
+            assert!(!files.iter().any(|f| f.contains("private") || f.contains("link")), "{files:?}");
+            assert!(skill_file(&dir, "link.md").is_err());
+            assert!(skill_file(&dir, "linked/private.md").is_err());
+            std::fs::remove_dir_all(&away).ok();
+        }
+
+        // Past the limit the list says "and more" and names no more than the limit.
+        for i in 0..FILES_LIMIT + 5 {
+            std::fs::write(dir.join(format!("f{i:02}.txt")), "x").unwrap();
+        }
+        let files = skill_files(&dir);
+        let shown = file_list(&files);
+        assert_eq!(shown.matches('`').count(), FILES_LIMIT * 2, "{shown}");
+        assert!(shown.ends_with("and more"));
+        assert!(skill_file(&dir, "nope.md").unwrap_err().ends_with("and more."));
+
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&outside).ok();
     }
