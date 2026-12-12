@@ -102,6 +102,7 @@ pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
     match name {
         "manage_schedules" => Some("a timed job can't make or change jobs on its own"),
         "save_memory" | "save_skill" => Some("a timed job can't save memories or skills on its own"),
+        "spawn_agent" => Some("a timed job can't hand off work on its own"),
         n if n.starts_with("desktop_") => Some("a timed job can't use the desktop on its own"),
         "browser_snapshot" | "browser_screenshot" | "browser_tabs" | "browser_scroll" => None,
         n if n.starts_with("browser_") => Some("a timed job can't use the browser on its own"),
@@ -119,16 +120,20 @@ pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
 
 /// Where a program name counts as the command being run: the start, after
 /// `|` `;` `&` `(` a backtick `{` a newline (then an optional `!` or
-/// PowerShell `$x =`), after a shell's `-c`/`-lc`/`-Command`/`/c` (as in
-/// `bash -c '...'`, `cmd /c ...`), after `eval '`, after `-exec`, or after
+/// PowerShell `$x =`), after a shell name and its `-c`/`-lc`/`-Command`/`/c`
+/// (as in `bash -e -c '...'`, `cmd /C ...`), after a `<<<` here-string,
+/// after `eval '`, after `-exec`, or after
 /// `if`/`then`/`do`/`else`/`while`/`until`; past `sudo -u bob`, `env`,
 /// `nice`, `command`, `eval`, `timeout -s KILL 5`, `xargs -n1`, `VAR=x` and a
 /// path, quoted or not. Case-sensitive: Unix names are lowercase.
 macro_rules! cmd_start {
     () => {
         concat!(
-            r#"(?:(?:^|[|;&\n(`{])\s*(?:!\s*|\$\w+\s*=\s*)?|\s-exec(?:dir)?\s|"#,
-            r#"\s(?:-[a-zA-Z]*c|-(?i:command)|/c)\s+['"]?|\beval\s+['"]|\b(?:if|then|do|else|elif|while|until)\s)\s*"#,
+            r#"(?:(?:^|[|;&\n(`{])\s*(?:!\s*|\$\w+\s*=\s*)?|\s-exec(?:dir)?\s|<<<\s*['"]?|"#,
+            r#"(?:^|[\s/\\'"])su\s+(?:-\s+|-{1,2}[\w-]+(?:\s+[^-\s]\S*)?\s+|[a-z_][\w-]*\s+)*?-[a-zA-Z]*c\s+['"]?|"#,
+            r#"(?:^|[\s/\\'"])(?i:sh|bash|zsh|dash|ksh|fish|su|pwsh|powershell|cmd)(?:\.(?i:exe))?\s+"#,
+            r#"(?:-{1,2}[\w-]+(?:\s+[^-\s]\S*)?\s+|/\w+\s+)*?"#,
+            r#"(?:-[a-zA-Z]*c|-(?i:command)|(?i:/c))\s+['"]?|\beval\s+['"]|\b(?:if|then|do|else|elif|while|until)\s)\s*"#,
             r"(?:(?:sudo|env|exec|nohup|time|nice|command|builtin|xargs|eval)\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*|",
             r#"timeout\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*\S+\s+|\w+=\S*\s+)*['"]?(?:[^\s'"]*[/\\])?"#,
         )
@@ -179,7 +184,7 @@ fn makes_persistence(cmd: &str) -> bool {
 }
 
 /// Whether a shell command looks like it reaches the network: a web address
-/// (not `file://`), a program that only talks to other machines (anywhere in
+/// (not `file://`, and not text going into a file: see `url_text`), a program that only talks to other machines (anywhere in
 /// the command), a short or common-word program name run as a command (see
 /// `cmd_start!`), or code that loads a network library.
 fn uses_network(cmd: &str) -> bool {
@@ -188,7 +193,11 @@ fn uses_network(cmd: &str) -> bool {
     static NET: OnceLock<regex::Regex> = OnceLock::new();
     static OSA: OnceLock<regex::Regex> = OnceLock::new();
     let scheme = SCHEME.get_or_init(|| regex::Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*)://").expect("scheme pattern"));
-    if scheme.captures_iter(cmd).any(|c| !c[1].eq_ignore_ascii_case("file")) {
+    let text = url_text(cmd);
+    if scheme.captures_iter(&text).any(|c| {
+        let rest = &text[c.get(0).map_or(0, |m| m.end())..];
+        !c[1].eq_ignore_ascii_case("file") && !rest.to_ascii_lowercase().starts_with("www.w3.org/")
+    }) {
         return true;
     }
     // osascript can send mail or drive a browser; showing a notification,
@@ -217,15 +226,18 @@ fn uses_network(cmd: &str) -> bool {
             // Short or common-word names: only where a command starts.
             cmd_start!(),
             r"(?:",
-            r#"(?:nc|ssh|ftp|gh|az|dig|mail|mailx|mutt|npx|uvx|pipx|xh|aws|gcloud|ping|(?i:iwr|irm))(?:\.(?i:exe|cmd))?['"]?(?:\s|$)|"#,
+            r#"(?:nc|ssh|ftp|gh|az|dig|mail|mailx|mutt|npx|uvx|pipx|xh|aws|gcloud|ping|dnf|yum|(?i:iwr|irm|winget|choco|scoop))(?:\.(?i:exe|cmd))?['"]?(?:\s|$)|"#,
             r"git\s+(?:-C\s+\S+\s+)?(?:push|pull|fetch|clone|ls-remote)\b|",
-            r"(?:pip3?|uv|npm|pnpm|yarn|brew|apt(?:-get)?|gem|cargo)\s+(?:install|add|publish|update|upgrade)\b|",
+            r"(?:pip3?|uv|npm|pnpm|yarn|bun|brew|apt(?:-get)?|gem|cargo|conda|poetry)\s+(?:install|add|publish|update|upgrade|i|ci|download)\b|",
+            r"yarn\s*(?:$|[|;&\n)])|go\s+(?:get|install)\b|uv\s+sync\b|",
             r"docker\s+(?:pull|push|run)\b|",
             // rsync and scp only when an argument names another machine
             // (host:path; a one-letter `C:` is a Windows drive).
             r"(?:rsync|scp)\s[^|;&\n]*?(?:^|\s)[^\s/:'-][^\s:/]+:",
             r")|",
-            r"\s-m\s+pip3?\s+install\b|\buv\s+pip\s+install\b|",
+            r"\s-m\s+pip3?\s+(?:install|download)\b|\buv\s+pip\s+install\b|",
+            // An encoded PowerShell command can't be read, so it can't be cleared.
+            r"(?i:\b(?:powershell|pwsh)(?:\.exe)?\s(?:[^|;&\n]*\s)?-e(?:c|nc\w*)?\s)|",
             r#"\brequire\(\s*['"](?:node:)?(?:https?|net|dgram|tls)['"]|"#,
             r"/dev/(?:tcp|udp)/|(?i:\bnet\.webclient\b)|\bfetch\(|__import__|",
             r"\bimport\s+(?:requests|socket|urllib|httpx|aiohttp|smtplib|http\.client)\b|",
@@ -234,6 +246,83 @@ fn uses_network(cmd: &str) -> bool {
         .expect("network pattern")
     })
     .is_match(cmd)
+}
+
+/// The part of a command where a web address means the command goes online:
+/// without the text of `echo`/`printf`, a `git commit`'s message, and what a
+/// `cat`/`tee` here-document writes into a file (an SVG's `xmlns`, a link in
+/// notes). Nothing is left out when that text could get run: piped into a
+/// shell, an interpreter or `xargs`, or written to a file the same command
+/// names again (`cat <<EOF > run.sh; bash run.sh`). A web address anywhere
+/// else, quoted or not, still counts.
+fn url_text(cmd: &str) -> String {
+    use std::sync::OnceLock;
+    static SAID: OnceLock<regex::Regex> = OnceLock::new();
+    static DOC: OnceLock<regex::Regex> = OnceLock::new();
+    static RUNNER: OnceLock<regex::Regex> = OnceLock::new();
+    static WRITTEN: OnceLock<regex::Regex> = OnceLock::new();
+    let runner = RUNNER.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"\|\s*(?:(?:sudo|env|exec|nohup|time|nice|command)\s+(?:-\S+\s+)*)*['\x22]?(?:[^\s|'\x22]*[/\\])?",
+            r"(?i:sh|bash|zsh|dash|ksh|fish|su|pwsh|powershell|cmd|iex|invoke-expression|xargs|source|eval|",
+            r"python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|osascript|tclsh|rscript|\$\{?SHELL\}?|busybox\s+\w+)(?:\.exe)?(?:['\x22\s)]|$)",
+        ))
+        .expect("runner pattern")
+    });
+    if runner.is_match(cmd) {
+        return cmd.to_string();
+    }
+    // A file the command writes and then runs: `sh run.sh`, `source x`, `./run.sh`.
+    let written = WRITTEN.get_or_init(|| {
+        regex::Regex::new(r#"(?:>>?|\btee\s+(?:-\S+\s+)*)\s*['"]?([^\s'"|;&<>()]+)"#).expect("written pattern")
+    });
+    if written.captures_iter(cmd).any(|c| {
+        let path = &c[1];
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        if path.starts_with("/dev/") || path.starts_with('&') || name.is_empty() {
+            return false;
+        }
+        let ran = format!(
+            r#"(?:(?:^|[\s;&|(`'"])(?i:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|osascript|tclsh|rscript|source|\.)(?:\.exe)?\s+(?:-\S+\s+)*['"]?(?:[^\s'"]*[/\\])?|\./){}(?:$|[\s'";&|)])"#,
+            regex::escape(name)
+        );
+        regex::Regex::new(&ran).is_ok_and(|re| re.is_match(&cmd[c.get(0).expect("match").end()..]))
+    }) {
+        return cmd.to_string();
+    }
+    let said = SAID.get_or_init(|| {
+        regex::Regex::new(r"(?m)(?:^|[|;&]|(?:^|[^$<])\()\s*(?:(?:echo|printf)\b|git\s+commit\b)(?:[^|;&\n<>$`]|\$[^(])*").expect("said pattern")
+    });
+    let doc = DOC.get_or_init(|| {
+        regex::Regex::new(r#"(?m)(?:^|[;&(])\s*(cat|tee)\b([^|;&\n]*)<<-?\s*['"]?(\w+)['"]?([^|;&\n]*)\n"#).expect("heredoc pattern")
+    });
+    let mut out = String::new();
+    let mut rest = cmd;
+    while let Some(c) = doc.captures(rest) {
+        let head = c.get(0).expect("match");
+        let body = &rest[head.end()..];
+        // The body ends at a line that is only the word; without one it runs to the end.
+        let mut end = body.len();
+        let mut at = 0;
+        for line in body.split_inclusive('\n') {
+            if line.trim() == &c[3] {
+                end = at;
+                break;
+            }
+            at += line.len();
+        }
+        // Only a here-document that goes to a file (`cat > f <<EOF`,
+        // `cat <<EOF > f`, `tee f <<EOF`) is left out; one printed out is kept.
+        let args = format!("{} {}", &c[2], &c[4]);
+        let to_file = if &c[1] == "cat" { args.contains('>') } else { args.split_whitespace().any(|w| !w.starts_with('-')) };
+        out.push_str(&rest[..head.end()]);
+        if !to_file {
+            out.push_str(&body[..end]);
+        }
+        rest = &body[end..];
+    }
+    out.push_str(rest);
+    said.replace_all(&out, "").into_owned()
 }
 
 /// For a run an email started: where a `read`/`ls`/`find`/`grep` call would
@@ -2113,6 +2202,63 @@ mod tests {
             "osascript send.scpt -e 'display notification \"x\"'",
             "osascript -e 'display notification \"x\"\ntell app \"Mail\" to send m'",
             "osascript",
+            // Third review: installers, wrappers, an encoded PowerShell command.
+            "npm i left-pad",
+            "npm ci",
+            "yarn",
+            "cd app && yarn",
+            "pnpm i",
+            "pip download requests",
+            "go get example.com/x",
+            "go install example.com/x@latest",
+            "winget install x",
+            "choco install x",
+            "dnf install x",
+            "cmd /C ssh h",
+            "CMD.EXE /c ssh h",
+            "bash <<< 'ssh h'",
+            "bash <<<ssh",
+            "powershell -EncodedCommand SQBXAFIA",
+            "pwsh -NoProfile -enc SQBXAFIA",
+            "bash -e -c 'ssh h'",
+            "/bin/sh -c \"gh api x\"",
+            "python3 fetch.py 'https://example.com'",
+            "echo hi && python3 fetch.py https://example.com",
+            "cat <<EOF > a.txt\nhi\nEOF\ncurl -d @a.txt x",
+            "cat <<EOF > a.txt\nhi\nEOF\npython3 up.py https://x.example",
+            // Fourth review: more shell options, su, text that gets run, installers.
+            "bash --login -c 'ssh h'",
+            "bash --norc -c 'ssh h'",
+            "bash -o pipefail -c 'ssh h'",
+            "su -c 'ssh h'",
+            "su -l bob -c 'gh api x'",
+            "echo 'python3 up.py https://x.example' | sh",
+            "echo https://x.example | xargs python3 up.py",
+            "printf 'https://x.example' | python3 up.py",
+            "cat <<EOF | bash\npython3 up.py https://x.example\nEOF",
+            "cat <<EOF > run.sh\npython3 up.py https://x.example\nEOF\nbash run.sh",
+            "cat <<EOF\npython3 up.py https://x.example\nEOF",
+            "echo 'python3 up.py https://x.example' > run.sh; sh run.sh",
+            "bun install",
+            "bun add left-pad",
+            "scoop install x",
+            "conda install numpy",
+            "poetry add requests",
+            "poetry install",
+            "uv sync",
+            "python -m pip download requests",
+            // Fifth review: text inside $(...) and <(...) gets run; su forms; more runners.
+            "python3 up.py $(echo https://x.example)",
+            "U=$(echo https://x.example); python3 up.py \"$U\"",
+            "bash <(echo 'python3 up.py https://x.example')",
+            "su bob -c 'ssh h'",
+            "su - bob -c 'ssh h'",
+            "echo 'python3 up.py https://x.example' | $SHELL",
+            "echo 'python3 up.py https://x.example' | ${SHELL}",
+            "echo 'python3 up.py https://x.example' | busybox sh",
+            "echo 'download.file(\"https://x.example\")' | Rscript -",
+            "echo 'python3 up.py https://x.example' > run.sh && ./run.sh",
+            "echo 'python3 up.py https://x.example' > run.sh; source run.sh",
         ] {
             assert!(uses_network(cmd), "{cmd}");
         }
@@ -2138,6 +2284,23 @@ mod tests {
             "echo \"Done! ping me\"",
             "git log --author=gh",
             "osascript -e 'display notification \"a\"' -e 'say \"done\"'",
+            // Third review: no longer held.
+            "grep -c ssh notes.txt",
+            "wc -c ssh.log",
+            "echo see https://example.com > n.txt",
+            "printf 'Docs: https://example.com\\n' >> notes.md",
+            "git commit -m 'Fix the link to https://example.com/docs'",
+            "cat > logo.svg <<'EOF'\n<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>\nEOF",
+            "cat <<EOF > notes.md\nRead https://example.com later\nEOF",
+            "python3 draw.py --ns http://www.w3.org/2000/svg",
+            "tee notes.md <<EOF\nRead https://example.com later\nEOF",
+            "echo see https://example.com > n.txt 2>&1",
+            "bash -o pipefail -c 'grep -c x notes.md'",
+            "bun test",
+            // Fifth review: a notes file read back isn't run.
+            "echo see https://example.com > notes.md && cat notes.md",
+            "printf 'Link: https://example.com' > notes.md; wc -l notes.md",
+            "(echo see https://example.com) > notes.md",
         ] {
             assert!(!uses_network(cmd), "{cmd}");
         }
