@@ -20,6 +20,7 @@ pub mod assistant_frame;
 pub mod compaction;
 pub mod context_files;
 pub mod estimate;
+pub mod fallback;
 pub mod json_parse;
 pub mod messages;
 pub mod overflow;

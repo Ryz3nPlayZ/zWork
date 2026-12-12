@@ -54,6 +54,10 @@ pub struct Settings {
     pub error_reports_enabled: bool,
     #[serde(default)]
     pub custom_models: Vec<CustomModel>,
+    /// Model ids to answer with, in order, when the chosen model's provider
+    /// is down, rate limited or out of credit (THE-126). Empty: no backup.
+    #[serde(default)]
+    pub backup_models: Vec<String>,
     #[serde(default)]
     pub telegram_chat_id: String,
     /// Account tier for free-tier gating of scheduled tasks. The desktop app
@@ -165,6 +169,7 @@ impl Default for Settings {
             telemetry_install_id: String::new(),
             error_reports_enabled: true,
             custom_models: Vec::new(),
+            backup_models: Vec::new(),
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
             profile: Profile::default(),
@@ -272,6 +277,7 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
             .collect(),
         provider_config: s.provider_config.clone(),
         custom_models: s.custom_models.clone(),
+        backup_models: s.backup_models.clone(),
         telegram_chat_id: s.telegram_chat_id.clone(),
         account_tier: s.account_tier.clone(),
         profile: s.profile.clone(),
