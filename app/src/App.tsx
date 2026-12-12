@@ -306,6 +306,19 @@ export default function App() {
     [previewMode],
   );
 
+  // Check the Chrome extension outside Settings too, so Home can say when it's out of date.
+  useEffect(() => {
+    if (IS_WEB) return;
+    const check = () => void useApp.getState().checkBrowserBridge();
+    check();
+    const id = window.setInterval(check, 30_000);
+    window.addEventListener("focus", check);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", check);
+    };
+  }, []);
+
   // Re-register the saved overlay shortcut on every main-window launch.
   // Rust can't read webview localStorage, so the Tauri boot path hardcodes the
   // default shortcut — without this, a user's custom binding only gets restored

@@ -137,6 +137,7 @@ pub async fn browser_bridge_status() -> impl IntoResponse {
         "paired": crate::extension_pair::paired_key().is_some(),
         "version": version.clone().flatten(),
         "outdated": version.is_some_and(|v| crate::browser_bridge::extension_outdated(v.as_deref())),
+        "app_version": env!("CARGO_PKG_VERSION"),
     }))
 }
 
