@@ -1,3 +1,4 @@
+use crate::http_body::{self, CappedBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -63,7 +64,7 @@ async fn search_arxiv(client: &reqwest::Client, query: &str, limit: usize) -> Ve
         Ok(r) => r,
         Err(_) => return Vec::new(),
     };
-    let text = match resp.text().await {
+    let text = match resp.text_capped(http_body::API).await {
         Ok(t) => t,
         Err(_) => return Vec::new(),
     };
@@ -120,7 +121,7 @@ async fn search_openalex(client: &reqwest::Client, query: &str, limit: usize) ->
         Ok(r) => r,
         Err(_) => return Vec::new(),
     };
-    let data: Value = match resp.json().await {
+    let data: Value = match resp.json_capped(http_body::API).await {
         Ok(json) => json,
         Err(_) => return Vec::new(),
     };
@@ -223,7 +224,7 @@ async fn search_semantic_scholar(client: &reqwest::Client, query: &str, limit: u
         Ok(r) if r.status().is_success() => r,
         _ => return Vec::new(),
     };
-    let v: Value = match resp.json().await {
+    let v: Value = match resp.json_capped(http_body::API).await {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
@@ -281,7 +282,7 @@ async fn search_crossref(client: &reqwest::Client, query: &str, limit: usize) ->
         Ok(r) if r.status().is_success() => r,
         _ => return Vec::new(),
     };
-    let v: Value = match resp.json().await {
+    let v: Value = match resp.json_capped(http_body::API).await {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };

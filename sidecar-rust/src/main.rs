@@ -104,6 +104,7 @@ fn cors_layer() -> CorsLayer {
 }
 
 mod paths;
+mod http_body;
 mod sync_util;
 mod crash;
 mod secretstore;

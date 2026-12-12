@@ -11,6 +11,7 @@
 //! (`<ZWORK_HOME>/skills/<name>/`) with a `.zwork-source.json` note of where
 //! it came from; only skills with that note can be removed from the app.
 
+use crate::http_body::{self, CappedBody};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -26,6 +27,8 @@ const DOWNLOAD_TTL: Duration = Duration::from_secs(30 * 60);
 /// A skill bigger than this is almost certainly not instructions for paperwork.
 const MAX_TOTAL_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FILES: usize = 200;
+/// The download reply: every file JSON-escaped, so allow it twice the total.
+const MAX_DOWNLOAD_BYTES: usize = 2 * MAX_TOTAL_BYTES;
 /// Search results shown at once; each is fetched for its description.
 const SEARCH_SHOWN: usize = 18;
 pub const SOURCE_FILE: &str = ".zwork-source.json";
@@ -176,28 +179,28 @@ pub fn office_shelf() -> Value {
 
 /// One shared note, size-capped.
 async fn fetch_note(name: String) -> Result<(String, String), String> {
-    let text = fetch_capped(&format!("{PACK_SHARED_URL}/{name}"), MAX_NOTE_BYTES).await?;
+    let bytes = fetch_capped(&format!("{PACK_SHARED_URL}/{name}"), MAX_NOTE_BYTES).await?;
+    // A note is shown to the model as-is, so one that isn't UTF-8 is refused.
+    let text = String::from_utf8(bytes).map_err(|_| "skills_invalid_response".to_string())?;
     Ok((format!("shared/{name}"), text))
 }
 
-/// A text file of at most `max` bytes. The cap holds while reading, so a
-/// body without a Content-Length (chunked) stops at the limit too.
-async fn fetch_capped(url: &str, max: usize) -> Result<String, String> {
-    let mut resp = client().get(url).send().await.map_err(|_| "skills_unreachable".to_string())?;
+/// A reply of at most `max` bytes. The cap holds while reading, so a body
+/// without a Content-Length (chunked) stops at the limit too.
+async fn fetch_capped(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    let resp = client().get(url).send().await.map_err(|_| "skills_unreachable".to_string())?;
     if !resp.status().is_success() {
         return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
     }
-    if resp.content_length().is_some_and(|n| n as usize > max) {
-        return Err("skill_too_large".to_string());
+    resp.bytes_capped(max).await.map_err(skills_body_error)
+}
+
+/// The Skills page's error codes for a reply that's too big or unreadable.
+fn skills_body_error(e: http_body::BodyError) -> String {
+    match e {
+        http_body::BodyError::TooLarge(_) => "skill_too_large".to_string(),
+        _ => "skills_invalid_response".to_string(),
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|_| "skills_invalid_response".to_string())? {
-        if body.len() + chunk.len() > max {
-            return Err("skill_too_large".to_string());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    String::from_utf8(body).map_err(|_| "skills_invalid_response".to_string())
 }
 
 /// The pack's shared notes, fetched once per run of the app.
@@ -335,7 +338,7 @@ pub async fn search(q: &str) -> Result<Value, String> {
     if !resp.status().is_success() {
         return Err(format!("skills_search_failed_{}", resp.status().as_u16()));
     }
-    let body: Value = resp.json().await.map_err(|_| "skills_invalid_response".to_string())?;
+    let body: Value = resp.json_capped(http_body::API).await.map_err(|_| "skills_invalid_response".to_string())?;
     let skills: Vec<Value> = body
         .get("skills")
         .and_then(|s| s.as_array())
@@ -426,18 +429,10 @@ async fn download(id: &str) -> Result<Value, String> {
     if let Some(v) = cached(&DOWNLOAD_CACHE, id, DOWNLOAD_TTL) {
         return Ok(v);
     }
-    let resp = client()
-        .get(format!("{BASE}/api/download/{id}"))
-        .send()
+    let bytes = fetch_capped(&format!("{BASE}/api/download/{id}"), MAX_DOWNLOAD_BYTES)
         .await
-        .map_err(|_| "skills_unreachable".to_string())?;
-    if resp.status().as_u16() == 404 {
-        return Err("skill_not_found".into());
-    }
-    if !resp.status().is_success() {
-        return Err(format!("skills_download_failed_{}", resp.status().as_u16()));
-    }
-    let v: Value = resp.json().await.map_err(|_| "skills_invalid_response".to_string())?;
+        .map_err(|e| if e == "skills_download_failed_404" { "skill_not_found".to_string() } else { e })?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| "skills_invalid_response".to_string())?;
     remember(&DOWNLOAD_CACHE, id, &v);
     Ok(v)
 }
@@ -906,48 +901,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A server that answers once with a chunked body of `chunks` x 64 KB
-    /// and counts the chunks it managed to send.
-    async fn chunked_server(chunks: usize) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/note.md", listener.local_addr().unwrap());
-        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = sent.clone();
-        tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut req = [0u8; 1024];
-            let _ = sock.read(&mut req).await;
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n";
-            if sock.write_all(head.as_bytes()).await.is_err() {
-                return;
-            }
-            let piece = vec![b'a'; 64 * 1024];
-            for _ in 0..chunks {
-                let mut frame = format!("{:x}\r\n", piece.len()).into_bytes();
-                frame.extend_from_slice(&piece);
-                frame.extend_from_slice(b"\r\n");
-                if sock.write_all(&frame).await.is_err() {
-                    return;
-                }
-                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            let _ = sock.write_all(b"0\r\n\r\n").await;
-        });
-        (url, sent)
-    }
-
     #[tokio::test]
     async fn chunked_notes_stop_at_the_cap_while_streaming() {
-        // 64 x 64 KB = 4 MB offered against the 256 KB cap.
-        let (url, sent) = chunked_server(64).await;
+        use crate::http_body::tests::{chunked_server, pieces_sent};
+        // 256 x 64 KB = 16 MB offered against the 256 KB cap.
+        let (url, server) = chunked_server(256, b'a').await;
         assert_eq!(fetch_capped(&url, MAX_NOTE_BYTES).await.err().as_deref(), Some("skill_too_large"));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let sent = sent.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(sent < 64, "read the whole body ({sent} chunks) before refusing it");
+        let sent = pieces_sent(server).await;
+        assert!(sent < 128, "read most of the body ({sent} of 256 pieces) before refusing it");
 
         // A chunked note under the cap still arrives whole.
-        let (url, _) = chunked_server(2).await;
+        let (url, server) = chunked_server(2, b'a').await;
         assert_eq!(fetch_capped(&url, MAX_NOTE_BYTES).await.unwrap().len(), 128 * 1024);
+        assert_eq!(pieces_sent(server).await, 2);
     }
 }

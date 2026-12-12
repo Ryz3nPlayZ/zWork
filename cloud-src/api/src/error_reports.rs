@@ -10,6 +10,7 @@
 //! reports update its count, at most hourly. Without the key, reports are
 //! still stored and grouped, and filing is skipped.
 
+use crate::http_body::{self, CappedBody};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -303,7 +304,7 @@ async fn file_in_linear(state: &AppState, fp: &str, key: &str) {
     };
     let reply = |r: Result<reqwest::Response, reqwest::Error>| async move {
         match r {
-            Ok(r) => r.json::<Value>().await.unwrap_or(Value::Null),
+            Ok(r) => r.json_capped::<Value>(http_body::API).await.unwrap_or(Value::Null),
             Err(_) => Value::Null,
         }
     };
