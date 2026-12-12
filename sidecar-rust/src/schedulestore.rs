@@ -222,7 +222,11 @@ pub fn update(task_id: &str, p: UpdateParams) -> Result<ScheduledTask, String> {
     let task = data.tasks.iter_mut().find(|t| t.id == task_id).ok_or("Scheduled task not found")?;
     let before = task.clone();
     if let Some(t) = p.title { task.title = t; }
-    if let Some(pr) = p.prompt { task.prompt = pr; }
+    if let Some(pr) = p.prompt {
+        // A new objective makes the old result meaningless to compare with.
+        if pr != task.prompt { task.last_result = None; }
+        task.prompt = pr;
+    }
     if let Some(tt) = p.trigger_type { task.trigger_type = tt; }
     if let Some(im) = p.interval_minutes { task.interval_minutes = im; }
     if let Some(dt) = p.daily_time { task.daily_time = dt; }
