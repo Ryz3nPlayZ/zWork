@@ -432,92 +432,83 @@ pub fn serialize_conversation(messages: &[Message]) -> String {
 
 pub const SUMMARIZATION_SYSTEM_PROMPT: &str = "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.";
 
-const SUMMARIZATION_PROMPT: &str = r#"The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+const SUMMARIZATION_PROMPT: &str = r#"The messages above are a conversation to summarize. Create a structured checkpoint summary that another assistant will use to carry on the work. The work is usually office work: emails, documents, spreadsheets, research, bookings.
 
 Use this EXACT format:
 
-## Goal
-[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+## Request (word for word)
+> [The user's latest request, quoted exactly as they wrote it. Add earlier requests that still apply, also quoted.]
 
-## Constraints & Preferences
-- [Any constraints, preferences, or requirements mentioned by user]
-- [Or "(none)" if none were mentioned]
+## Preferences
+- [Constraints, tone, format, deadlines or people to include or avoid that the user mentioned]
+- [Or "(none)"]
 
-## Progress
-### Done
-- [x] [Completed tasks/changes]
+## Figures and facts
+- [Every amount, total, date, time, name, recipient, email address, phone number, ID, reference number and file name the work depends on, copied exactly with units and currency]
+- [Or "(none)"]
 
-### In Progress
-- [ ] [Current work]
+## Done, sent or written
+- [x] [Each email sent (to whom, subject), message posted, file written or changed (exact path), booking or form submitted, and other action already taken]
+- [Or "(nothing yet)"]
 
-### Blocked
-- [Issues preventing progress, if any]
+## Still to do
+1. [Ordered list of what is left, starting with what was in progress]
 
-## Key Decisions
-- **[Decision]**: [Brief rationale]
+## Open questions
+- [Anything waiting on the user, blockers, and errors met (exact message)]
+- [Or "(none)"]
 
-## Next Steps
-1. [Ordered list of what should happen next]
-
-## Critical Context
-- [Any data, examples, or references needed to continue]
-- [Or "(none)" if not applicable]
-
-Keep each section concise. Preserve exact file paths, function names, and error messages."#;
+Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again."#;
 
 const UPDATE_SUMMARIZATION_PROMPT: &str = r#"The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 Update the existing structured summary with new information. RULES:
 - PRESERVE all existing information from the previous summary
-- ADD new progress, decisions, and context from the new messages
-- UPDATE the Progress section: move items from "In Progress" to "Done" when completed
-- UPDATE "Next Steps" based on what was accomplished
-- PRESERVE exact file paths, function names, and error messages
-- If something is no longer relevant, you may remove it
+- If the user made a new request, quote it word for word under "Request", keeping earlier ones that still apply
+- ADD new figures and facts, copied exactly
+- MOVE finished items from "Still to do" to "Done, sent or written", and add every new email sent, file written (exact path) and action taken
+- UPDATE "Still to do" and "Open questions" based on what happened
+- If something is no longer relevant, you may remove it, but never drop an item from "Done, sent or written"
 
 Use this EXACT format:
 
-## Goal
-[Preserve existing goals, add new ones if the task expanded]
+## Request (word for word)
+> [Quoted requests that still apply]
 
-## Constraints & Preferences
-- [Preserve existing, add new ones discovered]
+## Preferences
+- [Preserve existing, add new ones]
 
-## Progress
-### Done
-- [x] [Include previously done items AND newly completed items]
+## Figures and facts
+- [Preserve existing, add new ones, copied exactly]
 
-### In Progress
-- [ ] [Current work - update based on progress]
+## Done, sent or written
+- [x] [Previously done items AND newly done items]
 
-### Blocked
-- [Current blockers - remove if resolved]
-
-## Key Decisions
-- **[Decision]**: [Brief rationale] (preserve all previous, add new)
-
-## Next Steps
+## Still to do
 1. [Update based on current state]
 
-## Critical Context
-- [Preserve important context, add new if needed]
+## Open questions
+- [Current questions and blockers; remove resolved ones]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages."#;
+Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again."#;
 
 const TURN_PREFIX_SUMMARIZATION_PROMPT: &str = r#"This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is retained.
 
 Summarize the prefix to provide context for the retained suffix:
 
-## Original Request
-[What did the user ask for in this turn?]
+## Request (word for word)
+> [What the user asked for in this turn, quoted exactly]
 
-## Early Progress
-- [Key decisions and work done in the prefix]
+## Figures and facts
+- [Amounts, dates, names, recipients, addresses, IDs and file paths found so far, copied exactly]
 
-## Context for Suffix
-- [Information needed to understand the retained recent work]
+## Done, sent or written
+- [Emails sent, files written (exact path) and actions taken in the prefix; these must not be done again]
 
-Be concise. Focus on what's needed to understand the kept suffix."#;
+## Context for the suffix
+- [Anything else needed to understand the retained recent work]
+
+Be concise, but never round or paraphrase a figure, name or address."#;
 
 // ---------------------------------------------------------------------------
 // Summarization
@@ -1207,6 +1198,7 @@ mod tests {
         assert!(prompt.starts_with("<conversation>\n[User]: aaaa"));
         assert!(prompt.contains("Additional focus: focus on tests"));
         assert!(!prompt.contains("<previous-summary>"));
+        assert!(prompt.contains("## Request (word for word)") && prompt.contains("## Done, sent or written"));
         drop(reqs);
 
         let after = apply_compaction(&msgs, &result);
@@ -1250,7 +1242,20 @@ mod tests {
         let reqs = requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         let second = reqs[1].messages[1].as_user().unwrap().content.text();
-        assert!(second.contains("This is the PREFIX of a turn"));
+        assert!(second.contains("This is the PREFIX of a turn") && second.contains("## Request (word for word)"));
+    }
+
+    #[test]
+    fn summary_prompts_keep_the_request_figures_and_what_was_sent() {
+        for prompt in [SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT] {
+            for section in ["## Request (word for word)", "## Figures and facts", "## Done, sent or written"] {
+                assert!(prompt.contains(section), "missing {section}");
+            }
+            assert!(prompt.contains("never round or paraphrase a figure"));
+            assert!(prompt.contains("must not be done again"));
+            assert!(!prompt.contains("function names"), "written for code");
+        }
+        assert!(UPDATE_SUMMARIZATION_PROMPT.contains("never drop an item from \"Done, sent or written\""));
     }
 
     #[tokio::test]
