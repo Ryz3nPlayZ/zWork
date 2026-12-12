@@ -3197,7 +3197,9 @@ pub async fn mcp_import(Json(req): Json<McpImportRequest>) -> impl IntoResponse 
 // `cloud-src/api/src/main.rs` (composio_* handlers).
 
 pub async fn composio_status() -> impl IntoResponse {
-    Json(crate::connectors::composio::status().await)
+    let s = crate::connectors::composio::status().await;
+    crate::mail::connector::remember(&s);
+    Json(s)
 }
 
 /// Composio is configured entirely server-side; there's no client API key to

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Inbox, Mail, RefreshCw, Trash2, Unplug } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Inbox, Mail, Plug, RefreshCw, Trash2, Unplug } from "lucide-react";
 import { api, type MailMessage, type MailStatus, type MailSummary } from "../../lib/api";
 import { takePendingThread } from "../../lib/handoff";
+import { useApp } from "../../lib/store";
 import { openExternal, timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import {
@@ -75,6 +76,7 @@ export function MailPage() {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDialog, confirm] = useConfirm();
+  const setView = useApp((s) => s.setView);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -122,13 +124,15 @@ export function MailPage() {
 
   // Pick up new mail the background sync brought in, and keep "synced" fresh.
   const lastSync = status?.sync.last_sync_at ?? null;
-  const lastSyncSeen = useRef<number | null>(null);
+  const lastSyncSeen = useRef<number | null | undefined>(undefined);
+  // Check often until the first sync after connecting has landed.
+  const firstSync = !!status?.connected && (status.sync.running || !lastSync);
   useEffect(() => {
-    const t = setInterval(() => void refreshStatus(), 30_000);
+    const t = setInterval(() => void refreshStatus(), firstSync ? 3_000 : 30_000);
     return () => clearInterval(t);
-  }, [refreshStatus]);
+  }, [refreshStatus, firstSync]);
   useEffect(() => {
-    if (lastSync && lastSyncSeen.current && lastSync !== lastSyncSeen.current && !openThread) void load();
+    if (lastSync && lastSyncSeen.current !== undefined && lastSync !== lastSyncSeen.current && !openThread) void load();
     lastSyncSeen.current = lastSync;
   }, [lastSync, load, openThread]);
 
@@ -211,6 +215,23 @@ export function MailPage() {
     );
   }
 
+  if (!status.connected && !status.sign_in) {
+    return (
+      <PageShell title="Mail">
+        <EmptyState
+          icon={<Mail />}
+          title="Read your Gmail in zWork"
+          body={`Connect Gmail in Connected apps. zWork then keeps a read-only copy of the last ${status.retention_days} days of your mail on this computer, so it can find things fast and answer from your mail. Replies only go out when you approve them.`}
+          action={
+            <Button variant="primary" icon={<Plug />} onClick={() => setView("connectors")}>
+              Open Connected apps
+            </Button>
+          }
+        />
+      </PageShell>
+    );
+  }
+
   if (!status.connected) {
     return (
       <PageShell title="Mail">
@@ -259,7 +280,10 @@ export function MailPage() {
           <OverflowMenu
             items={[
               { label: "Clear cached mail", icon: <Trash2 />, onSelect: () => void clearCache() },
-              { label: "Disconnect Gmail", icon: <Unplug />, onSelect: () => void disconnect(), danger: true },
+              // Through Connected apps, Gmail is disconnected there, not here.
+              ...(status.source === "connection"
+                ? []
+                : [{ label: "Disconnect Gmail", icon: <Unplug />, onSelect: () => void disconnect(), danger: true }]),
             ]}
           />
         </>

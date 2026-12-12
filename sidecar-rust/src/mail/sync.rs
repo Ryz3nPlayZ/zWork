@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use super::{auth, gmail, store};
+use super::{auth, connector, gmail, store};
 use gmail::GmailError;
 
 /// Default time between syncs; `ZWORK_MAIL_SYNC_SECS` overrides it.
@@ -49,7 +49,8 @@ fn interval() -> std::time::Duration {
 pub async fn sync_loop() {
     tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     loop {
-        if auth::account().is_some_and(|a| !a.paused && !a.needs_reauth) {
+        connector::check().await;
+        if super::account().is_some_and(|a| !a.paused && !a.needs_reauth) {
             if let Err(e) = sync_once().await {
                 tracing::info!("mail sync: {e}");
             }
@@ -63,6 +64,7 @@ pub async fn sync_loop() {
 /// paused cache.
 pub async fn sync_now() {
     auth::update_account(|a| a.paused = false);
+    connector::update_account(|a| a.paused = false);
     if let Err(e) = sync_once().await {
         tracing::info!("mail sync: {e}");
     }
@@ -97,6 +99,9 @@ pub async fn sync_once() -> Result<usize, String> {
 }
 
 async fn run() -> Result<usize, String> {
+    if auth::account().is_none() && connector::account().is_some() {
+        return connector::run().await;
+    }
     let token = match auth::access_token().await {
         Ok(t) => t,
         Err(e) => return Err(e.to_string()),
@@ -182,6 +187,6 @@ async fn fetch_and_store(token: &str, ids: Vec<String>) -> Result<usize, GmailEr
 }
 
 /// Drafts, spam and trash stay out of the cache.
-fn keep(m: &store::Message) -> bool {
+pub(super) fn keep(m: &store::Message) -> bool {
     !m.id.is_empty() && !m.labels.iter().any(|l| matches!(l.as_str(), "DRAFT" | "SPAM" | "TRASH"))
 }

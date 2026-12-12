@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
-const REFRESH_TOKEN_KEY: &str = "google_mail_refresh_token";
+pub(super) const REFRESH_TOKEN_KEY: &str = "google_mail_refresh_token";
 /// How long the browser sign-in may take before the listener gives up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
 
