@@ -1123,6 +1123,20 @@ export const api = {
   /** Opens the computer's own "choose a folder" window. Null when the user cancels or outside the desktop app. */
   chooseFolder: (startIn?: string) =>
     IS_TAURI ? invoke<string | null>("choose_folder", { startIn: startIn ?? null }) : Promise.resolve(null),
+  /**
+   * Saves a small text file where the user picks: the computer's own "save"
+   * window in the desktop app, a download in the browser. False if cancelled.
+   */
+  saveTextFile: async (name: string, text: string): Promise<boolean> => {
+    if (IS_TAURI) return invoke<boolean>("save_text_file", { name, text });
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  },
   listSchedules: () =>
     localFetch("/api/schedules").then((r) => j<{ tasks: ScheduledTask[] }>(r)),
 
