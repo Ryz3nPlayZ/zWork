@@ -178,7 +178,9 @@ fn apply_edits_with_tag_retry(normalized: &str, edits: &[Edit], path: &str) -> R
             .iter()
             .map(|e| Edit { old_text: undefang_block_tags(&e.old_text), new_text: undefang_block_tags(&e.new_text) })
             .collect();
-        if restored == edits {
+        // Only a miss: with several matches the model may mean the literal
+        // `&lt;` text, and the retry would edit a real tag instead.
+        if restored == edits || !first.starts_with("Could not find") {
             return Err(first);
         }
         apply_edits_to_normalized_content(normalized, &restored, path).map_err(|_| first)
@@ -205,6 +207,12 @@ mod tag_retry_tests {
         // No match either way: the original error comes back.
         let err = apply_edits_with_tag_retry(file, &edit("&lt;turn-budget>", "x"), "a.md").unwrap_err();
         assert!(err.starts_with("Could not find the exact text in a.md"), "{err}");
+
+        // Two literal `&lt;` and one real tag: the model means the literal
+        // text, so the duplicate error stands and the real tag stays put.
+        let both = "&lt;turn-context>a\n&lt;turn-context>a\n<turn-context>a\n";
+        let err = apply_edits_with_tag_retry(both, &edit("&lt;turn-context>a", "b"), "a.html").unwrap_err();
+        assert!(err.starts_with("Found 2 occurrences"), "{err}");
     }
 }
 

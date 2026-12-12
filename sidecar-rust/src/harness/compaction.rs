@@ -626,7 +626,7 @@ pub async fn generate_summary_with_usage(
     stream_fn: &StreamFn,
 ) -> Result<SummaryWithUsage, String> {
     let max_tokens = max_tokens_for(model, 0.8, reserve_tokens);
-    let conversation = serialize_conversation(&convert_to_llm(messages));
+    let conversation = serialize_conversation(&convert_to_llm(&crate::harness::messages::sanitize_tool_results(messages)));
 
     let mut base_prompt = if previous_summary.is_some() {
         UPDATE_SUMMARIZATION_PROMPT.to_string()
@@ -672,7 +672,7 @@ async fn generate_turn_prefix_summary(
     stream_fn: &StreamFn,
 ) -> Result<SummaryWithUsage, String> {
     let max_tokens = max_tokens_for(model, 0.5, reserve_tokens);
-    let conversation = serialize_conversation(&convert_to_llm(messages));
+    let conversation = serialize_conversation(&convert_to_llm(&crate::harness::messages::sanitize_tool_results(messages)));
     let prompt_text = format!("<conversation>\n{conversation}\n</conversation>\n\n{TURN_PREFIX_SUMMARIZATION_PROMPT}");
 
     let response = complete_summarization(
