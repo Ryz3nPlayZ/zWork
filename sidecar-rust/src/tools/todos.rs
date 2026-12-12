@@ -66,3 +66,125 @@ pub async fn execute_update_todos(
 
     Ok(format!("Todos updated ({} item{}).", count, if count == 1 { "" } else { "s" }))
 }
+
+/// Follow-up for a task that is about to finish with its to-do list still
+/// open: names the open steps and asks the AI to finish or update them.
+/// Looks only at this task (the messages after the newest user message) and
+/// stays quiet when the final reply asks the user something, since the AI is
+/// then waiting on them.
+pub fn open_todos_follow_up(messages: &[crate::harness::agent_types::AgentMessage]) -> Option<String> {
+    use crate::harness::types::{Message, StopReason};
+    let start = messages
+        .iter()
+        .rposition(|m| matches!(m.as_llm(), Some(Message::User(_))))
+        .map_or(0, |i| i + 1);
+    let this_task = &messages[start..];
+    let last = this_task.last()?.as_assistant()?;
+    if last.stop_reason != StopReason::Stop || last.text().trim_end().ends_with('?') {
+        return None;
+    }
+    let list = this_task
+        .iter()
+        .rev()
+        .filter_map(|m| m.as_assistant())
+        .flat_map(|a| a.tool_calls().into_iter().rev())
+        .find(|call| call.name == "update_todos")?;
+    let open: Vec<String> = list
+        .arguments
+        .get("todos")?
+        .as_array()?
+        .iter()
+        .filter_map(normalize_todo)
+        .filter(|t| t["status"] != "completed")
+        .map(|t| format!("\"{}\"", t["content"].as_str().unwrap_or_default()))
+        .take(8)
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<turn-context>\nYour to-do list still has open steps: {}. Finish them now, or call `update_todos` to mark them done or drop the ones no longer needed. If you need the user before going on, say so in one line and stop.\n</turn-context>",
+        open.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::agent_types::AgentMessage;
+    use crate::harness::types::{AssistantContent, AssistantMessage, Message, StopReason, TextContent, ToolCall, ToolResultMessage, UserContent};
+
+    fn reply(text: &str, todos: Option<Value>) -> AgentMessage {
+        let mut m = AssistantMessage::pending(&crate::harness::test_support::model());
+        m.stop_reason = if todos.is_some() { StopReason::ToolUse } else { StopReason::Stop };
+        m.content.push(AssistantContent::Text(TextContent { text: text.into(), text_signature: None }));
+        if let Some(todos) = todos {
+            m.content.push(AssistantContent::ToolCall(ToolCall {
+                id: "t1".into(),
+                name: "update_todos".into(),
+                arguments: json!({ "todos": todos }),
+                thought_signature: None,
+                namespace: None,
+            }));
+        }
+        AgentMessage::Llm(Message::Assistant(m))
+    }
+
+    fn tool_result() -> AgentMessage {
+        AgentMessage::Llm(Message::ToolResult(ToolResultMessage {
+            tool_call_id: "t1".into(),
+            tool_name: "update_todos".into(),
+            content: vec![UserContent::text("Todos updated (2 items).")],
+            details: None,
+            usage: None,
+            is_error: false,
+            timestamp: 1,
+        }))
+    }
+
+    fn list(second: &str) -> Value {
+        json!([
+            { "id": "1", "content": "Read the invoices", "status": "completed" },
+            { "id": "2", "content": "Draft the summary", "status": second },
+        ])
+    }
+
+    #[test]
+    fn open_steps_get_one_follow_up_and_finished_lists_none() {
+        let task = |second: &str, last: &str| {
+            vec![
+                AgentMessage::user_text("Sum up my invoices"),
+                reply("On it.", Some(list(second))),
+                tool_result(),
+                reply(last, None),
+            ]
+        };
+        let nudge = open_todos_follow_up(&task("in_progress", "All done.")).unwrap();
+        assert!(nudge.contains("\"Draft the summary\"") && !nudge.contains("Read the invoices"), "{nudge}");
+        assert!(open_todos_follow_up(&task("pending", "Done.")).is_some());
+        assert_eq!(open_todos_follow_up(&task("completed", "All done.")), None);
+        // Waiting on the user is not "done".
+        assert_eq!(open_todos_follow_up(&task("pending", "Which month should I use?  ")), None);
+        // No list at all.
+        assert_eq!(open_todos_follow_up(&[AgentMessage::user_text("hi"), reply("Hello!", None)]), None);
+    }
+
+    #[test]
+    fn a_list_from_an_earlier_message_does_not_count() {
+        let messages = vec![
+            AgentMessage::user_text("Sum up my invoices"),
+            reply("On it.", Some(list("pending"))),
+            tool_result(),
+            reply("Stopping here.", None),
+            AgentMessage::user_text("Thanks, what's 2 + 2?"),
+            reply("4.", None),
+        ];
+        assert_eq!(open_todos_follow_up(&messages), None);
+        // The newest list wins within a task.
+        let mut messages = messages[..3].to_vec();
+        messages.push(reply("Finished.", Some(list("completed"))));
+        messages.push(tool_result());
+        messages.push(reply("All done.", None));
+        assert_eq!(open_todos_follow_up(&messages), None);
+    }
+}
