@@ -367,44 +367,59 @@ fn handshake_only() -> &'static Mutex<std::collections::HashSet<String>> {
     SET.get_or_init(Default::default)
 }
 
-/// Which server a spec points at: the command line for stdio, the URL for HTTP.
+/// Which server a spec points at: a hash of the command line for stdio, of
+/// the URL for HTTP. Hashed because either can carry a key or token.
 fn era_key(spec: &TransportSpec) -> Option<String> {
-    match spec {
+    use sha2::{Digest, Sha256};
+    let raw = match spec {
         TransportSpec::Stdio { command, args, cwd, .. } => {
-            Some(format!("stdio\0{command}\0{}\0{}", args.join("\0"), cwd.as_deref().unwrap_or_default()))
+            format!("stdio\0{command}\0{}\0{}", args.join("\0"), cwd.as_deref().unwrap_or_default())
         }
-        TransportSpec::Http { url, .. } => Some(format!("http\0{url}")),
-        TransportSpec::Sse { .. } => None,
-    }
+        TransportSpec::Http { url, .. } => format!("http\0{url}"),
+        TransportSpec::Sse { .. } => return None,
+    };
+    Some(Sha256::digest(raw.as_bytes()).iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Connect, working out which revision the server speaks: probe with
 /// `server/discover` (2026-07-28), fall back to the `initialize` handshake.
-/// A server already known to need the handshake skips the probe.
+/// A server already known to need the handshake skips the probe, unless the
+/// handshake then fails (it may have been updated since): then it's probed
+/// again.
 pub async fn open(spec: &TransportSpec, timeout: Duration) -> Result<(Peer, ServerInfo), String> {
     let key = era_key(spec);
-    if key.as_ref().is_some_and(|k| handshake_only().lock().unwrap().contains(k)) {
-        return open_handshake(spec, timeout).await;
+    if let Some(k) = key.as_ref().filter(|k| handshake_only().lock().unwrap().contains(*k)) {
+        match open_handshake(spec, timeout).await {
+            Ok(opened) => return Ok(opened),
+            Err(e) => {
+                tracing::info!("mcp: the handshake failed on a server that used to need it ({e}); checking which revision it speaks now");
+                handshake_only().lock().unwrap().remove(k);
+            }
+        }
     }
     let (opened, modern) = match open_modern(spec, timeout).await {
         Probe::Modern(peer, info) => (Ok((peer, info)), true),
         Probe::Failed(err) => (Err(err), false),
-        Probe::Legacy(peer) => {
-            let opened = match peer {
-                // Same process: answer the handshake now. If the probe
-                // knocked it over, start a fresh one.
-                Some(peer) => match initialize(&peer, timeout).await {
-                    Ok(info) => Ok((peer, info)),
-                    Err(_) if !peer.is_alive() => {
-                        drop(peer);
-                        open_handshake(spec, timeout).await
-                    }
-                    Err(e) => Err(peer.explain(&e)),
-                },
-                None => open_handshake(spec, timeout).await,
-            };
-            (opened, false)
-        }
+        // Same process: answer the handshake now.
+        Probe::Legacy(Some(peer), probe_timed_out) => match initialize(&peer, timeout).await {
+            Ok(info) => (Ok((peer, info)), false),
+            // The probe knocked it over: start a fresh one.
+            Err(_) if !peer.is_alive() => {
+                drop(peer);
+                (open_handshake(spec, timeout).await, false)
+            }
+            // A slow first start (say `npx` downloading the package) can
+            // outlast the probe; a 2026-07-28-only server then refuses the
+            // handshake. It's running now, so ask it again.
+            Err(e @ RpcError::Remote { .. }) if probe_timed_out => match probe(peer, false, timeout).await {
+                Probe::Modern(peer, info) => (Ok((peer, info)), true),
+                Probe::Failed(err) => (Err(err), false),
+                Probe::Legacy(Some(peer), _) => (Err(peer.explain(&e)), false),
+                Probe::Legacy(None, _) => (Err(e.to_string()), false),
+            },
+            Err(e) => (Err(peer.explain(&e)), false),
+        },
+        Probe::Legacy(None, _) => (open_handshake(spec, timeout).await, false),
     };
     if let (Some(key), true) = (key, opened.is_ok()) {
         let mut known = handshake_only().lock().unwrap();
@@ -419,8 +434,9 @@ pub async fn open(spec: &TransportSpec, timeout: Duration) -> Result<(Peer, Serv
 
 enum Probe {
     Modern(Peer, ServerInfo),
-    /// Use the handshake: on the same stdio process, or (HTTP) a fresh connection.
-    Legacy(Option<Peer>),
+    /// Use the handshake: on the same stdio process, or (HTTP) a fresh
+    /// connection. The flag says the probe went unanswered (timed out).
+    Legacy(Option<Peer>, bool),
     /// A real failure (won't start, crashed, rejected credentials, …): today's error.
     Failed(String),
 }
@@ -435,21 +451,27 @@ async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
             Ok(p) => (p, true),
             Err(e) => return Probe::Failed(e),
         },
-        TransportSpec::Sse { .. } => return Probe::Legacy(None),
+        TransportSpec::Sse { .. } => return Probe::Legacy(None, false),
     };
+    probe(peer, http, timeout).await
+}
+
+/// Ask `server/discover` and read the answer.
+async fn probe(peer: Peer, http: bool, timeout: Duration) -> Probe {
     peer.shared.modern.store(true, Ordering::SeqCst);
     *peer.shared.protocol_version.lock().unwrap() = Some(MODERN_VERSION.into());
     let probe_timeout = if http { timeout } else { PROBE_TIMEOUT.min(timeout) };
     let outcome = peer.request("server/discover", json!({}), probe_timeout, None).await;
+    let timed_out = matches!(outcome, Err(RpcError::Timeout));
     match classify(outcome, http) {
         Era::Modern(info) => Probe::Modern(peer, info),
         Era::Failed(e) => Probe::Failed(peer.explain(&e)),
         Era::Unsupported(msg) => Probe::Failed(msg),
-        Era::Legacy if http => Probe::Legacy(None),
+        Era::Legacy if http => Probe::Legacy(None, timed_out),
         Era::Legacy => {
             peer.shared.modern.store(false, Ordering::SeqCst);
             *peer.shared.protocol_version.lock().unwrap() = None;
-            Probe::Legacy(Some(peer))
+            Probe::Legacy(Some(peer), timed_out)
         }
     }
 }
@@ -489,8 +511,9 @@ fn classify(outcome: Result<Value, RpcError>, http: bool) -> Era {
         // Older servers answer unknown pre-handshake requests with some error.
         Err(RpcError::Remote { .. }) => Era::Legacy,
         Err(RpcError::Http(401 | 403, _)) => Era::Failed(outcome.unwrap_err()),
-        // HTTP: a 4xx/5xx without a modern error body is an older server.
-        Err(RpcError::Http(..)) => Era::Legacy,
+        // HTTP: a 4xx without a modern error body is an older server. A 5xx
+        // is the server failing, whatever it speaks.
+        Err(RpcError::Http(400..=499, _)) => Era::Legacy,
         // stdio: older servers may simply not answer.
         Err(RpcError::Timeout) if !http => Era::Legacy,
         Err(e) => Era::Failed(e),
@@ -1127,6 +1150,61 @@ done"#,
         assert_eq!(methods.matches("\ninitialize\n").count() + methods.starts_with("initialize\n") as usize, 2, "{methods}");
     }
 
+    /// Answers like a 2026-07-28-only server: `server/discover` yes,
+    /// `initialize` no.
+    const MODERN_ONLY: &str = r#"
+  case "$line" in
+    *'"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"modern","version":"2"}}}}\n' "$id" ;;
+    *'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id" ;;
+  esac"#;
+    const LEGACY_ONLY: &str = r#"
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"old","version":"1"}}}\n' "$id" ;;
+    *'"id"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id" ;;
+  esac"#;
+
+    /// A server remembered as handshake-only that has since moved to
+    /// 2026-07-28 (`npx -y` picked up a new release) is probed again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_remembered_legacy_server_is_probed_again_when_the_handshake_fails() {
+        let flag = std::env::temp_dir().join(format!("zwork-mcp-upgrade-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        std::fs::write(&flag, "old").unwrap();
+        let script = format!(
+            r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$(cat '{}')" = old ]; then {LEGACY_ONLY}
+  else {MODERN_ONLY}
+  fi
+done"#,
+            flag.display()
+        );
+        let (peer, info) = open(&sh(&script), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(info.name, "old");
+        drop(peer);
+        std::fs::write(&flag, "new").unwrap();
+        let opened = open(&sh(&script), Duration::from_secs(5)).await;
+        let _ = std::fs::remove_file(&flag);
+        let (_peer, info) = opened.unwrap();
+        assert_eq!((info.name.as_str(), info.protocol_version.as_str()), ("modern", MODERN_VERSION));
+    }
+
+    /// A 2026-07-28-only server that starts slower than the probe waits
+    /// (first `npx` download) refuses the handshake that follows; it's asked
+    /// again instead of failing with "Method not found".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_slow_starting_modern_server_is_probed_again() {
+        let script = format!(
+            r#"sleep 1.3
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'){MODERN_ONLY}
+done"#
+        );
+        let (_peer, info) = open(&sh(&script), Duration::from_millis(1000)).await.unwrap();
+        assert_eq!((info.name.as_str(), info.protocol_version.as_str()), ("modern", MODERN_VERSION));
+    }
+
     /// A server that dies on start still shows why, as before the probe.
     #[cfg(unix)]
     #[tokio::test]
@@ -1213,6 +1291,16 @@ done"#,
         let seen = seen.lock().unwrap();
         let init = seen.iter().find(|(_, b)| b["method"] == "initialize").unwrap();
         assert!(init.0.get("mcp-method").is_none() && init.1["params"].get("_meta").is_none());
+    }
+
+    /// A 5xx is the server failing, not a sign of an older server: show it,
+    /// don't fall back to the handshake.
+    #[tokio::test]
+    async fn http_server_error_on_the_probe_is_not_a_fallback() {
+        let (url, seen) = http_server(|_, _| (503, json!({ "error": { "code": -32603, "message": "down for maintenance" } }))).await;
+        let err = open(&http(&url), Duration::from_secs(5)).await.err().unwrap();
+        assert!(err.contains("503"), "{err}");
+        assert!(seen.lock().unwrap().iter().all(|(_, b)| b["method"] != "initialize"));
     }
 
     #[tokio::test]
