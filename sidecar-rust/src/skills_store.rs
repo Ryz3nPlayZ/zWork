@@ -233,12 +233,21 @@ static PACK_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 /// page, a second window) waits for it instead of sharing the counter.
 static PACK_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How the last finished install went (`{added, failed}` or `{error}`), so a
+/// Skills page opened after it ended can still say what happened.
+static PACK_LAST: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
 pub fn pack_progress() -> Value {
     json!({
         "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed),
         "total": OFFICE_PACK.len(),
         "running": PACK_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
+        "last": PACK_LAST.lock().unwrap().clone(),
     })
+}
+
+fn set_last(last: Option<Value>) {
+    *PACK_LAST.lock().unwrap() = last;
 }
 
 /// Holds PACK_RUNNING for one install; clears it however the install ends,
@@ -273,6 +282,16 @@ async fn install_named(name: String) -> (String, Result<Value, String>) {
 pub async fn install_pack() -> Result<Value, String> {
     let _run = PackRun::start()?;
     PACK_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
+    set_last(None);
+    let result = install_pack_run().await;
+    set_last(Some(match &result {
+        Ok(v) => v.clone(),
+        Err(e) => json!({ "error": e }),
+    }));
+    result
+}
+
+async fn install_pack_run() -> Result<Value, String> {
     pack_shared().await?;
     use futures_util::StreamExt;
     let results: Vec<_> = futures_util::stream::iter(OFFICE_PACK.iter().map(|n| n.to_string()).collect::<Vec<_>>())
@@ -677,6 +696,11 @@ pub fn remove(name: &str) -> Result<Value, String> {
         return Err("skill_not_removable".into());
     }
     std::fs::remove_dir_all(&dir).map_err(|_| "skill_remove_failed".to_string())?;
+    // Removing a pack skill starts the pack over: the last install's report
+    // would only be stale now.
+    if OFFICE_PACK.contains(&name) {
+        set_last(None);
+    }
     Ok(json!({ "ok": true }))
 }
 
@@ -737,6 +761,18 @@ mod tests {
         drop(first);
         assert_eq!(pack_progress()["running"], false);
         drop(PackRun::start().unwrap());
+    }
+
+    #[test]
+    fn progress_keeps_the_last_result_after_the_run() {
+        set_last(Some(json!({ "added": ["a"], "failed": [{ "name": "b", "error": "skill_name_taken" }] })));
+        let p = pack_progress();
+        assert_eq!(p["last"]["failed"][0]["name"], "b");
+        assert_eq!(p["last"]["added"], json!(["a"]));
+        set_last(Some(json!({ "error": "skills_unreachable" })));
+        assert_eq!(pack_progress()["last"]["error"], "skills_unreachable");
+        set_last(None);
+        assert!(pack_progress()["last"].is_null());
     }
 
     fn skill(files: &[(&str, &str)]) -> Value {

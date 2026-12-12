@@ -3,7 +3,7 @@
 //! is no pure-Rust equivalent and the export handlers already rely on the same
 //! libs. Mirrors the Python `dctl_office` action set.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Duration;
 
 /// Run an inline Python script and return (stdout, stderr, ok).
@@ -32,13 +32,16 @@ fn pylit(s: &str) -> String {
 }
 
 /// The value of `value` as text: models send numbers as JSON numbers too.
-fn value_text(params: &Value) -> String {
+/// Missing is an error, not an empty cell; "" clears the cell on purpose.
+fn value_text(params: &Value) -> Result<String, String> {
     match params.get("value") {
-        Some(Value::String(s)) => s.clone(),
-        None | Some(Value::Null) => String::new(),
-        Some(v) => v.to_string(),
+        Some(Value::String(s)) => Ok(s.clone()),
+        None | Some(Value::Null) => Err(MISSING_VALUE.to_string()),
+        Some(v) => Ok(v.to_string()),
     }
 }
+
+const MISSING_VALUE: &str = "Missing 'value': what to write. To clear a cell on purpose, send an empty string \"\"";
 
 /// The rows for `write-range`: `value` is a list of rows (or that list as a
 /// JSON string). A row is a list of cell values, or one bare value for a
@@ -51,8 +54,8 @@ fn range_rows(value: Option<&Value>) -> Result<Vec<Value>, String> {
             parsed = serde_json::from_str::<Value>(s).map_err(|_| SHAPE.to_string())?;
             &parsed
         }
+        None | Some(Value::Null) => return Err(MISSING_VALUE.to_string()),
         Some(v) => v,
-        None => return Ok(Vec::new()),
     };
     let rows = value.as_array().ok_or(SHAPE)?;
     let cell_ok = |c: &Value| !(c.is_object() || c.is_array());
@@ -198,7 +201,6 @@ const PPTX_COMMON: &str = r#"
 import copy
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
-from pptx.text.text import _Paragraph
 
 def frames(shapes):
     for sh in shapes:
@@ -229,7 +231,7 @@ def save(prs):
 
 # A replacement with line breaks: split each paragraph at the newlines in its
 # runs, so every line is its own paragraph with the same bullet and level.
-def split_lines(p):
+def split_lines(tf, p):
     while True:
         runs = p.runs
         k = next((n for n, r in enumerate(runs) if '\n' in r.text), None)
@@ -248,7 +250,7 @@ def split_lines(p):
         for el in new_kids[:at]:
             if el.tag.split('}')[1] in ('r', 'br', 'fld'):
                 new.remove(el)
-        p = _Paragraph(new, p._parent)
+        p = next(q for q in tf.paragraphs if q._p is new)
         p.runs[0].text = tail
 
 def notes_of(slide):
@@ -312,7 +314,7 @@ for slide in prs.slides:
         for p in list(tf.paragraphs):
             n = replace_in(p)
             if n and '\n' in R:
-                split_lines(p)
+                split_lines(tf, p)
             count += n
 if count:
     save(prs)
@@ -478,7 +480,7 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
         "write-cell" => {
             let sheet = params.get("sheet").and_then(|v| v.as_str()).unwrap_or("");
             let cell = params.get("cell").and_then(|v| v.as_str()).unwrap_or("");
-            let value = value_text(params);
+            let value = value_text(params)?;
             let script = format!(
                 "{EXCEL_PUT}\n\
                  from openpyxl import load_workbook\n\
@@ -539,7 +541,7 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
             let sheet = params.get("sheet").and_then(|v| v.as_str()).unwrap_or("");
             let find = params.get("find").and_then(|v| v.as_str()).unwrap_or("");
             let cell = params.get("cell").and_then(|v| v.as_str()).unwrap_or("");
-            let value = value_text(params);
+            let value = value_text(params)?;
             let script = format!(
                 "{EXCEL_PUT}\n\
                  from openpyxl import load_workbook\n\
@@ -568,6 +570,7 @@ async fn excel_action(action: &str, params: &Value, path: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// python-docx, openpyxl and python-pptx come with zWork's runtime; CI installs them,
     /// so only a developer machine without them skips.
@@ -1017,7 +1020,8 @@ for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'D2', 'E
     fn range_rows_rejects_dicts_and_scalars_with_a_plain_message() {
         let rows = range_rows(Some(&json!(r#"[["a", 1], "lone", [null, true]]"#))).unwrap();
         assert_eq!(rows, vec![json!(["a", 1]), json!("lone"), json!([null, true])]);
-        assert_eq!(range_rows(None).unwrap(), Vec::<Value>::new());
+        assert_eq!(range_rows(None).unwrap_err(), MISSING_VALUE);
+        assert_eq!(range_rows(Some(&Value::Null)).unwrap_err(), MISSING_VALUE);
         for bad in [
             json!(5),
             json!("just text"),
@@ -1051,6 +1055,14 @@ for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'D2', 'E
             let out = execute(&json!({"type": "excel", "action": "write-range", "path": path_s, "cell": "A1", "value": value})).await;
             let err = out.unwrap_err();
             assert!(err.starts_with("'value' must be a list of rows") && !err.contains("Traceback"), "{err}");
+        }
+        // No `value` (or null) is a mistake, not a request to blank the cell.
+        for action in ["write-cell", "write-range", "fill-cell"] {
+            for args in [json!({}), json!({"value": null})] {
+                let mut call = json!({"type": "excel", "action": action, "path": path_s, "cell": "A1", "find": "Rent"});
+                if let Some(v) = args.get("value") { call["value"] = v.clone(); }
+                assert_eq!(execute(&call).await.unwrap_err(), MISSING_VALUE, "{action} {args}");
+            }
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
