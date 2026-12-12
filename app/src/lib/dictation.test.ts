@@ -122,3 +122,16 @@ describe("WindowsSpeech (dictation in WebView2)", () => {
     expect(next.rec.onend).not.toHaveBeenCalled();
   });
 });
+
+describe("dictation session ids", () => {
+  it("differ between windows, which each load their own copy of the module", async () => {
+    vi.resetModules();
+    const main = (await import("./dictation")).newSessionId();
+    vi.resetModules();
+    const overlay = (await import("./dictation")).newSessionId();
+    expect(main).not.toBe(overlay);
+    for (const id of [main, overlay]) {
+      expect(Number.isSafeInteger(id) && id > 0).toBe(true);
+    }
+  });
+});

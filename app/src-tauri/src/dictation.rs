@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 /// One event of a dictation session, tagged with the session the window
 /// gave at start, so the tail of a stopped session can't reach the next one.
+/// Every window hears every event, so the window picks a random id.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Tagged {
     pub session: u64,
@@ -101,6 +102,17 @@ impl Slot {
 
 static SLOT: Slot = Slot::new();
 
+/// Take the slot for `session`, then start its thread with `spawn`. If the
+/// thread can't start, the slot is given back, or no session could start again.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn launch(slot: &Slot, session: u64, stop: mpsc::Sender<()>, spawn: impl FnOnce() -> std::io::Result<()>) -> Result<(), String> {
+    slot.claim(session, stop, Duration::from_secs(3))?;
+    spawn().map_err(|e| {
+        slot.release(session);
+        e.to_string()
+    })
+}
+
 #[cfg(windows)]
 pub use win::start;
 
@@ -115,9 +127,8 @@ pub fn stop(session: u64) {
 
 #[cfg(windows)]
 mod win {
-    use super::{end_error_code, start_error_code, DictationEvent, Tagged, SLOT};
+    use super::{end_error_code, launch, start_error_code, DictationEvent, Tagged, SLOT};
     use std::sync::mpsc;
-    use std::time::Duration;
     use tauri::{AppHandle, Emitter};
     use windows::core::HSTRING;
     use windows::Foundation::TypedEventHandler;
@@ -144,16 +155,18 @@ mod win {
 
     pub fn start(app: AppHandle, lang: String, session: u64) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
-        SLOT.claim(session, tx.clone(), Duration::from_secs(3))?;
+        let done_tx = tx.clone();
         // WinRT wants a COM apartment; a thread of its own keeps that away
         // from Tauri's threads and lets the session block until it's stopped.
-        std::thread::spawn(move || {
-            let _done = Done(app.clone(), session);
-            if let Err(e) = run(&app, session, &lang, tx, rx) {
-                emit(&app, session, DictationEvent::Error { code: start_error_code(e.code().0 as u32) });
-            }
-        });
-        Ok(())
+        launch(&SLOT, session, tx, || {
+            std::thread::Builder::new().name("dictation".into()).spawn(move || {
+                let _done = Done(app.clone(), session);
+                if let Err(e) = run(&app, session, &lang, done_tx, rx) {
+                    emit(&app, session, DictationEvent::Error { code: start_error_code(e.code().0 as u32) });
+                }
+            })?;
+            Ok(())
+        })
     }
 
     fn run(app: &AppHandle, session: u64, lang: &str, done: mpsc::Sender<()>, stop: mpsc::Receiver<()>) -> windows::core::Result<()> {
@@ -258,6 +271,16 @@ mod tests {
         slot.release(1);
         let (tx3, _rx3) = mpsc::channel();
         assert_eq!(slot.claim(3, tx3, Duration::ZERO), Err("busy".into()));
+    }
+
+    #[test]
+    fn a_thread_that_cannot_start_gives_the_slot_back() {
+        let slot = Slot::new();
+        let (tx, _rx) = mpsc::channel();
+        let failed = launch(&slot, 8, tx, || Err(std::io::Error::other("out of threads")));
+        assert_eq!(failed, Err("out of threads".into()));
+        let (tx, _rx) = mpsc::channel();
+        assert_eq!(slot.claim(9, tx, Duration::ZERO), Ok(()), "the slot is free again");
     }
 
     #[test]
