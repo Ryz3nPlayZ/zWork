@@ -8,26 +8,28 @@
 //! touched: opening it fails with a clear message instead of writing to a
 //! layout this build doesn't know.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
-/// Bring `conn` up to `migrations.len()`, one step per transaction.
+/// Bring `conn` up to `migrations.len()`, one step per transaction. Each step
+/// reads the version inside a write-locked (IMMEDIATE) transaction, so two
+/// processes opening the same file can't both run the same step.
 pub fn migrate(conn: &mut Connection, what: &str, migrations: &[&str]) -> Result<(), String> {
     let known = migrations.len() as i64;
-    let found: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if found > known {
-        return Err(format!(
-            "The {what} file was made by a newer version of zWork (format {found}; this version reads up to {known}). Update zWork to open it."
-        ));
-    }
-    for (step, sql) in migrations.iter().enumerate().skip(found as usize) {
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute_batch(sql).map_err(|e| format!("{what} upgrade to format {}: {e}", step + 1))?;
-        tx.pragma_update(None, "user_version", step as i64 + 1).map_err(|e| e.to_string())?;
+    loop {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+        let found: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if found > known {
+            return Err(format!(
+                "The {what} file was made by a newer version of zWork (format {found}; this version reads up to {known}). Update zWork to open it."
+            ));
+        }
+        if found == known {
+            return Ok(());
+        }
+        tx.execute_batch(migrations[found as usize]).map_err(|e| format!("{what} upgrade to format {}: {e}", found + 1))?;
+        tx.pragma_update(None, "user_version", found + 1).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -82,5 +84,31 @@ mod tests {
         assert_eq!(version(&conn), 1);
         let has_u: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'u'", [], |r| r.get(0)).unwrap();
         assert_eq!(has_u, 0);
+    }
+
+    #[test]
+    fn two_openers_of_one_file_run_each_step_once() {
+        let dir = std::env::temp_dir().join(format!("zwork-migrate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let open = || {
+            let c = Connection::open(&path).unwrap();
+            c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            c
+        };
+        let (mut a, mut b) = (open(), open());
+        // b is mid-upgrade holding the write lock; a must wait, then see b's
+        // version rather than re-run the ALTER (which would fail).
+        let tx = b.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        tx.execute_batch(&STEPS.concat()).unwrap();
+        tx.pragma_update(None, "user_version", 2).unwrap();
+        let t = std::thread::spawn(move || migrate(&mut a, "test", STEPS).map(|_| version(&a)));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        tx.commit().unwrap();
+        assert_eq!(t.join().unwrap(), Ok(2));
+        migrate(&mut b, "test", STEPS).unwrap();
+        assert_eq!(version(&b), 2);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
