@@ -51,7 +51,7 @@ export function CrewPicker({ disabled = false }: { disabled?: boolean }) {
   };
 
   return (
-    <div ref={ref} className="relative flex">
+    <div ref={ref} className="relative flex min-w-0">
       <button
         ref={triggerRef}
         type="button"
@@ -62,12 +62,13 @@ export function CrewPicker({ disabled = false }: { disabled?: boolean }) {
           setOpen((value) => !value);
         }}
         aria-label={selected ? `Crew member: ${selected.name}` : "Choose a crew member"}
+        title={selected ? selected.name : "Crew"}
         aria-haspopup="menu"
         aria-expanded={open}
-        className={cn(MENU_TRIGGER, "max-w-40", open && "bg-ink/5 text-ink")}
+        className={cn(MENU_TRIGGER, "min-w-0 max-w-40 shrink", open && "bg-ink/5 text-ink")}
       >
-        {selected ? <CrewAvatar member={selected} size={20} /> : <Bot className="h-4 w-4 text-ink-muted" aria-hidden />}
-        <span className="truncate">{selected ? selected.name : "Crew"}</span>
+        {selected ? <CrewAvatar member={selected} size={20} /> : <Bot className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden />}
+        <span className="hidden truncate [@container(min-width:400px)]:inline">{selected ? selected.name : "Crew"}</span>
         <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform", open && "rotate-180")} aria-hidden />
       </button>
       {open && (
@@ -86,7 +87,7 @@ export function CrewPicker({ disabled = false }: { disabled?: boolean }) {
             onClick={() => void choose("")}
             className="press ring-focus flex min-h-10 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-ink"
           >
-            <Bot className="h-4 w-4 text-ink-muted" aria-hidden />
+            <Bot className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden />
             <span className="flex-1">No crew member</span>
             {!selected && <Check className="h-4 w-4" aria-hidden />}
           </button>

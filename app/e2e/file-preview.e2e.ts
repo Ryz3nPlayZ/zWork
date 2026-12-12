@@ -72,14 +72,14 @@ test("a web page runs in a sandbox that can't reach the app", async ({ page }, t
 
   // The page URL works without the app's token, but only as a sandboxed page.
   const src = await dialog.locator("iframe").getAttribute("src");
-  expect(src).toMatch(/\/api\/files\/page\/[0-9a-f]{32}$/);
+  expect(src).toMatch(/\/api\/files\/page\/[0-9a-f]{32}\/$/);
   expect(src).not.toMatch(/token/i);
   const res = await page.request.get(src!);
   expect(res.status()).toBe(200);
   expect(res.headers()["content-security-policy"]).toContain("sandbox allow-scripts");
   expect(res.headers()["content-security-policy"]).toContain("connect-src 'none'");
   // A made-up id gets nothing.
-  expect((await page.request.get(src!.replace(/[0-9a-f]{32}$/, "0".repeat(32)))).status()).toBe(404);
+  expect((await page.request.get(src!.replace(/[0-9a-f]{32}\/$/, `${"0".repeat(32)}/`))).status()).toBe(404);
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -98,4 +98,32 @@ test("a web page keeps its own white page in the dark theme, on screen in a shor
   await expectInsideViewport(page, dialog, "web page preview");
   await settled(page);
   await shot(page, testInfo, "preview-html-dark-short");
+});
+
+test("a web page loads the style sheet saved next to it, and nothing above its folder", async ({ page }, testInfo) => {
+  await openApp(page, { dark: true });
+  await send(page, "[e2e:styled-page] Make a styled page.");
+  await expect(page.getByText(/with its own style sheet/)).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await page.getByTitle("Open e2e-styled.html").click();
+
+  const dialog = page.getByRole("dialog", { name: "e2e-styled.html" });
+  const frame = dialog.frameLocator('iframe[title="e2e-styled.html"]');
+  const heading = frame.getByRole("heading", { name: "Styled by a sibling file" });
+  await expect(heading).toBeVisible();
+  // e2e-style.css, saved beside the page, colored the heading and the box.
+  await expect(heading).toHaveCSS("color", "rgb(0, 128, 0)");
+  await expect(frame.locator("#box")).toHaveCSS("border-top-style", "dashed");
+  await settled(page);
+  await shot(page, testInfo, "preview-html-sibling-css-dark");
+
+  // The style sheet comes with the page's CSP; a path out of the folder gets nothing.
+  const src = (await dialog.locator("iframe").getAttribute("src"))!;
+  const css = await page.request.get(`${src}e2e-style.css`);
+  expect(css.status()).toBe(200);
+  expect(css.headers()["content-type"]).toContain("text/css");
+  expect(css.headers()["content-security-policy"]).toContain("sandbox allow-scripts");
+  for (const evil of ["..%2f..%2fsettings.json", "%2e%2e/%2e%2e/settings.json", ".env"]) {
+    expect((await page.request.get(`${src}${evil}`)).status(), evil).toBe(404);
+  }
 });

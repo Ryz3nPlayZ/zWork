@@ -9,6 +9,8 @@
 //   [e2e:csv]   same, with a table: e2e-sales.csv (a quoted comma in a cell)
 //   [e2e:html]  same, with a web page: e2e-page.html, whose script writes
 //                its heading and tries to reach the app, its storage and the network
+//   [e2e:styled-page]  saves e2e-style.css, then e2e-styled.html that links it
+//                as ./e2e-style.css (relative assets in the web page preview)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
@@ -44,12 +46,19 @@ fetch(location.href)
 </body></html>
 `;
 
+const E2E_STYLED_PAGE = `<!doctype html>
+<html><head><title>Styled</title><link rel="stylesheet" href="./e2e-style.css"></head>
+<body><h1>Styled by a sibling file</h1><div id="box">The border comes from the style sheet.</div></body></html>
+`;
+const E2E_STYLE = "body { font-family: sans-serif; margin: 24px } h1 { color: rgb(0, 128, 0) } #box { border: 2px dashed rgb(0, 128, 0); padding: 12px }\n";
+
 export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
   csvDone: "I saved `e2e-sales.csv` with the numbers.",
   htmlDone: "I saved `e2e-page.html` for you to look at.",
+  styledDone: "I saved `e2e-styled.html` with its own style sheet.",
   cardSettingsWhy: "You need a model key for that.",
   cardConnectWhy: "I need Gmail to read your inbox.",
   cardShown: "Press the button when you're ready.",
@@ -131,6 +140,12 @@ function plan(req) {
     return done
       ? { text: REPLIES.htmlDone }
       : { text: "Writing the page.", tool: { name: "write", args: { path: "e2e-page.html", content: E2E_PAGE } } };
+  }
+  if (hasTools && text.includes("[e2e:styled-page]")) {
+    const n = toolResultsSinceLastUser(messages);
+    if (n === 0) return { text: "Writing the style sheet.", tool: { name: "write", args: { path: "e2e-style.css", content: E2E_STYLE } } };
+    if (n === 1) return { text: "Writing the page.", tool: { name: "write", args: { path: "e2e-styled.html", content: E2E_STYLED_PAGE } } };
+    return { text: REPLIES.styledDone };
   }
   // zWork's own note after a Connect press (cards.rs answer_note): proves the
   // press reached the model as zWork's context, not as something typed.

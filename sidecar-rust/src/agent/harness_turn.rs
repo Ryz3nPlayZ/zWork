@@ -3639,9 +3639,9 @@ mod tests {
         std::env::remove_var("ZWORK_COMPACTION_MODEL");
     }
 
-    /// Env-mutating test: holds HOME_ENV_LOCK and cleans up after itself.
     /// A resumed run reads back plan mode the way the run saved it (a JSON bool), and
-    /// plan mode leaves out the coding tools that change things.
+    /// plan mode leaves out the coding tools that change things. Uses its own temp
+    /// folder and changes no environment variables, so it needs no lock.
     #[tokio::test]
     async fn resumed_plan_mode_keeps_write_tools_off() {
         use crate::harness::session::values::value;
