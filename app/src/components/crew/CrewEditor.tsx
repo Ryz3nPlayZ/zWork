@@ -7,9 +7,8 @@ import { useApp } from "../../lib/store";
 import type { CrewMember } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { Button, RowIconButton } from "../page/Page";
-import type { CrewTemplate } from "./crewTemplates";
 
-const COLORS = ["#d97757", "#52796f", "#6d597a", "#3a6ea5", "#b5651d", "#a44a3f", "#2a9d8f", "#c9a227"];
+export const CREW_COLORS = ["#d97757", "#52796f", "#6d597a", "#3a6ea5", "#b5651d", "#a44a3f", "#2a9d8f", "#c9a227"];
 const STEPS = ["Look", "Job", "Apps"] as const;
 const STARTERS = [
   { label: "Morning inbox", text: "Each morning, read my new email, flag anything that needs a reply today, and give me a short list with one line per message." },
@@ -27,8 +26,8 @@ export function CrewEditor({
   onSaved,
 }: {
   member: CrewMember | null;
-  /** A ready-made member to start a new one from. */
-  template?: CrewTemplate;
+  /** A ready-made member, or one from a file, to start a new one from. */
+  template?: Pick<CrewMember, "name" | "avatar" | "color" | "instructions"> & { apps?: string[] };
   onClose: () => void;
   onSaved: (member: CrewMember) => void;
 }) {
@@ -43,16 +42,19 @@ export function CrewEditor({
   const [avatar, setAvatar] = useState<BotAvatarType>(
     botAvatarTypes.includes(start?.avatar as BotAvatarType) ? (start!.avatar as BotAvatarType) : "clover",
   );
-  const [color, setColor] = useState(start?.color || COLORS[0]);
-  const [selectedApps, setSelectedApps] = useState<string[]>(member?.apps ?? []);
-  const [restrictApps, setRestrictApps] = useState((member?.apps.length ?? 0) > 0);
+  const [color, setColor] = useState(start?.color || CREW_COLORS[0]);
+  const [selectedApps, setSelectedApps] = useState<string[]>(member?.apps ?? template?.apps ?? []);
+  const [restrictApps, setRestrictApps] = useState(((member ?? template)?.apps?.length ?? 0) > 0);
+  // A new member only gets apps connected here; ones a file named but aren't connected are left out.
+  const pickedApps = member ? selectedApps : selectedApps.filter((id) => apps.some((a) => a.id === id));
+  const leftOut = member ? [] : selectedApps.filter((id) => !pickedApps.includes(id));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [thinking, setThinking] = useState(false);
   const [arrived, setArrived] = useState(false);
   const thinkTimer = useRef<number>();
 
-  const appProblem = restrictApps && selectedApps.length === 0;
+  const appProblem = restrictApps && pickedApps.length === 0;
   const canSave = name.trim().length > 0 && instructions.trim().length > 0 && !appProblem && !busy;
   const canNext = step === 0 ? name.trim().length > 0 : instructions.trim().length > 0;
   const shown = name.trim() || "Your new member";
@@ -83,7 +85,7 @@ export function CrewEditor({
     if (!canSave) return;
     setBusy(true);
     setError(null);
-    const body = { name: name.trim(), instructions: instructions.trim(), avatar, color, apps: restrictApps ? selectedApps : [] };
+    const body = { name: name.trim(), instructions: instructions.trim(), avatar, color, apps: restrictApps ? pickedApps : [] };
     try {
       const saved = member ? await updateCrew(member.id, body) : await createCrew(body);
       if (member || reducedMotion()) {
@@ -234,7 +236,7 @@ export function CrewEditor({
                 ))}
               </div>
               <div className="mt-5 flex flex-wrap gap-2" role="radiogroup" aria-label="Colour">
-                {COLORS.map((value) => (
+                {CREW_COLORS.map((value) => (
                   <button
                     key={value}
                     type="button"
@@ -310,6 +312,9 @@ export function CrewEditor({
               </div>
               {restrictApps && (
                 <div className="mt-3 grid gap-1">
+                  {leftOut.length > 0 && (
+                    <p className="mb-1 text-[12px] text-ink-muted">Not connected here, so left out: {leftOut.join(", ")}.</p>
+                  )}
                   {apps.length === 0 && <p className="text-[12.5px] text-ink-muted">No apps connected yet. Connect one in Connectors, then come back.</p>}
                   {apps.map((app) => (
                     <label key={app.id} className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2 text-[13px] text-ink hover:bg-state-hover">

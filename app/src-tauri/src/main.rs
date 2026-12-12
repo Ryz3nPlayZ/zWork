@@ -940,6 +940,24 @@ async fn choose_folder(app: tauri::AppHandle, start_in: Option<String>) -> Optio
         .map(|p| p.to_string_lossy().to_string())
 }
 
+/// The system's "save" window for a small text file (a crew member saved as
+/// a file). False when cancelled.
+#[tauri::command]
+async fn save_text_file(app: tauri::AppHandle, name: String, text: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picker = app.dialog().file().set_file_name(&name).add_filter("Markdown", &["md"]);
+    let Some(path) = tauri::async_runtime::spawn_blocking(move || picker.blocking_save_file())
+        .await
+        .ok()
+        .flatten()
+        .and_then(|p| p.into_path().ok())
+    else {
+        return Ok(false);
+    };
+    std::fs::write(&path, text).map_err(|e| format!("Couldn't save the file: {e}"))?;
+    Ok(true)
+}
+
 // Both backend commands are async and do their work on a blocking thread.
 // Tauri runs a plain `fn` command on the main thread, and these do network
 // round trips (up to 10s against a busy backend), wait on the backend lock
@@ -1608,6 +1626,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             open_external,
             choose_folder,
+            save_text_file,
             notify,
             log_event,
             set_app_icon,
