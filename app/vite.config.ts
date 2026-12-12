@@ -15,6 +15,9 @@ export default defineConfig({
       "/api": {
         target: `http://127.0.0.1:${process.env.ZWORK_PORT || 8787}`,
         changeOrigin: true,
+        // Passes the page's own address on as X-Forwarded-Host, so a web
+        // page preview's CSP names this server (see page_folder_source).
+        xfwd: true,
         // Browser dev against a sidecar started with the same
         // ZWORK_SIDECAR_TOKEN (the Tauri host injects it in the app).
         headers: process.env.ZWORK_SIDECAR_TOKEN

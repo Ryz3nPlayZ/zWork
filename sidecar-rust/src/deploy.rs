@@ -30,11 +30,15 @@ fn pick_free_port(preferred: &[u16]) -> u16 {
 /// Windows takes about 2 s to refuse a closed localhost port.
 async fn wait_for_port(port: u16, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
-    let open = |ip: std::net::IpAddr| {
-        std::net::TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(300)).is_ok()
+    // tokio's connect, so the wait never blocks a runtime worker thread.
+    let open = |ip: std::net::IpAddr| async move {
+        let connect = tokio::net::TcpStream::connect((ip, port));
+        matches!(tokio::time::timeout(Duration::from_millis(300), connect).await, Ok(Ok(_)))
     };
     while Instant::now() < deadline {
-        if open(std::net::Ipv4Addr::LOCALHOST.into()) || open(std::net::Ipv6Addr::LOCALHOST.into()) {
+        if open(std::net::Ipv4Addr::LOCALHOST.into()).await
+            || open(std::net::Ipv6Addr::LOCALHOST.into()).await
+        {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;

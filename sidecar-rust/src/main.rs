@@ -357,6 +357,8 @@ async fn run() {
         .route("/api/files/output-image", post(fileopen::output_file))
         .route("/api/files/page", post(fileopen::html_page_id))
         .route("/api/files/page/:page_id", get(fileopen::html_page))
+        .route("/api/files/page/:page_id/", get(fileopen::html_page))
+        .route("/api/files/page/:page_id/*path", get(fileopen::html_page_file))
         .route("/api/screenshot", post(server::screenshot))
         .route("/api/run-python", post(server::run_python))
         .route("/api/telegram/send", post(server::telegram_send))

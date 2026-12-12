@@ -348,13 +348,15 @@ export function whitelabelModelName(upstreamId: string | null | undefined): stri
   return undefined;
 }
 
-async function invokeBackendCommand(command: "ensure_backend" | "restart_backend") {
-  if (!IS_TAURI) return;
+/** True when a backend is running after the command; false if it isn't, it failed, or there's no Tauri. */
+async function invokeBackendCommand(command: "ensure_backend" | "restart_backend", args?: { force: boolean }) {
+  if (!IS_TAURI) return false;
   try {
-    await invoke(command);
+    return (await invoke<boolean>(command, args)) === true;
   } catch {
     // The HTTP health check below is authoritative; ignore invoke failures in
     // browser/dev contexts where the command may not exist yet.
+    return false;
   }
 }
 
@@ -927,7 +929,8 @@ export const api = {
     });
     if (!r.ok) throw new Error("That page isn't there anymore. It may have been moved or deleted.");
     const { id } = (await r.json()) as { id: string };
-    return u(`/api/files/page/${id}`);
+    // The trailing slash makes the page's folder the base, so ./style.css loads from beside it.
+    return u(`/api/files/page/${id}/`);
   },
 
   statFiles: (paths: string[]) =>
@@ -2529,7 +2532,8 @@ export async function streamChat(
       if (IS_TAURI && !sawEvent && !attemptedRecovery) {
         attemptedRecovery = true;
         onEvent({ type: "status", text: "Reconnecting" });
-        await invokeBackendCommand("restart_backend");
+        // Not forced: a healthy backend is left alone, so a network blip doesn't end other chats.
+        await invokeBackendCommand("restart_backend", { force: false });
         await api.waitForBackend(30).catch(() => {});
         continue;
       }
@@ -2549,9 +2553,14 @@ export async function streamChat(
 
       if (retryCount >= 5) {
         console.warn("chat stream lost after retries", error);
+        // Every retry failed and nothing ever came back: the backend may pass its
+        // health check but not serve chats. Closing the window only hides it, so restart it here.
+        const restarted = IS_TAURI && !sawEvent && (await invokeBackendCommand("restart_backend", { force: true }));
         onEvent({
           type: "error",
-          text: "zWork lost track of this reply. Try again, and restart zWork if it keeps happening.",
+          text: restarted
+            ? "zWork got stuck on this reply and restarted itself. Send your message again."
+            : "zWork lost track of this reply. Try again. If it keeps happening, quit zWork from its icon in the menu bar or system tray, then open it again.",
         });
         onEvent({ type: "end" });
         return;
