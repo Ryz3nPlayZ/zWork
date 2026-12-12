@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 
+use super::overflow::is_overflow_text;
 use super::retry::{is_provider_limit_error, is_transient_provider_text, server_wait_secs};
 
 /// Most backups kept in the setting.
@@ -27,18 +28,19 @@ pub enum Reason {
 }
 
 /// Failures the user has to fix, or that any model would hit: switching
-/// would hide them.
+/// would hide them. A request the provider rejected (a 4xx other than 402,
+/// 408 and 429) counts too, whatever its body says.
 static NEVER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)(?:^|[^A-Za-z0-9])(?:401|403)(?:[^A-Za-z0-9]|$)|unauthori[sz]ed|forbidden|",
-        r"invalid.?api.?key|incorrect api key|authentication|permission.?denied|",
-        r"context.?length|context.?window|maximum context|prompt is too long|too many tokens",
+        r"(?i)^\s*4(?:0[013-79]|1\d|2[0-8]|[3-9]\d)\b|",
+        r"(?:^|[^A-Za-z0-9])(?:401|403)(?:[^A-Za-z0-9]|$)|unauthori[sz]ed|forbidden|",
+        r"invalid.?api.?key|incorrect api key|authentication|permission.?denied",
     ))
     .unwrap()
 });
 
 static RATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)rate.?limit|too many requests|resource.?exhausted|(?:^|[^A-Za-z0-9])429(?:[^A-Za-z0-9]|$)").unwrap()
+    Regex::new(r"(?i)rate.?limit|too many requests|throttl|resource.?exhausted|(?:^|[^A-Za-z0-9])429(?:[^A-Za-z0-9]|$)").unwrap()
 });
 
 static OVERLOADED: LazyLock<Regex> = LazyLock::new(|| {
@@ -48,7 +50,7 @@ static OVERLOADED: LazyLock<Regex> = LazyLock::new(|| {
 /// Why this error should move the turn to a backup model, or `None` to fail
 /// (or retry) as today.
 pub fn fallback_reason(error: &str) -> Option<Reason> {
-    if NEVER.is_match(error) {
+    if NEVER.is_match(error) || is_overflow_text(error) {
         None
     } else if is_provider_limit_error(error) {
         Some(Reason::OutOfCredit)
@@ -56,7 +58,7 @@ pub fn fallback_reason(error: &str) -> Option<Reason> {
         Some(Reason::RateLimited)
     } else if OVERLOADED.is_match(error) {
         Some(Reason::Overloaded)
-    } else if is_transient_provider_text(error) {
+    } else if is_transient_provider_text(error) || error.trim_start().starts_with("408") {
         Some(Reason::Down)
     } else {
         None
@@ -140,6 +142,8 @@ mod tests {
         assert_eq!(r("Provider stream ended without a terminal event"), Some(Reason::Down));
         assert_eq!(r("429 insufficient_quota: You exceeded your current quota"), Some(Reason::OutOfCredit));
         assert_eq!(r("402 Insufficient balance"), Some(Reason::OutOfCredit));
+        assert_eq!(r("408 Request Timeout"), Some(Reason::Down));
+        assert_eq!(r("Throttling error: Too many tokens, please wait"), Some(Reason::RateLimited));
     }
 
     #[test]
@@ -151,6 +155,8 @@ mod tests {
         assert_eq!(r("400 prompt is too long: 210000 tokens > 200000 maximum"), None);
         assert_eq!(r("This model's maximum context length is 131072 tokens"), None);
         assert_eq!(r("I can't help with that."), None);
+        assert_eq!(r("400 Bad Request: Provider returned error"), None, "a rejected request, whatever its body says");
+        assert_eq!(r("413 request_too_large"), None);
         assert_eq!(r("Error: 65000 tokens in req_4291abc"), None, "numbers inside ids aren't statuses");
     }
 
