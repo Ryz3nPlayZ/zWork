@@ -108,7 +108,11 @@ pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
         n if n.starts_with("browser_") => Some("a timed job can't use the browser on its own"),
         "bash" => {
             let cmd = params.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            uses_network(cmd).then_some("a timed job can't reach the internet from a command on its own")
+            if makes_persistence(cmd) {
+                Some("a timed job can't set things up to start on their own")
+            } else {
+                uses_network(cmd).then_some("a timed job can't reach the internet from a command on its own")
+            }
         }
         _ => None,
     }
@@ -134,6 +138,49 @@ macro_rules! cmd_start {
             r#"timeout\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*\S+\s+|\w+=\S*\s+)*['"]?(?:[^\s'"]*[/\\])?"#,
         )
     };
+}
+
+/// Whether a shell command sets something up to start later by itself: a
+/// crontab change (not `crontab -l`), a launchd, systemd or Windows scheduled
+/// job, or a write into a launch-agent folder or a shell startup file.
+fn makes_persistence(cmd: &str) -> bool {
+    use std::sync::OnceLock;
+    static CRON: OnceLock<regex::Regex> = OnceLock::new();
+    static JOBS: OnceLock<regex::Regex> = OnceLock::new();
+    let cron = CRON.get_or_init(|| regex::Regex::new(concat!(cmd_start!(), r"crontab\b([^|;&\n)`]*)")).expect("crontab pattern"));
+    // `crontab -l` (optionally for a user, optionally saved to a file) only lists.
+    let lists_only = |args: &str| {
+        let args = args.split('>').next().unwrap_or("");
+        let words: Vec<&str> = args.split_whitespace().map(|w| w.trim_matches(['\'', '"'])).filter(|w| !w.is_empty()).collect();
+        words.contains(&"-l") && words.iter().enumerate().all(|(i, w)| *w == "-l" || *w == "-u" || (i > 0 && words[i - 1] == "-u"))
+    };
+    if cron.captures_iter(cmd).any(|c| !lists_only(&c[1])) {
+        return true;
+    }
+    JOBS.get_or_init(|| {
+        // Startup places: launch-agent folders, system cron, shell startup files, the PowerShell profile.
+        let dest = r#"["']?\S*(?:Library/Launch(?:Agents|Daemons)|/etc/cron(?:tab\b|\.d/)|\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile)\b|fish/config\.fish\b|\$(?i:profile)\b)"#;
+        regex::Regex::new(&format!(
+            concat!(
+                "{start}",
+                r"(?:launchctl\s+(?:load|bootstrap|enable|submit)\b|systemctl\s+(?:--user\s+)?(?:enable|link)\b|",
+                r"brew\s+services\s+(?:start|restart)\b|systemd-run\s[^|;&\n]*--on-|",
+                // `at` with a time, as in `echo x | at now + 1 hour`.
+                r"at\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*(?:now|noon|midnight|teatime|today|tomorrow|\d)|",
+                r"(?i:schtasks(?:\.exe)?\s+/create\b|register-scheduled(?:task|job)\b|",
+                r"(?:reg(?:\.exe)?\s+add|new-itemproperty|set-itemproperty)\s[^|;&\n]*\\currentversion\\run(?:once)?\b))|",
+                // Writing (>, >>, tee, sed -i, Add-Content...) into a startup place.
+                r"(?:>>?\s*|\btee\s+(?:-a\s+)?|\bsed\s+-i\S*\s[^|;&\n]*|(?i:\b(?:add-content|set-content|out-file)\s[^|;&\n]*)){dest}|",
+                // Copying or linking: only the last argument is where it lands.
+                r#"\b(?:cp|mv|ln|install|ditto)\s[^|;&\n]*\s{dest}[^\s|;&)]*\s*(?:$|[|;&\n)])|"#,
+                r"(?i:(?:>>?|\b(?:cp|mv|copy|move|copy-item|move-item|new-item|ln|add-content|set-content|out-file)\s)[^|;&\n]*start menu[\\/]programs[\\/]startup)",
+            ),
+            start = cmd_start!(),
+            dest = dest,
+        ))
+        .expect("persistence pattern")
+    })
+    .is_match(cmd)
 }
 
 /// Whether a shell command looks like it reaches the network: a web address
@@ -2256,6 +2303,72 @@ mod tests {
             "(echo see https://example.com) > notes.md",
         ] {
             assert!(!uses_network(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn startup_guess_holds_jobs_that_start_themselves() {
+        for cmd in [
+            "crontab jobs.txt",
+            "crontab -e",
+            "(crontab -l; echo '0 * * * * ~/sync.sh') | crontab -",
+            "launchctl load ~/Library/LaunchAgents/com.me.sync.plist",
+            "launchctl bootstrap gui/501 agent.plist",
+            "cp agent.plist ~/Library/LaunchAgents/",
+            "cat > ~/Library/LaunchAgents/com.me.sync.plist <<EOF",
+            "systemctl --user enable sync.timer",
+            "schtasks /create /tn sync /tr sync.bat /sc hourly",
+            "echo 'export PATH=~/bin:$PATH' >> ~/.zshrc",
+            "echo alias x=y | tee -a $HOME/.bashrc",
+            "sed -i '' 's/a/b/' ~/.profile",
+            "bash -c 'crontab jobs.txt'",
+            "SCHTASKS /Create /TN sync /TR sync.bat /SC HOURLY",
+            // Second review.
+            "echo ~/sync.sh | at now + 1 hour",
+            "at 09:00 tomorrow < job.sh",
+            "systemd-run --user --on-calendar=hourly ~/sync.sh",
+            "brew services start syncd",
+            "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v sync /d sync.exe",
+            "REG ADD HKCU\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUNONCE /v s /d s.exe",
+            "New-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name sync -Value sync.exe",
+            "Register-ScheduledJob -Name sync -ScriptBlock { sync }",
+            "Add-Content $PROFILE 'sync'",
+            "echo sync >> $PROFILE",
+            "copy sync.lnk \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\"",
+            "echo '* * * * * root sync' >> /etc/crontab",
+            "cp job /etc/cron.d/",
+            "echo sync >> ~/.bash_login",
+            "echo sync >> ~/.zlogin",
+            "echo sync >> ~/.config/fish/config.fish",
+            "cp agent.plist ~/Library/LaunchAgents/ && echo done",
+        ] {
+            assert!(makes_persistence(cmd), "{cmd}");
+            assert!(clock_run_must_ask("bash", &json!({ "command": cmd })).is_some(), "{cmd}");
+        }
+        for cmd in [
+            "crontab -l",
+            "crontab -l -u me",
+            "crontab -l | grep sync",
+            "cat ~/Library/LaunchAgents/com.me.sync.plist",
+            "plutil -p ~/Library/LaunchAgents/com.me.sync.plist",
+            "ls ~/Library/LaunchAgents",
+            "launchctl list",
+            "systemctl --user status sync.timer",
+            "grep PATH ~/.zshrc",
+            "source ~/.bashrc",
+            "echo 'crontab is a tool' > notes.txt",
+            "bash -c 'crontab -l'",
+            "crontab -l > backup.txt",
+            "cp ~/.zshrc ~/backup",
+            "mv ~/Library/LaunchAgents/old.plist ~/Desktop/",
+            "echo 'meet at noon' > note.txt",
+            "cat data.txt",
+            "dir \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\"",
+            "brew services list",
+            "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "systemd-run --user ./build.sh",
+        ] {
+            assert!(!makes_persistence(cmd), "{cmd}");
         }
     }
 
