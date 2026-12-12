@@ -432,92 +432,83 @@ pub fn serialize_conversation(messages: &[Message]) -> String {
 
 pub const SUMMARIZATION_SYSTEM_PROMPT: &str = "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.";
 
-const SUMMARIZATION_PROMPT: &str = r#"The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+const SUMMARIZATION_PROMPT: &str = r#"The messages above are a conversation to summarize. Create a structured checkpoint summary that another assistant will use to carry on the work. The work is usually office work: emails, documents, spreadsheets, research, bookings.
 
 Use this EXACT format:
 
-## Goal
-[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+## Request
+> [The user's own instructions in their latest request, quoted exactly as they wrote them. Add earlier requests that still apply, also quoted. If they pasted material over about 200 words (an email thread, a document), don't copy it: say in one line what it is and where it is (e.g. "the email thread pasted in their first message"), and copy the details the work needs from it under "Figures and facts".]
 
-## Constraints & Preferences
-- [Any constraints, preferences, or requirements mentioned by user]
-- [Or "(none)" if none were mentioned]
+## Done, sent or written
+- [x] [Each email sent (to whom, subject), message posted, file written or changed (exact path), booking or form submitted, and other action already taken]
+- [Or "(nothing yet)"]
 
-## Progress
-### Done
-- [x] [Completed tasks/changes]
+## Preferences
+- [Constraints, tone, format, deadlines or people to include or avoid that the user mentioned]
+- [Or "(none)"]
 
-### In Progress
-- [ ] [Current work]
+## Figures and facts
+- [Every amount, total, date, time, name, recipient, email address, phone number, ID, reference number and file name the work depends on, copied exactly with units and currency]
+- [Or "(none)"]
 
-### Blocked
-- [Issues preventing progress, if any]
+## Still to do
+1. [Ordered list of what is left, starting with what was in progress]
 
-## Key Decisions
-- **[Decision]**: [Brief rationale]
+## Open questions
+- [Anything waiting on the user, blockers, and errors met (exact message)]
+- [Or "(none)"]
 
-## Next Steps
-1. [Ordered list of what should happen next]
-
-## Critical Context
-- [Any data, examples, or references needed to continue]
-- [Or "(none)" if not applicable]
-
-Keep each section concise. Preserve exact file paths, function names, and error messages."#;
+Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again unless the user asks again."#;
 
 const UPDATE_SUMMARIZATION_PROMPT: &str = r#"The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
 
 Update the existing structured summary with new information. RULES:
 - PRESERVE all existing information from the previous summary
-- ADD new progress, decisions, and context from the new messages
-- UPDATE the Progress section: move items from "In Progress" to "Done" when completed
-- UPDATE "Next Steps" based on what was accomplished
-- PRESERVE exact file paths, function names, and error messages
-- If something is no longer relevant, you may remove it
+- If the user made a new request, quote their instructions word for word under "Request", keeping earlier ones that still apply; describe pasted material over about 200 words instead of copying it, and copy the details the work needs from it under "Figures and facts"
+- ADD new figures and facts, copied exactly
+- MOVE finished items from "Still to do" to "Done, sent or written", and add every new email sent, file written (exact path) and action taken
+- UPDATE "Still to do" and "Open questions" based on what happened
+- If something is no longer relevant, you may remove it, including figures only needed for work that is finished. Never drop an item from "Done, sent or written", but older items may shrink to one line each (what, to whom or where)
 
 Use this EXACT format:
 
-## Goal
-[Preserve existing goals, add new ones if the task expanded]
+## Request
+> [Quoted requests that still apply]
 
-## Constraints & Preferences
-- [Preserve existing, add new ones discovered]
+## Done, sent or written
+- [x] [Previously done items AND newly done items]
 
-## Progress
-### Done
-- [x] [Include previously done items AND newly completed items]
+## Preferences
+- [Preserve existing, add new ones]
 
-### In Progress
-- [ ] [Current work - update based on progress]
+## Figures and facts
+- [Preserve existing, add new ones, copied exactly]
 
-### Blocked
-- [Current blockers - remove if resolved]
-
-## Key Decisions
-- **[Decision]**: [Brief rationale] (preserve all previous, add new)
-
-## Next Steps
+## Still to do
 1. [Update based on current state]
 
-## Critical Context
-- [Preserve important context, add new if needed]
+## Open questions
+- [Current questions and blockers; remove resolved ones]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages."#;
+Keep each section short, but never round or paraphrase a figure, name or address. Never list something under "Done, sent or written" that did not happen; whatever is listed there must not be done again unless the user asks again."#;
 
 const TURN_PREFIX_SUMMARIZATION_PROMPT: &str = r#"This is the PREFIX of a turn that was too large to keep. The SUFFIX (recent work) is retained.
 
 Summarize the prefix to provide context for the retained suffix:
 
-## Original Request
-[What did the user ask for in this turn?]
+## Request
+> [The user's instructions for this turn, quoted exactly; describe pasted material over about 200 words instead of copying it, and copy the details the work needs from it under "Figures and facts"]
 
-## Early Progress
-- [Key decisions and work done in the prefix]
+## Done, sent or written
+- [Emails sent, files written (exact path) and actions taken in the prefix; these must not be done again unless the user asks again]
 
-## Context for Suffix
-- [Information needed to understand the retained recent work]
+## Figures and facts
+- [Amounts, dates, names, recipients, addresses, IDs and file paths found so far, copied exactly]
 
-Be concise. Focus on what's needed to understand the kept suffix."#;
+## Context for the suffix
+- [Anything else needed to understand the retained recent work]
+
+Be concise, but never round or paraphrase a figure, name or address."#;
 
 // ---------------------------------------------------------------------------
 // Summarization
@@ -635,7 +626,7 @@ pub async fn generate_summary_with_usage(
     stream_fn: &StreamFn,
 ) -> Result<SummaryWithUsage, String> {
     let max_tokens = max_tokens_for(model, 0.8, reserve_tokens);
-    let conversation = serialize_conversation(&convert_to_llm(messages));
+    let conversation = serialize_conversation(&convert_to_llm(&crate::harness::messages::sanitize_tool_results(messages)));
 
     let mut base_prompt = if previous_summary.is_some() {
         UPDATE_SUMMARIZATION_PROMPT.to_string()
@@ -681,7 +672,7 @@ async fn generate_turn_prefix_summary(
     stream_fn: &StreamFn,
 ) -> Result<SummaryWithUsage, String> {
     let max_tokens = max_tokens_for(model, 0.5, reserve_tokens);
-    let conversation = serialize_conversation(&convert_to_llm(messages));
+    let conversation = serialize_conversation(&convert_to_llm(&crate::harness::messages::sanitize_tool_results(messages)));
     let prompt_text = format!("<conversation>\n{conversation}\n</conversation>\n\n{TURN_PREFIX_SUMMARIZATION_PROMPT}");
 
     let response = complete_summarization(
@@ -1207,6 +1198,7 @@ mod tests {
         assert!(prompt.starts_with("<conversation>\n[User]: aaaa"));
         assert!(prompt.contains("Additional focus: focus on tests"));
         assert!(!prompt.contains("<previous-summary>"));
+        assert!(prompt.contains("## Request") && prompt.contains("## Done, sent or written"));
         drop(reqs);
 
         let after = apply_compaction(&msgs, &result);
@@ -1250,7 +1242,31 @@ mod tests {
         let reqs = requests.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         let second = reqs[1].messages[1].as_user().unwrap().content.text();
-        assert!(second.contains("This is the PREFIX of a turn"));
+        assert!(second.contains("This is the PREFIX of a turn") && second.contains("## Request"));
+    }
+
+    #[test]
+    fn summary_prompts_keep_the_request_figures_and_what_was_sent() {
+        for prompt in [SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT] {
+            for section in ["## Request", "## Figures and facts", "## Done, sent or written"] {
+                assert!(prompt.contains(section), "missing {section}");
+            }
+            assert!(prompt.contains("never round or paraphrase a figure"));
+            assert!(prompt.contains("must not be done again unless the user asks again"));
+            assert!(!prompt.contains("function names"), "written for code");
+            // Done comes right after the request: what must not be repeated sits next to what was asked.
+            let (req, done) = (prompt.find("## Request").unwrap(), prompt.find("## Done, sent or written").unwrap());
+            assert!(req < done && !prompt[req..done].contains("\n## Figures"));
+        }
+        assert!(UPDATE_SUMMARIZATION_PROMPT.contains("Never drop an item from \"Done, sent or written\""));
+        // A long summary can slim down without losing what was done.
+        assert!(UPDATE_SUMMARIZATION_PROMPT.contains("older items may shrink to one line each"));
+        assert!(UPDATE_SUMMARIZATION_PROMPT.contains("figures only needed for work that is finished"));
+        // A long pasted email thread is pointed to, not copied, so the summary stays under its cap.
+        for prompt in [SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT] {
+            assert!(prompt.contains("pasted material over about 200 words"));
+            assert!(prompt.contains("copy the details the work needs from it under \"Figures and facts\""));
+        }
     }
 
     #[tokio::test]

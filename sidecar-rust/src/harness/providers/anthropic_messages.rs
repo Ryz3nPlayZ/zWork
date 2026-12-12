@@ -7,6 +7,7 @@
 //! prompt caching, adaptive + budget thinking, redacted thinking replay,
 //! signature deltas, and the exact stop-reason mapping.
 
+use crate::http_body::CappedBody;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -231,6 +232,7 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
     let mut pending_system: Vec<Value> = Vec::new();
 
     let mut i = 0;
+    let mut note_at: Option<usize> = None;
     while i < transformed.len() {
         match &transformed[i] {
             Message::System(s) => {
@@ -309,11 +311,28 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
                 // (required by z.ai's Anthropic endpoint).
                 let mut results: Vec<Value> = Vec::new();
                 let mut j = i;
+                let mut note: Option<String> = None;
                 while let Some(Message::ToolResult(tr)) = transformed.get(j) {
-                    results.push(convert_tool_result(tr));
+                    // zWork's step-count note rides on the newest tool result;
+                    // here it becomes a text block after the tool results, in
+                    // the same user message, so the cache can stop before it.
+                    let split = match tr.content.split_last() {
+                        Some((last @ UserContent::Text(t), rest))
+                            if j + 1 == transformed.len() && !rest.is_empty() && last.is_trailing_note() =>
+                        {
+                            note = Some(t.text.clone());
+                            Some(ToolResultMessage { content: rest.to_vec(), ..tr.clone() })
+                        }
+                        _ => None,
+                    };
+                    results.push(convert_tool_result(split.as_ref().unwrap_or(tr)));
                     j += 1;
                 }
                 i = j - 1;
+                if let Some(note) = note {
+                    results.push(json!({"type":"text","text": note}));
+                    note_at = Some(params.len());
+                }
                 params.push(json!({"role":"user","content": results}));
             }
         }
@@ -322,12 +341,18 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
     params.append(&mut pending_system);
 
     // Cache the conversation history: breakpoint on the last user/system message.
+    let last_at = params.len().wrapping_sub(1);
     if let (Some(cc), Some(last)) = (cache_control, params.last_mut()) {
         let role = last["role"].as_str().unwrap_or("");
         if role == "user" || role == "system" {
             match last.get_mut("content") {
                 Some(Value::Array(arr)) => {
-                    if let Some(lb) = arr.last_mut() {
+                    // A trailing step-count note is new on every request: cache up to the block before it.
+                    let at = match arr.len() {
+                        n if n >= 2 && note_at == Some(last_at) => n - 2,
+                        n => n.wrapping_sub(1),
+                    };
+                    if let Some(lb) = arr.get_mut(at) {
                         let ty = lb["type"].as_str().unwrap_or("");
                         if matches!(ty, "text" | "image" | "tool_result") {
                             lb["cache_control"] = cc.clone();
@@ -829,7 +854,7 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
                             .iter()
                             .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
                             .collect();
-                        let body_txt = resp.text().await.unwrap_or_default();
+                        let body_txt = resp.error_text().await;
                         return Err(ProviderError {
                             status: Some(status.as_u16()),
                             message: status.canonical_reason().unwrap_or("HTTP error").to_string(),

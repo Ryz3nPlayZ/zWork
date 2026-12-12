@@ -69,6 +69,12 @@ const API_BASE = IS_TAURI ? "http://127.0.0.1:8787" : IS_WEB ? "https://api.tryz
 const WEB_CREDENTIALS: RequestInit = IS_WEB ? { credentials: "include" } : {};
 
 /** One progress record from Ollama's /api/pull stream. */
+/** What a skill pack install did: the skills added and the ones that weren't. */
+export interface PackResult {
+  added: string[];
+  failed: { name: string; error: string }[];
+}
+
 export interface OllamaPullProgress {
   status: string; // "pulling manifest", "downloading", "verifying", "success", "error"
   digest?: string;
@@ -342,13 +348,15 @@ export function whitelabelModelName(upstreamId: string | null | undefined): stri
   return undefined;
 }
 
-async function invokeBackendCommand(command: "ensure_backend" | "restart_backend") {
-  if (!IS_TAURI) return;
+/** True when a backend is running after the command; false if it isn't, it failed, or there's no Tauri. */
+async function invokeBackendCommand(command: "ensure_backend" | "restart_backend", args?: { force: boolean }) {
+  if (!IS_TAURI) return false;
   try {
-    await invoke(command);
+    return (await invoke<boolean>(command, args)) === true;
   } catch {
     // The HTTP health check below is authoritative; ignore invoke failures in
     // browser/dev contexts where the command may not exist yet.
+    return false;
   }
 }
 
@@ -427,6 +435,8 @@ export interface ScheduledTask {
   notify_channel: string; // "inbox"
   model: string | null; // null = default model
   crew_id?: string;
+  /** Post to the Inbox only when the result changed since the last run. */
+  only_when_changed?: boolean;
   created_at: number;
   updated_at: number;
   last_run_at: number | null;
@@ -456,8 +466,12 @@ export interface InboxItem {
 // --- Mail cache, Today and Notes ---
 
 export interface MailStatus {
-  /** This build knows zWork's Google OAuth client. */
+  /** Mail can work here: zWork's own Google sign-in, or Gmail through Connected apps (zWork Cloud). */
   configured: boolean;
+  /** zWork's own Google sign-in is available; otherwise Mail follows Gmail in Connected apps. */
+  sign_in: boolean;
+  /** Where the cached mail comes from. */
+  source: "google" | "connection" | null;
   connected: boolean;
   email: string | null;
   paused: boolean;
@@ -890,6 +904,16 @@ export const api = {
     return body.code as string;
   },
 
+  /** Reports a screen crash (a React render error) to the error reports.
+   *  The backend drops it when error reports are off in Settings. */
+  reportScreenCrash: async (crash: { message: string; component: string }) => {
+    await localFetch("/api/errors/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(crash),
+    });
+  },
+
   /** Opens the folder that holds zWork's log files. */
   openLogFolder: async () => {
     const r = await localFetch("/api/logs/open", { method: "POST" });
@@ -921,7 +945,8 @@ export const api = {
     });
     if (!r.ok) throw new Error("That page isn't there anymore. It may have been moved or deleted.");
     const { id } = (await r.json()) as { id: string };
-    return u(`/api/files/page/${id}`);
+    // The trailing slash makes the page's folder the base, so ./style.css loads from beside it.
+    return u(`/api/files/page/${id}/`);
   },
 
   statFiles: (paths: string[]) =>
@@ -1111,6 +1136,7 @@ export const api = {
     trigger_type?: "time" | "email";
     email_from?: string;
     email_subject_contains?: string;
+    only_when_changed?: boolean;
   }) =>
     localFetch("/api/schedules", {
       method: "POST",
@@ -1132,6 +1158,7 @@ export const api = {
       trigger_type?: "time" | "email";
       email_from?: string | null;
       email_subject_contains?: string | null;
+      only_when_changed?: boolean;
     },
   ) =>
     localFetch(`/api/schedules/${id}`, {
@@ -1576,11 +1603,11 @@ export const api = {
       body: JSON.stringify({ id }),
     }).then((r) => j<{ ok: boolean; name: string }>(r)),
   skillStoreInstallPack: () =>
-    localFetch("/api/skills/store/pack/install", { method: "POST" }).then((r) =>
-      j<{ added: string[]; failed: { name: string; error: string }[] }>(r),
-    ),
+    localFetch("/api/skills/store/pack/install", { method: "POST" }).then((r) => j<PackResult>(r)),
   skillStorePackProgress: () =>
-    localFetch("/api/skills/store/pack/progress").then((r) => j<{ done: number; total: number }>(r)),
+    localFetch("/api/skills/store/pack/progress").then((r) =>
+      j<{ done: number; total: number; running: boolean; last: PackResult | { error: string } | null }>(r),
+    ),
   skillStoreRemove: (name: string) =>
     localFetch("/api/skills/store/remove", {
       method: "POST",
@@ -2523,7 +2550,8 @@ export async function streamChat(
       if (IS_TAURI && !sawEvent && !attemptedRecovery) {
         attemptedRecovery = true;
         onEvent({ type: "status", text: "Reconnecting" });
-        await invokeBackendCommand("restart_backend");
+        // Not forced: a healthy backend is left alone, so a network blip doesn't end other chats.
+        await invokeBackendCommand("restart_backend", { force: false });
         await api.waitForBackend(30).catch(() => {});
         continue;
       }
@@ -2543,9 +2571,14 @@ export async function streamChat(
 
       if (retryCount >= 5) {
         console.warn("chat stream lost after retries", error);
+        // Every retry failed and nothing ever came back: the backend may pass its
+        // health check but not serve chats. Closing the window only hides it, so restart it here.
+        const restarted = IS_TAURI && !sawEvent && (await invokeBackendCommand("restart_backend", { force: true }));
         onEvent({
           type: "error",
-          text: "zWork lost track of this reply. Try again, and restart zWork if it keeps happening.",
+          text: restarted
+            ? "zWork got stuck on this reply and restarted itself. Send your message again."
+            : "zWork lost track of this reply. Try again. If it keeps happening, quit zWork from its icon in the menu bar or system tray, then open it again.",
         });
         onEvent({ type: "end" });
         return;

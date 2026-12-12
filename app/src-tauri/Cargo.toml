@@ -40,6 +40,11 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSData", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSResponder"] }
 
+# Dictation on Windows (WebView2 has no browser speech recognizer). The same
+# windows crate version Tauri already builds.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Foundation", "Globalization", "Media_SpeechRecognition", "Win32_System_Com"] }
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]

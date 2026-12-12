@@ -1,3 +1,4 @@
+use crate::http_body::{self, CappedBody};
 use serde_json::{json, Value};
 
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
@@ -31,7 +32,7 @@ pub async fn send_message(bot_token: &str, chat_id: &str, text: &str) -> Result<
 
     let status = resp.status();
     let payload: Value = resp
-        .json()
+        .json_capped(http_body::SMALL)
         .await
         .map_err(|e| format!("Failed to parse Telegram response: {}", e))?;
 

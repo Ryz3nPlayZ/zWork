@@ -414,7 +414,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }),
         json!({
             "name": "read_skill",
-            "description": "Load the playbook for a domain-specific skill by slug. A long playbook loads its first sections and lists the rest; load one of those with `slug#Section`.",
+            "description": "Load the playbook for a domain-specific skill by slug. A long playbook loads its first sections and lists the rest; load one of those with `slug#Section`. A skill that comes with files lists them; load one with `slug/file.md`.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -989,6 +989,7 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                     "trigger_type": { "type": "string", "enum": ["time", "email"], "description": "'time' (default) runs on interval_minutes or daily_time. 'email' runs when matching mail arrives; set email_from and/or email_subject_contains and leave out the time fields." },
                     "email_from": { "type": "string", "description": "Email trigger: the sender's address (ana@acme.com) or domain (acme.com, which also covers its subdomains). Case-insensitive." },
                     "email_subject_contains": { "type": "string", "description": "Email trigger: words the subject must contain. Case-insensitive." },
+                    "only_when_changed": { "type": "boolean", "description": "Tell the user only when the result changed since the last run (e.g. 'tell me when the price drops', 'let me know if the page changes'). Runs with nothing new post nothing. Defaults to false." },
                     "enabled": { "type": "boolean", "description": "Whether the task is active (for update). Defaults to true on create." }
                 },
                 "required": ["action"]
@@ -1811,6 +1812,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 crew_id: None,
                 email_from,
                 email_subject_contains: email_subject,
+                only_when_changed: params.get("only_when_changed").and_then(|v| v.as_bool()),
             });
 
             Ok(format!(
@@ -1890,6 +1892,7 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                     crew_id: None,
                     email_from: text("email_from").map(Some),
                     email_subject_contains: text("email_subject_contains").map(Some),
+                    only_when_changed: params.get("only_when_changed").and_then(|v| v.as_bool()),
                 },
             )?;
 
@@ -1985,6 +1988,15 @@ fn valid_hhmm(s: &str) -> bool {
 }
 
 fn describe_task(t: &crate::schedulestore::ScheduledTask) -> String {
+    let when = describe_when(t);
+    if t.only_when_changed {
+        format!("{when}, posting only when something changed")
+    } else {
+        when
+    }
+}
+
+fn describe_when(t: &crate::schedulestore::ScheduledTask) -> String {
     if t.trigger_type != "email" {
         return describe_schedule(&t.interval_minutes, &t.daily_time, &t.daily_weekdays);
     }

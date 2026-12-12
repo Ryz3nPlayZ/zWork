@@ -146,7 +146,7 @@ impl AgentTool for EditTool {
                     let (bom, content) = split_bom(&raw);
                     let ending = detect_line_ending(content);
                     let normalized = normalize_to_lf(content);
-                    let applied = apply_edits_to_normalized_content(&normalized, &edits, &path)?;
+                    let applied = apply_edits_with_tag_retry(&normalized, &edits, &path)?;
                     if aborted() {
                         return Err("Operation aborted".to_string());
                     }
@@ -165,6 +165,54 @@ impl AgentTool for EditTool {
             })
             .await
         })
+    }
+}
+
+/// Tool output shows `&lt;turn-context` where a file has `<turn-context` (see
+/// `defang_block_tags`), so an oldText copied from a read can miss. Try once
+/// more with those turned back; the first error stands if that misses too.
+fn apply_edits_with_tag_retry(normalized: &str, edits: &[Edit], path: &str) -> Result<super::edit_diff::AppliedEdits, String> {
+    use crate::harness::types::undefang_block_tags;
+    apply_edits_to_normalized_content(normalized, edits, path).or_else(|first| {
+        let restored: Vec<Edit> = edits
+            .iter()
+            .map(|e| Edit { old_text: undefang_block_tags(&e.old_text), new_text: undefang_block_tags(&e.new_text) })
+            .collect();
+        // Only a miss: with several matches the model may mean the literal
+        // `&lt;` text, and the retry would edit a real tag instead.
+        if restored == edits || !first.starts_with("Could not find") {
+            return Err(first);
+        }
+        apply_edits_to_normalized_content(normalized, &restored, path).map_err(|_| first)
+    })
+}
+
+#[cfg(test)]
+mod tag_retry_tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_copied_from_defanged_output_still_matches() {
+        let file = "notes\n<turn-context>old</turn-context>\n";
+        let edit = |o: &str, n: &str| vec![Edit { old_text: o.into(), new_text: n.into() }];
+
+        let applied = apply_edits_with_tag_retry(file, &edit("&lt;turn-context>old", "&lt;turn-context>new"), "a.md").unwrap();
+        assert_eq!(applied.new_content, "notes\n<turn-context>new</turn-context>\n");
+
+        // A file that really holds `&lt;` is matched as written, untouched.
+        let html = "<p>&lt;turn-context> is a tag</p>\n";
+        let applied = apply_edits_with_tag_retry(html, &edit("&lt;turn-context> is", "&lt;turn-context> was"), "a.html").unwrap();
+        assert_eq!(applied.new_content, "<p>&lt;turn-context> was a tag</p>\n");
+
+        // No match either way: the original error comes back.
+        let err = apply_edits_with_tag_retry(file, &edit("&lt;turn-budget>", "x"), "a.md").unwrap_err();
+        assert!(err.starts_with("Could not find the exact text in a.md"), "{err}");
+
+        // Two literal `&lt;` and one real tag: the model means the literal
+        // text, so the duplicate error stands and the real tag stays put.
+        let both = "&lt;turn-context>a\n&lt;turn-context>a\n<turn-context>a\n";
+        let err = apply_edits_with_tag_retry(both, &edit("&lt;turn-context>a", "b"), "a.html").unwrap_err();
+        assert!(err.starts_with("Found 2 occurrences"), "{err}");
     }
 }
 

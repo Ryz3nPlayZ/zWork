@@ -300,6 +300,18 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     if task.trigger_type == "email" && mail.is_none() {
         extra.push_str("\nThis run was started by hand, so no email came with it: check the latest matching mail with `search_mail` instead.");
     }
+    // A watch job's last result is its own earlier output, which can quote
+    // pages and mail, so it joins the saved notes in the data block.
+    let saved_notes = match (task.only_when_changed, task.last_result.as_deref()) {
+        (true, Some(last)) if !last.trim().is_empty() => {
+            let last = format!("## Last result of this task\n{}", last.trim());
+            Some(match saved_notes {
+                Some(notes) => format!("{last}\n\n{notes}"),
+                None => last,
+            })
+        }
+        _ => saved_notes,
+    };
     let mail_from = mail.as_ref().map(|m| m.from.clone());
     let mail = mail.map(|m| m.block);
     // The email goes in the same data block: it was written by a stranger.
@@ -327,22 +339,45 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
          - Report only what your tools actually did on this run. If you can't reach an app or a \
            file, say that plainly. Never say you checked something you didn't."
     ));
-    extra.push_str(
-        "\n\n### Reporting\n\
-         - If you find something the user should act on — an anomaly, a decision needed, \
-           a failure — call `post_to_inbox` with a concise title and body. This is how the \
-           user hears from you without opening the app. List finished files in `files`.\n",
-    );
-    if !email_job {
+    if task.only_when_changed {
+        // A watch job reports through its reply, so the reply can become the
+        // baseline for the next run and a quiet run can post nothing.
+        extra.push_str(&format!(
+            "\n\n### Reporting\n\
+             - This job only tells the user when something changed. Don't call `post_to_inbox`: \
+               your final reply is what the user gets, and it is what the next run compares with.\n\
+             - Compare what you find with \"Last result of this task\" in the saved notes. If \
+               there is none, this is the first run: give the current result.\n\
+             - If nothing that matters to the objective changed, reply with just {NOTHING_CHANGED} \
+               (a short note in parentheses after it is fine). Nothing is posted.\n\
+             - If something changed, say what changed in one line, then list the current value of \
+               each thing you're watching, one per line. Keep it short: no transcript.\n"
+        ));
+        if !email_job {
+            extra.push_str(
+                "- After completing the objective, save any durable, task-relevant findings for \
+                   future runs via `save_memory` with `target: \"task\"`.\n",
+            );
+        }
+        extra.push_str("- The detailed transcript lives in the run's chat.");
+    } else {
         extra.push_str(
-            "- After completing the objective, save any durable, task-relevant findings for \
-               future runs via `save_memory` with `target: \"task\"`.\n",
+            "\n\n### Reporting\n\
+             - If you find something the user should act on — an anomaly, a decision needed, \
+               a failure — call `post_to_inbox` with a concise title and body. This is how the \
+               user hears from you without opening the app. List finished files in `files`.\n",
+        );
+        if !email_job {
+            extra.push_str(
+                "- After completing the objective, save any durable, task-relevant findings for \
+                   future runs via `save_memory` with `target: \"task\"`.\n",
+            );
+        }
+        extra.push_str(
+            "- Keep your final text response short — the user reads a one-line summary in their \
+               inbox, not a full transcript. The detailed transcript lives in the run's chat.",
         );
     }
-    extra.push_str(
-        "- Keep your final text response short — the user reads a one-line summary in their \
-           inbox, not a full transcript. The detailed transcript lives in the run's chat.",
-    );
 
     // 3. Run the agent turn. Drained below — no HTTP SSE involved.
     // Unique per run: the router counts a run's first call against the quota
@@ -411,6 +446,9 @@ async fn report_run(
     //    the tool dispatcher, so we don't double-post those.
     let mut assistant_text = String::new();
     let mut posted_to_inbox = false;
+    // What a `post_to_inbox` call said, in case a watch job posted anyway:
+    // its reply is then often just "Posted it to your inbox."
+    let mut posted_text: Option<String> = None;
     let mut had_error = false;
     let mut error_text = String::new();
     // Stop and a crashed turn both close the stream without `done`.
@@ -430,6 +468,18 @@ async fn report_run(
                     assistant_text.clear();
                     if val.get("name").and_then(|v| v.as_str()) == Some("post_to_inbox") {
                         posted_to_inbox = true;
+                        let input = val.get("input");
+                        let field = |k: &str| {
+                            input.and_then(|i| i.get(k)).and_then(|v| v.as_str()).unwrap_or("").trim()
+                        };
+                        let text = [field("title"), field("body")]
+                            .into_iter()
+                            .filter(|t| !t.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if !text.is_empty() {
+                            posted_text = Some(text);
+                        }
                     }
                 }
                 // Belt and braces: the turn found no credentials after all.
@@ -500,7 +550,15 @@ async fn report_run(
             }
         }
         let summary = assistant_text.trim();
-        if !summary.is_empty() && !posted_to_inbox {
+        let unchanged = task.only_when_changed && says_nothing_changed(summary);
+        if task.only_when_changed && !unchanged {
+            // The posted text beats a reply like "Posted it to your inbox."
+            let result = posted_text.as_deref().unwrap_or(summary);
+            if !result.is_empty() && !is_bare_marker(result) {
+                schedulestore::set_last_result(task_id, result);
+            }
+        }
+        if !summary.is_empty() && !posted_to_inbox && !unchanged {
             // Truncate very long summaries so the inbox stays scannable.
             let body = if summary.chars().count() > 600 {
                 let cut: String = summary.chars().take(600).collect();
@@ -531,6 +589,38 @@ async fn report_run(
             .map(|dt| dt.to_string())
             .unwrap_or_else(|| "when matching mail arrives".to_string())
     );
+}
+
+/// A watch job's reply when nothing changed since its last result.
+const NOTHING_CHANGED: &str = "NOTHING_CHANGED";
+
+/// The reply's last line is the [`NOTHING_CHANGED`] marker. Models vary it, so
+/// case, a space for the `_`, markdown and punctuation around it don't matter,
+/// and one note in parentheses may follow: "**Nothing changed** (still €412)".
+/// Anything else after it ("Nothing changed, but the gate moved") counts as a
+/// change, so a real change is never swallowed.
+fn says_nothing_changed(reply: &str) -> bool {
+    reply.lines().rev().find(|l| !l.trim().is_empty()).is_some_and(is_marker_line)
+}
+
+/// The whole text is just the marker line: nothing to compare with next time.
+fn is_bare_marker(text: &str) -> bool {
+    let text = text.trim();
+    !text.contains('\n') && is_marker_line(text)
+}
+
+fn is_marker_line(line: &str) -> bool {
+    let decor = |c: char| matches!(c, '*' | '`' | '_' | '"' | '.' | '!' | ':' | '>' | '#' | '-');
+    let line = line.trim().to_uppercase().replace(' ', "_");
+    let Some(rest) = line.trim_start_matches(decor).strip_prefix(NOTHING_CHANGED) else { return false };
+    let rest = rest.trim_start_matches(decor);
+    if rest.is_empty() {
+        return true;
+    }
+    // One note in parentheses, then only markdown or punctuation.
+    rest.strip_prefix('(')
+        .and_then(|r| r.find(')').map(|end| &r[end + 1..]))
+        .is_some_and(|after| after.trim_matches(decor).is_empty())
 }
 
 fn took_too_long() -> String {
@@ -836,6 +926,199 @@ mod tests {
             run.abort();
             let _ = run.await;
             assert!(!running_ids().await.contains("sched-abort"));
+        });
+    }
+
+    /// Run a saved watch job to the end with this final reply.
+    async fn run_watch(task: &ScheduledTask, chat: &str, reply: &str) {
+        let t = task.clone();
+        let (chat, reply) = (chat.to_string(), reply.to_string());
+        tokio::spawn(async move {
+            let _running = claim(&t.id).unwrap();
+            let events = vec![
+                serde_json::json!({ "type": "delta", "text": reply }),
+                serde_json::json!({ "type": "done" }),
+            ];
+            report_run(&t, &chat, never_closes(events), 0, None).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn a_watch_posts_only_when_something_changed() {
+        in_scratch_home(async {
+            let task = schedulestore::create(schedulestore::CreateParams {
+                title: "Flight price".into(),
+                prompt: "Check the price of the Lisbon flight".into(),
+                interval_minutes: Some(60),
+                only_when_changed: Some(true),
+                ..Default::default()
+            });
+
+            // First run: nothing to compare with, so it reports and remembers.
+            run_watch(&task, "chat-1", "The Lisbon flight is €412.").await;
+            assert_eq!(inbox_for(&task.id).len(), 1);
+            let task = schedulestore::get(&task.id).unwrap();
+            assert_eq!(task.last_result.as_deref(), Some("The Lisbon flight is €412."));
+
+            // Same price: the inbox stays quiet and the last result stays.
+            run_watch(&task, "chat-2", "Still €412, same as before.\n\n**NOTHING_CHANGED**").await;
+            assert_eq!(inbox_for(&task.id).len(), 1);
+            let task = schedulestore::get(&task.id).unwrap();
+            assert_eq!(task.last_result.as_deref(), Some("The Lisbon flight is €412."));
+
+            // Price dropped: posted, and it becomes the new baseline.
+            run_watch(&task, "chat-3", "The price dropped from €412 to €365.").await;
+            let items = inbox_for(&task.id);
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().any(|i| i.body.contains("€365")));
+            let task = schedulestore::get(&task.id).unwrap();
+            assert_eq!(task.last_result.as_deref(), Some("The price dropped from €412 to €365."));
+        });
+    }
+
+    #[test]
+    fn an_ordinary_job_still_posts_the_marker_reply() {
+        in_scratch_home(async {
+            let task = schedulestore::create(schedulestore::CreateParams {
+                title: "Daily".into(),
+                prompt: "p".into(),
+                interval_minutes: Some(60),
+                ..Default::default()
+            });
+            run_watch(&task, "chat-1", "NOTHING_CHANGED").await;
+            assert_eq!(inbox_for(&task.id).len(), 1);
+            assert_eq!(schedulestore::get(&task.id).unwrap().last_result, None);
+        });
+    }
+
+    #[test]
+    fn the_marker_counts_in_the_forms_models_write_it() {
+        assert!(says_nothing_changed("NOTHING_CHANGED"));
+        assert!(says_nothing_changed("Same as last time.\n`NOTHING_CHANGED`.\n"));
+        assert!(says_nothing_changed("NOTHING_CHANGED (still €412)"));
+        assert!(says_nothing_changed("Nothing changed."));
+        assert!(says_nothing_changed("nothing_changed"));
+        assert!(says_nothing_changed("**Nothing changed** (still €412)."));
+        assert!(!says_nothing_changed("**NOTHING CHANGED** — gate is still B12"));
+        assert!(!says_nothing_changed("Nothing changed, but the gate moved"));
+        assert!(!says_nothing_changed("NOTHING_CHANGED (still €412) but the gate moved"));
+        // The note ends at its first closing parenthesis.
+        assert!(!says_nothing_changed("NOTHING_CHANGED (still €412) but the gate moved (B14)"));
+        assert!(!says_nothing_changed("NOTHING_CHANGED\nBut the gate moved to B12."));
+        assert!(!says_nothing_changed("Prices moved; earlier I'd have said NOTHING_CHANGED"));
+        assert!(!says_nothing_changed("NOTHING_CHANGEDX"));
+        assert!(!says_nothing_changed(""));
+        assert!(is_bare_marker("  NOTHING_CHANGED (still €412)\n"));
+        assert!(!is_bare_marker("Price dropped to €365.\nNothing changed for the gate."));
+    }
+
+    /// Run a saved job to the end of these events.
+    async fn run_events(task: &ScheduledTask, chat: &str, events: Vec<Value>) {
+        let t = task.clone();
+        let chat = chat.to_string();
+        tokio::spawn(async move {
+            let _running = claim(&t.id).unwrap();
+            report_run(&t, &chat, never_closes(events), 0, None).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    fn watch_with_baseline() -> ScheduledTask {
+        let task = schedulestore::create(schedulestore::CreateParams {
+            title: "Flight price".into(),
+            prompt: "Check the price of the Lisbon flight".into(),
+            interval_minutes: Some(60),
+            only_when_changed: Some(true),
+            ..Default::default()
+        });
+        schedulestore::set_last_result(&task.id, "The Lisbon flight is €412.");
+        schedulestore::get(&task.id).unwrap()
+    }
+
+    fn baseline(task: &ScheduledTask) -> Option<String> {
+        schedulestore::get(&task.id).unwrap().last_result
+    }
+
+    #[test]
+    fn a_posted_result_becomes_the_baseline() {
+        in_scratch_home(async {
+            let task = watch_with_baseline();
+            run_events(&task, "chat-1", vec![
+                serde_json::json!({ "type": "tool_use", "name": "post_to_inbox",
+                    "input": { "title": "Price dropped", "body": "The Lisbon flight is now €365." } }),
+                serde_json::json!({ "type": "delta", "text": "Posted it to your inbox." }),
+                serde_json::json!({ "type": "done" }),
+            ]).await;
+            assert_eq!(baseline(&task).as_deref(), Some("Price dropped\nThe Lisbon flight is now €365."));
+        });
+    }
+
+    #[test]
+    fn a_change_that_says_nothing_changed_elsewhere_is_the_new_baseline() {
+        in_scratch_home(async {
+            let task = watch_with_baseline();
+            let reply = "Price dropped to €365.\nNothing changed for the gate.";
+            run_watch(&task, "chat-1", reply).await;
+            assert_eq!(inbox_for(&task.id).len(), 1, "something changed, so it posts");
+            // Stored, so the same drop doesn't post again next run.
+            assert_eq!(baseline(&task).as_deref(), Some(reply));
+        });
+    }
+
+    #[test]
+    fn a_bare_marker_post_is_never_the_baseline() {
+        in_scratch_home(async {
+            let task = watch_with_baseline();
+            run_events(&task, "chat-1", vec![
+                serde_json::json!({ "type": "tool_use", "name": "post_to_inbox",
+                    "input": { "body": "NOTHING_CHANGED" } }),
+                serde_json::json!({ "type": "delta", "text": "Posted it to your inbox." }),
+                serde_json::json!({ "type": "done" }),
+            ]).await;
+            assert_eq!(baseline(&task).as_deref(), Some("The Lisbon flight is €412."));
+        });
+    }
+
+    #[test]
+    fn a_failed_or_timed_out_run_keeps_the_baseline() {
+        in_scratch_home(async {
+            let task = watch_with_baseline();
+            run_events(&task, "chat-1", vec![
+                serde_json::json!({ "type": "delta", "text": "The price is €365." }),
+                serde_json::json!({ "type": "error", "text": "boom" }),
+                serde_json::json!({ "type": "done" }),
+            ]).await;
+            assert_eq!(baseline(&task).as_deref(), Some("The Lisbon flight is €412."));
+
+            // No `done`: the run hits the cap.
+            run_events(&task, "chat-2", vec![
+                serde_json::json!({ "type": "delta", "text": "The price is €365." }),
+            ]).await;
+            assert_eq!(baseline(&task).as_deref(), Some("The Lisbon flight is €412."));
+            assert!(inbox_for(&task.id).iter().all(|i| i.kind == "error"));
+        });
+    }
+
+    #[test]
+    fn toggling_the_setting_or_changing_the_prompt_clears_the_baseline() {
+        in_scratch_home(async {
+            let task = watch_with_baseline();
+            let update = |p: schedulestore::UpdateParams| schedulestore::update(&task.id, p).unwrap();
+
+            // Saving the same settings keeps it.
+            update(schedulestore::UpdateParams { only_when_changed: Some(true), prompt: Some(task.prompt.clone()), ..Default::default() });
+            assert!(baseline(&task).is_some());
+
+            update(schedulestore::UpdateParams { only_when_changed: Some(false), ..Default::default() });
+            update(schedulestore::UpdateParams { only_when_changed: Some(true), ..Default::default() });
+            assert_eq!(baseline(&task), None);
+
+            schedulestore::set_last_result(&task.id, "The Lisbon flight is €412.");
+            update(schedulestore::UpdateParams { prompt: Some("Check the Porto flight".into()), ..Default::default() });
+            assert_eq!(baseline(&task), None);
         });
     }
 }

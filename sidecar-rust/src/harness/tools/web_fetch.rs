@@ -4,6 +4,7 @@
 //! files. Output past the usual budget is saved to a private file the model can
 //! page through with `read`, instead of being thrown away.
 
+use crate::http_body::CappedBody;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -182,7 +183,7 @@ async fn jina_reader(url: &str) -> Option<String> {
     if !resp.status().is_success() {
         return None;
     }
-    let text = resp.text().await.ok()?;
+    let text = resp.text_capped(MAX_RESPONSE_BYTES).await.ok()?;
     (text.trim().len() >= 200 && !text.contains("requiring CAPTCHA")).then_some(text)
 }
 

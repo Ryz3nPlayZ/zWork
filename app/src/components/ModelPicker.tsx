@@ -205,15 +205,16 @@ export function ModelPicker() {
   };
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative flex min-w-0">
       <button
         type="button"
         onClick={() => { setPlace(menuPlacement(ref.current)); setMoreOpen(false); setOpen((v) => !v); }}
-        className={cn(MENU_TRIGGER, open && "bg-ink/5 text-ink")}
+        title={displayName}
+        className={cn(MENU_TRIGGER, "min-w-0 shrink", open && "bg-ink/5 text-ink")}
       >
         <span className="max-w-[200px] truncate text-ink">{displayName}</span>
-        <span className="hidden text-ink-faint sm:inline">{effortLabel}</span>
-        <ChevronDown className={cn("h-3.5 w-3.5 text-ink-muted transition-transform", open && "rotate-180")} />
+        <span className="hidden text-ink-faint [@container(min-width:440px)]:inline">{effortLabel}</span>
+        <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform", open && "rotate-180")} />
       </button>
 
       {open && (

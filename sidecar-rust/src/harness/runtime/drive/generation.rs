@@ -346,7 +346,9 @@ async fn perform_generation(
 
     // Transform the context through the hook chain (fail-open), then
     // narrow to provider messages under the leading system message.
-    let mut context_messages = messages.to_vec();
+    // Tool results stored before sanitizing (crash-resume, older sessions)
+    // are sanitized here, before hooks add zWork's own notes.
+    let mut context_messages = crate::harness::messages::sanitize_tool_results(messages);
     let mut context_system_prompt = system_prompt.to_string();
     if let Ok(result) = lane.hooks.run_transform_context_with_gate(
         &HookContext { lane: lane.name.clone(), run_id: drive.operation_id.clone() },

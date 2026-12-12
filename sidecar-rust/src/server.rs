@@ -1,3 +1,4 @@
+use crate::http_body::{self, CappedBody};
 use axum::{
     extract::{Path, Query},
     response::sse::{Event, Sse},
@@ -644,6 +645,8 @@ pub struct SettingsPatch {
     pub api_keys: Option<std::collections::HashMap<String, String>>,
     pub provider_config: Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
     pub default_model: Option<String>,
+    /// Replaces the whole backup list.
+    pub backup_models: Option<Vec<String>>,
     pub use_claude_code_config: Option<bool>,
     pub telemetry_enabled: Option<bool>,
     pub error_reports_enabled: Option<bool>,
@@ -677,6 +680,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
 
     if let Some(dm) = patch.default_model {
         s.default_model = dm;
+    }
+    if let Some(list) = patch.backup_models {
+        s.backup_models = crate::harness::fallback::clean_list(list);
     }
     if let Some(ucc) = patch.use_claude_code_config {
         s.use_claude_code_config = ucc;
@@ -717,6 +723,7 @@ pub struct SettingsPublic {
     pub api_keys: HashMap<String, String>,
     pub provider_config: HashMap<String, HashMap<String, String>>,
     pub custom_models: Vec<settings::CustomModel>,
+    pub backup_models: Vec<String>,
     pub telegram_chat_id: String,
     pub account_tier: String,
     pub profile: settings::Profile,
@@ -2350,7 +2357,10 @@ pub async fn scrape_url(Json(body): Json<ScrapeRequest>) -> impl IntoResponse {
 
     match client.get(&body.url).send().await {
         Ok(resp) => {
-            let html = resp.text().await.unwrap_or_default();
+            let html = match resp.text_capped(http_body::API).await {
+                Ok(html) => html,
+                Err(e) => return Json(json!({ "error": format!("Failed to fetch: {e}"), "markdown": "", "title": "" })),
+            };
             let title = extract_html_title(&html);
             let markdown = crate::harness::tools::web_fetch::html_to_markdown(&html);
             Json(json!({ "markdown": markdown, "title": title }))
@@ -2843,6 +2853,9 @@ pub struct ScheduleCreate {
     pub email_from: Option<String>,
     #[serde(default)]
     pub email_subject_contains: Option<String>,
+    /// Post only when the result changed since the last run.
+    #[serde(default)]
+    pub only_when_changed: Option<bool>,
 }
 
 pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoResponse {
@@ -2896,6 +2909,7 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
         crew_id: req.crew_id,
         email_from: req.email_from,
         email_subject_contains: req.email_subject_contains,
+        only_when_changed: req.only_when_changed,
     });
     Json(json!({ "task": task }))
 }
@@ -2924,6 +2938,8 @@ pub struct ScheduleUpdate {
     pub email_from: Option<Option<String>>,
     #[serde(default)]
     pub email_subject_contains: Option<Option<String>>,
+    #[serde(default)]
+    pub only_when_changed: Option<bool>,
 }
 
 pub async fn update_schedule(
@@ -2961,6 +2977,7 @@ pub async fn update_schedule(
             crew_id: req.crew_id,
             email_from: req.email_from,
             email_subject_contains: req.email_subject_contains,
+            only_when_changed: req.only_when_changed,
         },
     );
     match updated {
@@ -3186,7 +3203,9 @@ pub async fn mcp_import(Json(req): Json<McpImportRequest>) -> impl IntoResponse 
 // `cloud-src/api/src/main.rs` (composio_* handlers).
 
 pub async fn composio_status() -> impl IntoResponse {
-    Json(crate::connectors::composio::status().await)
+    let s = crate::connectors::composio::status().await;
+    crate::mail::connector::remember(&s);
+    Json(s)
 }
 
 /// Composio is configured entirely server-side; there's no client API key to
@@ -3247,7 +3266,7 @@ fn store_result(r: Result<serde_json::Value, String>) -> axum::response::Respons
             let status = match e.as_str() {
                 "skills_unreachable" => axum::http::StatusCode::BAD_GATEWAY,
                 "skill_not_found" => axum::http::StatusCode::NOT_FOUND,
-                "skill_name_taken" => axum::http::StatusCode::CONFLICT,
+                "skill_name_taken" | "skill_pack_running" => axum::http::StatusCode::CONFLICT,
                 "skill_write_failed" | "skill_remove_failed" => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 _ if e.starts_with("skills_") => axum::http::StatusCode::BAD_GATEWAY,
                 _ => axum::http::StatusCode::BAD_REQUEST,
@@ -3408,7 +3427,7 @@ pub async fn ollama_models(
     match request.send().await {
         Ok(resp) => {
             let status = resp.status();
-            match resp.text().await {
+            match resp.text_capped(http_body::API).await {
                 Ok(body) => {
                     if !status.is_success() {
                         return (status, Json(json!({ "error": body }))).into_response();
@@ -3514,7 +3533,7 @@ pub async fn ollama_pull(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp.error_text().await;
         return (
             status,
             Json(json!({ "error": body.chars().take(400).collect::<String>() })),

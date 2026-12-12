@@ -137,7 +137,7 @@ export function Landing({
             sending && "translate-y-[-18vh] scale-[0.92] opacity-0",
           )}
         >
-          <h1 className="text-center text-[42px] font-light leading-tight tracking-tight text-ink font-serif">
+          <h1 className="text-center text-balance text-[42px] font-light leading-tight text-ink font-serif">
             {greeting.withName ? (
               <>
                 {greeting.text},  <span className="italic text-ink-soft">{firstName}</span>.

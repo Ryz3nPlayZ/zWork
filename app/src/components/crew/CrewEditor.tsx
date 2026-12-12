@@ -7,6 +7,7 @@ import { useApp } from "../../lib/store";
 import type { CrewMember } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { Button, RowIconButton } from "../page/Page";
+import type { CrewTemplate } from "./crewTemplates";
 
 const COLORS = ["#d97757", "#52796f", "#6d597a", "#3a6ea5", "#b5651d", "#a44a3f", "#2a9d8f", "#c9a227"];
 const STEPS = ["Look", "Job", "Apps"] as const;
@@ -21,10 +22,13 @@ const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce
 /** Full-window stage for making or editing a crew member: the avatar stands in a light of its own colour while you name it, brief it and choose its apps. */
 export function CrewEditor({
   member,
+  template,
   onClose,
   onSaved,
 }: {
   member: CrewMember | null;
+  /** A ready-made member to start a new one from. */
+  template?: CrewTemplate;
   onClose: () => void;
   onSaved: (member: CrewMember) => void;
 }) {
@@ -33,12 +37,13 @@ export function CrewEditor({
   const apps = useApp((s) => s.composioApps);
   const theme = useResolvedTheme();
   const [step, setStep] = useState(0);
-  const [name, setName] = useState(member?.name ?? "");
-  const [instructions, setInstructions] = useState(member?.instructions ?? "");
+  const start = member ?? template;
+  const [name, setName] = useState(start?.name ?? "");
+  const [instructions, setInstructions] = useState(start?.instructions ?? "");
   const [avatar, setAvatar] = useState<BotAvatarType>(
-    botAvatarTypes.includes(member?.avatar as BotAvatarType) ? (member!.avatar as BotAvatarType) : "clover",
+    botAvatarTypes.includes(start?.avatar as BotAvatarType) ? (start!.avatar as BotAvatarType) : "clover",
   );
-  const [color, setColor] = useState(member?.color || COLORS[0]);
+  const [color, setColor] = useState(start?.color || COLORS[0]);
   const [selectedApps, setSelectedApps] = useState<string[]>(member?.apps ?? []);
   const [restrictApps, setRestrictApps] = useState((member?.apps.length ?? 0) > 0);
   const [busy, setBusy] = useState(false);

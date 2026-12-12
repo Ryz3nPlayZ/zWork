@@ -18,6 +18,7 @@ import {
   useState,
   type ReactNode,
   type ButtonHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { MoreHorizontal, X } from "lucide-react";
 import { cn } from "../../lib/cn";
@@ -583,7 +584,48 @@ export function Field({
   );
 }
 
-/** A centered dialog with a title, a close button, a scrolling body and a button row. Escape closes it. */
+/**
+ * Keyboard focus for a modal: focus moves into it when it opens (unless a
+ * field inside already took it with autoFocus), Tab and Shift+Tab cycle
+ * inside it, and when it closes focus goes back to what opened it.
+ */
+function useModalFocus() {
+  const ref = useRef<HTMLDivElement>(null);
+  // Read during the first render: by the time effects run, autoFocus inside has moved focus.
+  const [opener] = useState(() => document.activeElement);
+  // What had focus inside: kept across StrictMode's second effect run, whose cleanup moved focus back out.
+  const inner = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el?.contains(document.activeElement)) inner.current = document.activeElement as HTMLElement;
+    else (inner.current?.isConnected ? inner.current : el)?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [opener]);
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== "Tab" || !ref.current) return;
+    const items = Array.from(
+      ref.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((n) => n.getClientRects().length > 0);
+    if (items.length === 0) return e.preventDefault();
+    const first = items[0];
+    const last = items[items.length - 1];
+    const at = document.activeElement;
+    if (e.shiftKey && (at === first || at === ref.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && at === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  return { ref, onKeyDown, tabIndex: -1 };
+}
+
+/** A centered dialog with a title, a close button, a scrolling body and a button row. Escape closes it; Tab stays inside. */
 export function Dialog({
   title,
   description,
@@ -604,6 +646,7 @@ export function Dialog({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+  const focus = useModalFocus();
 
   return (
     <div
@@ -612,11 +655,12 @@ export function Dialog({
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
+        {...focus}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         style={{ maxWidth: width }}
-        className="flex max-h-[85vh] w-full flex-col rounded-2xl border border-line bg-paper-raised shadow-pop"
+        className="flex max-h-[85vh] w-full flex-col rounded-2xl border border-line bg-paper-raised shadow-pop outline-none"
       >
         <div className="flex items-start justify-between gap-3 px-5 pb-1 pt-4">
           <div className="min-w-0">
@@ -668,37 +712,47 @@ export function useConfirm(): [ReactNode, (o: ConfirmOptions) => Promise<boolean
 
   useEffect(() => {
     if (!pending) return;
+    // Escape closes only the confirm, even when it sits over a Dialog: catch it
+    // first (capture phase) and stop it there. Enter is left to the focused
+    // button, so Enter on Cancel cancels.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close(false);
-      if (e.key === "Enter") close(true);
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      close(false);
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
   }, [pending, close]);
 
-  const node = pending ? (
+  const node = pending ? <ConfirmPanel {...pending} close={close} /> : null;
+
+  return [node, ask];
+}
+
+function ConfirmPanel({ title, body, confirmLabel, variant, close }: ConfirmOptions & { close: (v: boolean) => void }) {
+  const focus = useModalFocus();
+  return (
     <div
       className="fixed inset-0 z-[300] flex items-center justify-center bg-black/30 px-4 backdrop-blur-sm animate-fade-in"
       onClick={() => close(false)}
     >
       <div
+        {...focus}
         role="alertdialog"
         aria-modal="true"
-        aria-label={pending.title}
-        className="w-full max-w-[380px] rounded-2xl border border-line bg-paper-raised p-5 shadow-pop max-h-[calc(100vh-32px)] overflow-y-auto"
+        aria-label={title}
+        className="w-full max-w-[380px] rounded-2xl border border-line bg-paper-raised p-5 shadow-pop max-h-[calc(100vh-32px)] overflow-y-auto outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-[14.5px] font-semibold text-ink">{pending.title}</h2>
-        {pending.body && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink">{pending.body}</p>}
+        <h2 className="text-[14.5px] font-semibold text-ink">{title}</h2>
+        {body && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink">{body}</p>}
         <div className="mt-5 flex justify-end gap-2">
           <Button onClick={() => close(false)}>Cancel</Button>
-          <Button variant={pending.variant ?? "danger"} autoFocus onClick={() => close(true)}>
-            {pending.confirmLabel}
+          <Button variant={variant ?? "danger"} autoFocus onClick={() => close(true)}>
+            {confirmLabel}
           </Button>
         </div>
       </div>
     </div>
-  ) : null;
-
-  return [node, ask];
+  );
 }

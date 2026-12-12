@@ -9,6 +9,7 @@
 //! `PATH` — the Python venv ahead of the system (so `python3` is one that has
 //! the libraries), Node and uv behind it (so a developer's own toolchain wins).
 
+use crate::http_body::{self, CappedBody};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -289,7 +290,7 @@ async fn fetch_text(http: &reqwest::Client, url: &str) -> Result<String, String>
     if !resp.status().is_success() {
         return Err(format!("{url}: HTTP {}", resp.status()));
     }
-    resp.text().await.map_err(|e| e.to_string())
+    resp.text_capped(http_body::SMALL).await.map_err(|e| e.to_string())
 }
 
 /// Stream `url` to a staging file, reporting progress, and refuse it unless
