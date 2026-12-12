@@ -55,7 +55,7 @@ test("Mail asks for Gmail in Connected apps, then shows it once connected there"
     await expect(page.getByText(CLOUD_MAIL.subjects[0], { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(CLOUD_MAIL.subjects[1], { exact: true })).toBeVisible();
     await expect(page.getByText(new RegExp(`${CLOUD_MAIL.email} · 2 messages from the last 30 days`))).toBeVisible();
-    // Through the connection, Gmail is disconnected in Connected apps, so Mail's menu doesn't offer it.
+    // Gmail came through Connected apps, so it's disconnected there, and Mail's menu doesn't offer Disconnect Gmail.
     await page.getByRole("main").getByRole("button", { name: "More actions" }).click();
     await expect(page.getByRole("menuitem", { name: "Clear cached mail" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Disconnect Gmail" })).toHaveCount(0);

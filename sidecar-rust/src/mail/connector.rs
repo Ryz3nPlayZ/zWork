@@ -45,9 +45,11 @@ pub fn update_account(f: impl FnOnce(&mut Account)) {
 
 /// Before the Google sign-in is disconnected: when Gmail is also connected in
 /// Connected apps, note that mailbox as paused, or `check` would start
-/// syncing it through the connection right away and refill the cache.
+/// syncing it through the connection right away and refill the cache. When
+/// zWork Cloud can't be asked, it might be: note it too, if Connected apps is
+/// set up at all.
 pub fn pause_before_sign_out(email: &str, connected: Option<bool>) {
-    if account().is_none() && connected == Some(true) {
+    if account().is_none() && connected.unwrap_or_else(composio::is_configured) {
         save(&Account { email: email.to_string(), connected_at: chrono::Utc::now().timestamp_millis(), paused: true, ..Default::default() });
     }
 }
@@ -123,7 +125,12 @@ pub async fn run() -> Result<usize, String> {
     let last_full = store::meta_get("connection_full_at").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
     let full = now - last_full > FULL_EVERY_MS;
     let days = if full { WINDOW_DAYS } else { RECENT_DAYS };
-    let (stored, seen) = fetch(&format!("newer_than:{days}d -in:drafts -in:spam -in:trash")).await?;
+    let (stored, seen, stopped) = fetch(&format!("newer_than:{days}d -in:drafts -in:spam -in:trash")).await?;
+    if stopped {
+        // Cleared or disconnected mid-sync: `seen` is partial and the cache may
+        // be a fresh one, so delete nothing and leave the next full sync due.
+        return Ok(stored);
+    }
     if full {
         // Whatever the cache holds in the window that Gmail no longer listed was deleted there.
         let cutoff = now - WINDOW_DAYS * 86_400_000;
@@ -138,7 +145,9 @@ pub async fn run() -> Result<usize, String> {
 }
 
 /// Every message matching a Gmail search, a page at a time, into the cache.
-async fn fetch(q: &str) -> Result<(usize, std::collections::HashSet<String>), String> {
+/// The flag is true when it stopped early because the mailbox was cleared or
+/// disconnected meanwhile.
+async fn fetch(q: &str) -> Result<(usize, std::collections::HashSet<String>, bool), String> {
     let mut seen = std::collections::HashSet::new();
     let mut stored = 0;
     let mut page: Option<String> = None;
@@ -152,7 +161,7 @@ async fn fetch(q: &str) -> Result<(usize, std::collections::HashSet<String>), St
         seen.extend(batch.iter().map(|m| m.id.clone()));
         // Disconnected or cleared while this page was on its way: don't refill the cache.
         if !account().is_some_and(|a| !a.paused) {
-            break;
+            return Ok((stored, seen, true));
         }
         let keep: Vec<store::Message> = batch.into_iter().filter(super::sync::keep).collect();
         stored += store::upsert(&keep)?;
@@ -161,7 +170,7 @@ async fn fetch(q: &str) -> Result<(usize, std::collections::HashSet<String>), St
             break;
         }
     }
-    Ok((stored, seen))
+    Ok((stored, seen, false))
 }
 
 /// One message as the connection returns it. It carries Gmail's own payload
@@ -227,6 +236,73 @@ mod tests {
         pause_before_sign_out("other@example.com", Some(true));
         assert_eq!(account().unwrap().email, "me@example.com");
 
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A stand-in for zWork Cloud's Gmail action: one page per call, and on the
+    /// first call the mailbox is cleared while the page is on its way.
+    async fn cloud(pause_first: bool, calls: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/tools/execute/:slug",
+            post(move || {
+                let calls = calls.clone();
+                async move {
+                    if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 && pause_first {
+                        update_account(|a| a.paused = true);
+                    }
+                    let now = chrono::Utc::now().to_rfc3339();
+                    Json(json!({ "successful": true, "data": {
+                        "messages": [{ "messageId": "new1", "threadId": "t1", "messageTimestamp": now, "subject": "Hi",
+                                        "sender": "Ana <ana@acme.com>", "to": "me@example.com", "messageText": "Hello", "labelIds": ["INBOX"] }],
+                        "nextPageToken": if pause_first { "p2" } else { "" }
+                    } }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    /// Cleared or disconnected during the daily full sync: nothing is deleted
+    /// for missing from a partial list, and the full sync stays due.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_full_sync_cut_short_deletes_nothing_and_stays_due() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ZWORK_HOME");
+        let home = std::env::temp_dir().join(format!("zwork-conn-cut-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let mut s = crate::settings::Settings::default();
+        s.api_keys.insert("zwork_router".into(), "test-only".into());
+        crate::settings::save(&mut s);
+        save(&Account { email: "me@example.com".into(), ..Default::default() });
+        let old = store::Message { id: "old1".into(), thread_id: "t0".into(), date_ms: chrono::Utc::now().timestamp_millis() - 86_400_000, labels: vec!["INBOX".into()], ..Default::default() };
+        store::upsert(&[old]).unwrap();
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::env::set_var("ZWORK_CLOUD_API_BASE", cloud(true, calls.clone()).await);
+        run().await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "no second page after the clear");
+        assert!(store::meta_get("connection_full_at").is_none(), "the next sync is still a full one");
+        assert!(store::has("old1"), "a partial list deletes nothing");
+
+        // An uninterrupted full sync does both.
+        update_account(|a| a.paused = false);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::env::set_var("ZWORK_CLOUD_API_BASE", cloud(false, calls.clone()).await);
+        run().await.unwrap();
+        assert!(store::meta_get("connection_full_at").is_some());
+        assert!(!store::has("old1"));
+        assert!(store::has("new1"));
+
+        std::env::remove_var("ZWORK_CLOUD_API_BASE");
         match prev {
             Some(v) => std::env::set_var("ZWORK_HOME", v),
             None => std::env::remove_var("ZWORK_HOME"),
