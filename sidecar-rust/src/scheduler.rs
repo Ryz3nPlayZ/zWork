@@ -349,7 +349,7 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
              - Compare what you find with \"Last result of this task\" in the saved notes. If \
                there is none, this is the first run: give the current result.\n\
              - If nothing that matters to the objective changed, reply with just {NOTHING_CHANGED} \
-               (a short note after it on the same line is fine). Nothing is posted.\n\
+               (a short note in parentheses after it is fine). Nothing is posted.\n\
              - If something changed, say what changed in one line, then list the current value of \
                each thing you're watching, one per line. Keep it short: no transcript.\n"
         ));
@@ -554,8 +554,7 @@ async fn report_run(
         if task.only_when_changed && !unchanged {
             // The posted text beats a reply like "Posted it to your inbox."
             let result = posted_text.as_deref().unwrap_or(summary);
-            // A reply that mentions the marker is no result to compare with.
-            if !result.is_empty() && !mentions_marker(result) {
+            if !result.is_empty() && !is_bare_marker(result) {
                 schedulestore::set_last_result(task_id, result);
             }
         }
@@ -595,25 +594,33 @@ async fn report_run(
 /// A watch job's reply when nothing changed since its last result.
 const NOTHING_CHANGED: &str = "NOTHING_CHANGED";
 
-/// The reply's last line starts with the [`NOTHING_CHANGED`] marker. Models
-/// vary it, so case, a space for the `_` and markdown around it don't matter,
-/// and a note after it is fine: "**Nothing changed** (still €412)".
+/// The reply's last line is the [`NOTHING_CHANGED`] marker. Models vary it, so
+/// case, a space for the `_`, markdown and punctuation around it don't matter,
+/// and one note in parentheses may follow: "**Nothing changed** (still €412)".
+/// Anything else after it ("Nothing changed, but the gate moved") counts as a
+/// change, so a real change is never swallowed.
 fn says_nothing_changed(reply: &str) -> bool {
-    let Some(line) = reply.lines().rev().find(|l| !l.trim().is_empty()) else { return false };
-    let line = normalize_marker(line);
-    let line = line.trim_start_matches(|c: char| matches!(c, '*' | '`' | '_' | '"' | '>' | '-' | '#'));
-    line.strip_prefix(NOTHING_CHANGED)
-        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+    reply.lines().rev().find(|l| !l.trim().is_empty()).is_some_and(is_marker_line)
 }
 
-/// The marker appears anywhere in the text, in any of the forms
-/// [`says_nothing_changed`] accepts.
-fn mentions_marker(text: &str) -> bool {
-    normalize_marker(text).contains(NOTHING_CHANGED)
+/// The whole text is just the marker line: nothing to compare with next time.
+fn is_bare_marker(text: &str) -> bool {
+    let text = text.trim();
+    !text.contains('\n') && is_marker_line(text)
 }
 
-fn normalize_marker(text: &str) -> String {
-    text.trim().to_uppercase().replace(' ', "_")
+fn is_marker_line(line: &str) -> bool {
+    let decor = |c: char| matches!(c, '*' | '`' | '_' | '"' | '.' | '!' | ':' | '>' | '#' | '-');
+    let line = line.trim().to_uppercase().replace(' ', "_");
+    let Some(rest) = line.trim_start_matches(decor).strip_prefix(NOTHING_CHANGED) else { return false };
+    let rest = rest.trim_start_matches(decor);
+    if rest.is_empty() {
+        return true;
+    }
+    // One note in parentheses, then only markdown or punctuation.
+    rest.strip_prefix('(')
+        .and_then(|r| r.rfind(')').map(|end| &r[end + 1..]))
+        .is_some_and(|after| after.trim_matches(decor).is_empty())
 }
 
 fn took_too_long() -> String {
@@ -993,13 +1000,16 @@ mod tests {
         assert!(says_nothing_changed("NOTHING_CHANGED (still €412)"));
         assert!(says_nothing_changed("Nothing changed."));
         assert!(says_nothing_changed("nothing_changed"));
-        assert!(says_nothing_changed("**NOTHING CHANGED** — gate is still B12"));
+        assert!(says_nothing_changed("**Nothing changed** (still €412)."));
+        assert!(!says_nothing_changed("**NOTHING CHANGED** — gate is still B12"));
+        assert!(!says_nothing_changed("Nothing changed, but the gate moved"));
+        assert!(!says_nothing_changed("NOTHING_CHANGED (still €412) but the gate moved"));
         assert!(!says_nothing_changed("NOTHING_CHANGED\nBut the gate moved to B12."));
         assert!(!says_nothing_changed("Prices moved; earlier I'd have said NOTHING_CHANGED"));
         assert!(!says_nothing_changed("NOTHING_CHANGEDX"));
         assert!(!says_nothing_changed(""));
-        assert!(mentions_marker("The price moved.\nnothing changed for the gate"));
-        assert!(!mentions_marker("The price dropped to €365."));
+        assert!(is_bare_marker("  NOTHING_CHANGED (still €412)\n"));
+        assert!(!is_bare_marker("Price dropped to €365.\nNothing changed for the gate."));
     }
 
     /// Run a saved job to the end of these events.
@@ -1045,11 +1055,27 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_mentioning_the_marker_is_never_the_baseline() {
+    fn a_change_that_says_nothing_changed_elsewhere_is_the_new_baseline() {
         in_scratch_home(async {
             let task = watch_with_baseline();
-            run_watch(&task, "chat-1", "NOTHING_CHANGED for the gate.\nThe price is €365.").await;
+            let reply = "Price dropped to €365.\nNothing changed for the gate.";
+            run_watch(&task, "chat-1", reply).await;
             assert_eq!(inbox_for(&task.id).len(), 1, "something changed, so it posts");
+            // Stored, so the same drop doesn't post again next run.
+            assert_eq!(baseline(&task).as_deref(), Some(reply));
+        });
+    }
+
+    #[test]
+    fn a_bare_marker_post_is_never_the_baseline() {
+        in_scratch_home(async {
+            let task = watch_with_baseline();
+            run_events(&task, "chat-1", vec![
+                serde_json::json!({ "type": "tool_use", "name": "post_to_inbox",
+                    "input": { "body": "NOTHING_CHANGED" } }),
+                serde_json::json!({ "type": "delta", "text": "Posted it to your inbox." }),
+                serde_json::json!({ "type": "done" }),
+            ]).await;
             assert_eq!(baseline(&task).as_deref(), Some("The Lisbon flight is €412."));
         });
     }
