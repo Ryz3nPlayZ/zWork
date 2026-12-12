@@ -435,6 +435,8 @@ export interface ScheduledTask {
   notify_channel: string; // "inbox"
   model: string | null; // null = default model
   crew_id?: string;
+  /** Post to the Inbox only when the result changed since the last run. */
+  only_when_changed?: boolean;
   created_at: number;
   updated_at: number;
   last_run_at: number | null;
@@ -1130,6 +1132,7 @@ export const api = {
     trigger_type?: "time" | "email";
     email_from?: string;
     email_subject_contains?: string;
+    only_when_changed?: boolean;
   }) =>
     localFetch("/api/schedules", {
       method: "POST",
@@ -1151,6 +1154,7 @@ export const api = {
       trigger_type?: "time" | "email";
       email_from?: string | null;
       email_subject_contains?: string | null;
+      only_when_changed?: boolean;
     },
   ) =>
     localFetch(`/api/schedules/${id}`, {
