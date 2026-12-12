@@ -110,6 +110,7 @@ mod crash;
 mod secretstore;
 mod settings;
 mod chatstore;
+mod sqlite_schema;
 mod cards;
 mod skills;
 mod skills_store;
@@ -355,6 +356,7 @@ async fn run() {
         .route("/api/uploads/:filename", get(server::get_upload))
         .route("/api/files/open", post(fileopen::open_file))
         .route("/api/logs/send", post(logs_report::send_logs))
+        .route("/api/errors/render", post(error_reports::render_handler))
         .route("/api/logs/open", post(logs_report::open_log_folder))
         .route("/api/files/stat", post(fileopen::stat_files))
         .route("/api/files/output-image", post(fileopen::output_file))

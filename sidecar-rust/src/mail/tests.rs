@@ -188,3 +188,54 @@ async fn sign_in_then_full_and_incremental_sync() {
         None => std::env::remove_var("ZWORK_HOME"),
     }
 }
+
+/// Disconnecting the Google sign-in while Gmail is also connected in
+/// Connected apps: the sign-in goes, the connection's mailbox stays paused
+/// (it would sync right back in otherwise), and the cache is empty. When
+/// zWork Cloud can't be asked, the mailbox is still noted as paused.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn disconnecting_with_both_routes_leaves_the_connection_paused() {
+    let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_home = std::env::var_os("ZWORK_HOME");
+    let home = std::env::temp_dir().join(format!("zwork-mail-both-{}", uuid::Uuid::new_v4()));
+    std::env::set_var("ZWORK_HOME", &home);
+    // Nothing listens here, so the revoke call and zWork Cloud both fail fast.
+    std::env::set_var("ZWORK_GOOGLE_REVOKE_URL", "http://127.0.0.1:9/revoke");
+    std::env::set_var("ZWORK_CLOUD_API_BASE", "http://127.0.0.1:9");
+    let sign_in = || {
+        crate::secretstore::set_api_key(auth::REFRESH_TOKEN_KEY, "rt-test");
+        auth::save_account(&auth::Account { email: "me@example.com".into(), ..Default::default() });
+    };
+
+    // Both routes set up and syncing.
+    sign_in();
+    connector::pause_before_sign_out("me@example.com", Some(true));
+    connector::update_account(|a| a.paused = false);
+    let _ = disconnect_handler().await;
+    assert!(auth::account().is_none(), "signed out");
+    assert!(connector::account().expect("kept").paused, "the connection's mailbox waits for Sync now");
+    assert_eq!(store::count(), 0);
+
+    // Signed in only, Connected apps set up, zWork Cloud unreachable.
+    connector::forget();
+    let mut s = crate::settings::Settings::default();
+    s.api_keys.insert("zwork_router".into(), "test-only".into());
+    crate::settings::save(&mut s);
+    connector::remember(&json!({})); // "couldn't ask", without waiting a minute
+    sign_in();
+    let _ = disconnect_handler().await;
+    assert!(auth::account().is_none());
+    let a = connector::account().expect("noted");
+    assert!(a.paused);
+    assert_eq!(a.email, "me@example.com");
+
+    for key in ["ZWORK_GOOGLE_REVOKE_URL", "ZWORK_CLOUD_API_BASE"] {
+        std::env::remove_var(key);
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    match prev_home {
+        Some(p) => std::env::set_var("ZWORK_HOME", p),
+        None => std::env::remove_var("ZWORK_HOME"),
+    }
+}

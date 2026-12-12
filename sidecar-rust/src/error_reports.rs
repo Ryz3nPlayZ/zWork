@@ -140,6 +140,55 @@ pub fn report_crash(message: &str, location: &str) {
     send("crash", "", &crash_summary(message), &format!(" at {place}"));
 }
 
+/// A screen crash (a React render error, sent by the ErrorBoundary): the
+/// error text up to its first quote, and the nearest component name when it
+/// looks like one. JS errors quote values ("reading 'title'") and English
+/// apostrophes pair up wrongly with quotes, so everything from the first
+/// quote mark goes, not just the quoted parts.
+pub fn render_summary(message: &str, component: &str) -> (String, String) {
+    let message: String = message.chars().take(1000).collect();
+    let component = component.trim();
+    let named = !component.is_empty()
+        && component.len() <= 60
+        && component.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    let suffix = if named { format!(" in {component}") } else { String::new() };
+    let message = without_http_body(&message);
+    let head = message.split(['`', '"', '\'', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}']).next().unwrap_or("");
+    (head.trim().to_string(), suffix)
+}
+
+/// The app's API calls fail as "500 Internal Server Error: <response body>"
+/// (optionally after "Error: "), and a body can be prose the scrubber keeps.
+/// Keep the status, drop the body.
+fn without_http_body(message: &str) -> &str {
+    let skip = match message.split_once(": ") {
+        Some((name, _)) if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()) => name.len() + 2,
+        _ => 0,
+    };
+    let rest = message[skip..].as_bytes();
+    let status = rest.len() >= 3 && rest[..3].iter().all(u8::is_ascii_digit) && rest.get(3).is_none_or(|b| *b == b' ' || *b == b':');
+    match message[skip..].find(": ") {
+        Some(i) if status => message[..skip + i].trim_end(),
+        _ => message,
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct RenderCrash {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    component: String,
+}
+
+/// `POST /api/errors/render` → 204. Sent as kind `crash` from provider
+/// `screen`, a kind the cloud already takes.
+pub async fn render_handler(axum::Json(r): axum::Json<RenderCrash>) -> axum::http::StatusCode {
+    let (message, suffix) = render_summary(&r.message, &r.component);
+    send("crash", "screen", &message, &suffix);
+    axum::http::StatusCode::NO_CONTENT
+}
+
 fn send(kind: &str, provider: &str, message: &str, suffix: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
     let mut settings = crate::settings::load();
@@ -227,6 +276,29 @@ mod tests {
         assert!(!t.allow("one-more", now), "over the hourly total");
         let later = now + Duration::from_secs(3601);
         assert!(t.allow("a", later), "a new hour starts over");
+    }
+
+    #[test]
+    fn screen_crashes_drop_quoted_text_and_odd_component_names() {
+        let (m, s) = render_summary("TypeError: can't read 'my secret plan' of undefined", "ChatView");
+        assert_eq!(m, "TypeError: can");
+        let (m, _) = render_summary("TypeError: Cannot read properties of undefined (reading 'Dear Ana')", "");
+        assert_eq!(m, "TypeError: Cannot read properties of undefined (reading");
+        assert_eq!(s, " in ChatView");
+        let (m, s) = render_summary("Error: Minified React error #31", "x (http://a/b.js)");
+        assert_eq!(m, "Error: Minified React error #31");
+        assert_eq!(s, "", "not a component name");
+        assert!(render_summary(&"y".repeat(5000), "").0.chars().count() <= 1000);
+    }
+
+    #[test]
+    fn api_failures_keep_the_status_and_drop_the_response_body() {
+        let msg = |m: &str| render_summary(m, "").0;
+        assert_eq!(msg("Error: 500 Internal Server Error: Dear Ana, your contract draft failed"), "Error: 500 Internal Server Error");
+        assert_eq!(msg("Error: 404 : no crew member named Bob"), "Error: 404");
+        assert_eq!(msg("422 Unprocessable Entity: bad body"), "422 Unprocessable Entity");
+        assert_eq!(msg("TypeError: x is undefined: really"), "TypeError: x is undefined: really", "not an HTTP status");
+        assert_eq!(msg("Error: 5000 rows: too many"), "Error: 5000 rows: too many", "not a status code");
     }
 
     #[test]

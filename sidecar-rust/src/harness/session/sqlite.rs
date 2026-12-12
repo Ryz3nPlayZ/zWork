@@ -24,6 +24,9 @@ use super::types::{
 };
 use super::values::{lane_config, lane_state, Addr, ListElement, ListReadOptions, StoredValue};
 
+/// Schema steps in order; see `sqlite_schema`. Add new steps at the end.
+const MIGRATIONS: &[&str] = &[SCHEMA];
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS entries (
@@ -172,16 +175,18 @@ fn now_ms() -> u64 {
 
 impl SqliteStorage {
     pub fn open(path: &Path) -> SessionResult<Self> {
-        let conn = Connection::open(path).map_err(|e| SessionError::Storage(e.to_string()))?;
+        let mut conn = Connection::open(path).map_err(|e| SessionError::Storage(e.to_string()))?;
+        // Another process (a worker, the search index) may hold the write lock briefly.
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| SessionError::Storage(e.to_string()))?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA case_sensitive_like = ON;")
             .map_err(|e| SessionError::Storage(e.to_string()))?;
-        conn.execute_batch(SCHEMA).map_err(|e| SessionError::Storage(e.to_string()))?;
+        crate::sqlite_schema::migrate(&mut conn, "session", MIGRATIONS).map_err(SessionError::Storage)?;
         Ok(SqliteStorage { conn: Mutex::new(conn) })
     }
 
     pub fn in_memory() -> SessionResult<Self> {
-        let conn = Connection::open_in_memory().map_err(|e| SessionError::Storage(e.to_string()))?;
-        conn.execute_batch(SCHEMA).map_err(|e| SessionError::Storage(e.to_string()))?;
+        let mut conn = Connection::open_in_memory().map_err(|e| SessionError::Storage(e.to_string()))?;
+        crate::sqlite_schema::migrate(&mut conn, "session", MIGRATIONS).map_err(SessionError::Storage)?;
         Ok(SqliteStorage { conn: Mutex::new(conn) })
     }
 
@@ -888,6 +893,30 @@ mod tests {
             .fork(&ForkOptions::Branch { branch: "main".into(), entry_id: Some("b".into()), before: false, id: None })
             .unwrap();
         assert_fork_invariants(&dest).unwrap();
+    }
+
+    #[test]
+    fn a_session_file_from_a_newer_zwork_is_refused_not_rewritten() {
+        let path = std::env::temp_dir().join(format!("zwork-newer-{}.sqlite", uuid::Uuid::new_v4().simple()));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE future (z TEXT); PRAGMA user_version = 99;").unwrap();
+        }
+        let err = SqliteStorage::open(&path).err().expect("newer file must not open");
+        assert!(err.to_string().contains("newer version of zWork"), "{err}");
+        let conn = Connection::open(&path).unwrap();
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'entries'", [], |r| r.get(0)).unwrap();
+        assert_eq!((v, tables), (99, 0));
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_fresh_session_file_is_stamped_with_the_current_version() {
+        let s = SqliteStorage::in_memory().unwrap();
+        let v: i64 = s.conn.lock().unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, MIGRATIONS.len() as i64);
     }
 
     #[test]

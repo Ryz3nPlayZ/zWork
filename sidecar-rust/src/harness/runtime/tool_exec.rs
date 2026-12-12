@@ -377,7 +377,7 @@ pub fn create_tool_result_message(call: &FinalizedToolCall) -> ToolResultMessage
     ToolResultMessage {
         tool_call_id: call.tool_call.id.clone(),
         tool_name: call.tool_call.name.clone(),
-        content: call.result.content.clone(),
+        content: crate::harness::types::sanitize_tool_content(&call.result.content),
         details: (!call.result.details.is_null()).then(|| call.result.details.clone()),
         usage: call.result.usage.clone(),
         is_error: call.is_error,

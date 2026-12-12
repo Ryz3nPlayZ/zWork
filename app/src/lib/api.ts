@@ -437,6 +437,8 @@ export interface ScheduledTask {
   notify_channel: string; // "inbox"
   model: string | null; // null = default model
   crew_id?: string;
+  /** Post to the Inbox only when the result changed since the last run. */
+  only_when_changed?: boolean;
   created_at: number;
   updated_at: number;
   last_run_at: number | null;
@@ -466,8 +468,12 @@ export interface InboxItem {
 // --- Mail cache, Today and Notes ---
 
 export interface MailStatus {
-  /** This build knows zWork's Google OAuth client. */
+  /** Mail can work here: zWork's own Google sign-in, or Gmail through Connected apps (zWork Cloud). */
   configured: boolean;
+  /** zWork's own Google sign-in is available; otherwise Mail follows Gmail in Connected apps. */
+  sign_in: boolean;
+  /** Where the cached mail comes from. */
+  source: "google" | "connection" | null;
   connected: boolean;
   email: string | null;
   paused: boolean;
@@ -909,6 +915,16 @@ export const api = {
     return body.code as string;
   },
 
+  /** Reports a screen crash (a React render error) to the error reports.
+   *  The backend drops it when error reports are off in Settings. */
+  reportScreenCrash: async (crash: { message: string; component: string }) => {
+    await localFetch("/api/errors/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(crash),
+    });
+  },
+
   /** Opens the folder that holds zWork's log files. */
   openLogFolder: async () => {
     const r = await localFetch("/api/logs/open", { method: "POST" });
@@ -1131,6 +1147,7 @@ export const api = {
     trigger_type?: "time" | "email";
     email_from?: string;
     email_subject_contains?: string;
+    only_when_changed?: boolean;
   }) =>
     localFetch("/api/schedules", {
       method: "POST",
@@ -1152,6 +1169,7 @@ export const api = {
       trigger_type?: "time" | "email";
       email_from?: string | null;
       email_subject_contains?: string | null;
+      only_when_changed?: boolean;
     },
   ) =>
     localFetch(`/api/schedules/${id}`, {
