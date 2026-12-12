@@ -12,6 +12,7 @@
 //! requests by id, answers the few server→client requests a tool-only client
 //! needs (`ping`, `roots/list`), and records `tools/list_changed`.
 
+use crate::http_body::{self, CappedBody};
 use super::config::TransportSpec;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -585,7 +586,7 @@ async fn post_streamable(shared: &Shared, client: &reqwest::Client, url: &str, h
         return shared.close("the server ended the session");
     }
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp.error_text().await;
         return fail(RpcError::Http(status.as_u16(), body.chars().take(300).collect()));
     }
     if status.as_u16() == 202 || status.as_u16() == 204 {
@@ -611,7 +612,7 @@ async fn post_streamable(shared: &Shared, client: &reqwest::Client, url: &str, h
         // Stream closed; anything still waiting on this POST never got an answer.
         fail(RpcError::Transport("the server closed the response stream early".into()));
     } else {
-        match resp.json::<Value>().await {
+        match resp.json_capped::<Value>(http_body::LARGE).await {
             Ok(msg) => shared.dispatch(msg),
             Err(e) => fail(RpcError::Transport(format!("unreadable response from {url}: {e}"))),
         }
@@ -631,7 +632,7 @@ async fn legacy_sse(url: &str, headers: &BTreeMap<String, String>, timeout: Dura
         .map_err(|e| format!("could not reach {url}: {e}"))?;
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
-        return Err(RpcError::Http(status, resp.text().await.unwrap_or_default().chars().take(300).collect()).to_string());
+        return Err(RpcError::Http(status, resp.error_text().await.chars().take(300).collect()).to_string());
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();

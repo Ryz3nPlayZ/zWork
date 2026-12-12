@@ -15,6 +15,11 @@ use rusqlite::{Connection, TransactionBehavior};
 /// processes opening the same file can't both run the same step.
 pub fn migrate(conn: &mut Connection, what: &str, migrations: &[&str]) -> Result<(), String> {
     let known = migrations.len() as i64;
+    // Already current (every open but the first): skip the write lock, so
+    // opening doesn't wait behind another process's writes.
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())? == known {
+        return Ok(());
+    }
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let found: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
@@ -109,6 +114,22 @@ mod tests {
         migrate(&mut b, "test", STEPS).unwrap();
         assert_eq!(version(&b), 2);
         drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_current_file_opens_while_another_holds_the_write_lock() {
+        let dir = std::env::temp_dir().join(format!("zwork-migrate-current-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let mut a = Connection::open(&path).unwrap();
+        migrate(&mut a, "test", STEPS).unwrap();
+        let mut b = Connection::open(&path).unwrap();
+        let tx = b.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        // No busy timeout on a: taking the write lock would fail at once.
+        assert_eq!(migrate(&mut a, "test", STEPS), Ok(()));
+        drop(tx);
+        drop((a, b));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

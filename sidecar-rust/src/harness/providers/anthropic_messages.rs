@@ -7,6 +7,7 @@
 //! prompt caching, adaptive + budget thinking, redacted thinking replay,
 //! signature deltas, and the exact stop-reason mapping.
 
+use crate::http_body::CappedBody;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -829,7 +830,7 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
                             .iter()
                             .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
                             .collect();
-                        let body_txt = resp.text().await.unwrap_or_default();
+                        let body_txt = resp.error_text().await;
                         return Err(ProviderError {
                             status: Some(status.as_u16()),
                             message: status.canonical_reason().unwrap_or("HTTP error").to_string(),

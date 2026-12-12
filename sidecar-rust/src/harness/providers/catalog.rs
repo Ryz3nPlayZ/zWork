@@ -7,6 +7,7 @@
 //! adapters ([`Api`]). A snapshot is embedded in the binary (offline / first
 //! launch); [`refresh_if_stale`] swaps in a fresh copy at most once a day.
 
+use crate::http_body::{self, CappedBody};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -377,7 +378,7 @@ pub async fn refresh_if_stale() {
             .await
             .ok()?;
         resp.status().is_success().then_some(())?;
-        resp.text().await.ok()
+        resp.text_capped(http_body::LARGE).await.ok()
     }
     .await;
     let Some(body) = body else {

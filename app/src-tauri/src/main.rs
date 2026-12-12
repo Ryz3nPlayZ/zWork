@@ -71,6 +71,38 @@ struct BackendState {
     /// When the current child was last spawned. Used to avoid killing a
     /// freshly started backend before it has time to bind to the port.
     spawned_at: Option<Instant>,
+    /// Set once zWork is quitting, so a backend that exits then stays down.
+    quitting: bool,
+    /// Respawns in a row after the backend exited on its own soon after starting.
+    crash_respawns: u32,
+}
+
+impl BackendState {
+    fn new() -> Self {
+        BackendState { child: None, spawned_at: None, quitting: false, crash_respawns: 0 }
+    }
+}
+
+/// Waits before each respawn after the backend exits on its own. After the
+/// last one it stays down: the window shows its usual "can't reach" error, and
+/// a request from the window (ensure_backend / restart_backend) can still start it.
+const RESPAWN_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30)];
+
+/// A backend that ran this long before exiting wasn't crash-looping, so the
+/// backoff starts over.
+const RESPAWN_RESET_AFTER: Duration = Duration::from_secs(120);
+
+/// What to do when the backend exits on its own. Returns the wait before a
+/// respawn (None: stay down) and the new count of crash respawns.
+fn respawn_plan(quitting: bool, crash_respawns: u32, lived: Option<Duration>) -> (Option<Duration>, u32) {
+    if quitting {
+        return (None, crash_respawns);
+    }
+    let so_far = if lived.is_some_and(|l| l >= RESPAWN_RESET_AFTER) { 0 } else { crash_respawns };
+    match RESPAWN_DELAYS.get(so_far as usize) {
+        Some(d) => (Some(*d), so_far + 1),
+        None => (None, so_far),
+    }
 }
 
 /// Managed handle to the Python or packaged backend process.
@@ -177,6 +209,39 @@ const FORCED_RESTART_GRACE: Duration = Duration::from_secs(20);
 fn is_timeout(e: &std::io::Error) -> bool {
     // Windows reports a read timeout as TimedOut, Unix as WouldBlock.
     matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+}
+
+#[cfg(test)]
+mod respawn_tests {
+    use super::*;
+
+    #[test]
+    fn backs_off_then_gives_up() {
+        let quick = Some(Duration::from_secs(3));
+        let mut count = 0;
+        let mut waits = vec![];
+        for _ in 0..4 {
+            let (wait, c) = respawn_plan(false, count, quick);
+            waits.push(wait.map(|w| w.as_secs()));
+            count = c;
+        }
+        assert_eq!(waits, vec![Some(1), Some(5), Some(30), None]);
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn a_long_run_starts_the_backoff_over() {
+        assert_eq!(respawn_plan(false, 3, Some(Duration::from_secs(600))), (Some(Duration::from_secs(1)), 1));
+        // Unknown start time counts as a quick exit.
+        assert_eq!(respawn_plan(false, 3, None), (None, 3));
+    }
+
+    #[test]
+    fn never_respawns_while_quitting() {
+        for count in 0..4 {
+            assert_eq!(respawn_plan(true, count, Some(Duration::from_secs(600))).0, None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -392,8 +457,22 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
                 append_log(&format!("Packaged backend output stream closed pid={pid}"));
                 if let Some(backend) = app_handle.try_state::<Backend>() {
                     if let Ok(mut guard) = backend.0.lock() {
+                        // Only the current child counts: a restart or quit takes the
+                        // child out of the state before stopping it, so those never respawn.
                         if guard.child.as_ref().map(|c| c.pid()) == Some(pid) {
                             guard.child = None;
+                            let lived = guard.spawned_at.map(|t| t.elapsed());
+                            let (wait, count) = respawn_plan(guard.quitting, guard.crash_respawns, lived);
+                            guard.crash_respawns = count;
+                            match wait {
+                                Some(wait) => {
+                                    append_log(&format!("Backend exited on its own; starting it again in {}s ({count}/{})", wait.as_secs(), RESPAWN_DELAYS.len()));
+                                    let app = app_handle.clone();
+                                    std::thread::spawn(move || respawn_after(app, wait));
+                                }
+                                None if !guard.quitting => append_log("Backend keeps exiting; leaving it stopped until the window asks for it"),
+                                None => {}
+                            }
                         }
                     }
                 }
@@ -404,6 +483,25 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
             append_log(&format!("Packaged sidecar spawn failed: {err}"));
             None
         }
+    }
+}
+
+/// The delayed half of a respawn. Skips it if zWork started quitting or
+/// something else (the window, the watchdog) already started a backend.
+fn respawn_after(app: tauri::AppHandle, wait: Duration) {
+    std::thread::sleep(wait);
+    let Some(backend) = app.try_state::<Backend>() else { return };
+    let Ok(mut guard) = backend.0.lock() else { return };
+    if guard.quitting || guard.child.is_some() {
+        return;
+    }
+    if backend_health(&sidecar_token(&app)) == Health::Healthy {
+        return;
+    }
+    kill_stale_on_port(8787);
+    guard.child = spawn_backend(&app);
+    if guard.child.is_some() {
+        guard.spawned_at = Some(Instant::now());
     }
 }
 
@@ -588,6 +686,10 @@ fn start_backend_watchdog(app: tauri::AppHandle) {
                     std::thread::sleep(Duration::from_secs(3));
                     if backend_health(&token) == Health::Healthy {
                         append_log("Backend watchdog: second health check passed, backend is alive");
+                    } else if backend.0.lock().is_ok_and(|g| g.quitting || (g.child.is_none() && g.crash_respawns > 0)) {
+                        // Quitting, or the backend exited on its own and the respawn
+                        // backoff owns it (waiting, or gave up): restarting here would
+                        // skip the backoff and loop every 30s. The window can still ask.
                     } else {
                         append_log("Backend watchdog: second health check failed, restarting backend");
                         let _ = ensure_backend_running(&app, &backend, false);
@@ -1274,9 +1376,123 @@ fn allow_speech_recognition(webview: *mut std::ffi::c_void) {
     }
 }
 
+/// host-crashes.jsonl rolls over to host-crashes.old.jsonl past this size.
+const HOST_CRASH_LOG_CAP: u64 = 1_000_000;
+/// Byte limits per field, so one record can't blow the cap by itself.
+const HOST_CRASH_BACKTRACE_MAX: usize = 16_000;
+const HOST_CRASH_TEXT_MAX: usize = 4_000;
+
+/// The first `max` bytes of `s`, cut back to a char boundary.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// One crash record as a JSON line. Only what the panic itself says: no
+/// environment variables or launch arguments, which can hold keys.
+fn host_crash_line(ts_secs: u64, thread: &str, message: &str, location: &str, backtrace: &str) -> String {
+    let record = serde_json::json!({
+        "ts": ts_secs.to_string(),
+        "kind": "panic",
+        "process": "tauri-host",
+        "thread": cut(thread, HOST_CRASH_TEXT_MAX),
+        "message": cut(message, HOST_CRASH_TEXT_MAX),
+        "location": cut(location, HOST_CRASH_TEXT_MAX),
+        "backtrace": cut(backtrace, HOST_CRASH_BACKTRACE_MAX),
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    format!("{record}\n")
+}
+
+/// Appends `line`, first moving a file that would pass `cap` to `<name>.old.jsonl`
+/// (replacing the previous one), so the log never grows past about 2 × cap on disk.
+/// If that move fails (say the old file is locked), the file starts over instead.
+fn append_capped(path: &std::path::Path, line: &str, cap: u64) {
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let roll = size > 0 && size + line.len() as u64 > cap;
+    let start_over = roll && std::fs::rename(path, path.with_extension("old.jsonl")).is_err();
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true);
+    if start_over {
+        open.write(true).truncate(true);
+    } else {
+        open.append(true);
+    }
+    if let Ok(mut f) = open.open(path) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod host_crash_log_tests {
+    use super::*;
+
+    #[test]
+    fn a_record_carries_message_location_and_version_only() {
+        let line = host_crash_line(42, "main", "boom", "src/main.rs:1:2", &"x".repeat(50_000));
+        assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["message"], "boom");
+        assert_eq!(v["location"], "src/main.rs:1:2");
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["backtrace"].as_str().unwrap().len(), HOST_CRASH_BACKTRACE_MAX);
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["backtrace", "kind", "location", "message", "process", "thread", "ts", "version"]);
+    }
+
+    #[test]
+    fn huge_fields_are_cut_by_bytes_on_a_char_boundary() {
+        // 3-byte chars: a char count would let 3x the bytes through.
+        let wide = "\u{20AC}".repeat(100_000);
+        let line = host_crash_line(1, &wide, &wide, &wide, &wide);
+        assert!(line.len() < HOST_CRASH_BACKTRACE_MAX + 3 * HOST_CRASH_TEXT_MAX + 500, "{}", line.len());
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let msg = v["message"].as_str().unwrap();
+        assert!(msg.len() <= HOST_CRASH_TEXT_MAX && msg.len() > HOST_CRASH_TEXT_MAX - 3);
+        assert!(v["backtrace"].as_str().unwrap().len() <= HOST_CRASH_BACKTRACE_MAX);
+        assert_eq!(cut("ab\u{20AC}", 3), "ab");
+    }
+
+    #[test]
+    fn a_failed_roll_over_starts_the_file_over() {
+        let dir = std::env::temp_dir().join(format!("zwork-host-crash-{}", uuid::Uuid::new_v4().simple()));
+        // A non-empty folder where the old file goes makes the rename fail.
+        std::fs::create_dir_all(dir.join("host-crashes.old.jsonl").join("x")).unwrap();
+        let path = dir.join("host-crashes.jsonl");
+        std::fs::write(&path, "a".repeat(990)).unwrap();
+        append_capped(&path, "new record\n", 1_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new record\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_rolls_over_at_the_cap() {
+        let dir = std::env::temp_dir().join(format!("zwork-host-crash-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("host-crashes.jsonl");
+        let old = dir.join("host-crashes.old.jsonl");
+        let line = format!("{}\n", "a".repeat(99));
+        for _ in 0..10 {
+            append_capped(&path, &line, 1_000);
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1_000, "fits exactly");
+        assert!(!old.exists());
+        append_capped(&path, "new\n", 1_000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        assert_eq!(std::fs::metadata(&old).unwrap().len(), 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn main() {
     // Install a panic hook so a crash in the Tauri host process (the GUI
     // itself, not the sidecar) is captured to <data>/host-crashes.jsonl
+    // (next to backend.log, capped at about 1 MB; Send logs includes this file,
+    // not the rolled-over host-crashes.old.jsonl)
     // instead of vanishing. Chains to the default hook so stderr output is
     // preserved. This is the foundation any future Sentry/minidump sink
     // plugs into. Must run before anything that can panic.
@@ -1296,37 +1512,15 @@ fn main() {
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_default();
             let thread = std::thread::current();
-            let thread_name = thread.name().unwrap_or("<unnamed>").to_string();
-            let backtrace = format!("{}", std::backtrace::Backtrace::force_capture());
-            // RFC3339-ish timestamp without a chrono dep. std::time gives unix
-            // seconds; we format the UTC wall-clock via SystemTime + a manual
-            // breakdown only if needed — for crash logs, unix + local iso is fine.
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
             let ts_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let record = serde_json::json!({
-                "ts": format!("{ts_secs}"),
-                "kind": "panic",
-                "process": "tauri-host",
-                "thread": thread_name,
-                "message": msg,
-                "location": location,
-                "backtrace": backtrace,
-                "version": env!("CARGO_PKG_VERSION"),
-            });
-            if let Ok(line) = serde_json::to_string(&record) {
-                let dir = zwork_data_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join("host-crashes.jsonl");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
-                }
-            }
+            let line = host_crash_line(ts_secs, thread.name().unwrap_or("<unnamed>"), &msg, &location, &backtrace);
+            let dir = zwork_data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            append_capped(&dir.join("host-crashes.jsonl"), &line, HOST_CRASH_LOG_CAP);
             prev(info);
         }));
     }
@@ -1485,7 +1679,7 @@ fn main() {
 
             Ok(())
         })
-        .manage(Backend(Mutex::new(BackendState { child: None, spawned_at: None })))
+        .manage(Backend(Mutex::new(BackendState::new())))
         .manage(SidecarToken(uuid::Uuid::new_v4().to_string()))
         .build(tauri::generate_context!())
         .expect("error while building zWork");
@@ -1516,6 +1710,7 @@ fn main() {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             if let Some(backend) = app_handle.try_state::<Backend>() {
                 if let Ok(mut guard) = backend.0.lock() {
+                    guard.quitting = true;
                     if let Some(child) = guard.child.take() {
                         child.shutdown("zWork is quitting");
                         eprintln!("[zwork] backend stopped");

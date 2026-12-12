@@ -337,9 +337,11 @@ jobs:
           [ -f binaries/cua-driver ] || { echo '#!/bin/sh' > binaries/cua-driver; chmod +x binaries/cua-driver; }
           [ -f zWork-Skills/.placeholder ] || echo 'CI placeholder — real skills staged by prepare-bundle.cjs' > zWork-Skills/.placeholder
           [ -f CuaDriver.app/Contents/MacOS/cua-driver ] || { echo '#!/bin/sh' > CuaDriver.app/Contents/MacOS/cua-driver; chmod +x CuaDriver.app/Contents/MacOS/cua-driver; }
-      - name: cargo check
+      # cargo test also type-checks, and runs the desktop shell's unit tests
+      # (health probe, backend respawn backoff), which nothing else runs.
+      - name: cargo test
         working-directory: ./app/src-tauri
-        run: cargo check
+        run: cargo test
 
   tauri-windows:
     # The desktop shell has Windows-only code (taskkill, CREATE_NO_WINDOW,

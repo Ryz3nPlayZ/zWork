@@ -18,6 +18,7 @@
 //! at request time. A model missing from that price table stores NULL, so the
 //! finance payload reports how much traffic is unpriced instead of hiding it.
 
+use crate::http_body::{self, CappedBody};
 use super::{compute_current_mrr, ensure_owner_or_service, tier_monthly_price, AdminDaysQuery, AppState};
 use axum::{
     extract::{Json, Path, Query, State},
@@ -576,7 +577,7 @@ async fn fetch_github(state: &AppState) -> Result<GithubSummary, String> {
         .map_err(|e| format!("GitHub repo request failed: {e}"))?
         .error_for_status()
         .map_err(|e| format!("GitHub repo request: {e}"))?
-        .json()
+        .json_capped(http_body::API)
         .await
         .map_err(|e| format!("GitHub repo JSON: {e}"))?;
 
@@ -588,7 +589,7 @@ async fn fetch_github(state: &AppState) -> Result<GithubSummary, String> {
             .map_err(|e| format!("GitHub releases request failed: {e}"))?
             .error_for_status()
             .map_err(|e| format!("GitHub releases request: {e}"))?
-            .json()
+            .json_capped(http_body::API)
             .await
             .map_err(|e| format!("GitHub releases JSON: {e}"))?;
         let n = batch.len();
