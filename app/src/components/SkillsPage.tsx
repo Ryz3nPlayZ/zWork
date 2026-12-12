@@ -666,7 +666,16 @@ function SkillDetail({
 
   let action: React.ReactNode = null;
   if (detail) {
-    if (installed?.from_store) {
+    if (installed?.from_store && installed.update) {
+      action = (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button disabled={busy} onClick={() => void remove()}>Remove</Button>
+          <Button variant="primary" disabled={busy} onClick={() => void add()} icon={busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}>
+            {busy ? "Updating" : "Update"}
+          </Button>
+        </div>
+      );
+    } else if (installed?.from_store) {
       action = <Button disabled={busy} onClick={() => void remove()}>Remove</Button>;
     } else if (installed) {
       action = <Badge tone="success">Already in zWork</Badge>;
@@ -698,7 +707,7 @@ function SkillDetail({
               <h1 className="text-[24px] font-semibold tracking-tight text-ink">{title}</h1>
               <p className="flex flex-wrap items-center gap-3 text-[13px] text-ink-muted">
                 Shared by {skill.source.split("/")[0]} on skills.sh
-                {installed?.from_store && <Badge tone="success">Added</Badge>}
+                {installed?.from_store && (installed.update ? <Badge tone="info">Update available</Badge> : <Badge tone="success">Added</Badge>)}
               </p>
             </div>
             {action}

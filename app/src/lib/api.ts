@@ -637,7 +637,8 @@ export interface StoreSkillDetail {
   truncated: boolean;
   files: string[];
   scripts: number;
-  installed: { source: string; from_store: boolean } | null;
+  /** update: skills.sh now has a different version than the one added. */
+  installed: { source: string; from_store: boolean; update?: boolean } | null;
 }
 
 export interface OnboardingStatus {
