@@ -64,6 +64,10 @@ pub struct Settings {
     pub account_tier: String,
     #[serde(default)]
     pub profile: Profile,
+    /// Defaults standing in for a settings.json that couldn't be read. save()
+    /// refuses these, so they never replace the user's file. Never stored.
+    #[serde(skip)]
+    pub loaded_unreadable: bool,
 }
 
 /// What the user tells zWork about themselves in Settings → Profile.
@@ -162,27 +166,20 @@ impl Default for Settings {
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
             profile: Profile::default(),
+            loaded_unreadable: false,
         }
     }
 }
 
-/// Set while the last load() couldn't read settings.json (locked, no
-/// permission). save() refuses then: it would write defaults over the user's file.
-static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// One save at a time, so two writers can't interleave the keys and the file.
 static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn load() -> Settings {
-    use std::sync::atomic::Ordering;
     let mut data: Settings = match crate::paths::read_json_or_set_aside(&settings_path()) {
-        Ok(d) => {
-            UNREADABLE.store(false, Ordering::SeqCst);
-            d
-        }
+        Ok(d) => d,
         Err(e) => {
             tracing::warn!("settings.json could not be read ({}); using defaults and not saving over it", e.kind());
-            UNREADABLE.store(true, Ordering::SeqCst);
-            Settings::default()
+            Settings { loaded_unreadable: true, ..Settings::default() }
         }
     };
     
@@ -215,8 +212,8 @@ pub fn load() -> Settings {
 
 pub fn save(settings: &mut Settings) {
     let _lock = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if UNREADABLE.load(std::sync::atomic::Ordering::SeqCst) {
-        tracing::warn!("settings.json could not be read when zWork loaded it; not saving over it");
+    if settings.loaded_unreadable {
+        tracing::warn!("these settings are defaults standing in for an unreadable settings.json; not saving over it");
         return;
     }
     if (settings.telemetry_enabled || settings.error_reports_enabled) && settings.telemetry_install_id.is_empty() {
@@ -997,16 +994,26 @@ mod damaged_file_tests {
             }
             secretstore::set_api_key("openai", "sk-other");
             assert!(is_link("secrets.json"));
-            let mut s = load();
-            assert_eq!(s.default_model, Settings::default().default_model);
-            save(&mut s);
-            assert!(is_link("settings.json"));
-            // Once it reads again, saving works again.
+
+            // Request A loads while the file can't be read and gets defaults; request B
+            // loads after it reads again. A's save must not replace B's good file.
+            let mut a = load();
+            assert!(a.loaded_unreadable);
+            assert_eq!(a.default_model, Settings::default().default_model);
             fs::remove_file(tmp.join("settings.json")).unwrap();
-            let mut s = load();
-            s.default_model = "back".into();
-            save(&mut s);
-            assert_eq!(load().default_model, "back");
+            fs::write(tmp.join("settings.json"), r#"{"default_model":"good","api_keys":{"my-provider":""}}"#).unwrap();
+            let mut b = load();
+            assert!(!b.loaded_unreadable);
+            save(&mut a);
+            assert_eq!(load().default_model, "good");
+
+            // Keys still unreadable: the custom provider's slot stays in view and in
+            // the saved file, so its key comes back once secrets.json reads.
+            assert!(b.api_keys.contains_key("my-provider"), "{:?}", b.api_keys.keys());
+            b.default_model = "back".into();
+            save(&mut b);
+            let saved = fs::read_to_string(tmp.join("settings.json")).unwrap();
+            assert!(saved.contains("my-provider") && saved.contains("back"), "{saved}");
             fs::remove_file(tmp.join("secrets.json")).unwrap();
         }
         // No temp files left behind.

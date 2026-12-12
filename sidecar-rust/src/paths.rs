@@ -416,7 +416,8 @@ fn create_new_file(path: &Path, private: bool) -> std::io::Result<std::fs::File>
 /// Parse a JSON file that the app rewrites on every save (settings, keys).
 /// - Missing: the default.
 /// - There but won't parse (cut off mid-write, bad UTF-8, wrong shape): a copy
-///   is kept as `<name>.unreadable-<secs>-<pid>-<n>`, then the default.
+///   is kept as `<name>.unreadable-<hash of its bytes>`, then the default.
+///   The same damaged file read again keeps no second copy.
 /// - Can't be read at all (locked, no permission), or the copy can't be made:
 ///   an error. The caller must not save over the file then: it would replace
 ///   the user's data with defaults.
@@ -451,32 +452,34 @@ fn unreadable_reason(e: &serde_json::Error) -> String {
     format!("{:?} error at line {} column {}", e.classify(), e.line(), e.column())
 }
 
-/// Copy a damaged file next to itself under a name nothing else uses. Copied,
-/// not renamed: if this fails the original is still in place, and the caller
-/// refuses to save over it.
+/// Copy a damaged file next to itself, named after a hash of its bytes.
+/// Copied, not renamed: if this fails the original is still in place, and the
+/// caller refuses to save over it. One copy per distinct content, however
+/// often the file is read (settings and keys are read on most requests).
 fn keep_aside(path: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
     use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    loop {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let aside = path.with_file_name(format!("{name}.unreadable-{secs}-{}-{n}", std::process::id()));
-        match create_new_file(&aside, true) {
-            Ok(mut f) => {
-                if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
-                    drop(f);
-                    let _ = std::fs::remove_file(&aside);
-                    return Err(e);
-                }
-                return Ok(aside);
+    let hash: String = Sha256::digest(bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let aside = path.with_file_name(format!("{name}.unreadable-{hash}"));
+    match create_new_file(&aside, true) {
+        Ok(mut f) => {
+            if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+                drop(f);
+                let _ = std::fs::remove_file(&aside);
+                return Err(e);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            Ok(aside)
         }
+        // Kept by an earlier read. Only trusted if it's complete: a copy cut
+        // short by a crash would otherwise stand in for the original forever.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if std::fs::read(&aside).is_ok_and(|kept| kept == bytes) {
+                Ok(aside)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -497,14 +500,17 @@ mod read_json_tests {
     }
 
     #[test]
-    fn asides_never_overwrite_each_other() {
+    fn one_copy_per_damaged_content() {
         let dir = std::env::temp_dir().join(format!("zwork-aside-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("secrets.json");
         for bad in [&b"{\"a\":"[..], &b"\xff\xfe not utf-8"[..]] {
             std::fs::write(&path, bad).unwrap();
-            let v: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
-            assert!(v.is_empty());
+            // Read many times, as the app does: still one copy per content.
+            for _ in 0..5 {
+                let v: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+                assert!(v.is_empty());
+            }
         }
         let mut kept: Vec<Vec<u8>> = std::fs::read_dir(&dir).unwrap()
             .map(|e| e.unwrap().path())

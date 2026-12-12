@@ -108,6 +108,15 @@ pub fn load_api_keys(credentials: &HashMap<String, String>) -> HashMap<String, S
         Err(_) => (HashMap::new(), false),
     };
     let mut out = HashMap::new();
+    if !can_write {
+        // Keys unknown for now: keep every slot settings.json names (empty), so
+        // a custom provider's slot isn't dropped from the next settings save
+        // and its key shows again once secrets.json reads.
+        for (credential, legacy) in credentials {
+            out.insert(credential.clone(), legacy.clone());
+        }
+        return out;
+    }
     let mut changed = false;
     for credential in credentials.keys() {
         if let Some(val) = file_secrets.get(credential) {
