@@ -42,6 +42,8 @@ fn value_text(params: &Value) -> Result<String, String> {
 }
 
 const MISSING_VALUE: &str = "Missing 'value': what to write. To clear a cell on purpose, send an empty string \"\"";
+/// write-range takes rows, so its hint shows how to blank cells in that shape.
+const MISSING_ROWS: &str = "Missing 'value': the rows to write, like [[\"Rent\", 1200]]. To clear cells on purpose, send them empty, like [[\"\", \"\"]]";
 
 /// The rows for `write-range`: `value` is a list of rows (or that list as a
 /// JSON string). A row is a list of cell values, or one bare value for a
@@ -54,7 +56,7 @@ fn range_rows(value: Option<&Value>) -> Result<Vec<Value>, String> {
             parsed = serde_json::from_str::<Value>(s).map_err(|_| SHAPE.to_string())?;
             &parsed
         }
-        None | Some(Value::Null) => return Err(MISSING_VALUE.to_string()),
+        None | Some(Value::Null) => return Err(MISSING_ROWS.to_string()),
         Some(v) => v,
     };
     let rows = value.as_array().ok_or(SHAPE)?;
@@ -1020,8 +1022,8 @@ for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'D2', 'E
     fn range_rows_rejects_dicts_and_scalars_with_a_plain_message() {
         let rows = range_rows(Some(&json!(r#"[["a", 1], "lone", [null, true]]"#))).unwrap();
         assert_eq!(rows, vec![json!(["a", 1]), json!("lone"), json!([null, true])]);
-        assert_eq!(range_rows(None).unwrap_err(), MISSING_VALUE);
-        assert_eq!(range_rows(Some(&Value::Null)).unwrap_err(), MISSING_VALUE);
+        assert_eq!(range_rows(None).unwrap_err(), MISSING_ROWS);
+        assert_eq!(range_rows(Some(&Value::Null)).unwrap_err(), MISSING_ROWS);
         for bad in [
             json!(5),
             json!("just text"),
@@ -1061,10 +1063,17 @@ for ref in ['C1', 'B3', 'B4', 'D1', 'E1', 'F1', 'G1', 'H1', 'I1', 'J1', 'D2', 'E
             for args in [json!({}), json!({"value": null})] {
                 let mut call = json!({"type": "excel", "action": action, "path": path_s, "cell": "A1", "find": "Rent"});
                 if let Some(v) = args.get("value") { call["value"] = v.clone(); }
-                assert_eq!(execute(&call).await.unwrap_err(), MISSING_VALUE, "{action} {args}");
+                let want = if action == "write-range" { MISSING_ROWS } else { MISSING_VALUE };
+                assert_eq!(execute(&call).await.unwrap_err(), want, "{action} {args}");
             }
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        // The write-range hint's way to clear cells works.
+        let cells = format!("P = {}\nfrom openpyxl import load_workbook\nws = load_workbook(P).active\nprint([ws['A1'].value or None, ws['B1'].value or None])\n", pylit(&path_s));
+        execute(&json!({"type": "excel", "action": "write-range", "path": path_s, "cell": "A1", "value": [["Rent", 1200]]})).await.unwrap();
+        assert_eq!(run_python(&cells).await.0.trim(), "['Rent', 1200]");
+        execute(&json!({"type": "excel", "action": "write-range", "path": path_s, "cell": "A1", "value": [["", ""]]})).await.unwrap();
+        assert_eq!(run_python(&cells).await.0.trim(), "[None, None]");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
