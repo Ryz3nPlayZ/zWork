@@ -1,11 +1,81 @@
 import { useEffect, useRef, useState } from "react";
 import { useMicrophone } from "voice-glow";
+import { IS_TAURI, isWindows } from "./platform";
+
+type HostEvent = { kind: "partial" | "final"; text: string } | { kind: "error"; code: string } | { kind: "end" };
+
+/**
+ * WebView2 has no browser speech recognizer, so on Windows the desktop host
+ * runs Windows' own and sends `dictation` events. This wraps them in the
+ * browser recognizer's shape, so `useDictation` treats both alike.
+ */
+export class WindowsSpeech {
+  continuous = true;
+  interimResults = true;
+  lang = "";
+  onresult: ((e: { results: { transcript: string }[][] }) => void) | null = null;
+  onerror: ((e: { error: string }) => void) | null = null;
+  onend: (() => void) | null = null;
+  private finals: string[] = [];
+  private partial = "";
+  private unlisten: (() => void) | null = null;
+  private ended = false;
+
+  start() {
+    void (async () => {
+      try {
+        const [{ invoke }, { listen }] = await Promise.all([
+          import("@tauri-apps/api/core"),
+          import("@tauri-apps/api/event"),
+        ]);
+        const off = await listen<HostEvent>("dictation", (e) => this.handle(e.payload));
+        if (this.ended) off();
+        else this.unlisten = off;
+        await invoke("dictation_start", { lang: this.lang });
+      } catch {
+        this.handle({ kind: "error", code: "audio-capture" });
+        this.handle({ kind: "end" });
+      }
+    })();
+  }
+
+  stop() {
+    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("dictation_stop")).catch(() => {});
+  }
+
+  abort() {
+    this.stop();
+  }
+
+  handle(e: HostEvent) {
+    if (this.ended) return;
+    if (e.kind === "partial" || e.kind === "final") {
+      if (e.kind === "final") {
+        this.finals.push(e.text);
+        this.partial = "";
+      } else this.partial = e.text;
+      const results = [...this.finals, this.partial].filter(Boolean).map((transcript) => [{ transcript }]);
+      this.onresult?.({ results });
+    } else if (e.kind === "error") {
+      this.onerror?.({ error: e.code });
+    } else {
+      this.ended = true;
+      this.unlisten?.();
+      this.unlisten = null;
+      this.onend?.();
+    }
+  }
+}
 
 // The Web Speech API has no lib.dom types; WebKit only ships the prefixed name.
 const SpeechCtor: any =
-  typeof window !== "undefined" ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition : null;
+  typeof window !== "undefined"
+    ? (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition ||
+      (IS_TAURI && isWindows() ? WindowsSpeech : null)
+    : null;
 
-/** False in WebView2 (Windows) and older browsers; the mic button is hidden there. */
+/** False only in older browsers; the mic button is hidden there. */
 export const dictationSupported = !!SpeechCtor;
 
 /** The language you speak when dictating; empty = the computer's language. */

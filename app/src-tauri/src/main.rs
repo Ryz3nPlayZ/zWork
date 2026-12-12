@@ -4,6 +4,7 @@
 #[cfg(target_os = "macos")]
 #[path = "capture.rs"]
 mod capture;
+mod dictation;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -718,8 +719,9 @@ fn log_event(msg: String) {
 /// Open a macOS Privacy & Security pane in System Settings. The Settings
 /// permission UI uses this to deep-link the user to the right pane to grant
 /// CuaDriver a permission the driver's own grant flow can't reliably raise
-/// (Screen Recording). The pane name is validated; macOS opens it via `open`,
-/// other platforms resolve the name but do nothing.
+/// (Screen Recording). The pane name is validated; macOS opens it via `open`.
+/// On Windows the microphone and speech panes open the matching page of
+/// Windows Settings (the dictation hint links there); other names do nothing.
 #[tauri::command]
 fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
     let url = match pane.as_str() {
@@ -742,11 +744,50 @@ fn open_macos_privacy_pane(pane: String) -> Result<(), String> {
             .status()
             .map_err(|e| format!("failed to open System Settings: {e}"))?;
     }
+    #[cfg(windows)]
+    if let Some(page) = windows_settings_url(&pane) {
+        Command::new("explorer")
+            .arg(page)
+            .spawn()
+            .map_err(|e| format!("failed to open Windows Settings: {e}"))?;
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = url;
     }
     Ok(())
+}
+
+/// The Windows Settings page for a privacy pane, where Windows has one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_settings_url(pane: &str) -> Option<&'static str> {
+    match pane {
+        "microphone" => Some("ms-settings:privacy-microphone"),
+        "speech_recognition" => Some("ms-settings:privacy-speech"),
+        _ => None,
+    }
+}
+
+/// Start dictation with Windows' own speech recognizer; words arrive as
+/// `dictation` events. Errors on macOS and Linux, which use the browser's.
+#[tauri::command]
+fn dictation_start(app: tauri::AppHandle, lang: String) -> Result<(), String> {
+    dictation::start(app, lang)
+}
+
+#[tauri::command]
+fn dictation_stop() {
+    dictation::stop()
+}
+
+#[cfg(test)]
+mod windows_settings_tests {
+    #[test]
+    fn dictation_hints_open_the_matching_windows_settings_page() {
+        assert_eq!(super::windows_settings_url("microphone"), Some("ms-settings:privacy-microphone"));
+        assert_eq!(super::windows_settings_url("speech_recognition"), Some("ms-settings:privacy-speech"));
+        assert_eq!(super::windows_settings_url("screen_recording"), None);
+    }
 }
 
 #[tauri::command]
@@ -1488,7 +1529,9 @@ fn main() {
             get_overlay_shortcut,
             get_sidecar_token,
             get_launch_at_login,
-            set_launch_at_login
+            set_launch_at_login,
+            dictation_start,
+            dictation_stop
         ])
         .setup(|app| {
             // shortcut: the window can flash before this hide; start it hidden if anyone notices.
