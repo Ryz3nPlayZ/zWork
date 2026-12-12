@@ -645,6 +645,8 @@ pub struct SettingsPatch {
     pub api_keys: Option<std::collections::HashMap<String, String>>,
     pub provider_config: Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
     pub default_model: Option<String>,
+    /// Replaces the whole backup list.
+    pub backup_models: Option<Vec<String>>,
     pub use_claude_code_config: Option<bool>,
     pub telemetry_enabled: Option<bool>,
     pub error_reports_enabled: Option<bool>,
@@ -679,6 +681,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
 
     if let Some(dm) = patch.default_model {
         s.default_model = dm;
+    }
+    if let Some(list) = patch.backup_models {
+        s.backup_models = crate::harness::fallback::clean_list(list);
     }
     if let Some(ucc) = patch.use_claude_code_config {
         s.use_claude_code_config = ucc;
@@ -723,6 +728,7 @@ pub struct SettingsPublic {
     pub api_keys: HashMap<String, String>,
     pub provider_config: HashMap<String, HashMap<String, String>>,
     pub custom_models: Vec<settings::CustomModel>,
+    pub backup_models: Vec<String>,
     pub telegram_chat_id: String,
     pub account_tier: String,
     pub profile: settings::Profile,
