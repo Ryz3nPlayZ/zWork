@@ -85,6 +85,32 @@ pub fn turn_context_block(turn: u32, max_turns: u32, cwd: &str) -> String {
     block
 }
 
+/// The step count for one request in the middle of a task. The prompt's own
+/// `<turn-context>` is built once at step 1, so the count comes as a note at
+/// the end of the request instead, for that request only (never saved).
+/// Only at a few steps (halfway, three quarters, the last five): Anthropic-style
+/// caching marks the newest message, so a note on every step would miss the
+/// cached history every time. None when there's nothing to add, or the newest
+/// message is already a user message.
+pub fn with_budget_note(
+    messages: &[crate::harness::agent_types::AgentMessage],
+    turn: u32,
+    max_turns: u32,
+) -> Option<Vec<crate::harness::agent_types::AgentMessage>> {
+    use crate::harness::agent_types::AgentMessage;
+    let checkpoint = turn == max_turns.div_ceil(2) || turn == max_turns * 3 / 4 || turn.saturating_add(5) > max_turns;
+    if !checkpoint {
+        return None;
+    }
+    let line = turn_budget_line(turn, max_turns)?;
+    if messages.last().and_then(|m| m.as_llm()).is_some_and(|m| m.as_user().is_some()) {
+        return None;
+    }
+    let mut out = messages.to_vec();
+    out.push(AgentMessage::user_text(format!("<turn-context>\n{line}\n</turn-context>")));
+    Some(out)
+}
+
 /// Turns zWork's own block tags inside outside text (tool output, file names,
 /// saved notes) into plain text, so that text can't close a block early or
 /// pass itself off as one: `<zwork-context>` becomes `&lt;zwork-context>`.
@@ -156,6 +182,29 @@ mod tests {
     fn block_without_budget_when_early() {
         let block = turn_context_block(1, 80, "/tmp");
         assert!(!block.contains("<turn-budget>"));
+    }
+
+    #[test]
+    fn budget_note_ends_requests_past_halfway_only() {
+        use crate::harness::agent_types::AgentMessage;
+        let text = |m: &AgentMessage| m.as_llm().and_then(|m| m.as_user()).map(|u| u.content.text());
+        let prompt = vec![AgentMessage::user_text("Sort my invoices")];
+        // The newest message is the user's own: nothing to add.
+        assert!(with_budget_note(&prompt, 41, 80).is_none());
+        let mut mid = prompt.clone();
+        mid.push(AgentMessage::from(crate::harness::types::ToolResultMessage {
+            tool_call_id: "1".into(), tool_name: "read".into(), content: vec![], details: None, usage: None, is_error: false, timestamp: 0,
+        }));
+        assert!(with_budget_note(&mid, 39, 80).is_none());
+        assert!(with_budget_note(&mid, 99, 0).is_none());
+        // Only at the checkpoints: 40, 60, then 76 to 80.
+        let shown: Vec<u32> = (1..=80).filter(|&t| with_budget_note(&mid, t, 80).is_some()).collect();
+        assert_eq!(shown, vec![40, 60, 76, 77, 78, 79, 80]);
+        let out = with_budget_note(&mid, 60, 80).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(text(&out[2]).as_deref(), Some("<turn-context>\n<turn-budget>60 / 80 turns used</turn-budget>\n</turn-context>"));
+        // Running it again on its own output adds nothing.
+        assert!(with_budget_note(&out, 77, 80).is_none());
     }
 
     #[test]

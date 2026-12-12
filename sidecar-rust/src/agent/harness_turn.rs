@@ -1582,6 +1582,19 @@ async fn run_durable_once(
         }));
     }
 
+    // Steps left: at a few checkpoints (halfway, three quarters, last five
+    // steps) the request ends with the step count; only then, to keep the cache.
+    // shortcut: `turn` is bumped by the event mapper, so it can trail by one step; fine for a budget hint.
+    {
+        let shared = shared.clone();
+        harness.hooks.on_transform_context(Arc::new(move |_ctx, event| {
+            let turn = shared.turn.load(Ordering::SeqCst).max(1);
+            Ok(orientation::with_budget_note(&event.messages, turn, shared.max_turns).map(|messages| {
+                crate::harness::runtime::hooks::TransformContextResult { messages: Some(messages), system_prompt: None }
+            }))
+        }));
+    }
+
     // Re-attach surface: while this run is live, `GET /api/chats/:id/run/live`
     // streams the bus (cursor-based) and Stop can durably abort the open
     // operation.
