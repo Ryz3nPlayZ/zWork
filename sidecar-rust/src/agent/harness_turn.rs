@@ -2139,8 +2139,8 @@ impl RunModel {
         let model = build_model(r, &r.real_model_id, Some(tag));
         RunModel {
             product_id: product_id.to_string(),
-            // A custom model's own name; else the catalog's.
-            name: s.custom_models.iter().find(|m| m.id == product_id).map_or_else(|| model.name.clone(), |m| m.name.clone()),
+            // The name the app shows; else the catalog's.
+            name: crate::server::model_display_name(product_id, s).unwrap_or_else(|| model.name.clone()),
             model,
             compaction: build_model(r, &compaction_id, Some(tag)),
             api_key: r.api_key.clone(),
@@ -4322,6 +4322,49 @@ mod tests {
 
         assert_eq!(ran.asked, ["m", "m2", "m3"], "{:?}", ran.events);
         assert!(ran.events.iter().any(|e| e["type"] == "error"), "{:?}", ran.events);
+    }
+
+    /// The note names the chosen model the way the app does, even when an
+    /// older install saved the zWork model as "zwork-auto · zWork".
+    #[tokio::test]
+    async fn the_note_names_a_model_the_way_the_app_does() {
+        use crate::harness::test_support::{model, Script};
+        let mut s = settings::Settings::default();
+        s.custom_models.push(settings::CustomModel {
+            id: "zwork-auto".into(),
+            name: "zwork-auto · zWork".into(),
+            shape: "openai".into(),
+            credential: "zwork_router".into(),
+            model_id: "zwork-auto".into(),
+            base_url_override: String::new(),
+        });
+        let r = Resolved {
+            api_key: "zw_abc".into(),
+            base_url: "https://api.tryzwork.app/api/".into(),
+            provider: "zwork_router".into(),
+            api: Some(Api::OpenAICompletions),
+            real_model_id: "zwork-auto".into(),
+            provider_display_name: "zWork Cloud Router".into(),
+            configured: true,
+        };
+        let tag = RouterTag { run_id: "r1", chat_id: "c1", project_id: "", trigger: "chat" };
+        let chosen = RunModel::new("zwork-auto", &r, &tag, &s);
+        assert_eq!(chosen.name, "zWork");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let backup = test_run_model(&format!("backup-{id}"), Model { id: "m2".into(), name: "Backup".into(), ..model() });
+
+        let (_, events) = run_with_backups(
+            &chosen,
+            std::slice::from_ref(&backup),
+            vec![Script::Error("402 Insufficient balance".into()), Script::Text("hi".into())],
+            false,
+        )
+        .await;
+        fallback::bench().answered(&chosen.product_id);
+
+        let note: Vec<_> = events.iter().filter(|e| e["type"] == "backup_model").collect();
+        assert_eq!(note.len(), 1, "{events:?}");
+        assert_eq!(note[0]["text"], "zWork is out of credit, so Backup answered this one.");
     }
 
     /// The backup is told its own name in the system prompt, not the chosen

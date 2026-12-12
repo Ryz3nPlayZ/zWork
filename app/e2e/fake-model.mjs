@@ -19,6 +19,8 @@
 //                tools start off, calls find_tools, then the tool it switched on
 //   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
 //                test can check the user sees plain words instead
+//   [e2e:out-of-credit]  says 402 (out of credit) to every model but
+//                e2e-spare-model, which answers SPARE_REPLY: the backup model flow
 //   "Save what you just did as a skill" (what the Save as a skill button sends):
 //                calls save_skill for "e2e-weekly-report", then confirms
 //   anything else: a short streamed greeting
@@ -223,6 +225,8 @@ function stream(res, p) {
   res.end("data: [DONE]\n\n");
 }
 
+export const SPARE_REPLY = "The spare model picked this one up.";
+
 export function startFakeModel(port = 0) {
   const server = http.createServer((req, res) => {
     let body = "";
@@ -245,6 +249,12 @@ export function startFakeModel(port = 0) {
       if (lastUserText(parsed.messages || []).includes("[e2e:bad-request]")) {
         return json(400, { error: { message: "messages.4: `tool_use` ids were found without `tool_result` blocks",
           type: "invalid_request_error" } });
+      }
+      if (lastUserText(parsed.messages || []).includes("[e2e:out-of-credit]")) {
+        if (parsed.model !== "e2e-spare-model") {
+          return json(402, { error: { message: "This request requires more credits.", type: "insufficient_quota" } });
+        }
+        return stream(res, { text: SPARE_REPLY });
       }
       stream(res, p);
     });
