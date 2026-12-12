@@ -42,6 +42,10 @@ use crate::harness::types::{
         Text(String),
         ToolCalls(Vec<(String, String, serde_json::Value)>),
         Error(String),
+        /// Some text reaches the user, then the stream errors.
+        TextThenError(String, String),
+        /// The user pressed Stop mid-stream; the text is the error it carried.
+        Aborted(String),
         /// Tool calls with a `length` stop.
         TruncatedToolCalls(Vec<(String, String, serde_json::Value)>),
     }
@@ -101,6 +105,18 @@ use crate::harness::types::{
                     Script::Error(e) => {
                         let msg = assistant(&model, vec![], StopReason::Error, Some(e));
                         let _ = tx.send(AssistantMessageEvent::Error { reason: StopReason::Error, error: msg }).await;
+                    }
+                    Script::TextThenError(t, e) => {
+                        let mut p = pending.clone();
+                        p.content.push(AssistantContent::Text(TextContent { text: t.clone(), text_signature: None }));
+                        let _ = tx.send(AssistantMessageEvent::TextStart { content_index: 0, partial: p.clone() }).await;
+                        let _ = tx.send(AssistantMessageEvent::TextDelta { content_index: 0, delta: t, partial: p.clone() }).await;
+                        let msg = assistant(&model, p.content, StopReason::Error, Some(e));
+                        let _ = tx.send(AssistantMessageEvent::Error { reason: StopReason::Error, error: msg }).await;
+                    }
+                    Script::Aborted(e) => {
+                        let msg = assistant(&model, vec![], StopReason::Aborted, Some(e));
+                        let _ = tx.send(AssistantMessageEvent::Error { reason: StopReason::Aborted, error: msg }).await;
                     }
                 }
             });

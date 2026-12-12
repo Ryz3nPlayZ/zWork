@@ -569,6 +569,12 @@ run commands. Do not ask for confirmation. Do not narrate — act.
 {extra_block}
 ";
 
+/// The system prompt's line naming the model, as both templates render it.
+/// A turn that moves to a backup swaps this line (THE-126).
+pub fn model_identity(model_name: &str, provider_name: &str) -> String {
+    format!("Under the hood you are {model_name} from {provider_name}.")
+}
+
 pub fn build_system_prompt(
     model_name: &str,
     provider_name: &str,
@@ -894,6 +900,7 @@ mod size_tests {
         assert!(!prompt.contains("{workspace_apps_dir}") && !prompt.contains("{research_block}"));
         assert!(!prompt.contains("search_papers") && !prompt.contains("deploy_web_app"));
         assert!(prompt.contains("extract_document"));
+        assert!(prompt.contains(&model_identity("m", "p")), "a backup swaps this line");
         assert!(memory::ENABLED || !prompt.contains("save_memory"));
         assert!(!prompt.contains("{memory_rules}"));
         assert!(prompt.len() < 18_000, "paperwork prompt grew to {} chars", prompt.len());
