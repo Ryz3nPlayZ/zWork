@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, Bot, MessageSquarePlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Bot, Download, FileUp, MessageSquarePlus, Pencil, Plus, Trash2 } from "lucide-react";
 import { useApp } from "../../lib/store";
-import type { CrewMember } from "../../lib/api";
+import { api, type CrewMember } from "../../lib/api";
 import {
   Badge,
   Button,
@@ -15,7 +15,8 @@ import {
 } from "../page/Page";
 import { CrewAvatar } from "./CrewAvatar";
 import { CrewEditor } from "./CrewEditor";
-import { CREW_TEMPLATES, type CrewTemplate } from "./crewTemplates";
+import { CREW_TEMPLATES } from "./crewTemplates";
+import { CREW_FILE_MAX, crewFileName, fromCrewFile, toCrewFile, type CrewDraft } from "./crewFile";
 
 export function CrewPage() {
   const crew = useApp((s) => s.crew);
@@ -28,7 +29,7 @@ export function CrewPage() {
   const chatSummaries = useApp((s) => s.chatSummaries);
   const scheduledTasks = useApp((s) => s.scheduledTasks);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ member: CrewMember | null; template?: CrewTemplate } | null>(null);
+  const [editor, setEditor] = useState<{ member: CrewMember | null; template?: Omit<CrewDraft, "apps"> & { apps?: string[] } } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDialog, confirm] = useConfirm();
 
@@ -72,6 +73,43 @@ export function CrewPage() {
     </Button>
   );
 
+  // Add from file: the file only fills the editor; nothing is saved until Add.
+  const fileInput = useRef<HTMLInputElement>(null);
+  const openFile = async (file: File) => {
+    setActionError(null);
+    try {
+      if (file.size > CREW_FILE_MAX) throw new Error("That file is too big to be a crew member.");
+      setEditor({ member: null, template: fromCrewFile(await file.text()) });
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Couldn't open that file.");
+    }
+  };
+  const fromFile = (
+    <>
+      <Button icon={<FileUp />} onClick={() => fileInput.current?.click()}>Add from file</Button>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".md,.txt,text/markdown,text/plain"
+        aria-label="Crew member file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void openFile(f);
+        }}
+      />
+    </>
+  );
+  const saveAsFile = async (member: CrewMember) => {
+    setActionError(null);
+    try {
+      await api.saveTextFile(crewFileName(member.name), toCrewFile(member));
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Couldn't save the file. Try again.");
+    }
+  };
+
   const remove = async (member: CrewMember) => {
     const ok = await confirm({
       title: `Remove ${member.name}?`,
@@ -103,9 +141,17 @@ export function CrewPage() {
             <Button icon={<ArrowLeft />} onClick={() => setSelectedId(null)}>All members</Button>
             <Button variant="primary" icon={<MessageSquarePlus />} onClick={() => startChat(selected)}>New chat</Button>
           </>
-        ) : crew.length > 0 ? newMember : undefined
+        ) : crew.length > 0 ? (
+          <>
+            {fromFile}
+            {newMember}
+          </>
+        ) : (
+          fromFile
+        )
       }
     >
+      {actionError && <p role="alert" className="mb-4 text-[13px] text-error">{actionError}</p>}
       {loading && crew.length === 0 ? (
         <div role="status" className="rounded-2xl border border-line bg-paper-raised px-4 py-10 text-center text-[13px] text-ink-muted">
           Loading your crew…
@@ -130,6 +176,7 @@ export function CrewPage() {
                 label={`Actions for ${selected.name}`}
                 items={[
                   { label: "Edit", icon: <Pencil />, onSelect: () => setEditor({ member: selected }) },
+                  { label: "Save as file", icon: <Download />, onSelect: () => void saveAsFile(selected) },
                   { label: "Remove", icon: <Trash2 />, danger: true, onSelect: () => void remove(selected) },
                 ]}
               />
@@ -175,6 +222,7 @@ export function CrewPage() {
                   items={[
                     { label: "New chat", icon: <MessageSquarePlus />, onSelect: () => startChat(member) },
                     { label: "Edit", icon: <Pencil />, onSelect: () => setEditor({ member }) },
+                    { label: "Save as file", icon: <Download />, onSelect: () => void saveAsFile(member) },
                     { label: "Remove", icon: <Trash2 />, danger: true, onSelect: () => void remove(member) },
                   ]}
                 />
@@ -186,7 +234,6 @@ export function CrewPage() {
         </>
       )}
 
-      {actionError && <p role="alert" className="mt-4 text-[13px] text-error">{actionError}</p>}
       {editor && (
         <CrewEditor
           key={editor.member?.id ?? editor.template?.name ?? "new"}
