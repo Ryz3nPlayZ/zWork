@@ -26,7 +26,7 @@ use crate::harness::transform_messages::transform_messages;
 use crate::harness::types::{
     AssistantContent, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message, Model,
     StopReason, StreamOptions, TextContent, ThinkingContent, ThinkingLevel, Tool, ToolCall, ToolResultMessage,
-    TranscriptContext, UserContent, UserMessageContent, TRAILING_NOTE_START,
+    TranscriptContext, UserContent, UserMessageContent,
 };
 
 use super::openai_completions::USER_AGENT;
@@ -231,6 +231,7 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
     let mut pending_system: Vec<Value> = Vec::new();
 
     let mut i = 0;
+    let mut note_at: Option<usize> = None;
     while i < transformed.len() {
         match &transformed[i] {
             Message::System(s) => {
@@ -315,8 +316,8 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
                     // here it becomes a text block after the tool results, in
                     // the same user message, so the cache can stop before it.
                     let split = match tr.content.split_last() {
-                        Some((UserContent::Text(t), rest))
-                            if j + 1 == transformed.len() && !rest.is_empty() && t.text.starts_with(TRAILING_NOTE_START) =>
+                        Some((last @ UserContent::Text(t), rest))
+                            if j + 1 == transformed.len() && !rest.is_empty() && last.is_trailing_note() =>
                         {
                             note = Some(t.text.clone());
                             Some(ToolResultMessage { content: rest.to_vec(), ..tr.clone() })
@@ -329,6 +330,7 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
                 i = j - 1;
                 if let Some(note) = note {
                     results.push(json!({"type":"text","text": note}));
+                    note_at = Some(params.len());
                 }
                 params.push(json!({"role":"user","content": results}));
             }
@@ -338,15 +340,15 @@ pub fn convert_messages(transformed: &[Message], cache_control: Option<&Value>, 
     params.append(&mut pending_system);
 
     // Cache the conversation history: breakpoint on the last user/system message.
+    let last_at = params.len().wrapping_sub(1);
     if let (Some(cc), Some(last)) = (cache_control, params.last_mut()) {
         let role = last["role"].as_str().unwrap_or("");
         if role == "user" || role == "system" {
             match last.get_mut("content") {
                 Some(Value::Array(arr)) => {
                     // A trailing step-count note is new on every request: cache up to the block before it.
-                    let is_note = |b: &Value| b["type"] == "text" && b["text"].as_str().is_some_and(|t| t.starts_with(TRAILING_NOTE_START));
                     let at = match arr.len() {
-                        n if n >= 2 && is_note(&arr[n - 1]) => n - 2,
+                        n if n >= 2 && note_at == Some(last_at) => n - 2,
                         n => n.wrapping_sub(1),
                     };
                     if let Some(lb) = arr.get_mut(at) {
