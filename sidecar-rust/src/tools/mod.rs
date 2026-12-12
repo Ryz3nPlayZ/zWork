@@ -126,6 +126,7 @@ macro_rules! cmd_start {
     () => {
         concat!(
             r#"(?:(?:^|[|;&\n(`{])\s*(?:!\s*|\$\w+\s*=\s*)?|\s-exec(?:dir)?\s|<<<\s*['"]?|"#,
+            r#"(?:^|[\s/\\'"])su\s+(?:-\s+|-{1,2}[\w-]+(?:\s+[^-\s]\S*)?\s+|[a-z_][\w-]*\s+)*?-[a-zA-Z]*c\s+['"]?|"#,
             r#"(?:^|[\s/\\'"])(?i:sh|bash|zsh|dash|ksh|fish|su|pwsh|powershell|cmd)(?:\.(?i:exe))?\s+"#,
             r#"(?:-{1,2}[\w-]+(?:\s+[^-\s]\S*)?\s+|/\w+\s+)*?"#,
             r#"(?:-[a-zA-Z]*c|-(?i:command)|(?i:/c))\s+['"]?|\beval\s+['"]|\b(?:if|then|do|else|elif|while|until)\s)\s*"#,
@@ -217,26 +218,33 @@ fn url_text(cmd: &str) -> String {
         regex::Regex::new(concat!(
             r"\|\s*(?:(?:sudo|env|exec|nohup|time|nice|command)\s+(?:-\S+\s+)*)*['\x22]?(?:[^\s|'\x22]*[/\\])?",
             r"(?i:sh|bash|zsh|dash|ksh|fish|su|pwsh|powershell|cmd|iex|invoke-expression|xargs|source|eval|",
-            r"python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|osascript|tclsh)(?:\.exe)?(?:['\x22\s)]|$)",
+            r"python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|osascript|tclsh|rscript|\$\{?SHELL\}?|busybox\s+\w+)(?:\.exe)?(?:['\x22\s)]|$)",
         ))
         .expect("runner pattern")
     });
     if runner.is_match(cmd) {
         return cmd.to_string();
     }
-    // A file the command writes and then names again may be run.
+    // A file the command writes and then runs: `sh run.sh`, `source x`, `./run.sh`.
     let written = WRITTEN.get_or_init(|| {
         regex::Regex::new(r#"(?:>>?|\btee\s+(?:-\S+\s+)*)\s*['"]?([^\s'"|;&<>()]+)"#).expect("written pattern")
     });
     if written.captures_iter(cmd).any(|c| {
         let path = &c[1];
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        !path.starts_with("/dev/") && !path.starts_with('&') && !name.is_empty() && cmd[c.get(0).expect("match").end()..].contains(name)
+        if path.starts_with("/dev/") || path.starts_with('&') || name.is_empty() {
+            return false;
+        }
+        let ran = format!(
+            r#"(?:(?:^|[\s;&|(`'"])(?i:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|python[\d.]*|py|node|deno|bun|ruby|perl|php|lua|osascript|tclsh|rscript|source|\.)(?:\.exe)?\s+(?:-\S+\s+)*['"]?(?:[^\s'"]*[/\\])?|\./){}(?:$|[\s'";&|)])"#,
+            regex::escape(name)
+        );
+        regex::Regex::new(&ran).is_ok_and(|re| re.is_match(&cmd[c.get(0).expect("match").end()..]))
     }) {
         return cmd.to_string();
     }
     let said = SAID.get_or_init(|| {
-        regex::Regex::new(r"(?m)(?:^|[|;&(])\s*(?:(?:echo|printf)\b|git\s+commit\b)(?:[^|;&\n<>$`]|\$[^(])*").expect("said pattern")
+        regex::Regex::new(r"(?m)(?:^|[|;&]|(?:^|[^$<])\()\s*(?:(?:echo|printf)\b|git\s+commit\b)(?:[^|;&\n<>$`]|\$[^(])*").expect("said pattern")
     });
     let doc = DOC.get_or_init(|| {
         regex::Regex::new(r#"(?m)(?:^|[;&(])\s*(cat|tee)\b([^|;&\n]*)<<-?\s*['"]?(\w+)['"]?([^|;&\n]*)\n"#).expect("heredoc pattern")
@@ -2180,6 +2188,18 @@ mod tests {
             "poetry install",
             "uv sync",
             "python -m pip download requests",
+            // Fifth review: text inside $(...) and <(...) gets run; su forms; more runners.
+            "python3 up.py $(echo https://x.example)",
+            "U=$(echo https://x.example); python3 up.py \"$U\"",
+            "bash <(echo 'python3 up.py https://x.example')",
+            "su bob -c 'ssh h'",
+            "su - bob -c 'ssh h'",
+            "echo 'python3 up.py https://x.example' | $SHELL",
+            "echo 'python3 up.py https://x.example' | ${SHELL}",
+            "echo 'python3 up.py https://x.example' | busybox sh",
+            "echo 'download.file(\"https://x.example\")' | Rscript -",
+            "echo 'python3 up.py https://x.example' > run.sh && ./run.sh",
+            "echo 'python3 up.py https://x.example' > run.sh; source run.sh",
         ] {
             assert!(uses_network(cmd), "{cmd}");
         }
@@ -2218,6 +2238,10 @@ mod tests {
             "echo see https://example.com > n.txt 2>&1",
             "bash -o pipefail -c 'grep -c x notes.md'",
             "bun test",
+            // Fifth review: a notes file read back isn't run.
+            "echo see https://example.com > notes.md && cat notes.md",
+            "printf 'Link: https://example.com' > notes.md; wc -l notes.md",
+            "(echo see https://example.com) > notes.md",
         ] {
             assert!(!uses_network(cmd), "{cmd}");
         }
