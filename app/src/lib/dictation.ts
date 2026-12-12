@@ -10,9 +10,8 @@ type HostEvent = ({ kind: "partial" | "final"; text: string } | { kind: "error";
  *  next one. Random rather than counted: the main window and the overlay
  *  each load this module, and the host sends every event to both. */
 export function newSessionId(): number {
-  const [hi, lo] = crypto.getRandomValues(new Uint32Array(2));
   // 53 bits, the most a JS number holds exactly; never 0.
-  return (hi & 0x1fffff) * 2 ** 32 + lo || 1;
+  return Number(crypto.getRandomValues(new BigUint64Array(1))[0] >> 11n) || 1;
 }
 
 /**
