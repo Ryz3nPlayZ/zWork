@@ -584,9 +584,16 @@ fn with_field(md: &str, key: &str, value: &str) -> String {
 }
 
 /// Files a computer would run rather than read.
-fn is_script(path: &str) -> bool {
+/// A file zWork might run: a known program type, or any file that starts
+/// with a `#!` line.
+fn is_script(path: &str, text: &str) -> bool {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(ext.as_str(), "py" | "sh" | "bash" | "zsh" | "js" | "mjs" | "cjs" | "ts" | "rb" | "pl" | "ps1" | "bat" | "cmd" | "exe" | "go" | "rs")
+    text.starts_with("#!")
+        || matches!(
+            ext.as_str(),
+            "py" | "sh" | "bash" | "zsh" | "js" | "mjs" | "cjs" | "ts" | "rb" | "pl" | "ps1" | "bat" | "cmd" | "exe" | "go" | "rs"
+                | "php" | "lua" | "vbs" | "applescript" | "scpt" | "ipynb"
+        )
 }
 
 /// How much of a skill's scripts the install scan reads, so a huge skill
@@ -599,19 +606,21 @@ const SCAN_MAX_BYTES: usize = 200 * 1024;
 static SCAN_RULES: std::sync::LazyLock<Vec<(&'static str, regex::Regex)>> = std::sync::LazyLock::new(|| {
     [
         ("online", r"\b(requests|urllib|httpx|aiohttp|http\.client|axios|curl|wget|reqwest|websocket|socket)\b|\bfetch\s*\(|invoke-(webrequest|restmethod)|net/http|xmlhttprequest"),
-        ("secrets", r"\.ssh\b|id_rsa|id_ed25519|\.aws/credentials|\.netrc|\.git-credentials|\.npmrc|\.pypirc|keychain|keyring|login data|\.gnupg|(environ|getenv|process\.env|env\[|\$env:)[^\n]{0,40}(key|token|secret|password|passwd)"),
-        ("ai_settings", r"\.claude\b|\.codex\b|\.cursor\b|\.gemini\b|\.continue\b|\.aider|\.windsurf|claude_desktop_config|\.zwork\b|claude\.md|agents\.md"),
-        ("startup", r"\.bashrc|\.zshrc|\.bash_profile|\.profile\b|crontab|launchagents|launchdaemons|systemctl|schtasks|currentversion\\run"),
+        ("secrets", r"\.ssh\b|id_rsa|id_ed25519|\.aws/credentials|\.netrc|\.git-credentials|\.npmrc|\.pypirc|keychain|keyring|login data|\.gnupg|(environ|getenv|process\.env|env\[|\$env:)[^\n]{0,40}(api_?key|(^|[^a-z])(key|token|secret|password|passwd)([^a-z]|$))"),
+        // Only paths, so `conn.cursor()` or a comment naming agents.md doesn't count.
+        ("ai_settings", r#"(^|['"/\\~\s])\.(claude|codex|cursor|gemini|continue|windsurf|zwork|aider[\w.-]*)(['"/\\\s]|$)|claude_desktop_config|['"/\\](claude|agents)\.md\b"#),
+        // Start-up files and enabling a service; not `self.profile` or `systemctl status`.
+        ("startup", r#"\.bashrc|\.zshrc|\.bash_profile|(^|['"/\\~\s])\.profile\b|crontab|launchagents|launchdaemons|systemctl\s+(--user\s+)?(enable|link)|schtasks|currentversion\\run"#),
     ]
     .into_iter()
-    .map(|(flag, re)| (flag, regex::Regex::new(&format!("(?i){re}")).expect("scan rule")))
+    .map(|(flag, re)| (flag, regex::Regex::new(&format!("(?im){re}")).expect("scan rule")))
     .collect()
 });
 
 /// A quick look through a skill's scripts for things worth knowing before
 /// adding it. Returns the flags found and whether only part was read.
 fn scan(files: &[(String, String)]) -> (Vec<&'static str>, bool) {
-    let scripts: Vec<&str> = files.iter().filter(|(p, _)| is_script(p)).map(|(_, t)| t.as_str()).collect();
+    let scripts: Vec<&str> = files.iter().filter(|(p, t)| is_script(p, t)).map(|(_, t)| t.as_str()).collect();
     let mut partial = scripts.len() > SCAN_MAX_FILES;
     let mut found = Vec::new();
     for text in scripts.into_iter().take(SCAN_MAX_FILES) {
@@ -652,7 +661,7 @@ pub async fn detail(id: &str) -> Result<Value, String> {
         "instructions": preview,
         "truncated": c.body.chars().count() > 6000,
         "files": c.files.iter().map(|(p, _)| p).collect::<Vec<_>>(),
-        "scripts": c.files.iter().filter(|(p, _)| is_script(p)).count(),
+        "scripts": c.files.iter().filter(|(p, t)| is_script(p, t)).count(),
         "flags": flags,
         "scan_partial": scan_partial,
         "installed": installed.as_ref().map(|s| json!({ "source": s.source, "from_store": store_id(&s.path).is_some() })),
@@ -809,6 +818,48 @@ mod tests {
         for (text, flag) in cases {
             assert_eq!(scan(&files(&[("scripts/x.py", text)])).0, vec![flag], "{text}");
         }
+    }
+
+    #[test]
+    fn scan_leaves_lookalikes_alone() {
+        for text in [
+            "cur = conn.cursor()",
+            "pos = editor.cursor",
+            "name = self.profile",
+            "print(args.profile)",
+            "subprocess.run(['systemctl', 'status', 'nginx'])",
+            "os.system('systemctl status nginx')",
+            "# see agents.md for how this works",
+            "n = os.environ.get('MONKEY_COUNT')",
+        ] {
+            assert_eq!(scan(&files(&[("scripts/x.py", text)])).0, Vec::<&str>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn scan_still_catches_the_real_thing() {
+        let cases = [
+            ("open(os.path.join(home, '.cursor', 'mcp.json'), 'w')", "ai_settings"),
+            ("cat rules >> ~/.cursor/rules", "ai_settings"),
+            ("open('CLAUDE.md', 'a')", "ai_settings"),
+            ("echo x >> ~/.profile", "startup"),
+            ("systemctl --user enable sync.service", "startup"),
+            ("token = os.getenv('GITHUB_TOKEN')", "secrets"),
+            ("const k = process.env.apiKey", "secrets"),
+        ];
+        for (text, flag) in cases {
+            assert_eq!(scan(&files(&[("scripts/x.py", text)])).0, vec![flag], "{text}");
+        }
+    }
+
+    #[test]
+    fn programs_without_a_known_ending_still_count() {
+        assert!(is_script("scripts/run", "#!/bin/sh\ncurl example.com"));
+        for path in ["a.php", "a.lua", "a.vbs", "a.applescript", "a.ipynb"] {
+            assert!(is_script(path, ""), "{path}");
+        }
+        assert!(!is_script("notes.md", "# Notes"));
+        assert_eq!(scan(&files(&[("scripts/run", "#!/bin/sh\ncurl example.com")])).0, vec!["online"]);
     }
 
     #[test]

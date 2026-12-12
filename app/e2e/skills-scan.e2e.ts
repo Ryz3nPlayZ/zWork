@@ -54,6 +54,14 @@ for (const dark of [false, true]) {
   });
 }
 
+test("with one program the list reads in the singular", async ({ page }) => {
+  await fakeDetail(page, { scripts: 1, flags: ["online", "startup"], scan_partial: false });
+  await openApp(page);
+  const scan = await openInvoiceChase(page);
+  await expect(scan).toContainText("1 small program zWork may run on your computer. A quick look at it found it:");
+  await expect(scan.getByRole("listitem")).toHaveText(["can go online", "can set itself to start on its own"]);
+});
+
 test("in a short window a skill the scan found nothing in still says it's not a guarantee", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 560, height: 420 });
   await fakeDetail(page, { scripts: 1, flags: [], scan_partial: false });

@@ -749,7 +749,7 @@ function SkillDetail({
                     {!!detail.flags?.length && (
                       <ul className="mt-1.5 list-disc pl-5 text-ink">
                         {detail.flags.map((f) => (
-                          <li key={f}>{SCAN_FLAG_TEXT[f] ?? f}</li>
+                          <li key={f}>{f === "startup" && detail.scripts === 1 ? "can set itself to start on its own" : (SCAN_FLAG_TEXT[f] ?? f)}</li>
                         ))}
                       </ul>
                     )}
