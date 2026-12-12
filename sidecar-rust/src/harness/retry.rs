@@ -433,6 +433,12 @@ static RETRYABLE_PROVIDER_ERROR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// True when the text names a transient provider failure: load, transport,
+/// 5xx, or a stream that died. Quota and billing limits are not checked here.
+pub fn is_transient_provider_text(text: &str) -> bool {
+    RETRYABLE_PROVIDER_ERROR_PATTERN.is_match(text)
+}
+
 /// Classify one settled errored assistant message (pi
 /// `isRetryableAssistantError`): transient transport/provider failures
 /// retry; quota and billing limits never do.

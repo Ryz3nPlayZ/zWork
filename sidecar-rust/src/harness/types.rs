@@ -678,6 +678,15 @@ pub fn defang_block_tags(s: &str) -> String {
     TAGS.replace_all(s, "&lt;$1").into_owned()
 }
 
+/// Undo [`defang_block_tags`]: the text a model copied from tool output back
+/// to what the file holds.
+pub fn undefang_block_tags(s: &str) -> String {
+    static TAGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)&lt;(\s*/?\s*(?:zwork-context|turn-context|turn-budget|earlier-tool-results)\b)").unwrap()
+    });
+    TAGS.replace_all(s, "<$1").into_owned()
+}
+
 /// Tool output as it goes into the transcript: zWork's block tags defanged
 /// and text signatures dropped, so no tool can pass text off as zWork's own.
 pub fn sanitize_tool_content(content: &[UserContent]) -> Vec<UserContent> {
