@@ -3594,6 +3594,8 @@ mod project_file_tests {
 
     #[test]
     fn project_folders_stay_out_of_whole_drives_and_system_places() {
+        // folder_problem reads zWork's home folder; other tests point it elsewhere.
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = dirs::home_dir().unwrap();
         assert!(folder_problem(std::path::Path::new("relative/path")).is_some());
         assert!(folder_problem(std::path::Path::new("/")).is_some());
