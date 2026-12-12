@@ -166,8 +166,25 @@ impl Default for Settings {
     }
 }
 
+/// Set while the last load() couldn't read settings.json (locked, no
+/// permission). save() refuses then: it would write defaults over the user's file.
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// One save at a time, so two writers can't interleave the keys and the file.
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn load() -> Settings {
-    let mut data: Settings = crate::paths::read_json_or_set_aside(&settings_path());
+    use std::sync::atomic::Ordering;
+    let mut data: Settings = match crate::paths::read_json_or_set_aside(&settings_path()) {
+        Ok(d) => {
+            UNREADABLE.store(false, Ordering::SeqCst);
+            d
+        }
+        Err(e) => {
+            tracing::warn!("settings.json could not be read ({}); using defaults and not saving over it", e.kind());
+            UNREADABLE.store(true, Ordering::SeqCst);
+            Settings::default()
+        }
+    };
     
     // Load keys from secretstore
     // Every slot settings.json marks (save() writes a placeholder per key, so
@@ -197,6 +214,11 @@ pub fn load() -> Settings {
 }
 
 pub fn save(settings: &mut Settings) {
+    let _lock = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if UNREADABLE.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::warn!("settings.json could not be read when zWork loaded it; not saving over it");
+        return;
+    }
     if (settings.telemetry_enabled || settings.error_reports_enabled) && settings.telemetry_install_id.is_empty() {
         settings.telemetry_install_id = Uuid::new_v4().simple().to_string();
     }
@@ -962,6 +984,30 @@ mod damaged_file_tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(tmp.join("secrets.json")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
+        }
+        // A file that can't be read at all (here a symlink loop; a Windows lock or
+        // missing permission in real life) is never saved over: not by a key save,
+        // and not by a settings save after load() fell back to defaults.
+        #[cfg(unix)]
+        {
+            let is_link = |n: &str| fs::symlink_metadata(tmp.join(n)).unwrap().file_type().is_symlink();
+            for n in ["secrets.json", "settings.json"] {
+                fs::remove_file(tmp.join(n)).unwrap();
+                std::os::unix::fs::symlink(tmp.join(n), tmp.join(n)).unwrap();
+            }
+            secretstore::set_api_key("openai", "sk-other");
+            assert!(is_link("secrets.json"));
+            let mut s = load();
+            assert_eq!(s.default_model, Settings::default().default_model);
+            save(&mut s);
+            assert!(is_link("settings.json"));
+            // Once it reads again, saving works again.
+            fs::remove_file(tmp.join("settings.json")).unwrap();
+            let mut s = load();
+            s.default_model = "back".into();
+            save(&mut s);
+            assert_eq!(load().default_model, "back");
+            fs::remove_file(tmp.join("secrets.json")).unwrap();
         }
         // No temp files left behind.
         assert!(fs::read_dir(&tmp).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));

@@ -31,10 +31,16 @@ fn secret_file_path() -> PathBuf {
     home_dir().join("secrets.json")
 }
 
-fn read_file_secrets() -> HashMap<String, String> {
-    let data: SecretData = crate::paths::read_json_or_set_aside(&secret_file_path());
-    data.api_keys
+/// The keys on disk. An error means secrets.json is there but couldn't be
+/// read (locked, no permission): nothing may be written over it then.
+fn read_file_secrets() -> std::io::Result<HashMap<String, String>> {
+    let data: SecretData = crate::paths::read_json_or_set_aside(&secret_file_path())?;
+    Ok(data.api_keys)
 }
+
+/// Held around every read-modify-write of secrets.json, so two saves at once
+/// can't each drop the other's key.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn write_file_secrets(keys: &HashMap<String, String>) -> bool {
     let path = secret_file_path();
@@ -62,7 +68,7 @@ pub fn get_api_key(credential: &str) -> String {
     if credential.is_empty() {
         return String::new();
     }
-    read_file_secrets().get(credential).cloned().unwrap_or_default()
+    read_file_secrets().ok().and_then(|k| k.get(credential).cloned()).unwrap_or_default()
 }
 
 /// Write a key, or delete it when `value` is empty.
@@ -70,7 +76,14 @@ pub fn set_api_key(credential: &str, value: &str) {
     if credential.is_empty() {
         return;
     }
-    let mut current = read_file_secrets();
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = match read_file_secrets() {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::warn!("secrets.json could not be read ({}); not saving the {credential} key over it", e.kind());
+            return;
+        }
+    };
     if value.is_empty() {
         current.remove(credential);
     } else {
@@ -89,7 +102,11 @@ pub fn delete_api_key(credential: &str) {
 /// legacy map is written into the file immediately so the plaintext-in-
 /// settings copy can eventually go away.
 pub fn load_api_keys(credentials: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut file_secrets = read_file_secrets();
+    let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut file_secrets, can_write) = match read_file_secrets() {
+        Ok(k) => (k, true),
+        Err(_) => (HashMap::new(), false),
+    };
     let mut out = HashMap::new();
     let mut changed = false;
     for credential in credentials.keys() {
@@ -107,7 +124,7 @@ pub fn load_api_keys(credentials: &HashMap<String, String>) -> HashMap<String, S
             }
         }
     }
-    if changed {
+    if changed && can_write {
         write_file_secrets(&file_secrets);
     }
     out

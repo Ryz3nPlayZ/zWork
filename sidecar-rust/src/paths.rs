@@ -367,19 +367,13 @@ fn replace_file_inner(path: &Path, contents: &[u8], private: bool) -> std::io::R
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    if let Err(e) = opts.open(&tmp).and_then(|mut f| f.write_all(contents)) {
+    let mut f = create_new_file(&tmp, private)?;
+    if let Err(e) = f.write_all(contents) {
+        drop(f);
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    drop(f);
     let mut tries = 0;
     loop {
         match std::fs::rename(&tmp, path) {
@@ -397,29 +391,129 @@ fn replace_file_inner(path: &Path, contents: &[u8], private: bool) -> std::io::R
     }
 }
 
+/// Create `path`, failing if anything is already there. A private file is
+/// made 0600 when it's created (and again on the handle, in case the umask or
+/// filesystem differs), before a single byte is written.
+fn create_new_file(path: &Path, private: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let f = opts.open(path)?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    Ok(f)
+}
+
 /// Parse a JSON file that the app rewrites on every save (settings, keys).
-/// A missing file gives the default. A file that is there but won't parse is
-/// renamed to `<name>.unreadable-<unix secs>` first, so the next save can't
-/// overwrite the user's only copy with defaults.
-pub fn read_json_or_set_aside<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return T::default();
+/// - Missing: the default.
+/// - There but won't parse (cut off mid-write, bad UTF-8, wrong shape): a copy
+///   is kept as `<name>.unreadable-<secs>-<pid>-<n>`, then the default.
+/// - Can't be read at all (locked, no permission), or the copy can't be made:
+///   an error. The caller must not save over the file then: it would replace
+///   the user's data with defaults.
+pub fn read_json_or_set_aside<T: serde::de::DeserializeOwned + Default>(path: &Path) -> std::io::Result<T> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(e),
     };
-    match serde_json::from_str(&content) {
-        Ok(v) => v,
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Ok(v),
         Err(e) => {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let aside = path.with_file_name(format!("{name}.unreadable-{secs}"));
-            match std::fs::rename(path, &aside) {
-                Ok(()) => tracing::warn!("{name} could not be read ({e}); kept it as {}", aside.display()),
-                Err(re) => tracing::warn!("{name} could not be read ({e}) or set aside ({re})"),
+            let why = unreadable_reason(&e);
+            match keep_aside(path, &name, &bytes) {
+                Ok(aside) => {
+                    tracing::warn!("{name} could not be read ({why}); kept a copy as {}", aside.display());
+                    Ok(T::default())
+                }
+                Err(ce) => {
+                    tracing::warn!("{name} could not be read ({why}) and no copy could be kept ({ce}); leaving it as is");
+                    Err(ce)
+                }
             }
-            T::default()
         }
+    }
+}
+
+/// Where a parse failed, without serde's message: that quotes the bad value,
+/// which can be an API key, and backend.log goes out with "Send logs".
+fn unreadable_reason(e: &serde_json::Error) -> String {
+    format!("{:?} error at line {} column {}", e.classify(), e.line(), e.column())
+}
+
+/// Copy a damaged file next to itself under a name nothing else uses. Copied,
+/// not renamed: if this fails the original is still in place, and the caller
+/// refuses to save over it.
+fn keep_aside(path: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    loop {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let aside = path.with_file_name(format!("{name}.unreadable-{secs}-{}-{n}", std::process::id()));
+        match create_new_file(&aside, true) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&aside);
+                    return Err(e);
+                }
+                return Ok(aside);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod read_json_tests {
+    use super::*;
+
+    #[test]
+    fn the_logged_reason_never_quotes_the_bad_value() {
+        #[derive(serde::Deserialize, Default)]
+        #[allow(dead_code)]
+        struct Keys { api_keys: std::collections::HashMap<String, String> }
+        let e = serde_json::from_str::<Keys>(r#"{"api_keys":"sk-ant-secret-123"}"#).err().unwrap();
+        assert!(e.to_string().contains("sk-ant-secret-123")); // serde's own message would leak it
+        let why = unreadable_reason(&e);
+        assert!(!why.contains("sk-ant"), "{why}");
+        assert!(why.contains("line 1"), "{why}");
+    }
+
+    #[test]
+    fn asides_never_overwrite_each_other() {
+        let dir = std::env::temp_dir().join(format!("zwork-aside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.json");
+        for bad in [&b"{\"a\":"[..], &b"\xff\xfe not utf-8"[..]] {
+            std::fs::write(&path, bad).unwrap();
+            let v: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+            assert!(v.is_empty());
+        }
+        let mut kept: Vec<Vec<u8>> = std::fs::read_dir(&dir).unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".unreadable-"))
+            .map(|p| std::fs::read(p).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, vec![b"{\"a\":".to_vec(), b"\xff\xfe not utf-8".to_vec()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
