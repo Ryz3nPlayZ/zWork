@@ -326,6 +326,8 @@ export interface Message {
   providerLabel?: string;
   resolvedModel?: string;
   upstreamProvider?: string;
+  /** Set when a backup model answered: says which model stood in and why. Live only, not saved. */
+  backupNote?: string;
   /** Token/cost usage for this assistant run (live event or reloaded row). */
   usage?: MessageUsage;
   /** @deprecated use parts[] — kept only for legacy migration / API shape. */
@@ -2659,6 +2661,13 @@ export const useApp = create<AppState>((set, get) => ({
                   [localId]: { ...c, messages: msgs },
                 },
               };
+            });
+          } else if (evt.type === "backup_model") {
+            set((s) => {
+              const c = s.chats[localId];
+              if (!c) return s;
+              const msgs = c.messages.map((m) => (m.id === activeAsstId ? { ...m, backupNote: evt.text } : m));
+              return { chats: { ...s.chats, [localId]: { ...c, messages: msgs } } };
             });
           } else if (evt.type === "usage") {
             // Running token/cost total for the run — stamped on the working
