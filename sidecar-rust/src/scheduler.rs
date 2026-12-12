@@ -619,7 +619,7 @@ fn is_marker_line(line: &str) -> bool {
     }
     // One note in parentheses, then only markdown or punctuation.
     rest.strip_prefix('(')
-        .and_then(|r| r.rfind(')').map(|end| &r[end + 1..]))
+        .and_then(|r| r.find(')').map(|end| &r[end + 1..]))
         .is_some_and(|after| after.trim_matches(decor).is_empty())
 }
 
@@ -1004,6 +1004,8 @@ mod tests {
         assert!(!says_nothing_changed("**NOTHING CHANGED** — gate is still B12"));
         assert!(!says_nothing_changed("Nothing changed, but the gate moved"));
         assert!(!says_nothing_changed("NOTHING_CHANGED (still €412) but the gate moved"));
+        // The note ends at its first closing parenthesis.
+        assert!(!says_nothing_changed("NOTHING_CHANGED (still €412) but the gate moved (B14)"));
         assert!(!says_nothing_changed("NOTHING_CHANGED\nBut the gate moved to B12."));
         assert!(!says_nothing_changed("Prices moved; earlier I'd have said NOTHING_CHANGED"));
         assert!(!says_nothing_changed("NOTHING_CHANGEDX"));

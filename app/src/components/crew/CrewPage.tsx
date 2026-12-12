@@ -10,10 +10,12 @@ import {
   EmptyState,
   OverflowMenu,
   PageShell,
+  SectionHeading,
   useConfirm,
 } from "../page/Page";
 import { CrewAvatar } from "./CrewAvatar";
 import { CrewEditor } from "./CrewEditor";
+import { CREW_TEMPLATES, type CrewTemplate } from "./crewTemplates";
 
 export function CrewPage() {
   const crew = useApp((s) => s.crew);
@@ -26,7 +28,7 @@ export function CrewPage() {
   const chatSummaries = useApp((s) => s.chatSummaries);
   const scheduledTasks = useApp((s) => s.scheduledTasks);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ member: CrewMember | null } | null>(null);
+  const [editor, setEditor] = useState<{ member: CrewMember | null; template?: CrewTemplate } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDialog, confirm] = useConfirm();
 
@@ -40,6 +42,30 @@ export function CrewPage() {
   }, [fetchCrew, fetchSchedules]);
 
   const selected = crew.find((m) => m.id === selectedId) ?? null;
+  // Ready-made members you haven't added yet (matched by name).
+  const taken = new Set(crew.map((m) => m.name.trim().toLowerCase()));
+  const templates = CREW_TEMPLATES.filter((t) => !taken.has(t.name.toLowerCase()));
+  const readyMade = templates.length > 0 && (
+    <section aria-label="Ready-made members">
+      <SectionHeading
+        title={crew.length === 0 ? "Start with a ready-made member" : "Ready-made members"}
+        description="Each one comes with a job already written. Change anything before you add them."
+        className={crew.length === 0 ? "mt-6" : undefined}
+      />
+      <CardGrid>
+        {templates.map((t) => (
+          <Card
+            key={t.name}
+            icon={<CrewAvatar member={{ ...t, id: `template:${t.name}`, apps: [], created_at: 0, updated_at: 0 }} size={48} />}
+            title={t.name}
+            description={t.instructions}
+            footer={<span>Works best: {t.when}</span>}
+            onClick={() => setEditor({ member: null, template: t })}
+          />
+        ))}
+      </CardGrid>
+    </section>
+  );
   const newMember = (
     <Button variant="primary" icon={<Plus />} onClick={() => setEditor({ member: null })}>
       New member
@@ -122,13 +148,18 @@ export function CrewPage() {
           </section>
         </div>
       ) : crew.length === 0 ? (
-        <EmptyState
-          icon={<Bot />}
-          title="No crew members yet"
-          body="Add a member with a clear job, then choose them in a chat or scheduled task."
-          action={newMember}
-        />
+        <>
+          <EmptyState
+            compact
+            icon={<Bot />}
+            title="No crew members yet"
+            body="Add a member with a clear job, then choose them in a chat or scheduled task."
+            action={newMember}
+          />
+          {readyMade}
+        </>
       ) : (
+        <>
         <CardGrid>
           {crew.map((member) => (
             <Card
@@ -151,13 +182,16 @@ export function CrewPage() {
             />
           ))}
         </CardGrid>
+        {readyMade}
+        </>
       )}
 
       {actionError && <p role="alert" className="mt-4 text-[13px] text-error">{actionError}</p>}
       {editor && (
         <CrewEditor
-          key={editor.member?.id ?? "new"}
+          key={editor.member?.id ?? editor.template?.name ?? "new"}
           member={editor.member}
+          template={editor.template}
           onClose={() => setEditor(null)}
           onSaved={(member) => setSelectedId(member.id)}
         />
