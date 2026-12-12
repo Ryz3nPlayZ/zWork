@@ -1010,7 +1010,7 @@ mod damaged_file_tests {
 
             // Keys still unreadable: the custom provider's slot stays in view and in
             // the saved file, so its key comes back once secrets.json reads.
-            assert!(b.api_keys.contains_key("my-provider"), "{:?}", b.api_keys.keys());
+            assert!(b.api_keys.contains_key("my-provider"));
             b.default_model = "back".into();
             save(&mut b);
             let saved = fs::read_to_string(tmp.join("settings.json")).unwrap();
