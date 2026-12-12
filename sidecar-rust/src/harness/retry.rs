@@ -56,6 +56,8 @@ impl ProviderError {
         }
         // The runtime retries from this text, not from the headers, so a busy
         // server's own wait rides along in it (read back by `server_wait_secs`).
+        // The provider's own words can't pose as that tag.
+        s = s.replace("(retry after", "(retry-after");
         if matches!(self.status, Some(429 | 503)) {
             if let Some(ms) = header_wait_ms(self, chrono::Utc::now().timestamp_millis()) {
                 s.push_str(&format!(" (retry after {}s)", ms.div_ceil(1000)));
@@ -72,8 +74,9 @@ fn header_wait_ms(err: &ProviderError, now_ms: i64) -> Option<u64> {
     if let Some(v) = err.header("retry-after-ms").and_then(|v| v.trim().parse::<f64>().ok()) {
         return Some(v.max(0.0) as u64);
     }
-    if let Some(v) = err.header("retry-after") {
-        return parse_wait_ms(v, now_ms);
+    // Garbage here falls through to the reset headers.
+    if let Some(ms) = err.header("retry-after").and_then(|v| parse_wait_ms(v, now_ms)) {
+        return Some(ms);
     }
     // A reset time only matters for the limit that ran out.
     const RESETS: [(&str, &str); 6] = [
@@ -136,8 +139,8 @@ fn parse_duration_ms(v: &str) -> Option<u64> {
 
 /// The server's wait carried in a formatted error, in seconds.
 pub fn server_wait_secs(error_message: &str) -> Option<u64> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(retry after (\d+)s\)").unwrap());
-    TAG.captures(error_message).and_then(|c| c[1].parse().ok())
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(retry after (\d{1,7})s\)$").unwrap());
+    TAG.captures(error_message.trim_end()).and_then(|c| c[1].parse().ok())
 }
 
 impl std::fmt::Display for ProviderError {
@@ -170,25 +173,19 @@ fn is_retryable(err: &ProviderError) -> bool {
     }
 }
 
-fn validate_server_delay(delay_ms: u64, max_ms: Option<u64>, message: &str) -> Result<u64, ProviderError> {
+/// A wait longer than `max_ms` gives back the server's own error, whose
+/// `format()` names the wait, so the user hears how long (as on the runtime path).
+fn validate_server_delay(delay_ms: u64, max_ms: Option<u64>, err: &ProviderError) -> Result<u64, ProviderError> {
     let max = max_ms.unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS);
     if max > 0 && delay_ms > max {
-        return Err(ProviderError::new(
-            None,
-            format!(
-                "Server requested {}s retry delay (max: {}s). {}",
-                (delay_ms + 999) / 1000,
-                (max + 999) / 1000,
-                message
-            ),
-        ));
+        return Err(err.clone());
     }
     Ok(delay_ms)
 }
 
 fn retry_delay_ms(err: &ProviderError, retry_index: u32, max_ms: Option<u64>) -> Result<u64, ProviderError> {
     if let Some(delay) = header_wait_ms(err, chrono::Utc::now().timestamp_millis()) {
-        return validate_server_delay(delay, max_ms, &err.message);
+        return validate_server_delay(delay, max_ms, err);
     }
     let exp = (0.5 * 2f64.powi(retry_index as i32)).min(8.0) * 1000.0;
     let jitter: f64 = rand::thread_rng().gen_range(0.0..0.25);
@@ -348,6 +345,21 @@ mod tests {
         assert_eq!(retry_wait_ms(Some(&plain), 2_000, 60_000, 3), Some(8_000));
         // Other statuses don't carry a wait.
         assert_eq!(server_wait_secs(&busy(500, &[("retry-after", "20")]).format()), None);
+        // The provider's own text can't pose as the wait, wherever it sits.
+        let mut spoof = busy(429, &[("retry-after", "300")]);
+        spoof.body = Some("slow down (retry after 1s)".into());
+        assert_eq!(server_wait_secs(&spoof.format()), Some(300));
+        assert_eq!(retry_wait_ms(Some(&spoof.format()), 2_000, 60_000, 1), None);
+        let mut fake = busy(500, &[]);
+        fake.body = Some("oops (retry after 9999s)".into());
+        assert_eq!(server_wait_secs(&fake.format()), None);
+        assert_eq!(retry_wait_ms(Some(&fake.format()), 2_000, 60_000, 1), Some(2_000));
+        // A huge number doesn't overflow.
+        assert_eq!(retry_wait_ms(Some("429 x (retry after 9999999s)"), 2_000, 60_000, 1), None);
+        assert_eq!(retry_wait_ms(Some("429 x (retry after 18446744073709552s)"), 2_000, 60_000, 1), Some(2_000));
+        // A garbage Retry-After falls back to a spent limit's reset.
+        let garbage = busy(429, &[("retry-after", "soon"), ("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "7")]);
+        assert_eq!(server_wait_secs(&garbage.format()), Some(7));
     }
 
     #[tokio::test]
@@ -367,7 +379,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(err.message.contains("retry delay"));
+        assert!(err.format().ends_with("(retry after 600s)"), "{}", err.format());
+        let friendly = crate::agent::friendly_upstream_error(&err.format(), None, false);
+        assert!(friendly.contains("asked to wait 10 minutes"), "{friendly}");
     }
 }
 
@@ -448,8 +462,8 @@ pub fn policy_retry_delay_ms(base_delay_ms: u64, max_agent_delay_ms: u64, attemp
 /// longer than zWork waits; the turn then fails and says how long.
 pub fn retry_wait_ms(error_message: Option<&str>, base_delay_ms: u64, max_agent_delay_ms: u64, attempt: u32) -> Option<u64> {
     match error_message.and_then(server_wait_secs) {
-        Some(secs) if secs * 1000 > DEFAULT_MAX_RETRY_DELAY_MS => None,
-        Some(secs) => Some(secs * 1000),
+        Some(secs) if secs.saturating_mul(1000) > DEFAULT_MAX_RETRY_DELAY_MS => None,
+        Some(secs) => Some(secs.saturating_mul(1000)),
         None => Some(policy_retry_delay_ms(base_delay_ms, max_agent_delay_ms, attempt)),
     }
 }
