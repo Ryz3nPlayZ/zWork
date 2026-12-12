@@ -66,6 +66,8 @@ pub struct Settings {
     pub profile: Profile,
     /// Defaults standing in for a settings.json that couldn't be read. save()
     /// refuses these, so they never replace the user's file. Never stored.
+    /// Only load() can set it: a Settings deserialized from a request always
+    /// has it false and bypasses this guard, so build saves from load().
     #[serde(skip)]
     pub loaded_unreadable: bool,
 }
@@ -223,12 +225,11 @@ pub fn save(settings: &mut Settings) {
     // Persist api_keys to secret store and write empty strings to JSON as presence markers
     let mut placeholders = HashMap::new();
     for (k, v) in &settings.api_keys {
-        if !v.is_empty() {
-            secretstore::set_api_key(k, v);
-        }
-        // Always insert a placeholder (empty string) to mark that this credential
-        // slot exists. This prevents load() from losing entries.
-        placeholders.insert(k.clone(), String::new());
+        // An empty placeholder marks the slot so load() keeps it. A key
+        // secrets.json wouldn't take (unreadable, disk full) stays in
+        // settings.json as before, rather than vanishing from both files.
+        let kept = if !v.is_empty() && !secretstore::set_api_key(k, v) { v.clone() } else { String::new() };
+        placeholders.insert(k.clone(), kept);
     }
     // Also ensure all known credential slots have a placeholder even if never set
     for cred in KNOWN_CREDENTIALS {
@@ -1014,6 +1015,19 @@ mod damaged_file_tests {
             save(&mut b);
             let saved = fs::read_to_string(tmp.join("settings.json")).unwrap();
             assert!(saved.contains("my-provider") && saved.contains("back"), "{saved}");
+
+            // An older settings.json still holding a key in plain text: load()
+            // moves keys into secrets.json, which can't be written now, so the
+            // key must stay where it was instead of vanishing from both files.
+            fs::write(tmp.join("settings.json"), r#"{"api_keys":{"openai":"sk-legacy"}}"#).unwrap();
+            assert_eq!(load().api_keys["openai"], "sk-legacy");
+            assert!(fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-legacy"));
+            assert!(is_link("secrets.json"));
+            // Once secrets.json works again, the key moves there on the next load.
+            fs::remove_file(tmp.join("secrets.json")).unwrap();
+            assert_eq!(load().api_keys["openai"], "sk-legacy");
+            assert_eq!(secretstore::get_api_key("openai"), "sk-legacy");
+            assert!(!fs::read_to_string(tmp.join("settings.json")).unwrap().contains("sk-legacy"));
             fs::remove_file(tmp.join("secrets.json")).unwrap();
         }
         // No temp files left behind.

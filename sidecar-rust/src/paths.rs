@@ -458,29 +458,16 @@ fn unreadable_reason(e: &serde_json::Error) -> String {
 /// often the file is read (settings and keys are read on most requests).
 fn keep_aside(path: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
-    use std::io::Write;
     let hash: String = Sha256::digest(bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let aside = path.with_file_name(format!("{name}.unreadable-{hash}"));
-    match create_new_file(&aside, true) {
-        Ok(mut f) => {
-            if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
-                drop(f);
-                let _ = std::fs::remove_file(&aside);
-                return Err(e);
-            }
-            Ok(aside)
-        }
-        // Kept by an earlier read. Only trusted if it's complete: a copy cut
-        // short by a crash would otherwise stand in for the original forever.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if std::fs::read(&aside).is_ok_and(|kept| kept == bytes) {
-                Ok(aside)
-            } else {
-                Err(e)
-            }
-        }
-        Err(e) => Err(e),
+    // Kept by an earlier read. Anything else under this name (a copy from an
+    // older build cut short by a crash) is rewritten, through temp+rename so
+    // no reader ever sees half a copy.
+    if std::fs::read(&aside).is_ok_and(|kept| kept == bytes) {
+        return Ok(aside);
     }
+    replace_private_file(&aside, bytes)?;
+    Ok(aside)
 }
 
 #[cfg(test)]
@@ -519,6 +506,25 @@ mod read_json_tests {
             .collect();
         kept.sort();
         assert_eq!(kept, vec![b"{\"a\":".to_vec(), b"\xff\xfe not utf-8".to_vec()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cut_short_copy_is_rewritten_not_a_dead_end() {
+        let dir = std::env::temp_dir().join(format!("zwork-aside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let bad = b"{\"default_model\":\"x\",";
+        std::fs::write(&path, bad).unwrap();
+        // First load makes the copy; then a crash leaves only half of it.
+        let _: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+        let aside = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains(".unreadable-")).unwrap();
+        std::fs::write(&aside, &bad[..5]).unwrap();
+        // Later loads still start on defaults and repair the copy.
+        let v: std::collections::HashMap<String, String> = read_json_or_set_aside(&path).unwrap();
+        assert!(v.is_empty());
+        assert_eq!(std::fs::read(&aside).unwrap(), bad.to_vec());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

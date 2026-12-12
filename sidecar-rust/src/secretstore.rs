@@ -72,16 +72,18 @@ pub fn get_api_key(credential: &str) -> String {
 }
 
 /// Write a key, or delete it when `value` is empty.
-pub fn set_api_key(credential: &str, value: &str) {
+/// Save one key into secrets.json. False when it wasn't saved, so the caller
+/// can keep the key somewhere rather than lose it.
+pub fn set_api_key(credential: &str, value: &str) -> bool {
     if credential.is_empty() {
-        return;
+        return false;
     }
     let _lock = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut current = match read_file_secrets() {
         Ok(k) => k,
         Err(e) => {
             tracing::warn!("secrets.json could not be read ({}); not saving the {credential} key over it", e.kind());
-            return;
+            return false;
         }
     };
     if value.is_empty() {
@@ -89,12 +91,12 @@ pub fn set_api_key(credential: &str, value: &str) {
     } else {
         current.insert(credential.to_string(), value.to_string());
     }
-    write_file_secrets(&current);
+    write_file_secrets(&current)
 }
 
 #[allow(dead_code)]
 pub fn delete_api_key(credential: &str) {
-    set_api_key(credential, "");
+    let _ = set_api_key(credential, "");
 }
 
 /// Resolve the known credentials at settings-load time: file first, then the
