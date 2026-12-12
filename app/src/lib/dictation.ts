@@ -6,8 +6,14 @@ type HostEvent = ({ kind: "partial" | "final"; text: string } | { kind: "error";
   session?: number;
 };
 
-/** Numbers each run, so the tail of a stopped run can't reach the next one. */
-let lastSession = 0;
+/** A random id for each run, so the tail of a stopped run can't reach the
+ *  next one. Random rather than counted: the main window and the overlay
+ *  each load this module, and the host sends every event to both. */
+export function newSessionId(): number {
+  const [hi, lo] = crypto.getRandomValues(new Uint32Array(2));
+  // 53 bits, the most a JS number holds exactly; never 0.
+  return (hi & 0x1fffff) * 2 ** 32 + lo || 1;
+}
 
 /**
  * WebView2 has no browser speech recognizer, so on Windows the desktop host
@@ -29,7 +35,7 @@ export class WindowsSpeech {
   private session = 0;
 
   start() {
-    const session = (this.session = ++lastSession);
+    const session = (this.session = newSessionId());
     void (async () => {
       try {
         const [{ invoke }, { listen }] = await Promise.all([
