@@ -756,7 +756,10 @@ impl AgentTool for ShowCardTool {
 /// One lock per chat, held while a connector's question is on screen.
 fn question_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
-    LOCKS.get_or_init(Default::default).lock_unpoisoned().entry(chat_id.to_string()).or_default().clone()
+    let mut locks = LOCKS.get_or_init(Default::default).lock_unpoisoned();
+    // Forget chats with no question in flight, so the map doesn't grow.
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(chat_id.to_string()).or_default().clone()
 }
 
 struct GatedTool {
