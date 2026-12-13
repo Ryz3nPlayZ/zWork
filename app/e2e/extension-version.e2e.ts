@@ -31,6 +31,14 @@ for (const dark of [false, true]) {
     await expect(page.getByText("Out of date", { exact: true })).toBeVisible();
     await expect(note).toBeVisible();
     await expect(note).toContainText("(it's 0.4.0, zWork is 0.8.1)");
+    // Reloading only helps when Chrome loaded the copy zWork keeps up to date: say what to do otherwise.
+    await expect(note).toContainText("Click Remove on zWork there");
+    // No real file manager in a test: the folder route and the reveal are mocked.
+    await page.route((u) => u.pathname === "/api/extension/folder", (route) => route.fulfill({ json: { extension_dir: "/zwork/chrome-extension" } }));
+    const revealed = page.waitForRequest((r) => new URL(r.url()).pathname === "/api/files/open");
+    await page.route((u) => u.pathname === "/api/files/open", (route) => route.fulfill({ json: { ok: true, path: "/zwork/chrome-extension", revealed: true } }));
+    await page.getByRole("button", { name: "Show the folder" }).click();
+    expect((await revealed).postDataJSON()).toEqual({ path: "/zwork/chrome-extension", reveal: true });
     await expect(page.getByText("Version 0.4.0", { exact: true })).toBeVisible();
     await note.scrollIntoViewIfNeeded();
     await expectInsideViewport(page, note, "out-of-date note");

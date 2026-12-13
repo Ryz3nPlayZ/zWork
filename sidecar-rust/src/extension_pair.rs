@@ -45,13 +45,13 @@ pub fn panel_route(path: &str) -> bool {
 pub async fn pair_code() -> impl IntoResponse {
     let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
     *PENDING.lock().unwrap() = Some(Pending { code: code.clone(), made: Instant::now(), tries: 0 });
-    Json(json!({ "code": code, "expires_in": CODE_TTL.as_secs(), "extension_dir": extension_dir() }))
+    Json(json!({ "code": code, "expires_in": CODE_TTL.as_secs(), "extension_dir": refresh_extension_copy() }))
 }
 
-/// The extension folder the app ships, so Settings can show it in Finder or
-/// Explorer for the user to drag into chrome://extensions.
-/// shortcut: until it's on the Chrome Web Store, installing means loading this folder by hand.
-fn extension_dir() -> Option<PathBuf> {
+/// The extension folder the app ships (inside the app, so it changes place and
+/// content with every update, and a copy dragged out of a download or an old
+/// app is stale for good).
+fn bundled_dir() -> Option<PathBuf> {
     let exe_resources = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources")));
     [std::env::var_os("ZWORK_RESOURCES").map(PathBuf::from), exe_resources]
         .into_iter()
@@ -59,6 +59,55 @@ fn extension_dir() -> Option<PathBuf> {
         .map(|r| r.join("extension"))
         .chain([crate::paths::repo_root().join("app/src-tauri/extension")])
         .find(|d| d.join("manifest.json").exists())
+}
+
+/// Makes `to` hold exactly the files of `from`, writing only what differs.
+fn sync_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    let mut keep = std::collections::HashSet::new();
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        keep.insert(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            sync_dir(&src, &dst)?;
+        } else {
+            let bytes = std::fs::read(&src)?;
+            if std::fs::read(&dst).ok().as_deref() != Some(bytes.as_slice()) {
+                std::fs::write(&dst, bytes)?;
+            }
+        }
+    }
+    for entry in std::fs::read_dir(to)? {
+        let entry = entry?;
+        if !keep.contains(&entry.file_name()) {
+            let path = entry.path();
+            if entry.file_type()?.is_dir() { std::fs::remove_dir_all(path)?; } else { std::fs::remove_file(path)?; }
+        }
+    }
+    Ok(())
+}
+
+/// The folder people load into Chrome: a copy in zWork's own data folder that
+/// the app brings up to date on every start. It stays put across app updates,
+/// so once Chrome loads it, reloading the extension there picks up the new
+/// version. Falls back to the folder inside the app if the copy can't be made.
+pub fn refresh_extension_copy() -> Option<PathBuf> {
+    let bundled = bundled_dir()?;
+    let copy = crate::paths::home_dir().join("chrome-extension");
+    match sync_dir(&bundled, &copy) {
+        Ok(()) => Some(copy),
+        Err(e) => {
+            tracing::warn!("could not copy the Chrome extension to {}: {e}", copy.display());
+            Some(bundled)
+        }
+    }
+}
+
+/// The folder to show people, for the "load it into Chrome" and the
+/// "out of date" steps in Settings.
+pub async fn folder() -> impl IntoResponse {
+    Json(json!({ "extension_dir": refresh_extension_copy() }))
 }
 
 #[derive(Deserialize)]
@@ -134,5 +183,27 @@ mod tests {
     fn panel_routes_are_chat_only() {
         assert!(panel_route("/api/chat/stream") && panel_route("/api/chats/abc/stop") && panel_route("/api/providers"));
         assert!(!panel_route("/api/chats") && !panel_route("/api/run-python") && !panel_route("/api/settings") && !panel_route("/api/providers/catalog"));
+    }
+
+    #[test]
+    fn the_copy_follows_the_app_after_an_update() {
+        let base = std::env::temp_dir().join(format!("zwork-ext-{}", uuid::Uuid::new_v4().simple()));
+        let (app, copy) = (base.join("app"), base.join("copy"));
+        std::fs::create_dir_all(app.join("icons")).unwrap();
+        std::fs::write(app.join("manifest.json"), r#"{"version":"0.8.1"}"#).unwrap();
+        std::fs::write(app.join("old.js"), "old").unwrap();
+        std::fs::write(app.join("icons/16.png"), "png").unwrap();
+        sync_dir(&app, &copy).unwrap();
+        assert_eq!(std::fs::read_to_string(copy.join("manifest.json")).unwrap(), r#"{"version":"0.8.1"}"#);
+
+        // The app updates: a changed file, a new one, a removed one.
+        std::fs::write(app.join("manifest.json"), r#"{"version":"0.8.2"}"#).unwrap();
+        std::fs::write(app.join("new.js"), "new").unwrap();
+        std::fs::remove_file(app.join("old.js")).unwrap();
+        sync_dir(&app, &copy).unwrap();
+        assert_eq!(std::fs::read_to_string(copy.join("manifest.json")).unwrap(), r#"{"version":"0.8.2"}"#);
+        assert!(copy.join("new.js").exists() && !copy.join("old.js").exists());
+        assert!(copy.join("icons/16.png").exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 }

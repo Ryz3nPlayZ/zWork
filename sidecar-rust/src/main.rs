@@ -200,6 +200,7 @@ async fn run() {
     let app = Router::new()
         .route("/ws", get(browser_bridge::ws_handler))
         .route("/api/extension/pair-code", get(extension_pair::pair_code))
+        .route("/api/extension/folder", get(extension_pair::folder))
         .route("/api/extension/pair", post(extension_pair::pair))
         .route("/api/health", get(server::health))
         .route("/api/desktop/status", get(server::desktop_status))
@@ -404,6 +405,8 @@ async fn run() {
     // schedules (every N min, or daily at HH:MM) and posts findings to the
     // inbox. See scheduler::scheduler_loop.
     tokio::spawn(scheduler::scheduler_loop());
+    // After an app update, the Chrome extension folder zWork hands out is brought up to date.
+    tokio::task::spawn_blocking(|| { extension_pair::refresh_extension_copy(); });
     tokio::spawn(stall_watch());
     tokio::spawn(memory_watch());
 
