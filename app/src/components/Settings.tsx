@@ -20,6 +20,7 @@ import {
   UserRound,
   LogOut,
   ChevronDown,
+  ChevronUp,
   Palette,
   Download,
   Search,
@@ -1218,6 +1219,7 @@ function ModelsPanel({
 
 type SaveSettings = (patch: {
   default_model?: string;
+  backup_models?: string[];
   use_claude_code_config?: boolean;
   telemetry_enabled?: boolean;
   error_reports_enabled?: boolean;
@@ -1346,6 +1348,7 @@ function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
             ))}
           </Select>
         </Row>
+        <BackupModelsRow settings={settings} onSave={onSave} defaultModel={defaultModel} />
       </Group>
 
       {IS_TAURI && <StartupGroup />}
@@ -1361,6 +1364,107 @@ function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
         </Group>
       )}
     </>
+  );
+}
+
+const MAX_BACKUPS = 5;
+
+/** Models zWork tries, in order, when the chosen one is out of credit or busy. */
+function BackupModelsRow({ settings, onSave, defaultModel }: { settings: SettingsValue; onSave: SaveSettings; defaultModel: string }) {
+  const models = useApp((s) => s.providers?.models) ?? [];
+  const openSettings = useApp((s) => s.openSettings);
+  const saved = settings?.backup_models;
+  const [backups, setBackups] = useState<string[]>(saved ?? []);
+  useEffect(() => setBackups(saved ?? []), [saved]);
+
+  const byId = new Map(models.map((m) => [m.id, m]));
+  // A model the person removed since has no name to show, and the chosen
+  // model can't back itself up; saving drops both.
+  const shown = backups.filter((id) => byId.has(id) && id !== defaultModel);
+  const addable = models.filter((m) => m.configured && m.id !== defaultModel && !shown.includes(m.id));
+
+  const save = (next: string[]) => {
+    setBackups(next);
+    void onSave({ backup_models: next });
+  };
+  const move = (i: number, by: number) => {
+    const next = [...shown];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    save(next);
+  };
+
+  return (
+    <Row
+      stack
+      label="Backup models"
+      hint="If the model you picked is out of credit or busy, zWork asks these instead, in this order. A note on the reply says when one stepped in."
+    >
+      {shown.length > 0 && (
+        <ol aria-label="Backup models" className="divide-y divide-line-soft rounded-xl border border-line">
+          {shown.map((id, i) => {
+            const name = byId.get(id)?.name ?? id;
+            return (
+              <li key={id} className="flex items-center gap-2 py-1 pl-3 pr-1">
+                <span className="w-4 shrink-0 text-[12px] tabular-nums text-ink-muted">{i + 1}</span>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-ink" title={name}>
+                  {name}
+                </span>
+                <IconButton
+                  icon={<ChevronUp />}
+                  label={`Move ${name} up`}
+                  showTooltip={false}
+                  disabled={i === 0}
+                  className="disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => move(i, -1)}
+                />
+                <IconButton
+                  icon={<ChevronDown />}
+                  label={`Move ${name} down`}
+                  showTooltip={false}
+                  disabled={i === shown.length - 1}
+                  className="disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={() => move(i, 1)}
+                />
+                <IconButton
+                  icon={<X />}
+                  label={`Remove ${name}`}
+                  showTooltip={false}
+                  onClick={() => save(shown.filter((x) => x !== id))}
+                />
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {shown.length >= MAX_BACKUPS ? (
+        <p className="text-[12px] text-ink-muted">That's the most you can add. Remove one to pick another.</p>
+      ) : addable.length > 0 ? (
+        <Select
+          label="Add a backup model"
+          value=""
+          onChange={(v) => {
+            if (v) save([...shown, v]);
+          }}
+        >
+          <option value="" disabled className="bg-paper text-ink">
+            Add a backup model…
+          </option>
+          {addable.map((m) => (
+            <option key={m.id} value={m.id} className="bg-paper text-ink">
+              {m.name}
+            </option>
+          ))}
+        </Select>
+      ) : (
+        <p className="text-[12px] text-ink-muted">
+          Connect another model in{" "}
+          <button type="button" onClick={() => openSettings("models")} className="font-medium text-ink underline-offset-2 hover:underline">
+            Models
+          </button>{" "}
+          {shown.length === 0 ? "to use it as a backup." : "to add more."}
+        </p>
+      )}
+    </Row>
   );
 }
 

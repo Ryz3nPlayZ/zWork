@@ -318,6 +318,8 @@ export interface SettingsPublic {
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
+  /** Models to try, in order, when the chosen one is out of credit or busy. At most 5. */
+  backup_models?: string[];
   profile?: SettingsProfile;
   /** The name zWork uses for the user: the profile name, else the onboarding name, else the computer's. */
   display_name?: string;
@@ -637,6 +639,10 @@ export interface StoreSkillDetail {
   truncated: boolean;
   files: string[];
   scripts: number;
+  /** What a quick scan of the scripts spotted: online, secrets, ai_settings, startup. */
+  flags: string[];
+  /** The scan hit its size caps and only read part of the scripts. */
+  scan_partial: boolean;
   /** update: skills.sh now has a different version than the one added. */
   installed: { source: string; from_store: boolean; update?: boolean } | null;
 }
@@ -1358,6 +1364,7 @@ export const api = {
     api_keys: Record<string, string>;
     provider_config: Record<string, Record<string, string>>;
     default_model: string;
+    backup_models: string[];
     use_claude_code_config: boolean;
     telemetry_enabled: boolean;
     error_reports_enabled: boolean;
@@ -1888,6 +1895,8 @@ export type StreamEvent =
   | { type: "thinking_delta"; text: string }
   | { type: "thinking_end" }
   | { type: "meta"; provider: string; resolved_model: string; upstream_provider?: string }
+  /** The chosen model couldn't answer, so a backup did. `text` is ready to show. */
+  | { type: "backup_model"; text: string; from: string; to: string }
   | { type: "done" }
   | { type: "end" }
   | { type: "heartbeat" }

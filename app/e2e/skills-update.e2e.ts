@@ -53,9 +53,16 @@ for (const size of sizes) {
     await shot(page, testInfo, `update available ${size.name}`);
 
     await update.click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText("Changes made to them since you added it will be lost");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click(); // backing out installs nothing
+    await expect(dialog).toHaveCount(0);
+    expect(store.installs()).toBe(0);
+
+    await update.click();
+    await dialog.getByRole("button", { name: "Update", exact: true }).click();
     const updating = page.getByRole("button", { name: "Updating" });
     await expect(updating).toBeDisabled(); // a second click can't start a second install
-    await expect(page.getByRole("button", { name: "Remove" })).toBeDisabled();
 
     await expect(page.getByText("Added", { exact: true })).toBeVisible();
     await expect(page.getByText("Update available")).toHaveCount(0);
@@ -65,3 +72,24 @@ for (const size of sizes) {
     await shot(page, testInfo, `updated ${size.name}`);
   });
 }
+
+test("Remove on a skill with an update does not make Update spin", async ({ page }) => {
+  const store = await fakeStore(page);
+  // Remove needs the skill in the installed list (the real backend has not added it).
+  await page.route("**/api/skills", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.skills = [...body.skills, { slug: "invoice-chase", name: "invoice-chase", description: "x", source: "user", store_id: "x/invoice-chase" }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await openApp(page);
+  await openInvoiceChase(page);
+
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("Remove Invoice chase?");
+  await expect(page.getByRole("button", { name: "Update", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Updating" })).toHaveCount(0);
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+  expect(store.installs()).toBe(0);
+});

@@ -82,6 +82,14 @@ function friendlyStoreError(raw: string, name?: string): string {
   return "Something went wrong. Try again.";
 }
 
+/** Plain words for what the install scan spotted in a skill's programs. */
+const SCAN_FLAG_TEXT: Record<string, string> = {
+  online: "can go online",
+  secrets: "can read saved passwords and keys",
+  ai_settings: "can change the settings of zWork or other AI apps",
+  startup: "can set themselves to start on their own",
+};
+
 function plural(n: number, one: string, many = `${one}s`) {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
@@ -622,7 +630,8 @@ function SkillDetail({
 }) {
   const [detail, setDetail] = useState<StoreSkillDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"adding" | "updating" | "removing" | null>(null);
+  const [confirmDialog, confirm] = useConfirm();
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
@@ -641,8 +650,16 @@ function SkillDetail({
   const title = skill.title ?? humanize(detail?.name ?? skill.name);
   const installed = detail?.installed;
 
-  async function add() {
-    setBusy(true);
+  async function add(updating = false) {
+    if (updating) {
+      const ok = await confirm({
+        title: `Update ${title}?`,
+        body: "Updating replaces this skill's files. Changes made to them since you added it will be lost." + (detail?.flags?.length ? " The new version's programs are flagged below." : ""),
+        confirmLabel: "Update",
+      });
+      if (!ok) return;
+    }
+    setBusy(updating ? "updating" : "adding");
     setError(null);
     try {
       await api.skillStoreInstall(skill.id);
@@ -650,17 +667,17 @@ function SkillDetail({
     } catch (e: any) {
       setError(friendlyStoreError(String(e?.message ?? e), title));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   async function remove() {
     if (!detail) return;
-    setBusy(true);
+    setBusy("removing");
     try {
       if (await onRemove(detail.name)) await load();
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -669,20 +686,20 @@ function SkillDetail({
     if (installed?.from_store && installed.update) {
       action = (
         <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={busy} onClick={() => void remove()}>Remove</Button>
-          <Button variant="primary" disabled={busy} onClick={() => void add()} icon={busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}>
-            {busy ? "Updating" : "Update"}
+          <Button disabled={!!busy} onClick={() => void remove()}>Remove</Button>
+          <Button variant="primary" disabled={!!busy} onClick={() => void add(true)} icon={busy === "updating" ? <Loader2 className="animate-spin" /> : <RefreshCw />}>
+            {busy === "updating" ? "Updating" : "Update"}
           </Button>
         </div>
       );
     } else if (installed?.from_store) {
-      action = <Button disabled={busy} onClick={() => void remove()}>Remove</Button>;
+      action = <Button disabled={!!busy} onClick={() => void remove()}>Remove</Button>;
     } else if (installed) {
       action = <Badge tone="success">Already in zWork</Badge>;
     } else {
       action = (
-        <Button variant="primary" disabled={busy} onClick={() => void add()} icon={busy ? <Loader2 className="animate-spin" /> : <Plus />}>
-          {busy ? "Adding" : "Add to zWork"}
+        <Button variant="primary" disabled={!!busy} onClick={() => void add()} icon={busy === "adding" ? <Loader2 className="animate-spin" /> : <Plus />}>
+          {busy === "adding" ? "Adding" : "Add to zWork"}
         </Button>
       );
     }
@@ -690,6 +707,7 @@ function SkillDetail({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-paper">
+      {confirmDialog}
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[760px] px-6 pb-16 pt-6 animate-fade-in">
           <button
@@ -740,9 +758,24 @@ function SkillDetail({
               {detail.scripts > 0 && (
                 <div className="mt-6 flex gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-4 text-[13px] leading-relaxed text-ink-soft">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
-                  <p>
-                    This skill comes with {plural(detail.scripts, "small program")} zWork may run on your computer. Only add it if you trust who shared it.
-                  </p>
+                  <div data-testid="skill-scan">
+                    <p>
+                      This skill comes with {plural(detail.scripts, "small program")} zWork may run on your computer.{" "}
+                      {detail.flags?.length
+                        ? `A quick look at ${detail.scripts === 1 ? "it found it" : "them found they"}:`
+                        : `A quick look at ${detail.scripts === 1 ? "it" : "them"} found nothing that stood out.`}
+                    </p>
+                    {!!detail.flags?.length && (
+                      <ul className="mt-1.5 list-disc pl-5 text-ink">
+                        {detail.flags.map((f) => (
+                          <li key={f}>{f === "startup" && detail.scripts === 1 ? "can set itself to start on its own" : (SCAN_FLAG_TEXT[f] ?? f)}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="mt-1.5">
+                      This is a quick check, not a guarantee{detail.scan_partial ? `, and it only looked at part of ${detail.scripts === 1 ? "it" : "them"}` : ""}. Only add it if you trust who shared it.
+                    </p>
+                  </div>
                 </div>
               )}
 
