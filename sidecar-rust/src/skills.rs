@@ -415,6 +415,50 @@ mod tests {
         }
     }
 
+    /// The Agent Skills spec asks for a SKILL.md body under about 5,000 tokens;
+    /// at roughly 4 characters per token (an estimate) that is 20,000 characters.
+    /// The limit is 21,000 so `docx` (20,372, the largest left whole) passes.
+    #[test]
+    fn bundled_skill_bodies_stay_under_the_spec_size() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../zWork-Skills");
+        let mut checked = 0;
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.file_name().is_some_and(|n| n == "SKILL.md") {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    // Every file a SKILL.md points at with `sections/...` is really there.
+                    for part in text.split("`sections/").skip(1) {
+                        let file = part.split('`').next().unwrap_or("");
+                        assert!(path.parent().unwrap().join("sections").join(file).is_file(), "{}: missing sections/{file}", path.display());
+                    }
+                    // And no file in `sections/` goes unnamed, so none is left out of reach.
+                    for f in std::fs::read_dir(path.parent().unwrap().join("sections")).into_iter().flatten().flatten() {
+                        assert!(text.contains(&format!("`sections/{}`", f.file_name().to_string_lossy())), "{}: sections/{:?} is never mentioned", path.display(), f.file_name());
+                    }
+                    assert!(text.len() <= 21_000, "{} is {} characters; move detail into a file next to it", path.display(), text.len());
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked == 0 || checked > 10, "found only {checked} bundled skills");
+    }
+
+    #[test]
+    fn a_split_skill_opens_its_reference_file() {
+        if !list_skills().iter().any(|s| s.name == "ui-ux-pro-max" || s.name == "uiux-pro-max") {
+            return; // no zWork-Skills checkout next to this build
+        }
+        let main = read_skill("uiux-pro-max").expect("loads");
+        assert!(main.contains("`sections/quick-reference.md`"), "the skill says when to open it");
+        let part = read_skill("uiux-pro-max/sections/quick-reference.md").expect("the file loads");
+        assert!(part.contains("## Quick Reference") && !part.contains("has no file"), "{}", &part[..200.min(part.len())]);
+    }
+
     #[test]
     fn own_skills_listed_before_other_apps() {
         let meta = |slug: &str, source: &str| SkillMeta {
