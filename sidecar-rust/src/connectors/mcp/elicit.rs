@@ -154,10 +154,8 @@ fn words(text: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut prev_lower = false;
     for c in text.chars() {
-        if !c.is_alphanumeric() || (c.is_uppercase() && prev_lower) {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur).to_lowercase());
-            }
+        if (!c.is_alphanumeric() || (c.is_uppercase() && prev_lower)) && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur).to_lowercase());
         }
         if c.is_alphanumeric() {
             cur.push(c);
