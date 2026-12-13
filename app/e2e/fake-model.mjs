@@ -12,6 +12,8 @@
 //   [e2e:styled-page]  saves e2e-style.css, then e2e-styled.html that links it
 //                as ./e2e-style.css (relative assets in the web page preview)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
+//   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
+//                so a test can leave, reload or stop while the reply streams
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
 //                zWork note says the user connected it, answers cardConnected
@@ -70,6 +72,10 @@ export const REPLIES = {
   toolNotFound: "find_tools did not switch on list_events.",
   calendarRead: "Your day: Standup at 9:00, Design review at 14:00.",
 };
+
+/** The [e2e:slow] reply: numbered parts, so a test can spot a gap. */
+export const SLOW_PARTS = 40;
+const SLOW = Array.from({ length: SLOW_PARTS }, (_, i) => `part${i + 1}.`).join(" ");
 
 /** The message the "Save as a skill" button sends (ChatView.tsx). */
 const SAVE_SKILL_ASK = "Save what you just did as a skill";
@@ -196,6 +202,7 @@ function plan(req) {
     return { text: REPLIES.calendarRead };
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
+  if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
   return { text: REPLIES.hello };
 }
 
@@ -204,13 +211,20 @@ function chunk(delta, finish = null) {
     choices: [{ index: 0, delta, finish_reason: finish }] };
 }
 
-function stream(res, p) {
+async function stream(res, p) {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "close" });
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   send(chunk({ role: "assistant", content: "" }));
-  // A few words at a time, like a real model.
+  // A few words at a time, like a real model (one word at a time when slow).
   const words = p.text.split(/(\s+)/);
-  for (let i = 0; i < words.length; i += 4) send(chunk({ content: words.slice(i, i + 4).join("") }));
+  const step = p.everyMs ? 2 : 4;
+  for (let i = 0; i < words.length; i += step) {
+    if (p.everyMs) {
+      await new Promise((r) => setTimeout(r, p.everyMs));
+      if (res.destroyed) return; // stopped
+    }
+    send(chunk({ content: words.slice(i, i + step).join("") }));
+  }
   if (p.tool) {
     const args = JSON.stringify(p.tool.args);
     send(chunk({ tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: "function",
@@ -254,9 +268,9 @@ export function startFakeModel(port = 0) {
         if (parsed.model !== "e2e-spare-model") {
           return json(402, { error: { message: "This request requires more credits.", type: "insufficient_quota" } });
         }
-        return stream(res, { text: SPARE_REPLY });
+        return void stream(res, { text: SPARE_REPLY });
       }
-      stream(res, p);
+      void stream(res, p);
     });
   });
   return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));

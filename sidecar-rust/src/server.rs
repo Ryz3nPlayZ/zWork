@@ -771,6 +771,8 @@ pub async fn lessons_clear() -> impl IntoResponse {
 }
 
 pub async fn list_chats() -> impl IntoResponse {
+    // Previews come from the files; bring replies being streamed up to date.
+    crate::agent::harness_turn::save_all_live_replies().await;
     let list = chatstore::list_all();
     Json(serde_json::json!({ "chats": list }))
 }
@@ -787,6 +789,9 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> impl IntoRespons
 }
 
 pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
+    // Streamed text is saved in batches. Opening a chat mid-reply resumes the
+    // live stream from now, so the file must already hold everything before it.
+    crate::agent::harness_turn::save_live_reply(&chat_id).await;
     match chatstore::get(&chat_id) {
         Some(chat) => {
             let mut body = json!(chat);
@@ -854,11 +859,21 @@ pub async fn patch_message(
     Json(json!({ "success": updated.is_some(), "message": updated }))
 }
 
+/// Save every reply still being streamed. The app calls this right before it
+/// stops the backend on quit, which gives no chance to save afterwards.
+pub async fn save_live_replies() -> impl IntoResponse {
+    crate::agent::harness_turn::save_all_live_replies().await;
+    Json(json!({ "success": true }))
+}
+
 pub async fn stop_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
     // Durable abort first so the open operation reconciles as cancelled
     // (never auto-resumes) even when the task is killed before it settles.
     // Unconsumed steer/follow-up messages come back for the composer.
     let stop = crate::agent::run_state::request_stop(&chat_id).await;
+    // The turn task is aborted next and won't save again: keep the text
+    // streamed since the last batched save.
+    crate::agent::harness_turn::save_live_reply(&chat_id).await;
     let stopped = crate::watchdog::cancel_run(&chat_id);
     Json(json!({
         "success": stopped || stop.requested,
