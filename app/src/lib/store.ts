@@ -845,6 +845,9 @@ interface AppState {
   extensionConnected: boolean | null;
   /** The connected Chrome extension is older than the app. */
   extensionOutdated: boolean;
+  /** The connected extension's version (null when it's too old to say), and the version it should be. */
+  extensionVersion: string | null;
+  extensionWantedVersion: string | null;
   checkBrowserBridge: () => Promise<void>;
   webSearchEnabled: boolean;
   setWebSearchEnabled: (v: boolean) => void;
@@ -1042,6 +1045,8 @@ function loadSidebarOpen(): boolean {
   return v === "true";
 }
 
+let bridgeCheckFailed = false;
+
 export const useApp = create<AppState>((set, get) => ({
   sidebarOpen: loadSidebarOpen(),
   toggleSidebar: () => {
@@ -1214,6 +1219,8 @@ export const useApp = create<AppState>((set, get) => ({
   setAutoApproveDestructive: (v) => set({ autoApproveDestructive: v }),
   extensionConnected: null,
   extensionOutdated: false,
+  extensionVersion: null,
+  extensionWantedVersion: null,
   webSearchEnabled: SECURITY_PRESET_META[INITIAL_PRESET].webSearchEnabled,
   setWebSearchEnabled: (v) => set({ webSearchEnabled: v }),
   effort: loadEffort(),
@@ -1253,9 +1260,17 @@ export const useApp = create<AppState>((set, get) => ({
     if (IS_WEB) return;
     try {
       const st = await api.browserBridgeStatus();
-      set({ extensionConnected: st.connected, extensionOutdated: !!st.outdated });
+      set({
+        extensionConnected: st.connected,
+        extensionOutdated: !!st.outdated,
+        extensionVersion: st.version ?? null,
+        extensionWantedVersion: st.app_version ?? null,
+      });
+      bridgeCheckFailed = false;
     } catch (e) {
-      console.error("Failed to check browser bridge:", e);
+      // The check repeats every 30s: log the first failure of an outage, not each one.
+      if (!bridgeCheckFailed) console.error("Failed to check browser bridge:", e);
+      bridgeCheckFailed = true;
       set({ extensionConnected: false, extensionOutdated: false });
     }
   },

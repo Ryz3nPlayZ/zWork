@@ -1,5 +1,5 @@
-// Settings → Computer access says when the Chrome extension is older than the
-// app. The bridge status route is mocked: a real extension needs Chrome.
+// Settings → Computer access and Home say when the Chrome extension is older
+// than the app. The bridge status route is mocked: a real extension needs Chrome.
 import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { expectInsideViewport, openApp, openSettings, shot } from "./helpers";
@@ -8,7 +8,7 @@ async function mockBridge(page: Page) {
   const state = { connected: true, outdated: true };
   await page.route(
     (url) => url.pathname === "/api/browser-bridge/status",
-    (route) => route.fulfill({ json: { ...state, paired: true, version: state.outdated ? "0.4.0" : "0.8.1" } }),
+    (route) => route.fulfill({ json: { ...state, paired: true, version: state.outdated ? "0.4.0" : "0.8.1", app_version: "0.8.1" } }),
   );
   return state;
 }
@@ -30,6 +30,8 @@ for (const dark of [false, true]) {
     const note = page.getByText("The zWork extension in Chrome is older than this app");
     await expect(page.getByText("Out of date", { exact: true })).toBeVisible();
     await expect(note).toBeVisible();
+    await expect(note).toContainText("(it's 0.4.0, zWork is 0.8.1)");
+    await expect(page.getByText("Version 0.4.0", { exact: true })).toBeVisible();
     await note.scrollIntoViewIfNeeded();
     await expectInsideViewport(page, note, "out-of-date note");
     await shot(page, testInfo, `extension-outdated-${dark ? "dark" : "light"}`);
@@ -38,6 +40,7 @@ for (const dark of [false, true]) {
     bridge.outdated = false;
     await expect(page.getByText("Connected", { exact: true })).toBeVisible({ timeout: 5_000 });
     await expect(note).toHaveCount(0);
+    await expect(page.getByText("Version 0.8.1", { exact: true })).toBeVisible();
 
     // Disconnected: no note about versions, just the way to connect.
     bridge.connected = false;
@@ -46,3 +49,44 @@ for (const dark of [false, true]) {
     await expect(page.getByRole("button", { name: "Connect Chrome" })).toBeVisible();
   });
 }
+
+for (const dark of [false, true]) {
+  test(`Home says when the Chrome extension is out of date (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
+    const bridge = await mockBridge(page);
+    await openApp(page, { dark });
+    // Short, narrow window: the card must wrap and stay on screen.
+    await page.setViewportSize({ width: 760, height: 520 });
+
+    const card = page.getByTestId("extension-outdated-card");
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("Your Chrome extension is out of date");
+    await expect(card).toContainText("It's 0.4.0, zWork is 0.8.1.");
+    await card.scrollIntoViewIfNeeded();
+    await expectInsideViewport(page, card, "out-of-date card");
+    await shot(page, testInfo, `extension-outdated-home-${dark ? "dark" : "light"}`);
+
+    // The button takes you to the steps in Settings.
+    await card.getByRole("button", { name: "Show me how" }).click();
+    await expect(page.getByText("The zWork extension in Chrome is older than this app")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Once it's reloaded in Chrome, Home drops the card on the next check
+    // (switching back to the window triggers one).
+    bridge.outdated = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(card).toHaveCount(0);
+  });
+}
+
+test("a backend that can't answer the extension check logs one error, not one per check", async ({ page }) => {
+  const logged: string[] = [];
+  page.on("console", (m) => m.text().includes("Failed to check browser bridge") && logged.push(m.text()));
+  await page.route((url) => url.pathname === "/api/browser-bridge/status", (route) => route.fulfill({ status: 500, body: "down" }));
+  await openApp(page);
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => window.dispatchEvent(new Event("focus"))); // each focus runs the check again
+    await page.waitForTimeout(300);
+  }
+  await expect(page.getByTestId("extension-outdated-card")).toHaveCount(0);
+  expect(logged.length).toBeLessThanOrEqual(1);
+});

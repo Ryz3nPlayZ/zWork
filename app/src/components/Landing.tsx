@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, ArrowUpRight, Loader2 } from "lucide-react";
+import { Download, ArrowUpRight, Loader2, RefreshCw } from "lucide-react";
 import { ChatInput } from "./ChatInput";
 import { useApp } from "../lib/store";
 import { useResolvedTheme } from "../lib/theme";
@@ -91,6 +91,10 @@ export function Landing({
   const me = useApp((s) => s.me);
   // The name the user chose in Settings > Profile wins over the account's.
   const profileName = useApp((s) => s.settings?.profile?.name?.trim());
+  const extensionOld = useApp((s) => !!s.extensionConnected && s.extensionOutdated);
+  const extensionVersion = useApp((s) => s.extensionVersion);
+  const wantedVersion = useApp((s) => s.extensionWantedVersion);
+  const openSettings = useApp((s) => s.openSettings);
   const firstName = (profileName || me?.name?.split(/\s+/)[0] || "friend").trim();
   const [sending, setSending] = useState(false);
   const [inputValue, setInputValue] = useState(() => useApp.getState().starterDraft);
@@ -176,6 +180,36 @@ export function Landing({
               <Download className="h-4 w-4" />
               Get the desktop app — it does a lot more
             </a>
+          )}
+
+          {extensionOld && (
+            <div
+              data-testid="extension-outdated-card"
+              className={cn(
+                "mt-3 w-full max-w-[480px] rounded-xl border border-warning/40 px-4 py-3 shadow-xs",
+                needsLightweightRendering() ? "bg-paper" : "bg-paper/50 backdrop-blur-sm",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] font-medium text-ink">Your Chrome extension is out of date</div>
+                  <div className="text-[11.5px] text-ink-muted">
+                    {extensionVersion && wantedVersion
+                      ? `It's ${extensionVersion}, zWork is ${wantedVersion}. Reloading it takes a few seconds.`
+                      : "It's older than this zWork. Reloading it takes a few seconds."}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-no-drag
+                  onClick={() => openSettings("computer")}
+                  className="press inline-flex shrink-0 items-center gap-1 rounded-xl bg-ink px-3 py-1.5 text-[12px] font-medium text-paper transition-colors hover:bg-ink/90"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Show me how
+                </button>
+              </div>
+            </div>
           )}
 
           {updateCard && (

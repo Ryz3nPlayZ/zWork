@@ -1775,6 +1775,8 @@ function HelpSection() {
 function ComputerPanel() {
   const extensionConnected = useApp((s) => s.extensionConnected);
   const extensionOutdated = useApp((s) => s.extensionOutdated);
+  const extensionVersion = useApp((s) => s.extensionVersion);
+  const wantedVersion = useApp((s) => s.extensionWantedVersion);
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
   const setAutoApproveDestructive = useApp((s) => s.setAutoApproveDestructive);
@@ -1834,13 +1836,17 @@ function ComputerPanel() {
               Connect Chrome
             </Button>
           )}
+          {extensionConnected && extensionVersion && (
+            <span className="text-[12px] tabular-nums text-ink-muted">Version {extensionVersion}</span>
+          )}
         </Row>
         {extensionConnected && extensionOutdated && (
           // Warning-colored text misses AA on light themes, so the box carries the color and the text stays ink.
           <div className="py-3">
             <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] leading-5 text-ink-soft">
-              The zWork extension in Chrome is older than this app, so some things may not work. To update it, go to
-              chrome://extensions in Chrome and click the reload arrow on zWork.
+              The zWork extension in Chrome is older than this app
+              {extensionVersion && wantedVersion && ` (it's ${extensionVersion}, zWork is ${wantedVersion})`}, so some
+              things may not work. To update it, go to chrome://extensions in Chrome and click the reload arrow on zWork.
             </p>
           </div>
         )}
