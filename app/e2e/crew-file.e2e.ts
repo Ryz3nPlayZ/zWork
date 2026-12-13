@@ -4,7 +4,7 @@
 // and broken or oversized files get a plain message.
 import type { Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
-import { openApp, shot as rawShot } from "./helpers";
+import { openApp, removeCrew, shot as rawShot } from "./helpers";
 
 async function shot(page: Page, testInfo: TestInfo, name: string) {
   await page.waitForFunction(() =>
@@ -16,6 +16,10 @@ async function shot(page: Page, testInfo: TestInfo, name: string) {
 
 const file = (name: string, text: string) => ({ name, mimeType: "text/markdown", buffer: Buffer.from(text) });
 const job = "Every Friday, read this week's invoices.\nList anything unpaid, with who owes it and since when.\nDon't send reminders yourself.";
+
+// CI retries a failed test on the same backend: start each attempt without
+// the crew members an earlier attempt added.
+test.beforeEach(({ request }) => removeCrew(request, ["Invoice chaser", "Weekly numbers"]));
 
 async function openCrew(page: Page, dark: boolean) {
   await openApp(page, { dark, waitForModel: false });
@@ -48,7 +52,7 @@ test("a crew member file opens in the editor, and saves back to a file (light)",
   await expect(editor.getByLabel("Instructions")).toHaveValue(job);
   await editor.getByRole("button", { name: "Next", exact: true }).click();
   await expect(editor.getByRole("radio", { name: /Only the apps I pick/ })).toHaveAttribute("aria-checked", "true");
-  await expect(editor.getByText("Not connected here, so left out:")).toContainText("not_an_app");
+  await expect(editor.getByText("zWork doesn't have these apps, so they're left out:")).toContainText("not_an_app");
   await shot(page, testInfo, "editor-apps");
   await editor.getByRole("button", { name: "Add Invoice chaser" }).click();
   await expect(editor).toHaveCount(0);
@@ -64,12 +68,14 @@ test("a crew member file opens in the editor, and saves back to a file (light)",
   for await (const c of await saved.createReadStream()) chunks.push(c as Buffer);
   const back = Buffer.concat(chunks).toString("utf8");
   expect(back.startsWith('---\nname: "Invoice chaser"\navatar: "clover"\ncolor: "#d97757"\n')).toBe(true);
+  expect(back).toContain('apps: "gmail"');
   expect(back).not.toContain("not_an_app");
   expect(back).not.toContain("rm -rf");
   expect(back.trimEnd().endsWith(job)).toBe(true);
 
   // And that file adds back as the same member.
   await page.getByRole("button", { name: "All members" }).click();
+  await expect(page.getByRole("button", { name: /^Invoice chaser/ })).toContainText(/1 allowed app$/);
   await page.getByLabel("Crew member file").setInputFiles(file("again.md", back));
   await expect(editor.getByLabel("Name")).toHaveValue("Invoice chaser");
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();

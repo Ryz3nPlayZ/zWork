@@ -383,6 +383,10 @@ jobs:
       - name: cargo check
         working-directory: ./app/src-tauri
         run: cargo check
+      # The crew file save name is cut down with Windows path rules here.
+      - name: cargo test save_file_name
+        working-directory: ./app/src-tauri
+        run: cargo test save_file_name
 
   docs-check:
     name: Documentation Check

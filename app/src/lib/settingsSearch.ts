@@ -40,6 +40,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   ],
   general: [
     { label: "Default model", keywords: "ai model new chats pick switch" },
+    { label: "Backup models", keywords: "fallback spare out of credit busy rate limit second model" },
     { label: "Open zWork when you log in", keywords: "launch at login startup start automatically boot background", desktop: true },
     { label: "Show Finance", keywords: "sidebar finance money budget crew hide" },
     { label: "Prompt templates", keywords: "templates snippets slash commands saved prompts" },
