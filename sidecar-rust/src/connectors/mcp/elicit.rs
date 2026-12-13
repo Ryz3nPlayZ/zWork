@@ -431,4 +431,161 @@ mod tests {
         let q = f.question("Acme", "Share it?", Some("Answer Yes or No."));
         assert!(q.text.starts_with("Answer Yes or No.\n\nAcme asks: Share it?"));
     }
+
+    // ── whole calls, against a fake 2026-07-28 server ───────────────────────
+
+    use crate::connectors::mcp::config::TransportSpec;
+    use crate::connectors::mcp::transport::open;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// Answers `tools/call` with an `input_required` result holding `request`
+    /// (under the key `ask`, with `requestState` "abc") until the retry
+    /// carries `inputResponses` and the echoed state; then it says what it
+    /// got.
+    async fn peer_asking(request: Value) -> Peer {
+        let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"m","version":"1"}}}}\n' "$id" ;;
+    *'"tools/call"'*'"inputResponses"'*)
+      case "$line" in
+        *'"requestState":"abc"'*'"action":"decline"'*|*'"action":"decline"'*'"requestState":"abc"'*) said=declined ;;
+        *'"requestState":"abc"'*'"name":"octocat"'*|*'"name":"octocat"'*'"requestState":"abc"'*) said=octocat ;;
+        *'"requestState":"abc"'*) said=other ;;
+        *) said=no-state ;;
+      esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"%s"}]}}\n' "$id" "$said" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"input_required","inputRequests":{"ask":%s},"requestState":"abc"}}\n' "$id" '@REQ@' ;;
+  esac
+done"#
+            .replace("@REQ@", &request.to_string());
+        let spec = TransportSpec::Stdio { command: "sh".into(), args: vec!["-c".into(), script], env: BTreeMap::new(), cwd: None };
+        open(&spec, Duration::from_secs(5)).await.unwrap().0
+    }
+
+    fn ask(params: Value) -> Value {
+        json!({ "method": "elicitation/create", "params": params })
+    }
+
+    fn github_form() -> Value {
+        ask(json!({ "mode": "form", "message": "Your GitHub name?", "requestedSchema": {
+            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] } }))
+    }
+
+    /// Runs one call with a person who answers `reply`; returns the outcome
+    /// and the questions shown.
+    async fn call_watched(peer: &Peer, reply: Option<&str>) -> (Result<Value, CallError>, Vec<Question>) {
+        let shown: Arc<Mutex<Vec<Question>>> = Default::default();
+        let reply = reply.map(str::to_string);
+        let asker: Asker = {
+            let shown = shown.clone();
+            Arc::new(move |q| {
+                shown.lock().unwrap().push(q);
+                let reply = reply.clone();
+                Box::pin(async move { reply })
+            })
+        };
+        let out = ASK_USER
+            .scope(asker, call("Acme", peer, "tools/call", json!({ "name": "t", "arguments": {} }), Duration::from_secs(5), None))
+            .await;
+        let shown = shown.lock().unwrap().clone();
+        (out, shown)
+    }
+
+    fn text(result: &Value) -> &str {
+        result["content"][0]["text"].as_str().unwrap_or_default()
+    }
+
+    fn why(out: Result<Value, CallError>) -> String {
+        match out {
+            Err(CallError::Input(why)) => why,
+            Err(CallError::Rpc(e)) => panic!("expected a plain reason, got {e}"),
+            Ok(v) => panic!("expected a failure, got {v}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_watched_question_is_shown_and_the_answer_and_state_go_back() {
+        let peer = peer_asking(github_form()).await;
+        let (out, shown) = call_watched(&peer, Some("octocat")).await;
+        assert_eq!(text(&out.ok().unwrap()), "octocat");
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].text.starts_with("Acme asks: Your GitHub name?"), "{}", shown[0].text);
+        assert_eq!(shown[0].options, vec!["Don't share this"]);
+    }
+
+    #[tokio::test]
+    async fn declining_is_sent_as_a_decline() {
+        let peer = peer_asking(github_form()).await;
+        let (out, _) = call_watched(&peer, Some("Don't share this")).await;
+        assert_eq!(text(&out.ok().unwrap()), "declined");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_does_not_fit_is_asked_again_then_given_up_on() {
+        let peer = peer_asking(ask(json!({ "mode": "form", "message": "Sure?", "requestedSchema": {
+            "type": "object", "properties": { "ok": { "type": "boolean" } } } })))
+        .await;
+        let (out, shown) = call_watched(&peer, Some("perhaps")).await;
+        assert!(why(out).contains("didn't fit"));
+        assert_eq!(shown.len(), MAX_ASKS);
+        assert!(shown[1].text.starts_with("Answer Yes or No."));
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_question_fails_the_call_instead_of_guessing() {
+        let peer = peer_asking(github_form()).await;
+        let (out, shown) = call_watched(&peer, None).await;
+        assert!(why(out).contains("wasn't answered"));
+        assert_eq!(shown.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_nobody_watches_fails_with_the_reason() {
+        let peer = peer_asking(github_form()).await;
+        let out = call("Acme", &peer, "tools/call", json!({ "name": "t" }), Duration::from_secs(5), None).await;
+        assert!(why(out).contains("nobody is watching"));
+    }
+
+    #[tokio::test]
+    async fn what_zwork_cannot_answer_fails_with_a_plain_reason() {
+        let cases = [
+            (ask(json!({ "mode": "url", "message": "Sign in", "url": "https://example.com/auth", "elicitationId": "e1" })), "open a web page"),
+            (
+                ask(json!({ "mode": "form", "message": "Details", "requestedSchema": { "type": "object", "properties": {
+                    "a": { "type": "string" }, "b": { "type": "string" } } } })),
+                "several fields",
+            ),
+            (
+                ask(json!({ "mode": "form", "message": "Tags", "requestedSchema": { "type": "object", "properties": {
+                    "tags": { "type": "array", "items": { "enum": ["x", "y"] } } } } })),
+                "several options",
+            ),
+            (json!({ "method": "sampling/createMessage", "params": { "messages": [], "maxTokens": 10 } }), "AI model"),
+        ];
+        for (request, expected) in cases {
+            let peer = peer_asking(request).await;
+            let (out, shown) = call_watched(&peer, Some("anything")).await;
+            let reason = why(out);
+            assert!(reason.contains(expected), "{reason}");
+            assert!(shown.is_empty(), "asked the person something zWork can't use: {shown:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_finishes_asking_is_given_up_on() {
+        // No inputRequests and no way to finish: retried MAX_ROUNDS times, then a reason.
+        let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"m","version":"1"}}}}\n' "$id" ;;
+    *'"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"input_required","requestState":"s"}}\n' "$id" ;;
+  esac
+done"#;
+        let spec = TransportSpec::Stdio { command: "sh".into(), args: vec!["-c".into(), script.into()], env: BTreeMap::new(), cwd: None };
+        let peer = open(&spec, Duration::from_secs(5)).await.unwrap().0;
+        let out = call("Acme", &peer, "tools/call", json!({ "name": "t" }), Duration::from_secs(5), None).await;
+        assert!(why(out).contains("never finished"));
+    }
 }

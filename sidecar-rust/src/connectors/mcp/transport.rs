@@ -50,8 +50,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Wait before reopening a `subscriptions/listen` stream that dropped,
 /// doubling up to the max; a stream that lasted longer than the max starts
 /// over at the min.
-const LISTEN_RETRY_MIN: Duration = Duration::from_secs(2);
-const LISTEN_RETRY_MAX: Duration = Duration::from_secs(60);
+const LISTEN_RETRY_MIN: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(2) };
+const LISTEN_RETRY_MAX: Duration = if cfg!(test) { Duration::from_millis(80) } else { Duration::from_secs(60) };
 const STDERR_TAIL_LINES: usize = 40;
 
 #[derive(Debug, Clone)]
@@ -108,7 +108,13 @@ struct Shared {
     /// Flips to true when the connection closes, so long-lived HTTP response
     /// streams (`subscriptions/listen`) stop reading.
     closed: watch::Sender<bool>,
+    /// Per tool: the argument paths mirrored into `Mcp-Param-*` headers
+    /// (from `x-mcp-header`, HTTP only; see [`param_headers`]).
+    param_headers: Mutex<HashMap<String, Vec<ParamHeader>>>,
 }
+
+/// `(property path in the arguments, header name part)`.
+pub type ParamHeader = (Vec<String>, String);
 
 impl Shared {
     fn new(outbound: mpsc::UnboundedSender<Value>) -> Arc<Self> {
@@ -123,6 +129,7 @@ impl Shared {
             session_id: Mutex::new(None),
             modern: AtomicBool::new(false),
             closed: watch::Sender::new(false),
+            param_headers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -248,6 +255,61 @@ fn header_value(v: &str) -> String {
     }
 }
 
+/// The header string for an argument: strings as they are, integers in
+/// decimal, booleans as `true`/`false`. `null` and other types: no header.
+fn param_value(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => n.as_i64().map(|i| i.to_string()).or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15).map(|f| (f as i64).to_string())),
+        _ => None,
+    }
+}
+
+/// The `x-mcp-header` annotations of a tool's `inputSchema`, or why the
+/// tool must be rejected (the spec's rules for Streamable HTTP: a token
+/// name, unique ignoring case, only on string/integer/boolean properties
+/// reached through `properties` alone).
+pub fn param_headers(schema: &Value) -> Result<Vec<ParamHeader>, String> {
+    fn scan(node: &Value, path: Option<&[String]>, out: &mut Vec<ParamHeader>) -> Result<(), String> {
+        match node {
+            Value::Array(items) => items.iter().try_for_each(|n| scan(n, None, out)),
+            Value::Object(map) => {
+                if let Some(name) = map.get("x-mcp-header") {
+                    let path = path.ok_or("`x-mcp-header` sits where a header value can't be read from the arguments")?;
+                    let name = name.as_str().filter(|n| !n.is_empty()).ok_or("`x-mcp-header` must be a non-empty string")?;
+                    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
+                        return Err(format!("`x-mcp-header` name `{name}` isn't a valid header name"));
+                    }
+                    if !matches!(map.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean")) {
+                        return Err(format!("`x-mcp-header` `{name}` is on a property that isn't a string, integer or boolean"));
+                    }
+                    if out.iter().any(|(_, n)| n.eq_ignore_ascii_case(name)) {
+                        return Err(format!("`x-mcp-header` name `{name}` is used twice"));
+                    }
+                    out.push((path.to_vec(), name.to_string()));
+                }
+                for (key, child) in map {
+                    match (key.as_str(), child) {
+                        ("properties", Value::Object(props)) => {
+                            for (name, prop) in props {
+                                let inner = path.map(|p| [p, std::slice::from_ref(name)].concat());
+                                scan(prop, inner.as_deref(), out)?;
+                            }
+                        }
+                        _ => scan(child, None, out)?,
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+    let mut out = Vec::new();
+    scan(schema, Some(&[]), &mut out)?;
+    Ok(out)
+}
+
 /// A tool-only client has nothing to sample or elicit; answer what the spec
 /// requires and decline the rest.
 fn answer_server_request(method: &str, id: Value) -> Value {
@@ -279,6 +341,17 @@ impl Peer {
     /// Speaking the 2026-07-28 revision.
     pub fn is_modern(&self) -> bool {
         self.shared.modern.load(Ordering::SeqCst)
+    }
+
+    /// Whether tool calls must mirror `x-mcp-header` parameters into headers:
+    /// the 2026-07-28 revision over Streamable HTTP.
+    pub fn mirrors_param_headers(&self) -> bool {
+        self.is_modern() && matches!(self.resource, Resource::HttpSession { .. })
+    }
+
+    /// Replace the tools' header mappings (after a full `tools/list`).
+    pub fn set_param_headers(&self, map: HashMap<String, Vec<ParamHeader>>) {
+        *self.shared.param_headers.lock().unwrap() = map;
     }
 
     /// True once after the server announced its tool list changed.
@@ -460,7 +533,7 @@ enum Probe {
 }
 
 async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
-    let (mut peer, http) = match spec {
+    let (peer, http) = match spec {
         TransportSpec::Stdio { command, args, env, cwd } => match spawn_stdio(command, args, env, cwd.as_deref()) {
             Ok(p) => (p, false),
             Err(e) => return Probe::Failed(e),
@@ -475,7 +548,7 @@ async fn open_modern(spec: &TransportSpec, timeout: Duration) -> Probe {
 }
 
 /// Ask `server/discover` and read the answer.
-async fn probe(peer: Peer, http: bool, timeout: Duration) -> Probe {
+async fn probe(mut peer: Peer, http: bool, timeout: Duration) -> Probe {
     peer.shared.modern.store(true, Ordering::SeqCst);
     *peer.shared.protocol_version.lock().unwrap() = Some(MODERN_VERSION.into());
     let probe_timeout = if http { timeout } else { PROBE_TIMEOUT.min(timeout) };
@@ -874,6 +947,15 @@ async fn post_streamable(shared: &Shared, client: &reqwest::Client, url: &str, h
     if shared.modern.load(Ordering::SeqCst) {
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             req = req.header("mcp-method", method);
+            if method == "tools/call" {
+                let mapped = msg.pointer("/params/name").and_then(Value::as_str).and_then(|n| shared.param_headers.lock().unwrap().get(n).cloned());
+                for (path, name) in mapped.into_iter().flatten() {
+                    let value = path.iter().fold(msg.pointer("/params/arguments"), |v, key| v.and_then(|v| v.get(key))).and_then(param_value);
+                    if let Some(value) = value {
+                        req = req.header(format!("mcp-param-{name}"), header_value(&value));
+                    }
+                }
+            }
             if matches!(method, "tools/call" | "resources/read" | "prompts/get") {
                 let name = msg.pointer("/params/name").or_else(|| msg.pointer("/params/uri")).and_then(Value::as_str);
                 if let Some(name) = name {
@@ -1142,8 +1224,10 @@ done"#;
         );
         let tools = peer.request("tools/list", json!({}), Duration::from_secs(5), None).await.unwrap();
         assert_eq!(tools["tools"][0]["name"], "echo");
-        let err = peer.request("tools/call", json!({ "name": "echo" }), Duration::from_secs(5), None).await.unwrap_err();
-        assert!(err.to_string().contains("more input"), "{err}");
+        // The transport hands an `input_required` result back as it is;
+        // `elicit::call` answers it (see its tests).
+        let result = peer.request("tools/call", json!({ "name": "echo" }), Duration::from_secs(5), None).await.unwrap();
+        assert_eq!(result["resultType"], "input_required");
     }
 
     /// An older server that ignores the probe entirely: after the probe
@@ -1333,7 +1417,7 @@ done"#
         assert_eq!((info.name.as_str(), info.protocol_version.as_str()), ("web", MODERN_VERSION));
         peer.request("tools/call", json!({ "name": "météo", "arguments": {} }), Duration::from_secs(5), None).await.unwrap();
         let seen = seen.lock().unwrap();
-        let (headers, body) = seen.last().unwrap();
+        let (headers, body) = seen.iter().rev().find(|(_, b)| b["method"] == "tools/call").unwrap();
         assert_eq!(headers["mcp-name"], header_value("météo").as_str());
         assert_eq!(body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"], MODERN_VERSION);
         assert!(seen.iter().all(|(_, b)| b["method"] != "initialize"));
@@ -1370,6 +1454,227 @@ done"#
         let err = open(&http(&url), Duration::from_secs(5)).await.err().unwrap();
         assert!(err.contains("rejected our credentials"), "{err}");
         assert_eq!(seen.lock().unwrap().len(), 1, "no fallback after a 401");
+    }
+
+    // ── subscriptions/listen ────────────────────────────────────────────────
+
+    /// A modern HTTP server whose `subscriptions/listen` answers come from
+    /// `listen(n)` (n = how many listens came before): `Some(events)` is an
+    /// SSE stream that sends them and then stays open iff `keep_open`;
+    /// `None` is a JSON error. Returns the URL, the arrival time of each
+    /// listen POST, and a receiver that fires when a stream is dropped by the
+    /// client.
+    async fn listen_server(
+        listen: fn(usize) -> (Vec<Value>, bool),
+        refuse: bool,
+    ) -> (String, Arc<Mutex<Vec<Instant>>>, Arc<Mutex<Vec<oneshot::Receiver<()>>>>) {
+        use axum::{body::Body, extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        type St = (Arc<Mutex<Vec<Instant>>>, Arc<Mutex<Vec<oneshot::Receiver<()>>>>);
+        let st: St = Default::default();
+        let app = Router::new()
+            .route(
+                "/mcp",
+                post(move |State((times, closed)): State<St>, Json(body): Json<Value>| async move {
+                    let id = body["id"].clone();
+                    match body["method"].as_str().unwrap_or_default() {
+                        "server/discover" => Json(json!({ "jsonrpc": "2.0", "id": id, "result": {
+                            "resultType": "complete", "supportedVersions": [MODERN_VERSION], "capabilities": { "tools": { "listChanged": true } },
+                            "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "web", "version": "1" } } } }))
+                        .into_response(),
+                        "subscriptions/listen" if refuse => {
+                            times.lock().unwrap().push(Instant::now());
+                            Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "no listening here" } })).into_response()
+                        }
+                        "subscriptions/listen" => {
+                            let n = {
+                                let mut t = times.lock().unwrap();
+                                t.push(Instant::now());
+                                t.len() - 1
+                            };
+                            let (events, keep_open) = listen(n);
+                            let (tx, rx) = mpsc::channel::<Result<String, std::io::Error>>(8);
+                            let (gone_tx, gone_rx) = oneshot::channel();
+                            closed.lock().unwrap().push(gone_rx);
+                            tokio::spawn(async move {
+                                for e in events {
+                                    let _ = tx.send(Ok(format!("data: {e}\n\n"))).await;
+                                }
+                                if keep_open {
+                                    tx.closed().await;
+                                    let _ = gone_tx.send(());
+                                }
+                            });
+                            let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+                            (StatusCode::OK, [("content-type", "text/event-stream")], body).into_response()
+                        }
+                        _ => Json(json!({ "jsonrpc": "2.0", "id": id, "result": { "resultType": "complete", "tools": [] } })).into_response(),
+                    }
+                }),
+            )
+            .with_state(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, st.0, st.1)
+    }
+
+    fn ack() -> Value {
+        json!({ "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged", "params": { "notifications": { "toolsListChanged": true } } })
+    }
+
+    fn changed() -> Value {
+        json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
+    }
+
+    async fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn listen_reports_changes_and_ends_with_the_connection() {
+        let (url, times, closed) = listen_server(|_| (vec![ack(), changed()], true), false).await;
+        let (peer, _) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        until("the change", || peer.take_tools_changed()).await;
+        assert_eq!(times.lock().unwrap().len(), 1, "the stream is kept, not reopened");
+        // Dropping the connection closes the stream the server holds open.
+        let still_open = closed.lock().unwrap().pop().unwrap();
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(3), still_open).await.expect("stream was not closed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn listen_reopens_after_a_drop_and_refetches() {
+        // No change notification at all: the drop alone means some may have been missed.
+        let (url, times, _closed) = listen_server(|n| (vec![ack()], n > 0), false).await;
+        let (peer, _) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        until("a second stream", || times.lock().unwrap().len() >= 2).await;
+        assert!(peer.take_tools_changed());
+    }
+
+    #[tokio::test]
+    async fn listen_waits_longer_after_each_drop() {
+        let (url, times, _closed) = listen_server(|_| (vec![ack()], false), false).await;
+        let (_peer, _) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        until("five listens", || times.lock().unwrap().len() >= 5).await;
+        let t = times.lock().unwrap().clone();
+        let gaps: Vec<Duration> = t.windows(2).map(|w| w[1] - w[0]).collect();
+        // Test constants: 20 ms doubling to 80 ms (2 s to 60 s in production).
+        for (gap, min) in gaps.iter().zip([20u64, 40, 80, 80]) {
+            assert!(*gap >= Duration::from_millis(min), "{gaps:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn listen_stops_when_the_server_refuses() {
+        let (url, times, _closed) = listen_server(|_| (vec![], false), true).await;
+        let (peer, _) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        until("the one listen", || times.lock().unwrap().len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(times.lock().unwrap().len(), 1, "asked again after a refusal");
+        assert!(!peer.take_tools_changed(), "a refusal is not a change");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_listen_delivers_a_change() {
+        let script = r#"while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"m","version":"1"}}}}\n' "$id" ;;
+    *'"subscriptions/listen"'*'"toolsListChanged":true'*) printf '{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true}}}\n{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":%s}}}\n' "$id" ;;
+  esac
+done"#;
+        let (peer, _) = open(&sh(script), Duration::from_secs(5)).await.unwrap();
+        until("the change", || peer.take_tools_changed()).await;
+    }
+
+    // ── x-mcp-header ────────────────────────────────────────────────────────
+
+    #[test]
+    fn x_mcp_header_annotations_are_read_and_checked() {
+        let ok = param_headers(&json!({ "type": "object", "properties": {
+            "region": { "type": "string", "x-mcp-header": "Region" },
+            "opts": { "type": "object", "properties": { "n": { "type": "integer", "x-mcp-header": "N" }, "on": { "type": "boolean", "x-mcp-header": "On" } } },
+            "query": { "type": "string" }
+        }}))
+        .unwrap();
+        assert_eq!(ok.len(), 3);
+        assert!(ok.contains(&(vec!["region".into()], "Region".into())));
+        assert!(ok.contains(&(vec!["opts".into(), "n".into()], "N".into())));
+        assert_eq!(param_headers(&json!({ "type": "object" })).unwrap(), vec![]);
+
+        let bad = |schema: Value| param_headers(&json!({ "type": "object", "properties": schema })).unwrap_err();
+        assert!(bad(json!({ "a": { "type": "string", "x-mcp-header": "" } })).contains("non-empty"));
+        assert!(bad(json!({ "a": { "type": "string", "x-mcp-header": "Bad Name" } })).contains("valid header name"));
+        assert!(bad(json!({ "a": { "type": "string", "x-mcp-header": "A\r\nB" } })).contains("valid header name"));
+        assert!(bad(json!({ "a": { "type": "number", "x-mcp-header": "A" } })).contains("isn't a string"));
+        assert!(bad(json!({ "a": { "type": "string", "x-mcp-header": "A" }, "b": { "type": "string", "x-mcp-header": "a" } })).contains("twice"));
+        // Through an array, a composition keyword or a $ref: not statically reachable.
+        assert!(bad(json!({ "l": { "type": "array", "items": { "type": "string", "x-mcp-header": "A" } } })).contains("can't be read"));
+        assert!(bad(json!({ "l": { "oneOf": [{ "type": "string", "x-mcp-header": "A" }] } })).contains("can't be read"));
+        assert!(param_headers(&json!({ "type": "object", "$defs": { "d": { "type": "string", "x-mcp-header": "A" } } })).is_err());
+    }
+
+    #[test]
+    fn argument_values_become_header_text() {
+        assert_eq!(param_value(&json!("us-west1")).as_deref(), Some("us-west1"));
+        assert_eq!(param_value(&json!(-7)).as_deref(), Some("-7"));
+        assert_eq!(param_value(&json!(42.0)).as_deref(), Some("42"));
+        assert_eq!(param_value(&json!(true)).as_deref(), Some("true"));
+        assert_eq!(param_value(&Value::Null), None);
+        assert_eq!(param_value(&json!(1.5)), None);
+    }
+
+    /// The whole path over HTTP: `tools/list` marks a tool, the call carries
+    /// `Mcp-Param-*`, and a tool with a broken annotation is left out.
+    #[tokio::test]
+    async fn http_tool_parameters_are_mirrored_into_headers() {
+        let (url, seen) = http_server(|method, headers| match method {
+            "server/discover" => (200, json!({ "result": { "resultType": "complete", "supportedVersions": [MODERN_VERSION], "capabilities": {}, "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "web", "version": "1" } } } })),
+            "tools/list" => (200, json!({ "result": { "resultType": "complete", "tools": [
+                { "name": "run_sql", "inputSchema": { "type": "object", "properties": {
+                    "region": { "type": "string", "x-mcp-header": "Region" },
+                    "limit": { "type": "integer", "x-mcp-header": "Limit" },
+                    "note": { "type": "string", "x-mcp-header": "Note" },
+                    "query": { "type": "string" } } } },
+                { "name": "broken", "inputSchema": { "type": "object", "properties": { "a": { "type": "number", "x-mcp-header": "A" } } } },
+                { "name": "plain", "inputSchema": { "type": "object" } }
+            ] } })),
+            _ if headers.get("mcp-param-region").and_then(|v| v.to_str().ok()) != Some("us-west1") => {
+                (400, json!({ "error": { "code": -32020, "message": "Header mismatch" } }))
+            }
+            _ => (200, json!({ "result": { "resultType": "complete", "content": [] } })),
+        })
+        .await;
+        let (peer, _) = open(&http(&url), Duration::from_secs(5)).await.unwrap();
+        let peer = Arc::new(peer);
+        assert!(peer.mirrors_param_headers());
+        let tools = super::super::list_tools("web", &peer).await.unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t.remote_name.as_str()).collect();
+        assert_eq!(names, ["run_sql", "plain"]);
+
+        let args = json!({ "region": "us-west1", "limit": 5, "note": "Hello, 世界", "query": "select 1" });
+        peer.request("tools/call", json!({ "name": "run_sql", "arguments": args }), Duration::from_secs(5), None).await.unwrap();
+        {
+            let seen = seen.lock().unwrap();
+            let (headers, _) = seen.iter().rev().find(|(_, b)| b["method"] == "tools/call").unwrap();
+            assert_eq!(headers["mcp-param-region"], "us-west1");
+            assert_eq!(headers["mcp-param-limit"], "5");
+            assert_eq!(headers["mcp-param-note"], "=?base64?SGVsbG8sIOS4lueVjA==?=");
+            assert!(headers.get("mcp-param-query").is_none());
+        }
+        // No value, no header (the server here would answer -32020 without a region).
+        let err = peer.request("tools/call", json!({ "name": "run_sql", "arguments": { "query": "x" } }), Duration::from_secs(5), None).await.unwrap_err();
+        assert!(matches!(err, RpcError::Remote { code: -32020, .. }), "{err}");
+        assert!(seen.lock().unwrap().iter().rev().find(|(_, b)| b["method"] == "tools/call").unwrap().0.get("mcp-param-region").is_none());
+        // What `call_tool` does on that error before retrying.
+        assert!(super::super::refresh_tools("web", &peer).await);
     }
 
     #[tokio::test]
