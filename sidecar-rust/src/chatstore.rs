@@ -265,6 +265,7 @@ pub fn save(chat: &Chat) {
 }
 
 pub fn delete(chat_id: &str) -> bool {
+    let _lock = chat_lock();
     let p = chat_file_path(chat_id);
     if p.exists() {
         fs::remove_file(p).is_ok()
@@ -1039,6 +1040,50 @@ mod tests {
         assert_eq!(saved.activities[0]["card"]["answer"], "opened", "the answer was lost");
         let row = chat.messages.iter().find(|m| m.id == live).unwrap();
         assert_eq!(row.content, json!("text 399"), "the last streamed text was lost");
+        restore_home(prev, home);
+    }
+
+    #[test]
+    fn a_generated_title_only_replaces_the_untouched_one() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (prev, home) = temp_home();
+        let chat = create("New chat", "m", "");
+        append_message(&chat.id, "user", json!("Plan my week"));
+        let auto = get(&chat.id).unwrap().title;
+        assert_eq!(auto, auto_title("Plan my week"));
+
+        // The user renamed it while the title was being written: theirs stays.
+        rename(&chat.id, "My own name");
+        assert!(rename_if_title(&chat.id, &auto, "Weekly planning").is_none());
+        assert_eq!(get(&chat.id).unwrap().title, "My own name");
+
+        // Untouched: the generated title replaces it.
+        let other = create("New chat", "m", "");
+        append_message(&other.id, "user", json!("Plan my week"));
+        assert_eq!(rename_if_title(&other.id, &auto, "Weekly planning").unwrap().title, "Weekly planning");
+        assert_eq!(get(&other.id).unwrap().title, "Weekly planning");
+        restore_home(prev, home);
+    }
+
+    #[test]
+    fn a_delete_during_saves_is_not_undone_by_a_save() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (prev, home) = temp_home();
+        for _ in 0..20 {
+            let (id, live) = big_chat_with_live_row();
+            let saver = std::thread::spawn({
+                let (id, live) = (id.clone(), live.clone());
+                move || {
+                    for n in 0..60 {
+                        update_message(&id, &live, Some(json!(format!("text {n}"))), None);
+                    }
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            assert!(delete(&id));
+            saver.join().unwrap();
+            assert!(get(&id).is_none(), "a save brought the deleted chat back");
+        }
         restore_home(prev, home);
     }
 
