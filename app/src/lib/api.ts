@@ -1621,6 +1621,10 @@ export const api = {
       j<{ code: string; expires_in: number; extension_dir: string | null }>(r),
     ),
 
+  /** The up-to-date extension folder zWork keeps for Chrome. */
+  extensionFolder: () =>
+    localFetch("/api/extension/folder").then((r) => j<{ extension_dir: string | null }>(r)),
+
   // ---- Skills + onboarding ----
   skills: () =>
     localFetch("/api/skills").then((r) => j<{ skills: SkillMeta[] }>(r)),

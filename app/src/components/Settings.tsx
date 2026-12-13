@@ -1783,6 +1783,8 @@ function ComputerPanel() {
   const [pairing, setPairing] = useState<{ code: string; extension_dir: string | null } | null>(null);
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState("");
+  const showExtensionFolder = () =>
+    api.extensionFolder().then((r) => (r.extension_dir ? api.openFile(r.extension_dir, true) : null)).catch(() => {});
   const showPairCode = async () => {
     setPairBusy(true);
     setPairError("");
@@ -1846,8 +1848,13 @@ function ComputerPanel() {
             <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] leading-5 text-ink-soft">
               The zWork extension in Chrome is older than this app
               {extensionVersion && wantedVersion && ` (it's ${extensionVersion}, zWork is ${wantedVersion})`}, so some
-              things may not work. To update it, go to chrome://extensions in Chrome and click the reload arrow on zWork.
+              things may not work. At chrome://extensions, click the reload arrow on zWork. If this still says out of
+              date a few seconds later, Chrome is using an older copy of the extension. Click Remove on zWork there,
+              then drag zWork's extension folder onto that page and connect again here. After that, an update only needs the reload arrow.
             </p>
+            <Button className="mt-2" onClick={showExtensionFolder}>
+              Show the folder
+            </Button>
           </div>
         )}
         {pairError && <p className="py-3 text-[11.5px] text-error">{pairError}</p>}
