@@ -111,8 +111,8 @@ Use this skill when the user requests any of the following:
 | **New project / page** | "Build a landing page", "Build a dashboard" | Step 1 → Step 2 (design system) |
 | **New component** | "Create a pricing card", "Add a modal" | Step 3 (domain search: style, ux) |
 | **Choose style / color / font** | "What style fits a fintech app?", "Recommend a color palette" | Step 2 (design system) |
-| **Review existing UI** | "Review this page for UX issues", "Check accessibility" | Quick Reference checklist above |
-| **Fix a UI bug** | "Button hover is broken", "Layout shifts on load" | Quick Reference → relevant section |
+| **Review existing UI** | "Review this page for UX issues", "Check accessibility" | The Quick Reference checklist: read_skill("uiux-pro-max/sections/quick-reference.md") |
+| **Fix a UI bug** | "Button hover is broken", "Layout shifts on load" | The relevant section of the Quick Reference: read_skill("uiux-pro-max/sections/quick-reference.md") |
 | **Improve / optimize** | "Make this faster", "Improve mobile experience" | Step 3 (domain search: ux, react) |
 | **Implement dark mode** | "Add dark mode support" | Step 3 (domain: style "dark mode") |
 | **Add charts / data viz** | "Add an analytics dashboard chart" | Step 3 (domain: chart) |
@@ -308,17 +308,17 @@ python3 skills/ui-ux-pro-max/scripts/search.py "fintech crypto" --design-system 
 | Problem | What to Do |
 |---------|------------|
 | Can't decide on style/color | Re-run `--design-system` with different keywords |
-| Dark mode contrast issues | Quick Reference §6: `color-dark-mode` + `color-accessible-pairs` |
-| Animations feel unnatural | Quick Reference §7: `spring-physics` + `easing` + `exit-faster-than-enter` |
-| Form UX is poor | Quick Reference §8: `inline-validation` + `error-clarity` + `focus-management` |
-| Navigation feels confusing | Quick Reference §9: `nav-hierarchy` + `bottom-nav-limit` + `back-behavior` |
-| Layout breaks on small screens | Quick Reference §5: `mobile-first` + `breakpoint-consistency` |
-| Performance / jank | Quick Reference §3: `virtualize-lists` + `main-thread-budget` + `debounce-throttle` |
+| Dark mode contrast issues | Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) §6: `color-dark-mode` + `color-accessible-pairs` |
+| Animations feel unnatural | Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) §7: `spring-physics` + `easing` + `exit-faster-than-enter` |
+| Form UX is poor | Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) §8: `inline-validation` + `error-clarity` + `focus-management` |
+| Navigation feels confusing | Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) §9: `nav-hierarchy` + `bottom-nav-limit` + `back-behavior` |
+| Layout breaks on small screens | Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) §5: `mobile-first` + `breakpoint-consistency` |
+| Performance / jank | Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) §3: `virtualize-lists` + `main-thread-budget` + `debounce-throttle` |
 
 ### Pre-Delivery Checklist
 
 - Run `--domain ux "animation accessibility z-index loading"` as a UX validation pass before implementation
-- Run through Quick Reference **§1–§3** (CRITICAL + HIGH) as a final review
+- Run through the Quick Reference (read_skill("uiux-pro-max/sections/quick-reference.md")) **§1–§3** (CRITICAL + HIGH) as a final review
 - Test on 375px (small phone) and landscape orientation
 - Verify behavior with **reduced-motion** enabled and **Dynamic Type** at largest size
 - Check dark mode contrast independently (don't assume light mode values work)

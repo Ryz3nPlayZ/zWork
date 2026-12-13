@@ -14,7 +14,7 @@ Parts of this skill live in separate files. Open one with `read_skill("claude-ap
 
 - `sections/language-detection.md`: which language and SDK to use, and what each supports; open it before you write any code.
 - `sections/choosing-a-surface.md`: which API surface to use, the decision tree and whether to build an agent; open it when the user has not said which surface they need.
-- `sections/quick-references.md`: thinking and effort, compaction, prompt caching and Managed Agents (beta); open it when the task touches any of them.
+- `sections/quick-references.md`: thinking and effort, compaction, prompt caching and Managed Agents (beta); open it whenever you build or change an app (it has prompt caching, which apps built with this skill should include), when the user gives a bare subcommand, and for thinking, compaction or Managed Agents.
 
 ## Before You Start
 
@@ -41,7 +41,7 @@ For the Claude model version, please use Claude Opus 4.7, which you can access v
 
 ## Subcommands
 
-If the User Request at the bottom of this prompt is a bare subcommand string (no prose), search every **Subcommands** table in this document — including any in sections appended below — and follow the matching Action column directly. This lets users invoke specific flows via `/claude-api <subcommand>`. If no table in the document matches, treat the request as normal prose.
+If the User Request at the bottom of this prompt is a bare subcommand string (no prose), open `read_skill("claude-api/sections/quick-references.md")` first: the **Subcommands** table is there. Search every **Subcommands** table in this document and in that file, and follow the matching Action column directly. This lets users invoke specific flows via `/claude-api <subcommand>`. If no table matches, treat the request as normal prose.
 
 
 ---
@@ -131,7 +131,7 @@ Read the **language-specific Claude API folder** (`{language}/claude-api/`):
 
 > **Note:** For Java, Go, Ruby, C#, PHP, and cURL — these have a single file each covering all basics. Read that file plus `shared/tool-use-concepts.md` and `shared/error-codes.md` as needed.
 
-> **Note:** For the Managed Agents file reference, see the `## Managed Agents (Beta)` section above — it lists every `shared/managed-agents-*.md` file and the language-specific READMEs.
+> **Note:** For the Managed Agents file reference, see the `## Managed Agents (Beta)` section in `sections/quick-references.md` — it lists every `shared/managed-agents-*.md` file and the language-specific READMEs.
 
 ---
 

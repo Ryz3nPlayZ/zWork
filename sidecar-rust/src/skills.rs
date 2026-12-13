@@ -436,6 +436,10 @@ mod tests {
                         let file = part.split('`').next().unwrap_or("");
                         assert!(path.parent().unwrap().join("sections").join(file).is_file(), "{}: missing sections/{file}", path.display());
                     }
+                    // And no file in `sections/` goes unnamed, so none is left out of reach.
+                    for f in std::fs::read_dir(path.parent().unwrap().join("sections")).into_iter().flatten().flatten() {
+                        assert!(text.contains(&format!("`sections/{}`", f.file_name().to_string_lossy())), "{}: sections/{:?} is never mentioned", path.display(), f.file_name());
+                    }
                     assert!(text.len() <= 21_000, "{} is {} characters; move detail into a file next to it", path.display(), text.len());
                     checked += 1;
                 }
