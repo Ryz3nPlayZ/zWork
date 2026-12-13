@@ -58,11 +58,11 @@ function PriceLine({ q, chart }: { q: FinanceQuote | FinanceChart | null; chart:
   return (
     // Fixed-width slots: scrubbing the chart changes these numbers every frame, and text
     // that grew or shrank would shove the buttons beside it around.
-    <div className="mt-0.5 flex items-baseline gap-x-2 whitespace-nowrap tabular-nums">
-      <span className="min-w-[6ch] text-[28px] font-semibold tracking-tight text-ink">{price(last)}</span>
-      <span className="text-[12px] text-ink-faint">{q?.currency}</span>
-      {move && <Change q={move} className="inline-block min-w-[14ch] text-[13.5px]" />}
-      {move && <span className="inline-block min-w-[13ch] text-[12.5px] text-ink-faint">{when}</span>}
+    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 tabular-nums">
+      <span className="min-w-[6ch] whitespace-nowrap text-[28px] font-semibold tracking-tight text-ink">{price(last)}</span>
+      <span className="whitespace-nowrap text-[12px] text-ink-faint">{q?.currency}</span>
+      {move && <Change q={move} className="inline-block min-w-[14ch] whitespace-nowrap text-[13.5px]" />}
+      {move && <span className="inline-block min-w-[13ch] whitespace-nowrap text-[12.5px] text-ink-faint">{when}</span>}
     </div>
   );
 }
@@ -86,15 +86,15 @@ export function StockView() {
   return (
     <div className="flex flex-col gap-4">
       <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
-            <h1 className="truncate text-[20px] font-semibold tracking-tight text-ink">{q?.name || symbol}</h1>
+        <div className="min-w-0 flex-1 basis-60">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <h1 className="min-w-0 max-w-full truncate text-[20px] font-semibold tracking-tight text-ink">{q?.name || symbol}</h1>
             <span className="shrink-0 text-[13px] text-ink-faint">{symbol}{q?.exchange ? ` · ${q.exchange}` : ""}</span>
           </div>
           {/* Tabs without a price chart show today's move. */}
           <PriceLine q={q} chart={shown === "overview" || shown === "chart" ? chart : null} />
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {!isIndex(symbol) && (
             <button type="button" onClick={() => toggleWatch(symbol)} title="Watch (w)" className={cn("press ring-focus inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px]", watching ? "border-line-strong text-ink" : "border-line text-ink-muted hover:text-ink")}>
               <Star className={cn("h-3.5 w-3.5", watching && "fill-current")} /> {watching ? "Watching" : "Watch"}
