@@ -32,7 +32,10 @@ async function openMail(page: Page) {
   await page.getByRole("button", { name: "Mail", exact: true }).click();
 }
 
-test("Mail asks for Gmail in Connected apps, then shows it once connected there", async ({ page, request }, testInfo) => {
+// Mail is hidden from the shipped app for now (its work continues on the
+// `develop` branch, where these two tests run). They are skipped here because
+// there is no Mail page to open.
+test.skip("Mail asks for Gmail in Connected apps, then shows it once connected there", async ({ page, request }, testInfo) => {
   test.setTimeout(60_000);
   await setGmail(request, false);
   await signIn(request, "e2e-stand-in");
@@ -75,7 +78,7 @@ test("Mail asks for Gmail in Connected apps, then shows it once connected there"
   }
 });
 
-test("Mail's Connected apps prompt fits a short dark window and passes contrast", async ({ page, request }, testInfo) => {
+test.skip("Mail's Connected apps prompt fits a short dark window and passes contrast", async ({ page, request }, testInfo) => {
   await setGmail(request, false);
   await signIn(request, "e2e-stand-in");
   try {
@@ -89,6 +92,23 @@ test("Mail's Connected apps prompt fits a short dark window and passes contrast"
     await shot(page, testInfo, "mail-not-connected-dark-short");
     const scan = await new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag22aa"]).analyze();
     expect(scan.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target} ${n.failureSummary}`))).toEqual([]);
+  } finally {
+    await cleanUp(request);
+  }
+});
+
+test("Mail is not in the app, even with Gmail connected", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await setGmail(request, true);
+  await signIn(request, "e2e-stand-in");
+  try {
+    await openApp(page, { waitForModel: false });
+    await expect(page.getByRole("button", { name: "Notes", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Mail", exact: true })).toHaveCount(0);
+    // Home doesn't offer to connect Gmail or list mail either.
+    await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Refresh" })).toBeVisible();
+    await expect(page.getByText(/Connect Gmail to see|waiting on you/i)).toHaveCount(0);
   } finally {
     await cleanUp(request);
   }
