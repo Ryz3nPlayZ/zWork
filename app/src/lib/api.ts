@@ -643,7 +643,8 @@ export interface StoreSkillDetail {
   flags: string[];
   /** The scan hit its size caps and only read part of the scripts. */
   scan_partial: boolean;
-  installed: { source: string; from_store: boolean } | null;
+  /** update: skills.sh now has a different version than the one added. */
+  installed: { source: string; from_store: boolean; update?: boolean } | null;
 }
 
 export interface OnboardingStatus {

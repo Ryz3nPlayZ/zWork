@@ -664,14 +664,29 @@ pub async fn detail(id: &str) -> Result<Value, String> {
         "scripts": c.files.iter().filter(|(p, t)| is_script(p, t)).count(),
         "flags": flags,
         "scan_partial": scan_partial,
-        "installed": installed.as_ref().map(|s| json!({ "source": s.source, "from_store": store_id(&s.path).is_some() })),
+        "installed": installed.as_ref().map(|s| json!({
+            "source": s.source,
+            "from_store": store_id(&s.path).is_some(),
+            "update": source_note(&s.path).is_some_and(|note| has_update(&note, id, &c.hash)),
+        })),
     }))
 }
 
 /// Where an installed skill came from, if the storefront added it.
 pub fn store_id(skill_md: &Path) -> Option<String> {
+    source_note(skill_md)?.get("id")?.as_str().map(str::to_string)
+}
+
+fn source_note(skill_md: &Path) -> Option<Value> {
     let raw = std::fs::read_to_string(skill_md.parent()?.join(SOURCE_FILE)).ok()?;
-    serde_json::from_str::<Value>(&raw).ok()?.get("id")?.as_str().map(str::to_string)
+    serde_json::from_str(&raw).ok()
+}
+
+/// skills.sh has a newer copy of the skill the storefront added from `id`:
+/// the content hash it reports now differs from the one saved at install.
+fn has_update(note: &Value, id: &str, hash: &str) -> bool {
+    let saved = note.get("hash").and_then(Value::as_str).unwrap_or_default();
+    note.get("id").and_then(Value::as_str) == Some(id) && !saved.is_empty() && !hash.is_empty() && saved != hash
 }
 
 /// Add a skill from skills.sh to the user's zWork skills folder. Re-adding
@@ -881,6 +896,16 @@ mod tests {
 
         let big = format!("{}é import requests", "#".repeat(SCAN_MAX_BYTES - 1));
         assert_eq!(scan(&files(&[("big.py", &big)])), (vec![], true));
+    }
+
+    #[test]
+    fn an_update_needs_the_same_skill_and_a_different_known_hash() {
+        let note = json!({ "id": "acme/skills/notes", "hash": "abc" });
+        assert!(has_update(&note, "acme/skills/notes", "def"));
+        assert!(!has_update(&note, "acme/skills/notes", "abc"));
+        assert!(!has_update(&note, "acme/skills/notes", ""));
+        assert!(!has_update(&note, "other/skills/notes", "def"));
+        assert!(!has_update(&json!({ "id": "acme/skills/notes" }), "acme/skills/notes", "def"));
     }
 
     #[test]

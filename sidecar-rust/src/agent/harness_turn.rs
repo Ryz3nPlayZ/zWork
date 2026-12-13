@@ -4920,4 +4920,25 @@ mod tests {
         });
     }
 
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn forking_mid_reply_keeps_the_text_not_yet_saved() {
+        use axum::response::IntoResponse;
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let shared = test_shared(drained_tx());
+        let _live = LiveReplyGuard::register(&shared);
+        for n in 0..20 {
+            handle_stream_event(&shared, text_delta("a"), n).await;
+        }
+        assert_eq!(disk_text(&shared), "a", "only the first piece is saved so far");
+
+        let body = crate::server::ForkChatRequest { at_message_id: Some(shared.assistant_row()), before: false };
+        let res = crate::server::fork_chat(axum::extract::Path(shared.chat_id.clone()), axum::Json(body)).await.into_response();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let out: Value = serde_json::from_slice(&bytes).unwrap();
+        let last = out["chat"]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["content"], "a".repeat(20), "the fork lost text streamed since the last save");
+    }
+
 }
