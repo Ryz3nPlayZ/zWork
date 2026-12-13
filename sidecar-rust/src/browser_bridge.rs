@@ -60,10 +60,17 @@ pub async fn extension_version() -> Option<Option<String>> {
     state.ws_tx.as_ref().map(|_| state.ext_version.clone())
 }
 
-/// A connected extension is out of date when it isn't the app's own version.
-/// Copies from before 0.8.1 send no version, so they count as out of date too.
+/// A connected extension is out of date when it is older than the app. One
+/// newer than the app is not. Copies from before 0.8.1 send no version, so they
+/// count as out of date; so does a version we can't read.
 pub fn extension_outdated(version: Option<&str>) -> bool {
-    version != Some(env!("CARGO_PKG_VERSION"))
+    fn parts(v: &str) -> Option<Vec<u64>> {
+        v.split('.').map(|n| n.parse().ok()).collect()
+    }
+    match (version.and_then(parts), parts(env!("CARGO_PKG_VERSION"))) {
+        (Some(ext), Some(app)) => ext < app,
+        _ => true,
+    }
 }
 
 /// Send a command to the browser extension and wait for the response.
@@ -227,9 +234,11 @@ mod tests {
     use super::extension_outdated;
 
     #[test]
-    fn extension_is_outdated_unless_it_matches_the_app() {
+    fn extension_is_outdated_only_when_older_than_the_app() {
         assert!(!extension_outdated(Some(env!("CARGO_PKG_VERSION"))));
         assert!(extension_outdated(Some("0.4.0")));
+        assert!(!extension_outdated(Some("99.0.0")));
+        assert!(extension_outdated(Some("beta")));
         // Copies from before 0.8.1 don't send a version at all.
         assert!(extension_outdated(None));
     }

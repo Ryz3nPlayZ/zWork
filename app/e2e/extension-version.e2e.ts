@@ -77,3 +77,16 @@ for (const dark of [false, true]) {
     await expect(card).toHaveCount(0);
   });
 }
+
+test("a backend that can't answer the extension check logs one error, not one per check", async ({ page }) => {
+  const logged: string[] = [];
+  page.on("console", (m) => m.text().includes("Failed to check browser bridge") && logged.push(m.text()));
+  await page.route((url) => url.pathname === "/api/browser-bridge/status", (route) => route.fulfill({ status: 500, body: "down" }));
+  await openApp(page);
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => window.dispatchEvent(new Event("focus"))); // each focus runs the check again
+    await page.waitForTimeout(300);
+  }
+  await expect(page.getByTestId("extension-outdated-card")).toHaveCount(0);
+  expect(logged.length).toBeLessThanOrEqual(1);
+});

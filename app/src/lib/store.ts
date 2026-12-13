@@ -1043,6 +1043,8 @@ function loadSidebarOpen(): boolean {
   return v === "true";
 }
 
+let bridgeCheckFailed = false;
+
 export const useApp = create<AppState>((set, get) => ({
   sidebarOpen: loadSidebarOpen(),
   toggleSidebar: () => {
@@ -1262,8 +1264,11 @@ export const useApp = create<AppState>((set, get) => ({
         extensionVersion: st.version ?? null,
         extensionWantedVersion: st.app_version ?? null,
       });
+      bridgeCheckFailed = false;
     } catch (e) {
-      console.error("Failed to check browser bridge:", e);
+      // The check repeats every 30s: log the first failure of an outage, not each one.
+      if (!bridgeCheckFailed) console.error("Failed to check browser bridge:", e);
+      bridgeCheckFailed = true;
       set({ extensionConnected: false, extensionOutdated: false });
     }
   },
