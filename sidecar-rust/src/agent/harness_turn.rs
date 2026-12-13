@@ -286,6 +286,11 @@ impl TurnShared {
         trigger_for(&self.run_id) == "schedule"
     }
 
+    /// Someone is looking at this chat, so a connector may ask them a question.
+    fn watched(&self) -> bool {
+        !self.unattended() && !self.email_run()
+    }
+
     /// A run of a job that an email starts (see `scheduler::run_task`).
     fn email_run(&self) -> bool {
         self.run_id.starts_with("sched_mail_")
@@ -748,6 +753,12 @@ impl AgentTool for ShowCardTool {
 /// zWork's permission gate and event plumbing:
 /// `activity` start/finish frames, streamed bash output as `status` lines,
 /// and a `tool_result` frame, all stamped with the tool-call id.
+/// One lock per chat, held while a connector's question is on screen.
+fn question_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
+    LOCKS.get_or_init(Default::default).lock_unpoisoned().entry(chat_id.to_string()).or_default().clone()
+}
+
 struct GatedTool {
     inner: DynTool,
     shared: Arc<TurnShared>,
@@ -824,13 +835,19 @@ impl GatedTool {
             let _ = shared.tx.try_send(json!({ "type": "status", "text": "Finishing first-time setup. This only happens once." }));
             crate::runtime::wait_for_setup().await;
         }
-        let outcome = if self.is_connector() && !shared.unattended() && !shared.email_run() {
+        let outcome = if self.is_connector() && shared.watched() {
             // A connector may ask the person something mid-call; it shows in
             // the chat's question card (see `connectors::mcp::elicit`).
             let (chat_id, tx) = (shared.chat_id.clone(), shared.tx.clone());
             let asker: crate::connectors::mcp::elicit::Asker = Arc::new(move |q| {
                 let (chat_id, tx) = (chat_id.clone(), tx.clone());
-                Box::pin(async move { crate::agent::ask_user(&chat_id, &tx, q.text, q.options, CONNECTOR_QUESTION_WAIT).await })
+                Box::pin(async move {
+                    // The chat shows one question at a time: two connector
+                    // calls running in parallel take turns instead of the
+                    // second card replacing the first.
+                    let _turn = question_lock(&chat_id).lock_owned().await;
+                    crate::agent::ask_user(&chat_id, &tx, q.text, q.options, CONNECTOR_QUESTION_WAIT).await
+                })
             });
             crate::connectors::mcp::elicit::ASK_USER.scope(asker, self.inner.execute(tc_id, params, signal, forward)).await
         } else {
@@ -3943,6 +3960,55 @@ mod tests {
         assert!(!approving.permission_gate("bash", destructive, "tc", &json!({})).await, "nothing approves on an email's behalf");
 
         assert_eq!(crate::inboxstore::get_all(true).len(), calls.len() + 1, "the email runs queued one note each");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A connector tool may put a question to the person only in a chat
+    /// someone is watching: never in a timed run or a run an email started.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn only_a_watched_chat_lets_a_connector_ask_a_question() {
+        use crate::harness::agent_types::{AgentTool, AgentToolUpdateCallback, ToolFuture};
+        use crate::harness::types::AbortSignal;
+
+        /// Reports whether the question hook was in scope when it ran.
+        struct Probe(Arc<AtomicBool>, Arc<AtomicBool>);
+        impl AgentTool for Probe {
+            fn name(&self) -> &str { "mcp__acme__lookup" }
+            fn description(&self) -> &str { "Look something up" }
+            fn parameters(&self) -> Value { json!({ "type": "object", "properties": {} }) }
+            fn execute<'a>(&'a self, _id: &'a str, _p: Value, _s: Option<&'a AbortSignal>, _u: AgentToolUpdateCallback) -> ToolFuture<'a> {
+                Box::pin(async move {
+                    self.0.store(true, Ordering::SeqCst);
+                    self.1.store(crate::connectors::mcp::elicit::ASK_USER.try_with(|_| ()).is_ok(), Ordering::SeqCst);
+                    Ok(Default::default())
+                })
+            }
+        }
+
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        for (run_id, may_ask) in [("sched_x", false), ("sched_mail_x", false), ("run_x", true)] {
+            let mut shared = bare_shared(run_id);
+            shared.auto_approve = true;
+            assert_eq!(shared.watched(), may_ask, "{run_id}");
+            let (ran, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let tool = GatedTool::new(Arc::new(Probe(ran.clone(), asked.clone())), &Arc::new(shared));
+            let _ = tool.run("tc", json!({}), None, Arc::new(|_| {})).await;
+            // A held call never ran at all, which is just as good.
+            assert_eq!(asked.load(Ordering::SeqCst), may_ask && ran.load(Ordering::SeqCst), "{run_id}");
+            if may_ask {
+                assert!(ran.load(Ordering::SeqCst), "the watched call should run");
+            }
+        }
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {

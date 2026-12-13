@@ -1363,6 +1363,9 @@ done"#
         assert_eq!(header_value("get_weather"), "get_weather");
         assert_eq!(header_value("Hello, 世界"), "=?base64?SGVsbG8sIOS4lueVjA==?=");
         assert_eq!(header_value(" padded "), "=?base64?IHBhZGRlZCA=?=");
+        // The spec doesn't say how to send an empty value; we encode it, as
+        // a server that decodes the sentinel then reads "" (pinned on purpose).
+        assert_eq!(header_value(""), "=?base64??=");
         assert_eq!(header_value("=?base64?literal?="), "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=");
     }
 

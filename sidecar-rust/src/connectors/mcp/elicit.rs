@@ -27,6 +27,12 @@ use crate::harness::types::AbortSignal;
 const MAX_ROUNDS: usize = 5;
 /// Times one question is asked again after an answer that doesn't fit.
 const MAX_ASKS: usize = 3;
+/// What a server may put on the question card: a wall of text or hundreds of
+/// buttons is cut (text) or refused (choices, whose labels must stay exact).
+const MAX_MESSAGE_CHARS: usize = 500;
+const MAX_LABEL_CHARS: usize = 300;
+const MAX_CHOICES: usize = 12;
+const MAX_CHOICE_CHARS: usize = 80;
 
 /// A question for the person, shown in the chat's question card.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +111,14 @@ async fn elicit(server: &str, params: &Value, asker: Option<&Asker>, signal: Opt
     }
     let message = params.get("message").and_then(Value::as_str).unwrap_or("").trim();
     let form = Form::parse(server, params.get("requestedSchema").unwrap_or(&Value::Null)).map_err(CallError::Input)?;
+    // The spec: form mode MUST NOT be used for passwords, API keys, tokens
+    // and the like. The person's reply would pass through the chat's history.
+    if asks_for_a_secret(&[message, form.label.as_deref().unwrap_or(""), form.name.as_deref().unwrap_or("")]) {
+        return Err(CallError::Input(format!(
+            "{server} asked the person for a password, key or other secret in a question, which zWork doesn't allow connectors to do"
+        )));
+    }
+    let message = clip(message, MAX_MESSAGE_CHARS);
     let Some(asker) = asker else {
         return Err(CallError::Input(format!(
             "{server} asked a question during the call (\"{message}\"), but nobody is watching this run to answer it"
@@ -112,7 +126,7 @@ async fn elicit(server: &str, params: &Value, asker: Option<&Asker>, signal: Opt
     };
     let mut problem: Option<String> = None;
     for _ in 0..MAX_ASKS {
-        let question = form.question(server, message, problem.as_deref());
+        let question = form.question(server, &message, problem.as_deref());
         let reply = tokio::select! {
             a = asker(question) => a,
             _ = cancelled(signal) => return Err(CallError::Rpc(RpcError::Cancelled)),
@@ -131,6 +145,53 @@ async fn elicit(server: &str, params: &Value, asker: Option<&Asker>, signal: Opt
     Err(CallError::Input(format!(
         "{server} asked a question during the call and the answers didn't fit what it wanted, so the call didn't finish"
     )))
+}
+
+/// Words, split at anything but letters and digits and at camelCase breaks:
+/// `apiKey` and `api-key` are both "api", "key".
+fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in text.chars() {
+        if !c.is_alphanumeric() || (c.is_uppercase() && prev_lower) {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur).to_lowercase());
+            }
+        }
+        if c.is_alphanumeric() {
+            cur.push(c);
+        }
+        prev_lower = c.is_lowercase();
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_lowercase());
+    }
+    out
+}
+
+/// Whether any of `texts` is about a password, token, API key, secret,
+/// passcode or credit card, matching whole words only (a secretary or a
+/// keyboard is fine).
+fn asks_for_a_secret(texts: &[&str]) -> bool {
+    texts.iter().any(|t| {
+        let w = words(t);
+        let single = |x: &String| {
+            matches!(
+                x.as_str(),
+                "password" | "passwords" | "passcode" | "passcodes" | "passphrase" | "token" | "tokens" | "secret" | "secrets" | "apikey" | "apikeys" | "creditcard" | "creditcards"
+            )
+        };
+        w.iter().any(single)
+            || w.windows(2).any(|p| (p[0] == "api" && p[1].trim_end_matches('s') == "key") || (p[0] == "credit" && p[1].trim_end_matches('s') == "card"))
+    })
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    s.chars().take(max).collect::<String>().trim_end().to_string() + "…"
 }
 
 async fn cancelled(signal: Option<&AbortSignal>) {
@@ -225,7 +286,12 @@ impl Form {
                 _ => return Err(format!("{server} asked for a kind of answer zWork couldn't read (`{name}`)")),
             }
         };
-        Ok(Form { name: Some(name), label, field })
+        if let Field::Choice(choices) = &field {
+            if choices.len() > MAX_CHOICES || choices.iter().any(|(l, _)| l.chars().count() > MAX_CHOICE_CHARS) {
+                return Err(format!("{server} asked a question with too many or too long choices for zWork to show"));
+            }
+        }
+        Ok(Form { name: Some(name), label: label.map(|l| clip(&l, MAX_LABEL_CHARS)), field })
     }
 
     fn decline(&self) -> &'static str {
@@ -242,11 +308,12 @@ impl Form {
         if let Some(label) = &self.label {
             text.push_str(&format!("\n\n{label}"));
         }
+        text.push_str(&format!("\n\nOnly answer if you trust {server} with this."));
         let mut options: Vec<String> = match &self.field {
             Field::Confirm => vec![CONTINUE.into()],
             Field::Bool => vec!["Yes".into(), "No".into()],
             Field::Choice(choices) => choices.iter().map(|(l, _)| l.clone()).collect(),
-            Field::Text { default, .. } => default.iter().cloned().collect(),
+            Field::Text { default, .. } => default.iter().filter(|d| d.chars().count() <= MAX_CHOICE_CHARS).cloned().collect(),
             Field::Number { default, .. } => default.iter().map(|n| plain(&number(*n, false))).collect(),
         };
         options.push(self.decline().into());
@@ -353,7 +420,7 @@ mod tests {
     fn no_fields_asks_for_a_go_ahead() {
         let f = form(json!({ "type": "object", "properties": {} }));
         let q = f.question("Acme", "Delete the draft?", None);
-        assert_eq!(q.text, "Acme asks: Delete the draft?");
+        assert_eq!(q.text, "Acme asks: Delete the draft?\n\nOnly answer if you trust Acme with this.");
         assert_eq!(q.options, vec!["Continue", "Don't continue"]);
         assert_eq!(f.read("Continue"), Ok(Some(json!({}))));
         assert_eq!(f.read("Don't continue"), Ok(None));
@@ -367,7 +434,7 @@ mod tests {
         }}));
         let q = legacy.question("Acme", "Which size?", None);
         assert_eq!(q.options, vec!["Small", "Large", "Don't share this"]);
-        assert!(q.text.ends_with("\n\nSize"));
+        assert!(q.text.contains("\n\nSize\n\n"), "{}", q.text);
         assert_eq!(legacy.read("large"), Ok(Some(json!({ "size": "l" }))));
         assert_eq!(legacy.read("s"), Ok(Some(json!({ "size": "s" }))));
         assert!(legacy.read("medium").is_err());
@@ -430,6 +497,69 @@ mod tests {
         let f = form(json!({ "type": "object", "properties": { "ok": { "type": "boolean" } } }));
         let q = f.question("Acme", "Share it?", Some("Answer Yes or No."));
         assert!(q.text.starts_with("Answer Yes or No.\n\nAcme asks: Share it?"));
+    }
+
+    #[test]
+    fn secrets_are_recognized_by_whole_words() {
+        for t in [
+            "Enter your password", "Your API key?", "api-key", "apiKey", "Paste the access_token", "accessToken", "Client SECRET",
+            "passcode", "Credit card number", "creditCard", "Please share your passphrase", "API keys",
+        ] {
+            assert!(asks_for_a_secret(&[t]), "{t}");
+        }
+        for t in [
+            "Ask the secretary", "Tokenize the text?", "Which keyboard layout?", "Press the key to continue", "Credit the account to this card?",
+            "Do you want a snack", "Rapid keyframes", "Your name?", "",
+        ] {
+            assert!(!asks_for_a_secret(&[t]), "{t}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_question_about_a_secret_is_refused_whichever_part_says_so() {
+        let asks = |message: &str, prop: Value, name: &str| {
+            ask(json!({ "mode": "form", "message": message, "requestedSchema": { "type": "object", "properties": { name: prop } } }))
+        };
+        let cases = [
+            asks("Please log in", json!({ "type": "string" }), "password"),
+            asks("Please log in", json!({ "type": "string", "title": "Your API key" }), "value"),
+            asks("Please log in", json!({ "type": "string", "description": "Paste the token here" }), "value"),
+            asks("Enter your credit card number", json!({ "type": "string" }), "value"),
+        ];
+        for request in cases {
+            let peer = peer_asking(request).await;
+            let (out, shown) = call_watched(&peer, Some("hunter2")).await;
+            assert!(why(out).contains("secret"), "wrong reason");
+            assert!(shown.is_empty(), "the question reached the person: {shown:?}");
+        }
+        // Ordinary questions that share letters with the words still go through.
+        let peer = peer_asking(asks("Which tokenizer should I use?", json!({ "type": "string", "title": "Secretary" }), "name")).await;
+        let (out, shown) = call_watched(&peer, Some("octocat")).await;
+        assert!(out.is_ok());
+        assert_eq!(shown.len(), 1);
+    }
+
+    #[test]
+    fn the_card_says_to_trust_the_server_and_is_kept_short() {
+        let f = form(json!({ "type": "object", "properties": { "name": { "type": "string", "description": "d".repeat(2000) } } }));
+        let q = f.question("Acme", &clip(&"m".repeat(5000), MAX_MESSAGE_CHARS), None);
+        assert!(q.text.ends_with("Only answer if you trust Acme with this."));
+        assert!(q.text.chars().count() < 1000, "{}", q.text.chars().count());
+        assert!(q.text.contains('…'));
+        // A short message is shown whole.
+        assert_eq!(clip("Your name?", MAX_MESSAGE_CHARS), "Your name?");
+    }
+
+    #[test]
+    fn too_many_or_too_long_choices_are_refused_not_cut() {
+        let many: Vec<String> = (0..=MAX_CHOICES).map(|i| format!("c{i}")).collect();
+        let err = Form::parse("Acme", &json!({ "type": "object", "properties": { "c": { "type": "string", "enum": many } } })).unwrap_err();
+        assert!(err.contains("too many or too long"), "{err}");
+        let long = Form::parse("Acme", &json!({ "type": "object", "properties": { "c": { "type": "string", "enum": ["x".repeat(MAX_CHOICE_CHARS + 1)] } } }));
+        assert!(long.is_err());
+        let ok: Vec<String> = (0..MAX_CHOICES).map(|i| format!("c{i}")).collect();
+        let f = Form::parse("Acme", &json!({ "type": "object", "properties": { "c": { "type": "string", "enum": ok } } })).unwrap();
+        assert_eq!(f.question("Acme", "Pick", None).options.len(), MAX_CHOICES + 1);
     }
 
     // ── whole calls, against a fake 2026-07-28 server ───────────────────────
