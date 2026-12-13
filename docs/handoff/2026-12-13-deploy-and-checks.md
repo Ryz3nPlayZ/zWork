@@ -28,7 +28,7 @@ Separately, look into THE-150 (logs) and run the test THE-125 describes.
    18082 (`/health` 200, admin routes 200 with a test token and 401 without, no panics), swapped.
 3. **Free plan.** It now runs on free models first. A chat against a throwaway database was answered
    by a free Nemotron model. `ROUTER_FREE_MODELS=0` turns this off.
-4. **First dashboard deploy broke admin sign-in** ("Couldn't reach https://api.tryzwork.app."). A clean
+4. **First dashboard deploy broke admin sign-in** ("Couldn't reach `https://api.tryzwork.app`."). A clean
    checkout had no `admin-web/.env`, so the build called the API host directly and the browser blocked
    it. The check had only confirmed that the sign-in page rendered. The old dashboard was restored.
    No password was changed.
