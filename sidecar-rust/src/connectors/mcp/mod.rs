@@ -3,10 +3,10 @@
 //! Servers are configured in `~/.zwork/mcp.json` (any dialect — see
 //! [`config`]) and connected lazily on the first turn that needs them. Each
 //! server keeps one long-lived session: stdio children stay running,
-//! HTTP sessions keep their `Mcp-Session-Id`, and the tool list is cached
-//! until the server says it changed. A session that dies is reconnected on
-//! next use; a server that fails to connect is left alone for a short
-//! backoff so one broken entry cannot stall every turn.
+//! HTTP sessions keep their `Mcp-Session-Id` (handshake servers), and the
+//! tool list is cached until the server says it changed. A session that dies
+//! is reconnected on next use; a server that fails to connect is left alone
+//! for a short backoff so one broken entry cannot stall every turn.
 
 pub mod config;
 pub mod search;
@@ -93,7 +93,7 @@ async fn ensure(spec: &ServerSpec, force: bool) -> Result<(), String> {
     .await;
     match opened {
         Ok(s) => {
-            tracing::info!(server = %spec.name, tools = s.tools.len(), "mcp: connected {} {}", s.info.name, s.info.version);
+            tracing::info!(server = %spec.name, tools = s.tools.len(), "mcp: connected {} {} (MCP {})", s.info.name, s.info.version, s.info.protocol_version);
             *slot.failure.lock().unwrap() = None;
             *session = Some(s);
             Ok(())

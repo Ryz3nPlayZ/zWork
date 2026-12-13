@@ -214,7 +214,7 @@ export function CrewPage() {
               icon={<CrewAvatar member={member} size={48} />}
               title={member.name}
               description={member.instructions}
-              footer={<span>{member.apps.length === 0 ? "All connected apps" : `${member.apps.length} allowed apps`}</span>}
+              footer={<span>{member.apps.length === 0 ? "All connected apps" : `${member.apps.length} allowed app${member.apps.length === 1 ? "" : "s"}`}</span>}
               onClick={() => setSelectedId(member.id)}
               menu={
                 <OverflowMenu

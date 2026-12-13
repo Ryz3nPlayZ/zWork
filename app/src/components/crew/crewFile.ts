@@ -42,14 +42,15 @@ export function fromCrewFile(text: string): CrewDraft {
   if (new Blob([text]).size > CREW_FILE_MAX) throw new Error("That file is too big to be a crew member.");
   const lines = text.replace(/^﻿/, "").replace(/\r\n?/g, "\n").split("\n");
   if (lines[0]?.trim() !== "---") throw new Error(NOT_A_MEMBER);
-  const end = lines.indexOf("---", 1);
+  const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
   if (end < 0) throw new Error(NOT_A_MEMBER);
 
   const fields: Record<string, string> = {};
   for (const raw of lines.slice(1, end)) {
     if (!raw.trim()) continue;
+    // A line that isn't a plain `key: value` setting is skipped, like an unknown setting.
     const m = /^([a-z]+):[ \t]*(.*)$/.exec(raw);
-    if (!m) throw new Error(NOT_A_MEMBER);
+    if (!m) continue;
     let value = m[2].trim();
     if (value.startsWith('"')) {
       try {
