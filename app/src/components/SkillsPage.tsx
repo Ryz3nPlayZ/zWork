@@ -630,7 +630,8 @@ function SkillDetail({
 }) {
   const [detail, setDetail] = useState<StoreSkillDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"adding" | "updating" | "removing" | null>(null);
+  const [confirmDialog, confirm] = useConfirm();
   const [error, setError] = useState<string | null>(null);
 
   async function load() {
@@ -649,8 +650,16 @@ function SkillDetail({
   const title = skill.title ?? humanize(detail?.name ?? skill.name);
   const installed = detail?.installed;
 
-  async function add() {
-    setBusy(true);
+  async function add(updating = false) {
+    if (updating) {
+      const ok = await confirm({
+        title: `Update ${title}?`,
+        body: "Updating replaces this skill's files. Changes made to them since you added it will be lost." + (detail?.flags?.length ? " The new version's programs are flagged below." : ""),
+        confirmLabel: "Update",
+      });
+      if (!ok) return;
+    }
+    setBusy(updating ? "updating" : "adding");
     setError(null);
     try {
       await api.skillStoreInstall(skill.id);
@@ -658,30 +667,39 @@ function SkillDetail({
     } catch (e: any) {
       setError(friendlyStoreError(String(e?.message ?? e), title));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   async function remove() {
     if (!detail) return;
-    setBusy(true);
+    setBusy("removing");
     try {
       if (await onRemove(detail.name)) await load();
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   let action: React.ReactNode = null;
   if (detail) {
-    if (installed?.from_store) {
-      action = <Button disabled={busy} onClick={() => void remove()}>Remove</Button>;
+    if (installed?.from_store && installed.update) {
+      action = (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button disabled={!!busy} onClick={() => void remove()}>Remove</Button>
+          <Button variant="primary" disabled={!!busy} onClick={() => void add(true)} icon={busy === "updating" ? <Loader2 className="animate-spin" /> : <RefreshCw />}>
+            {busy === "updating" ? "Updating" : "Update"}
+          </Button>
+        </div>
+      );
+    } else if (installed?.from_store) {
+      action = <Button disabled={!!busy} onClick={() => void remove()}>Remove</Button>;
     } else if (installed) {
       action = <Badge tone="success">Already in zWork</Badge>;
     } else {
       action = (
-        <Button variant="primary" disabled={busy} onClick={() => void add()} icon={busy ? <Loader2 className="animate-spin" /> : <Plus />}>
-          {busy ? "Adding" : "Add to zWork"}
+        <Button variant="primary" disabled={!!busy} onClick={() => void add()} icon={busy === "adding" ? <Loader2 className="animate-spin" /> : <Plus />}>
+          {busy === "adding" ? "Adding" : "Add to zWork"}
         </Button>
       );
     }
@@ -689,6 +707,7 @@ function SkillDetail({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-paper">
+      {confirmDialog}
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[760px] px-6 pb-16 pt-6 animate-fade-in">
           <button
@@ -706,7 +725,7 @@ function SkillDetail({
               <h1 className="text-[24px] font-semibold tracking-tight text-ink">{title}</h1>
               <p className="flex flex-wrap items-center gap-3 text-[13px] text-ink-muted">
                 Shared by {skill.source.split("/")[0]} on skills.sh
-                {installed?.from_store && <Badge tone="success">Added</Badge>}
+                {installed?.from_store && (installed.update ? <Badge tone="info">Update available</Badge> : <Badge tone="success">Added</Badge>)}
               </p>
             </div>
             {action}

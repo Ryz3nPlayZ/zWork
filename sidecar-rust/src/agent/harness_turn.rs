@@ -96,7 +96,8 @@ struct TurnShared {
     /// Reasoning effort picked in the prompt bar (`low`…`max`), if any.
     effort: Option<String>,
     max_turns: u32,
-    /// Display text streamed so far (persisted on every delta, as before).
+    /// Display text streamed so far (saved at most every `DELTA_PERSIST_EVERY`
+    /// mid-reply, and always when the reply ends, stops or is read).
     accumulated_text: Mutex<String>,
     /// Activity blocks (`{id,label,done}`) persisted alongside the text.
     activities: Mutex<Vec<Value>>,
@@ -134,7 +135,60 @@ struct TurnShared {
 }
 
 /// How often streamed text is saved mid-reply; the reply's end always saves.
-const DELTA_PERSIST_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+/// Each save rewrites the whole chat file, so a long chat pays for every one.
+/// Readers never see the gap: opening the chat, the chat list and Stop save
+/// the live reply first (`save_live_reply`).
+const DELTA_PERSIST_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Replies being streamed right now, by chat id, so a reader of the chat file
+/// (opening the chat, the chat list, Stop, app quit) can save the newest text
+/// first instead of seeing up to `DELTA_PERSIST_EVERY` of it missing.
+fn live_replies() -> &'static Mutex<HashMap<String, std::sync::Weak<TurnShared>>> {
+    static LIVE: std::sync::OnceLock<Mutex<HashMap<String, std::sync::Weak<TurnShared>>>> =
+        std::sync::OnceLock::new();
+    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Keeps a run listed in `live_replies` until it ends (or is aborted by Stop).
+struct LiveReplyGuard {
+    chat_id: String,
+    shared: std::sync::Weak<TurnShared>,
+}
+
+impl LiveReplyGuard {
+    fn register(shared: &Arc<TurnShared>) -> Self {
+        let weak = Arc::downgrade(shared);
+        live_replies().lock_unpoisoned().insert(shared.chat_id.clone(), weak.clone());
+        Self { chat_id: shared.chat_id.clone(), shared: weak }
+    }
+}
+
+impl Drop for LiveReplyGuard {
+    fn drop(&mut self) {
+        let mut live = live_replies().lock_unpoisoned();
+        // A newer run of the same chat may have taken the slot: leave it.
+        if live.get(&self.chat_id).is_some_and(|w| w.ptr_eq(&self.shared)) {
+            live.remove(&self.chat_id);
+        }
+    }
+}
+
+/// Save the reply streaming into `chat_id`, if any, and wait until it is on disk.
+pub async fn save_live_reply(chat_id: &str) {
+    let shared = live_replies().lock_unpoisoned().get(chat_id).and_then(|w| w.upgrade());
+    if let Some(shared) = shared {
+        shared.persist().await;
+    }
+}
+
+/// Save every reply being streamed (the app is quitting).
+pub async fn save_all_live_replies() {
+    let all: Vec<Arc<TurnShared>> =
+        live_replies().lock_unpoisoned().values().filter_map(|w| w.upgrade()).collect();
+    for shared in all {
+        shared.persist().await;
+    }
+}
 
 impl TurnShared {
     async fn send(&self, v: Value) {
@@ -154,14 +208,20 @@ impl TurnShared {
         self.turn.load(Ordering::SeqCst)
     }
 
-    /// Persist the assistant row (text + activities). Serialized so parallel
-    /// tools don't contend on SQLite.
+    /// Persist the assistant row (text + activities) and wait until it is on
+    /// disk. The snapshot is taken after the lock is held, so saves land in
+    /// order and the last one always writes the newest text. The file write
+    /// runs on the blocking pool so a slow disk doesn't stall the runtime.
     async fn persist(&self) {
+        let _guard = self.db_lock.lock().await;
         let text = self.accumulated_text.lock_unpoisoned().clone();
         let activities = self.activities.lock_unpoisoned().clone();
         let row = self.assistant_row();
-        let _guard = self.db_lock.lock().await;
-        let _ = chatstore::update_message(&self.chat_id, &row, Some(json!(text)), Some(activities));
+        let chat_id = self.chat_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            chatstore::update_message(&chat_id, &row, Some(json!(text)), Some(activities));
+        })
+        .await;
     }
 
     /// Current assistant row id (cloned so no lock is held across awaits).
@@ -749,10 +809,6 @@ impl AgentTool for ShowCardTool {
 // pi core tools (read/bash/edit/write/grep/find/ls) with zWork gating
 // ---------------------------------------------------------------------------
 
-/// A harness [`AgentTool`] (pi core tool or MCP connector tool) run through
-/// zWork's permission gate and event plumbing:
-/// `activity` start/finish frames, streamed bash output as `status` lines,
-/// and a `tool_result` frame, all stamped with the tool-call id.
 /// One lock per chat, held while a connector's question is on screen.
 fn question_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
@@ -762,6 +818,10 @@ fn question_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     locks.entry(chat_id.to_string()).or_default().clone()
 }
 
+/// A harness [`AgentTool`] (pi core tool or MCP connector tool) run through
+/// zWork's permission gate and event plumbing:
+/// `activity` start/finish frames, streamed bash output as `status` lines,
+/// and a `tool_result` frame, all stamped with the tool-call id.
 struct GatedTool {
     inner: DynTool,
     shared: Arc<TurnShared>,
@@ -1691,6 +1751,7 @@ async fn run_durable_once(
     // Stop aborts this task mid-await; without the guard the dead run stays
     // registered and every later message gets queued onto it.
     let _live = run_state::LiveRunGuard(shared.chat_id.clone(), session_id.clone());
+    let _live_reply = LiveReplyGuard::register(shared);
 
     let mapper = tokio::spawn(map_harness_events(
         shared.clone(),
@@ -2769,6 +2830,9 @@ pub fn run_agent_turn(
             &tools,
         )
         .await;
+        // Mid-reply saves are batched; whatever way the run ended (done,
+        // error, a failed model), the newest text is on disk before `done`.
+        shared.persist().await;
 
         if shared.doomed.load(Ordering::SeqCst) {
             // Emit a real assistant text so the persisted turn isn't empty
@@ -3575,6 +3639,7 @@ async fn resume_one_interrupted(
         started_at: run_state::now_ms(),
         user_entries: user_entries.clone(),
     });
+    let _live_reply = LiveReplyGuard::register(&shared);
 
     let mapper = tokio::spawn(map_harness_events(
         shared.clone(),
@@ -4729,4 +4794,182 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         assert!(ended.is_ok(), "a sub-agent stopped during setup ends instead of running on");
     }
+
+    /// Fills the test chat with `turns` past exchanges, each with a long
+    /// reply, a few steps and a tool trace, like a chat used for a week.
+    fn fill_long_chat(chat_id: &str, turns: usize) {
+        let mut chat = chatstore::get(chat_id).unwrap();
+        let keep = chat.messages.pop();
+        for i in 0..turns {
+            let mut q = chatstore::ChatMessage {
+                id: format!("u{i}"), role: "user".into(), created_at: 0,
+                content: json!(format!("Question {i}: ").repeat(20)),
+                activities: vec![], tool_trace: vec![], usage: None,
+            };
+            chat.messages.push(q.clone());
+            q.id = format!("a{i}");
+            q.role = "assistant".into();
+            q.content = json!("Here is what I found in the spreadsheet, row by row. ".repeat(80));
+            q.activities = (0..6).map(|n| json!({ "id": format!("t{i}_{n}"), "label": "Read the file", "done": true,
+                "tool": "read", "result": "x".repeat(400) })).collect();
+            q.tool_trace = (0..6).map(|n| json!(["read", format!("file{n}.xlsx"), "ok ".repeat(40)])).collect();
+            chat.messages.push(q);
+        }
+        chat.messages.extend(keep);
+        chatstore::save(&chat);
+    }
+
+    /// Not a check: measures what saving costs while a long chat streams.
+    /// `cargo test --release stream_save_cost -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    #[allow(clippy::await_holding_lock)]
+    async fn stream_save_cost() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-bench-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        let (tx, mut rx) = mpsc::channel(100);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let shared = test_shared(tx);
+        fill_long_chat(&shared.chat_id, 150);
+        let path = home.join("chats").join(format!("{}.json", shared.chat_id));
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+
+        // 40 text pieces a second for 10 seconds, the pace of a fast model.
+        let partial = AssistantMessage::pending(&crate::harness::test_support::model());
+        let start = std::time::Instant::now();
+        let mut in_events = std::time::Duration::ZERO;
+        let mut saves = 0u32;
+        let mut last_mtime = None;
+        for n in 0..400u64 {
+            let t = std::time::Instant::now();
+            handle_stream_event(&shared, AssistantMessageEvent::TextDelta { content_index: 0, delta: "word word word ".into(), partial: partial.clone() }, n).await;
+            in_events += t.elapsed();
+            let m = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if m != last_mtime {
+                saves += 1;
+                last_mtime = m;
+            }
+            tokio::time::sleep_until(tokio::time::Instant::from_std(start + std::time::Duration::from_millis(25 * (n + 1)))).await;
+        }
+        eprintln!(
+            "chat file {} KB; 10 s of streaming: {} saves, {:.0} ms spent handling text, {:.1} ms per save, {} KB written",
+            size / 1024, saves, in_events.as_secs_f64() * 1000.0,
+            in_events.as_secs_f64() * 1000.0 / saves.max(1) as f64, saves as u64 * size / 1024,
+        );
+        let chat = chatstore::get(&shared.chat_id).unwrap();
+        let pretty = serde_json::to_string_pretty(&chat).unwrap();
+        let compact = serde_json::to_string(&chat).unwrap();
+        let time = |f: &dyn Fn()| { let t = std::time::Instant::now(); for _ in 0..20 { f() } t.elapsed().as_secs_f64() * 1000.0 / 20.0 };
+        let p_ms = time(&|| crate::paths::replace_file(&path, pretty.as_bytes()).unwrap());
+        let c_ms = time(&|| crate::paths::replace_file(&path, compact.as_bytes()).unwrap());
+        eprintln!("pretty {} KB {:.1} ms per write; compact {} KB {:.1} ms per write", pretty.len() / 1024, p_ms, compact.len() / 1024, c_ms);
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The assistant row's text as it is on disk.
+    fn disk_text(shared: &TurnShared) -> String {
+        let chat = chatstore::get(&shared.chat_id).unwrap();
+        let row = chat.messages.iter().find(|m| m.id == shared.assistant_row()).unwrap();
+        row.content.as_str().unwrap_or_default().to_string()
+    }
+
+    /// A fresh ZWORK_HOME for one test; puts the old one back on drop.
+    struct TempHome {
+        prev: Option<String>,
+        dir: std::path::PathBuf,
+    }
+
+    impl TempHome {
+        fn new() -> Self {
+            let prev = std::env::var("ZWORK_HOME").ok();
+            let dir = std::env::temp_dir().join(format!("zwork-save-{}", uuid::Uuid::new_v4().simple()));
+            std::env::set_var("ZWORK_HOME", &dir);
+            Self { prev, dir }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(p) => std::env::set_var("ZWORK_HOME", p),
+                None => std::env::remove_var("ZWORK_HOME"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn drained_tx() -> mpsc::Sender<Value> {
+        let (tx, mut rx) = mpsc::channel(100);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        tx
+    }
+
+    fn text_delta(delta: &str) -> AssistantMessageEvent {
+        let partial = AssistantMessage::pending(&crate::harness::test_support::model());
+        AssistantMessageEvent::TextDelta { content_index: 0, delta: delta.into(), partial }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_save_waiting_its_turn_writes_the_newest_text() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let shared = test_shared(drained_tx());
+        *shared.accumulated_text.lock_unpoisoned() = "old".into();
+
+        // Another save holds the lock; this one queues behind it.
+        let held = shared.db_lock.lock().await;
+        let queued = tokio::spawn({
+            let shared = shared.clone();
+            async move { shared.persist().await }
+        });
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        // More text streams in before the queued save gets the lock.
+        *shared.accumulated_text.lock_unpoisoned() = "new".into();
+        drop(held);
+        queued.await.unwrap();
+
+        assert_eq!(disk_text(&shared), "new", "a queued save wrote text older than what had streamed");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn quick_text_saves_once_and_readers_still_get_all_of_it() {
+        use axum::response::IntoResponse;
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let shared = test_shared(drained_tx());
+        let live = LiveReplyGuard::register(&shared);
+
+        for n in 0..50 {
+            handle_stream_event(&shared, text_delta("a"), n).await;
+        }
+        // The first piece saved; the rest wait for the next batch.
+        assert_eq!(disk_text(&shared), "a");
+
+        // Opening the chat mid-reply saves the rest first.
+        let res = crate::server::get_chat(axum::extract::Path(shared.chat_id.clone())).await.into_response();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let chat: Value = serde_json::from_slice(&body).unwrap();
+        let row = chat["messages"].as_array().unwrap().iter().find(|m| m["id"] == shared.assistant_row()).unwrap();
+        assert_eq!(row["content"], "a".repeat(50));
+
+        // So does Stop.
+        handle_stream_event(&shared, text_delta("b"), 50).await;
+        let _ = crate::server::stop_chat(axum::extract::Path(shared.chat_id.clone())).await.into_response();
+        assert_eq!(disk_text(&shared), format!("{}b", "a".repeat(50)));
+
+        // Once the run ends it no longer counts as live.
+        drop(live);
+        assert!(!live_replies().lock_unpoisoned().contains_key(&shared.chat_id));
+    }
+
 }

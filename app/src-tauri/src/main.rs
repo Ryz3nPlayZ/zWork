@@ -195,6 +195,30 @@ fn probe_health(addr: &str, token: &str, timeout: Duration) -> Health {
     if ok { Health::Healthy } else { Health::Down }
 }
 
+/// Asks the backend to save replies it is still streaming, and waits for the
+/// answer (at most `timeout`). Called on quit, right before the backend is
+/// force-stopped: it saves streamed text in batches, so without this the
+/// last second or two of a reply in progress would be lost.
+fn save_live_replies(addr: &str, token: &str, timeout: Duration) -> bool {
+    let Ok(sock) = addr.parse() else { return false };
+    let Ok(mut stream) = TcpStream::connect_timeout(&sock, timeout) else { return false };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request = format!(
+        "POST /api/live-replies/save HTTP/1.0\r\nHost: 127.0.0.1\r\nx-zwork-token: {token}\r\nContent-Length: 0\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0_u8; 128];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => std::str::from_utf8(&buf[..n])
+            .map(|head| head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200"))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
 /// Whether `restart_backend` should replace the backend. A healthy one is
 /// left alone; Busy and Down are restarted as the window asked.
 /// `force` is for a backend that answers health checks but can't serve chats.
@@ -310,6 +334,29 @@ mod health_tests {
             assert_eq!(probe_health(&addr, "t", Duration::from_secs(2)), want);
             t.join().unwrap();
         }
+    }
+
+    #[test]
+    fn quit_asks_the_backend_to_save_replies_in_progress() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let n = s.read(&mut buf).unwrap();
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{}");
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        assert!(save_live_replies(&addr, "tok", Duration::from_secs(2)));
+        let request = t.join().unwrap();
+        assert!(request.starts_with("POST /api/live-replies/save "), "{request}");
+        assert!(request.contains("x-zwork-token: tok\r\n"), "{request}");
+
+        // A backend that is already gone doesn't hold up quitting.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        drop(l);
+        assert!(!save_live_replies(&addr, "tok", Duration::from_millis(300)));
     }
 }
 
@@ -1832,6 +1879,10 @@ fn main() {
                 if let Ok(mut guard) = backend.0.lock() {
                     guard.quitting = true;
                     if let Some(child) = guard.child.take() {
+                        let token = sidecar_token(app_handle);
+                        if !save_live_replies("127.0.0.1:8787", &token, Duration::from_secs(2)) {
+                            append_log("Couldn't save replies in progress before quitting");
+                        }
                         child.shutdown("zWork is quitting");
                         eprintln!("[zwork] backend stopped");
                     }
