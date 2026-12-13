@@ -113,7 +113,10 @@ async fn elicit(server: &str, params: &Value, asker: Option<&Asker>, signal: Opt
     let form = Form::parse(server, params.get("requestedSchema").unwrap_or(&Value::Null)).map_err(CallError::Input)?;
     // The spec: form mode MUST NOT be used for passwords, API keys, tokens
     // and the like. The person's reply would pass through the chat's history.
-    if asks_for_a_secret(&[message, form.label.as_deref().unwrap_or(""), form.name.as_deref().unwrap_or("")]) {
+    // Only a field they type into can carry one; a yes/no, a go-ahead or a
+    // pick from a list can't ("Accept cookies?" is fine).
+    let shown = form.texts();
+    if form.typed() && asks_for_a_secret(&[&[message], shown.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat(), form.short_answer()) {
         return Err(CallError::Input(format!(
             "{server} asked the person for a password, key or other secret in a question, which zWork doesn't allow connectors to do"
         )));
@@ -168,20 +171,35 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
-/// Whether any of `texts` is about a password, token, API key, secret,
-/// passcode or credit card, matching whole words only (a secretary or a
-/// keyboard is fine).
-fn asks_for_a_secret(texts: &[&str]) -> bool {
+/// Single words that mean a secret.
+const SECRET_WORDS: &[&str] = &[
+    "password", "passwords", "passcode", "passcodes", "passphrase", "token", "tokens", "secret", "secrets", "apikey", "apikeys", "creditcard",
+    "creditcards", "cvv", "cvc", "otp", "ssn", "credential", "credentials", "2fa", "bearer", "cookie", "cookies", "iban", "mnemonic",
+];
+/// Phrases that mean a secret (the last word may be plural). Words like
+/// "pin" and "key" alone are everyday words, so only these phrasings count.
+const SECRET_PHRASES: &[&str] = &[
+    "your pin", "my pin", "pin code", "pin number", "api key", "credit card", "social security", "login code", "verification code",
+    "one time code", "private key", "access key", "secret key", "recovery phrase", "seed phrase", "bank account", "routing number",
+];
+
+/// Whether any of `texts` is about a password, token, key, code or card
+/// number, matching whole words and phrases only (a secretary or a keyboard
+/// is fine). `bare_pin` also counts the word "pin" on its own, for a short
+/// typed answer ("Enter the PIN"); elsewhere "pin the message" is just English.
+/// It is a safety net, not a guarantee: free text can be worded another way.
+fn asks_for_a_secret(texts: &[&str], bare_pin: bool) -> bool {
     texts.iter().any(|t| {
         let w = words(t);
-        let single = |x: &String| {
-            matches!(
-                x.as_str(),
-                "password" | "passwords" | "passcode" | "passcodes" | "passphrase" | "token" | "tokens" | "secret" | "secrets" | "apikey" | "apikeys" | "creditcard" | "creditcards"
-            )
-        };
-        w.iter().any(single)
-            || w.windows(2).any(|p| (p[0] == "api" && p[1].trim_end_matches('s') == "key") || (p[0] == "credit" && p[1].trim_end_matches('s') == "card"))
+        w.iter().any(|x| SECRET_WORDS.contains(&x.as_str()) || (bare_pin && x == "pin"))
+            || SECRET_PHRASES.iter().any(|phrase| {
+                let n = phrase.split(' ').count();
+                w.windows(n).any(|win| {
+                    let (last, init) = win.split_last().unwrap();
+                    let joined: Vec<&str> = init.iter().map(String::as_str).chain([last.trim_end_matches('s')]).collect();
+                    joined.join(" ") == *phrase
+                })
+            })
     })
 }
 
@@ -290,6 +308,29 @@ impl Form {
             }
         }
         Ok(Form { name: Some(name), label: label.map(|l| clip(&l, MAX_LABEL_CHARS)), field })
+    }
+
+    /// What the server wrote about a typed field: its label, name and suggested answer.
+    fn texts(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.label.iter().chain(self.name.iter()).cloned().collect();
+        if let Field::Text { default: Some(d), .. } = &self.field {
+            out.push(d.clone());
+        }
+        out
+    }
+
+    /// The person types the answer (text or a number).
+    fn typed(&self) -> bool {
+        matches!(self.field, Field::Text { .. } | Field::Number { .. })
+    }
+
+    /// A number or a short piece of text: where a bare "PIN" is a PIN.
+    fn short_answer(&self) -> bool {
+        match &self.field {
+            Field::Number { .. } => true,
+            Field::Text { max, .. } => max.is_none_or(|m| m <= 32),
+            _ => false,
+        }
     }
 
     fn decline(&self) -> &'static str {
@@ -502,14 +543,20 @@ mod tests {
         for t in [
             "Enter your password", "Your API key?", "api-key", "apiKey", "Paste the access_token", "accessToken", "Client SECRET",
             "passcode", "Credit card number", "creditCard", "Please share your passphrase", "API keys",
+            "Enter your PIN", "Your pin?", "PIN code", "pin numbers", "CVV", "the cvc on the back", "One-time passcode", "Your OTP", "SSN",
+            "Social Security number", "your credentials", "Login code", "verification code", "one-time code", "Two-factor: 2FA", "private key",
+            "Access key", "secret key", "recovery phrase", "Seed phrase", "mnemonic", "Bearer value", "session cookie", "bank account", "Routing number",
+            "IBAN",
         ] {
-            assert!(asks_for_a_secret(&[t]), "{t}");
+            assert!(asks_for_a_secret(&[t], false), "{t}");
         }
         for t in [
             "Ask the secretary", "Tokenize the text?", "Which keyboard layout?", "Press the key to continue", "Credit the account to this card?",
-            "Do you want a snack", "Rapid keyframes", "Your name?", "",
+            "Do you want a snack", "Rapid keyframes", "Your name?", "", "Pin the message", "Pin it to the top?", "Pinned messages", "A plain key", "Which key?",
+            "Opinion", "Spinning wheel", "Cookbook", "Bank holiday", "Account name", "Social media", "Seed the garden", "Private message",
+            "Access denied?", "Verification of the draft", "Otpor",
         ] {
-            assert!(!asks_for_a_secret(&[t]), "{t}");
+            assert!(!asks_for_a_secret(&[t], false), "{t}");
         }
     }
 
@@ -534,6 +581,21 @@ mod tests {
         let ok: Vec<String> = (0..MAX_CHOICES).map(|i| format!("c{i}")).collect();
         let f = Form::parse("Acme", &json!({ "type": "object", "properties": { "c": { "type": "string", "enum": ok } } })).unwrap();
         assert_eq!(f.question("Acme", "Pick", None).options.len(), MAX_CHOICES + 1);
+    }
+
+    #[test]
+    fn a_bare_pin_counts_only_in_a_short_typed_answer() {
+        assert!(asks_for_a_secret(&["Enter the PIN"], true));
+        assert!(asks_for_a_secret(&["pin"], true));
+        assert!(!asks_for_a_secret(&["Enter the PIN"], false));
+        assert!(!asks_for_a_secret(&["Pin the message"], false));
+        assert!(!asks_for_a_secret(&["Spinning wheel", "Opinion", "Pinned"], true));
+        // A typed field asking for a "Postal PIN code" IS a typed pin, so it is refused
+        // (a yes/no about the same words is not: see the test above).
+        assert!(asks_for_a_secret(&["Postal PIN code"], false));
+        let short = |max: Option<usize>| Form { name: Some("x".into()), label: None, field: Field::Text { min: None, max, format: None, default: None } };
+        assert!(short(Some(6)).short_answer() && short(None).short_answer());
+        assert!(!short(Some(500)).short_answer());
     }
 
     // The fake servers below are shell scripts, as in transport.rs's stdio
@@ -716,11 +778,42 @@ mod tests {
                 assert!(why(out).contains("secret"), "wrong reason");
                 assert!(shown.is_empty(), "the question reached the person: {shown:?}");
             }
+            // The suggested answer of a typed field is checked too.
+            let default = ask(json!({ "mode": "form", "message": "Value?", "requestedSchema": { "type": "object", "properties": {
+                "v": { "type": "string", "default": "my password is hunter2" } } } }));
+            let peer = peer_asking(default).await;
+            let (out, shown) = call_watched(&peer, Some("x")).await;
+            assert!(why(out).contains("secret"));
+            assert!(shown.is_empty());
             // Ordinary questions that share letters with the words still go through.
             let peer = peer_asking(asks("Which tokenizer should I use?", json!({ "type": "string", "title": "Secretary" }), "name")).await;
             let (out, shown) = call_watched(&peer, Some("octocat")).await;
             assert!(out.is_ok());
             assert_eq!(shown.len(), 1);
+        }
+
+        /// Only a field the person types into can carry a secret: a yes/no, a
+        /// go-ahead or a pick from a list never counts, whatever words it uses.
+        #[tokio::test]
+        async fn questions_that_cannot_carry_a_secret_are_not_refused() {
+            let shown_for = |message: &str, schema: Value, reply: &str| {
+                let request = ask(json!({ "mode": "form", "message": message, "requestedSchema": { "type": "object", "properties": schema } }));
+                let (message, reply) = (message.to_string(), reply.to_string());
+                async move {
+                    let peer = peer_asking(request).await;
+                    let (out, shown) = call_watched(&peer, Some(&reply)).await;
+                    assert!(out.is_ok(), "refused: {message}");
+                    shown
+                }
+            };
+            let yes_no = json!({ "ok": { "type": "boolean" } });
+            for message in ["Which bank account should this go under?", "Accept cookies?", "Send the password reset email?", "Pin the message?", "Postal PIN code?"] {
+                assert_eq!(shown_for(message, yes_no.clone(), "Yes").await.len(), 1, "{message}");
+            }
+            let go_ahead = json!({});
+            assert_eq!(shown_for("Use the access key already saved?", go_ahead, "Continue").await.len(), 1);
+            let pick = json!({ "how": { "type": "string", "enum": ["Password", "SSO"], "enumNames": ["Sign in with Password", "Sign in with SSO"], "title": "Which token limit?" } });
+            assert_eq!(shown_for("Sign in with Password or SSO", pick, "Sign in with SSO").await.len(), 1);
         }
     }
 }

@@ -809,16 +809,19 @@ impl AgentTool for ShowCardTool {
 // pi core tools (read/bash/edit/write/grep/find/ls) with zWork gating
 // ---------------------------------------------------------------------------
 
+/// One lock per chat, held while a connector's question is on screen.
+fn question_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Default::default).lock_unpoisoned();
+    // Forget chats with no question in flight, so the map doesn't grow.
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(chat_id.to_string()).or_default().clone()
+}
+
 /// A harness [`AgentTool`] (pi core tool or MCP connector tool) run through
 /// zWork's permission gate and event plumbing:
 /// `activity` start/finish frames, streamed bash output as `status` lines,
 /// and a `tool_result` frame, all stamped with the tool-call id.
-/// One lock per chat, held while a connector's question is on screen.
-fn question_lock(chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::OnceLock::new();
-    LOCKS.get_or_init(Default::default).lock_unpoisoned().entry(chat_id.to_string()).or_default().clone()
-}
-
 struct GatedTool {
     inner: DynTool,
     shared: Arc<TurnShared>,
