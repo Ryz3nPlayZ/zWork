@@ -2341,12 +2341,8 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
         let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, 400);
         let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(20), call).await else { return };
         let Some(title) = clean_title(&raw) else { return };
-        // The user may have renamed it while we waited.
-        let Some(chat) = chatstore::get(&chat_id) else { return };
-        if chat.title != chatstore::auto_title(&first_message) {
-            return;
-        }
-        if chatstore::rename(&chat_id, &title).is_some() {
+        // The user may have renamed it while we waited: only an untouched title is replaced.
+        if chatstore::rename_if_title(&chat_id, &chatstore::auto_title(&first_message), &title).is_some() {
             let _ = tx.send(json!({ "type": "chat", "id": chat_id, "title": title })).await;
         }
     });

@@ -828,6 +828,7 @@ pub async fn patch_chat(
     Path(chat_id): Path<String>,
     Json(req): Json<PatchChatRequest>,
 ) -> impl IntoResponse {
+    let _lock = chatstore::chat_lock();
     let mut chat = match chatstore::get(&chat_id) {
         Some(c) => c,
         None => return Json(json!({ "error": "Chat not found" })),
@@ -1468,9 +1469,8 @@ pub async fn delete_project(
         let Some(chat_id) = summary.get("id").and_then(|v| v.as_str()) else { continue };
         if q.delete_chats {
             chatstore::delete(chat_id);
-        } else if let Some(mut chat) = chatstore::get(chat_id) {
-            chat.project_id = String::new();
-            chatstore::save(&chat);
+        } else {
+            chatstore::set_project(chat_id, "");
         }
     }
     match std::fs::remove_dir_all(&dir) {

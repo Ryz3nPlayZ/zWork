@@ -237,6 +237,15 @@ fn preview_for_summary(messages: &[Value]) -> Option<String> {
     }
 }
 
+/// One lock for every read-modify-write of a chat file. Without it a rename,
+/// a card answer or a title landing between a save's read and write is
+/// overwritten by it. Take it around `get` + change + `save`, never around
+/// slow work or an await.
+pub fn chat_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn get(chat_id: &str) -> Option<Chat> {
     let p = chat_file_path(chat_id);
     if !p.exists() {
@@ -266,7 +275,22 @@ pub fn delete(chat_id: &str) -> bool {
 
 #[allow(dead_code)]
 pub fn rename(chat_id: &str, title: &str) -> Option<Chat> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
+    c.title = title.to_string();
+    c.updated_at = now_ms();
+    save(&c);
+    Some(c)
+}
+
+/// Rename a chat only if it still has `expected` as its title (the user may
+/// have renamed it meanwhile).
+pub fn rename_if_title(chat_id: &str, expected: &str, title: &str) -> Option<Chat> {
+    let _lock = chat_lock();
+    let mut c = get(chat_id)?;
+    if c.title != expected {
+        return None;
+    }
     c.title = title.to_string();
     c.updated_at = now_ms();
     save(&c);
@@ -411,6 +435,7 @@ pub fn auto_title(text: &str) -> String {
 }
 
 pub fn append_message(chat_id: &str, role: &str, content: Value) -> Option<ChatMessage> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let msg = ChatMessage {
         id: uid(),
@@ -446,6 +471,7 @@ pub fn update_message(
     content: Option<Value>,
     activities: Option<Vec<Value>>,
 ) -> Option<ChatMessage> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let mut updated = None;
     for msg in &mut c.messages {
@@ -476,6 +502,7 @@ pub fn record_usage(
     running_total: &crate::harness::types::Usage,
     delta: &crate::harness::types::Usage,
 ) -> Option<()> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let mut found = false;
     for msg in &mut c.messages {
@@ -502,6 +529,7 @@ pub fn record_usage(
 
 #[allow(dead_code)]
 pub fn set_project(chat_id: &str, project_id: &str) -> Option<Chat> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     c.project_id = project_id.to_string();
     c.updated_at = now_ms();
@@ -543,6 +571,7 @@ pub fn tool_trace_entry(name: &str, params: &Value, ok: bool, result: &str) -> V
 /// them. One assistant message spans the whole run, so each executor turn
 /// appends its batch as it completes.
 pub fn append_tool_trace(chat_id: &str, message_id: &str, entries: Vec<Value>) -> Option<ChatMessage> {
+    let _lock = chat_lock();
     if entries.is_empty() {
         return None;
     }
@@ -611,6 +640,7 @@ pub fn render_tool_traces(messages: &[ChatMessage]) -> Option<String> {
 /// message's content. Non-destructive: the dropped tail is parked as a
 /// [`BranchRecord`] for later restore.
 pub fn truncate_at_message(chat_id: &str, message_id: &str, content: Option<Value>) -> Option<Chat> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let pos = c.messages.iter().position(|m| m.id == message_id)?;
     if let Some(ref val) = content {
@@ -640,6 +670,7 @@ pub fn truncate_at_message(chat_id: &str, message_id: &str, content: Option<Valu
 /// isn't found, `fallback` locates the message as the Nth user message
 /// (0-based) whose text matches.
 pub fn rewind_before_message(chat_id: &str, message_id: &str, fallback: Option<(usize, &str)>) -> Option<Chat> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let pos = c.messages.iter().position(|m| m.id == message_id).or_else(|| {
         let (ordinal, text) = fallback?;
@@ -697,6 +728,7 @@ pub fn fork_chat(chat_id: &str, at_message_id: Option<&str>, before: bool) -> Op
 /// parked as a new branch record, and the branch's messages are appended
 /// back as the active tail. Returns the updated chat.
 pub fn restore_branch(chat_id: &str, branch_id: &str) -> Option<Chat> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let index = c.branches.iter().position(|b| b.id == branch_id)?;
     let branch = c.branches.remove(index);
@@ -723,6 +755,7 @@ pub fn restore_branch(chat_id: &str, branch_id: &str) -> Option<Chat> {
 
 /// Delete a parked branch record permanently (its messages are discarded).
 pub fn delete_branch(chat_id: &str, branch_id: &str) -> Option<Chat> {
+    let _lock = chat_lock();
     let mut c = get(chat_id)?;
     c.branches.retain(|b| b.id != branch_id);
     c.updated_at = now_ms();
@@ -928,4 +961,85 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&home);
     }
+    /// A fresh ZWORK_HOME for one test (the caller holds HOME_ENV_LOCK).
+    fn temp_home() -> (Option<String>, PathBuf) {
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-lock-{}", Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+        (prev, home)
+    }
+
+    fn restore_home(prev: Option<String>, home: PathBuf) {
+        match prev {
+            Some(p) => std::env::set_var("ZWORK_HOME", p),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = fs::remove_dir_all(home);
+    }
+
+    /// A chat big enough that a read-modify-write takes a moment, with a reply being streamed.
+    fn big_chat_with_live_row() -> (String, String) {
+        let chat = create("t", "m", "");
+        for i in 0..40 {
+            append_message(&chat.id, "user", json!(format!("q{i} ").repeat(500)));
+        }
+        let live = append_message(&chat.id, "assistant", json!("")).unwrap();
+        (chat.id, live.id)
+    }
+
+    #[test]
+    fn a_rename_during_streaming_saves_is_not_overwritten() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (prev, home) = temp_home();
+        let (id, live) = big_chat_with_live_row();
+
+        let saver = std::thread::spawn({
+            let (id, live) = (id.clone(), live.clone());
+            move || {
+                for n in 0..400 {
+                    update_message(&id, &live, Some(json!(format!("text {n}"))), None);
+                }
+            }
+        });
+        // Each rename must still be there once it has returned: no save that
+        // read the chat before it may land after it.
+        for n in 0..400 {
+            rename(&id, &format!("title {n}"));
+            let seen = get(&id).unwrap().title;
+            assert_eq!(seen, format!("title {n}"), "a streaming save overwrote the rename");
+        }
+        saver.join().unwrap();
+        assert_eq!(get(&id).unwrap().title, "title 399");
+        restore_home(prev, home);
+    }
+
+    #[test]
+    fn a_card_answer_lands_while_a_reply_streams() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (prev, home) = temp_home();
+        let (id, live) = big_chat_with_live_row();
+        let card = crate::cards::build(&json!({ "kind": "settings", "page": "models" }), &[]).unwrap();
+        let card_id = card["id"].as_str().unwrap().to_string();
+        let earlier = append_message(&id, "assistant", json!("Open Settings.")).unwrap();
+        update_message(&id, &earlier.id, None, Some(vec![json!({ "id": "a1", "label": "Card", "done": true, "tool": "show_card", "card": card })]));
+
+        let saver = std::thread::spawn({
+            let (id, live) = (id.clone(), live.clone());
+            move || {
+                for n in 0..400 {
+                    update_message(&id, &live, Some(json!(format!("text {n}"))), None);
+                }
+            }
+        });
+        crate::cards::set_answer(&id, &card_id, "opened").unwrap();
+        saver.join().unwrap();
+
+        let chat = get(&id).unwrap();
+        let saved = chat.messages.iter().find(|m| m.id == earlier.id).unwrap();
+        assert_eq!(saved.activities[0]["card"]["answer"], "opened", "the answer was lost");
+        let row = chat.messages.iter().find(|m| m.id == live).unwrap();
+        assert_eq!(row.content, json!("text 399"), "the last streamed text was lost");
+        restore_home(prev, home);
+    }
+
 }
