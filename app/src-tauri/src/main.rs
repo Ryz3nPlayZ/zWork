@@ -219,6 +219,14 @@ fn save_live_replies(addr: &str, token: &str, timeout: Duration) -> bool {
     }
 }
 
+/// Saves replies in progress before the backend is stopped on purpose (quit,
+/// restart). A hung backend just times out after 2 s and is stopped anyway.
+fn save_before_stop(token: &str) {
+    if !save_live_replies("127.0.0.1:8787", token, Duration::from_secs(2)) {
+        append_log("Couldn't save replies in progress before stopping the backend");
+    }
+}
+
 /// Whether `restart_backend` should replace the backend. A healthy one is
 /// left alone; Busy and Down are restarted as the window asked.
 /// `force` is for a backend that answers health checks but can't serve chats.
@@ -692,6 +700,7 @@ fn ensure_backend_running(
     }
 
     if let Some(child) = guard.child.take() {
+        save_before_stop(&token);
         child.shutdown("health check failed");
     }
     // Kill any orphan processes on the port before spawning a new one.
@@ -1097,6 +1106,7 @@ async fn restart_backend(app: tauri::AppHandle, force: bool) -> Result<bool, Str
             return Ok(true);
         }
         if let Some(child) = guard.child.take() {
+            save_before_stop(&token);
             child.shutdown("the window lost its connection and asked for a restart");
         }
         // Give the killed process a moment to release the port.
@@ -1879,10 +1889,7 @@ fn main() {
                 if let Ok(mut guard) = backend.0.lock() {
                     guard.quitting = true;
                     if let Some(child) = guard.child.take() {
-                        let token = sidecar_token(app_handle);
-                        if !save_live_replies("127.0.0.1:8787", &token, Duration::from_secs(2)) {
-                            append_log("Couldn't save replies in progress before quitting");
-                        }
+                        save_before_stop(&sidecar_token(app_handle));
                         child.shutdown("zWork is quitting");
                         eprintln!("[zwork] backend stopped");
                     }

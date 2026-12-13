@@ -99,7 +99,7 @@ struct TurnShared {
     /// Activity blocks (`{id,label,done}`) persisted alongside the text.
     activities: Mutex<Vec<Value>>,
     /// Serializes chatstore writes from concurrently running tools.
-    db_lock: tokio::sync::Mutex<()>,
+    db_lock: Arc<tokio::sync::Mutex<()>>,
     turn: AtomicU32,
     doomed: AtomicBool,
     hit_turn_cap: AtomicBool,
@@ -210,12 +210,16 @@ impl TurnShared {
     /// order and the last one always writes the newest text. The file write
     /// runs on the blocking pool so a slow disk doesn't stall the runtime.
     async fn persist(&self) {
-        let _guard = self.db_lock.lock().await;
+        // The guard moves into the write: if the caller is dropped mid-write
+        // (a reload cancels the request), the lock stays held until the write
+        // ends, so a later save can't be overtaken by this older one.
+        let guard = self.db_lock.clone().lock_owned().await;
         let text = self.accumulated_text.lock_unpoisoned().clone();
         let activities = self.activities.lock_unpoisoned().clone();
         let row = self.assistant_row();
         let chat_id = self.chat_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
             chatstore::update_message(&chat_id, &row, Some(json!(text)), Some(activities));
         })
         .await;
@@ -2723,7 +2727,7 @@ pub fn run_agent_turn(
             max_turns,
             accumulated_text: Mutex::new(String::new()),
             activities: Mutex::new(Vec::new()),
-            db_lock: tokio::sync::Mutex::new(()),
+            db_lock: Arc::new(tokio::sync::Mutex::new(())),
             turn: AtomicU32::new(0),
             doomed: AtomicBool::new(false),
             hit_turn_cap: AtomicBool::new(false),
@@ -3492,7 +3496,7 @@ async fn resume_one_interrupted(
         max_turns: max_turns(),
         accumulated_text: Mutex::new(seed_text),
         activities: Mutex::new(seed_activities),
-        db_lock: tokio::sync::Mutex::new(()),
+        db_lock: Arc::new(tokio::sync::Mutex::new(())),
         turn: AtomicU32::new(0),
         doomed: AtomicBool::new(false),
         hit_turn_cap: AtomicBool::new(false),
@@ -3942,7 +3946,7 @@ mod tests {
             max_turns: 5,
             accumulated_text: Mutex::new(String::new()),
             activities: Mutex::new(Vec::new()),
-            db_lock: tokio::sync::Mutex::new(()),
+            db_lock: Arc::new(tokio::sync::Mutex::new(())),
             turn: AtomicU32::new(0),
             doomed: AtomicBool::new(false),
             hit_turn_cap: AtomicBool::new(false),
@@ -4164,7 +4168,7 @@ mod tests {
             max_turns: 5,
             accumulated_text: Mutex::new(String::new()),
             activities: Mutex::new(Vec::new()),
-            db_lock: tokio::sync::Mutex::new(()),
+            db_lock: Arc::new(tokio::sync::Mutex::new(())),
             turn: AtomicU32::new(0),
             doomed: AtomicBool::new(false),
             hit_turn_cap: AtomicBool::new(false),
@@ -4887,6 +4891,33 @@ mod tests {
         // Once the run ends it no longer counts as live.
         drop(live);
         assert!(!live_replies().lock_unpoisoned().contains_key(&shared.chat_id));
+    }
+
+    #[test]
+    fn a_save_cancelled_mid_write_still_holds_the_lock_until_it_ends() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        // One blocking thread, kept busy: the save's write has to wait its turn.
+        let rt = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
+        rt.block_on(async {
+            let shared = test_shared(drained_tx());
+            *shared.accumulated_text.lock_unpoisoned() = "old".into();
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || { let _ = gate.recv(); });
+
+            // Start a save, then drop it as a reload would.
+            let mut save = Box::pin(shared.persist());
+            let _ = futures_util::poll!(save.as_mut());
+            drop(save);
+            assert!(shared.db_lock.try_lock().is_err(), "a cancelled save let go of the lock before its write ended");
+
+            // Once the write has run the lock is free and a newer save wins.
+            release.send(()).unwrap();
+            busy.await.unwrap();
+            *shared.accumulated_text.lock_unpoisoned() = "new".into();
+            shared.persist().await;
+            assert_eq!(disk_text(&shared), "new");
+        });
     }
 
 }
