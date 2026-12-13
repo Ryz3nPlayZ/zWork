@@ -9,6 +9,7 @@
 //! for a short backoff so one broken entry cannot stall every turn.
 
 pub mod config;
+pub mod elicit;
 pub mod search;
 pub mod tool;
 mod transport;
@@ -108,18 +109,45 @@ async fn ensure(spec: &ServerSpec, force: bool) -> Result<(), String> {
 
 async fn list_tools(server: &str, peer: &Peer) -> Result<Vec<Arc<McpTool>>, RpcError> {
     let mut tools = Vec::new();
+    let mut header_map = HashMap::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_LIST_PAGES {
         let params = cursor.as_ref().map_or_else(|| json!({}), |c| json!({ "cursor": c }));
         let page = peer.request("tools/list", params, LIST_TIMEOUT, None).await?;
-        let entries = page.get("tools").and_then(Value::as_array).into_iter().flatten();
-        tools.extend(entries.filter_map(|t| McpTool::from_listing(server, t)).map(Arc::new));
+        for entry in page.get("tools").and_then(Value::as_array).into_iter().flatten() {
+            let Some(tool) = McpTool::from_listing(server, entry) else { continue };
+            if peer.mirrors_param_headers() {
+                match transport::param_headers(entry.get("inputSchema").unwrap_or(&Value::Null)) {
+                    Ok(headers) if !headers.is_empty() => {
+                        header_map.insert(tool.remote_name.clone(), headers);
+                    }
+                    Ok(_) => {}
+                    // The spec says a tool with a bad annotation is left out.
+                    Err(why) => {
+                        tracing::warn!(server, tool = %tool.remote_name, "mcp: leaving out a tool whose definition breaks the header rules: {why}");
+                        continue;
+                    }
+                }
+            }
+            tools.push(Arc::new(tool));
+        }
         cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
         if cursor.is_none() {
             break;
         }
     }
+    peer.set_param_headers(header_map);
     Ok(tools)
+}
+
+/// Read `server`'s tool list again (it also refreshes the header mappings
+/// `peer` uses). False if that failed.
+async fn refresh_tools(server: &str, peer: &Arc<Peer>) -> bool {
+    let Ok(tools) = list_tools(server, peer).await else { return false };
+    if let Some(s) = slot(server).session.lock().await.as_mut().filter(|s| Arc::ptr_eq(&s.peer, peer)) {
+        s.tools = tools;
+    }
+    true
 }
 
 /// Drop sessions for servers that were removed or disabled.
@@ -186,20 +214,27 @@ pub async fn call_tool(server: &str, tool: &str, args: Value, signal: Option<&Ab
             let read_only = s.tools.iter().any(|t| t.remote_name == tool && t.read_only);
             (s.peer.clone(), timeout, read_only)
         };
-        match peer.request("tools/call", params.clone(), timeout, signal).await {
+        let e = match elicit::call(server, &peer, "tools/call", params.clone(), timeout, signal).await {
             Ok(result) => return Ok(result),
-            Err(e) if e.is_connection_lost() && attempt == 0 && read_only => {
+            Err(elicit::CallError::Input(why)) => return Err(why),
+            Err(elicit::CallError::Rpc(e)) => e,
+        };
+        match e {
+            e if e.is_connection_lost() && attempt == 0 && read_only => {
                 tracing::warn!(server, tool, "mcp: connection lost mid-call, reconnecting: {e}");
                 continue;
             }
-            Err(e @ RpcError::Remote { .. }) => return Err(format!("{server} rejected the call: {e}")),
-            Err(e) if e.is_connection_lost() => {
+            // `HeaderMismatch`: the server's idea of the tool's headers
+            // differs from ours, so read its tool list again and retry once.
+            RpcError::Remote { code: -32020, .. } if attempt == 0 && refresh_tools(server, &peer).await => continue,
+            e @ RpcError::Remote { .. } => return Err(format!("{server} rejected the call: {e}")),
+            e if e.is_connection_lost() => {
                 return Err(format!(
                     "lost the connection to `{server}` during the call ({}). It may or may not have completed — check before retrying.",
                     peer.explain(&e)
                 ))
             }
-            Err(e) => return Err(format!("{server}: {e}")),
+            e => return Err(format!("{server}: {e}")),
         }
     }
     Err(format!("could not reach `{server}`"))

@@ -418,6 +418,31 @@ pub fn clear_pending_question(question_id: &str) {
     map.remove(question_id);
 }
 
+/// Show a question card in the chat and wait for the answer. `None` when
+/// nobody answered within `wait`, or the chat's stream is gone. Dropping the
+/// future (the run was stopped) withdraws the question.
+pub async fn ask_user(chat_id: &str, tx: &mpsc::Sender<Value>, question: String, options: Vec<String>, wait: std::time::Duration) -> Option<String> {
+    struct Withdraw(String);
+    impl Drop for Withdraw {
+        fn drop(&mut self) {
+            clear_pending_question(&self.0);
+        }
+    }
+    let (qtx, qrx) = oneshot::channel::<String>();
+    let question_id = register_pending_question(chat_id, qtx);
+    let _withdraw = Withdraw(question_id.clone());
+    tx.send(json!({
+        "type": "ask_question",
+        "chat_id": chat_id,
+        "question_id": question_id,
+        "question": question,
+        "options": options,
+    }))
+    .await
+    .ok()?;
+    tokio::time::timeout(wait, qrx).await.ok()?.ok()
+}
+
 // ── Per-run approved-commands allowlist ──────────────────────────────────────
 // When the user approves a run_command (via ask_user_for_permission), the
 // normalized command is added here so subsequent identical calls skip the
