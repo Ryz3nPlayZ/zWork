@@ -195,8 +195,8 @@ export function Landing({
                   <div className="text-[12.5px] font-medium text-ink">Your Chrome extension is out of date</div>
                   <div className="text-[11.5px] text-ink-muted">
                     {extensionVersion && wantedVersion
-                      ? `It's ${extensionVersion}, zWork is ${wantedVersion}. Reloading it may not be enough; Show me how has the steps.`
-                      : "It's older than this zWork. Reloading it may not be enough; Show me how has the steps."}
+                      ? `It's ${extensionVersion}, zWork is ${wantedVersion}. Reloading it may not be enough. Tap Show me how for the steps.`
+                      : "It's older than this zWork. Reloading it may not be enough. Tap Show me how for the steps."}
                   </div>
                 </div>
                 <button

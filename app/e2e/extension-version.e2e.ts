@@ -69,6 +69,7 @@ for (const dark of [false, true]) {
     await expect(card).toBeVisible();
     await expect(card).toContainText("Your Chrome extension is out of date");
     await expect(card).toContainText("It's 0.4.0, zWork is 0.8.1.");
+    await expect(card).toContainText("Reloading it may not be enough. Tap Show me how for the steps.");
     await card.scrollIntoViewIfNeeded();
     await expectInsideViewport(page, card, "out-of-date card");
     await shot(page, testInfo, `extension-outdated-home-${dark ? "dark" : "light"}`);
