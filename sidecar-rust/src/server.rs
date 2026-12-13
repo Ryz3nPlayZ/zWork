@@ -1909,6 +1909,8 @@ pub struct ForkChatRequest {
 /// Fork a chat at (or before) a message: ancestry copies into a new chat,
 /// source untouched. Usage totals start at zero (pi fork policy).
 pub async fn fork_chat(Path(chat_id): Path<String>, Json(body): Json<ForkChatRequest>) -> impl IntoResponse {
+    // Forking mid-reply: bring the file up to date first, like opening the chat.
+    crate::agent::harness_turn::save_live_reply(&chat_id).await;
     let result = chatstore::fork_chat(&chat_id, body.at_message_id.as_deref(), body.before);
     match result {
         Some(chat) => Json(json!({ "success": true, "chat": chat })),
