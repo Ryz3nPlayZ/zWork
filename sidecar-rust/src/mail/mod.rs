@@ -35,19 +35,23 @@ pub fn account() -> Option<auth::Account> {
 /// `develop` branch, which flips this back). While false: the agent gets no mail
 /// tools or mail prompt, the "when an email arrives" jobs stay quiet, and the
 /// Gmail connection state isn't tracked. Saved mail on disk is left alone.
+#[cfg_attr(test, allow(dead_code))] // tests run with Mail on (see `enabled`)
 const ENABLED: bool = false;
 
 /// Whether Mail is on. Tests of the mail code itself run with it on.
 pub fn enabled() -> bool {
     #[cfg(test)]
-    return !TEST_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
+    return !TEST_HIDDEN.with(|h| h.get());
     #[cfg(not(test))]
     ENABLED
 }
 
-/// Set by a test that checks the hidden state (the shipped one).
 #[cfg(test)]
-pub static TEST_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// Set by a test that checks the hidden state (the shipped one). Per
+    /// thread, so no other test can see it.
+    pub static TEST_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Connected on this device (the cache may still be filling).
 pub fn is_connected() -> bool {
@@ -75,8 +79,9 @@ pub(crate) async fn after_sync() {
 }
 
 pub fn status_json() -> Value {
-    let direct = auth::account();
-    let account = direct.clone().or_else(connector::account);
+    // While Mail is hidden the app is told there is no mailbox.
+    let direct = auth::account().filter(|_| enabled());
+    let account = direct.clone().or_else(connector::account).filter(|_| enabled());
     let sync = sync::status();
     json!({
         // Mail can work in this build: Google sign-in, or Gmail through zWork Cloud.

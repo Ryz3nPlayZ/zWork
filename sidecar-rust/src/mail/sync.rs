@@ -46,7 +46,6 @@ fn interval() -> std::time::Duration {
 }
 
 /// Background loop started at launch. Does nothing until Gmail is connected.
-#[allow(dead_code)] // not started while Mail is hidden from the shipped app
 pub async fn sync_loop() {
     tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     loop {

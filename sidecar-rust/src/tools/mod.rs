@@ -1104,7 +1104,11 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                     "interval_minutes": { "type": "integer", "description": "Run every N minutes. Mutually exclusive with daily_time. Minimum 15." },
                     "daily_time": { "type": "string", "description": "Run daily at HH:MM (24h, local time). Mutually exclusive with interval_minutes." },
                     "daily_weekdays": { "type": "array", "items": { "type": "integer" }, "description": "Weekdays to run (0=Sun..6=Sat). Omit for every day." },
-                    "trigger_type": { "type": "string", "enum": ["time", "email"], "description": "'time' (default) runs on interval_minutes or daily_time. 'email' runs when matching mail arrives; set email_from and/or email_subject_contains and leave out the time fields." },
+                    "trigger_type": if crate::mail::enabled() {
+                        json!({ "type": "string", "enum": ["time", "email"], "description": "'time' (default) runs on interval_minutes or daily_time. 'email' runs when matching mail arrives; set email_from and/or email_subject_contains and leave out the time fields." })
+                    } else {
+                        json!({ "type": "string", "enum": ["time"], "description": "'time' (default) runs on interval_minutes or daily_time." })
+                    },
                     "email_from": { "type": "string", "description": "Email trigger: the sender's address (ana@acme.com) or domain (acme.com, which also covers its subdomains). Case-insensitive." },
                     "email_subject_contains": { "type": "string", "description": "Email trigger: words the subject must contain. Case-insensitive." },
                     "only_when_changed": { "type": "boolean", "description": "Tell the user only when the result changed since the last run (e.g. 'tell me when the price drops', 'let me know if the page changes'). Runs with nothing new post nothing. Defaults to false." },
@@ -1851,10 +1855,8 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
             let text = |k: &str| params.get(k).and_then(|v| v.as_str()).map(str::to_string);
             let (email_from, email_subject) = (text("email_from"), text("email_subject_contains"));
             let trigger = text("trigger_type").unwrap_or_else(|| "time".to_string());
-            if trigger == "email" && !crate::mail::enabled() {
-                return Err("Jobs that run when an email arrives aren't available yet. Use a time (every N minutes, or daily).".to_string());
-            }
             if trigger == "email" {
+                crate::schedulestore::check_email_trigger_allowed()?;
                 if interval.is_some() || daily_time.is_some() {
                     return Err("An email job runs when mail arrives: leave out interval_minutes and daily_time".to_string());
                 }

@@ -257,7 +257,15 @@ fn hidden_mail_gives_the_agent_nothing_even_with_a_saved_account() {
     assert!(is_connected() && prompt_block().contains("me@example.com"));
     assert!(names(crate::tools::get_tool_schemas(false)).contains(&"search_mail".to_string()));
 
-    TEST_HIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Shown again when the test ends, even if an assert fails.
+    struct Shown;
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            TEST_HIDDEN.with(|h| h.set(false));
+        }
+    }
+    let _shown = Shown;
+    TEST_HIDDEN.with(|h| h.set(true));
     assert!(account().is_some(), "the saved account is left alone");
     assert!(!is_connected());
     assert_eq!(account_email(), None);
@@ -266,7 +274,14 @@ fn hidden_mail_gives_the_agent_nothing_even_with_a_saved_account() {
     assert!(!tools.contains(&"search_mail".to_string()) && !tools.contains(&"read_mail".to_string()), "{tools:?}");
     let schedule = crate::tools::get_tool_schemas(false).into_iter().find(|s| s["name"] == "manage_schedules").unwrap();
     assert!(!schedule["description"].as_str().unwrap().contains("email"), "the schedule tool still talks about email jobs");
-    TEST_HIDDEN.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // The same rules reach the app's status and the schedule tool.
+    assert_eq!(status_json()["connected"], false);
+    assert!(crate::schedulestore::check_email_trigger_allowed().is_err());
+    let trigger = schedule["parameters"]["properties"]["trigger_type"]["enum"].clone();
+    assert_eq!(trigger, serde_json::json!(["time"]));
+    TEST_HIDDEN.with(|h| h.set(false));
+    assert!(crate::schedulestore::check_email_trigger_allowed().is_ok());
 
     match prev_home {
         Some(p) => std::env::set_var("ZWORK_HOME", p),

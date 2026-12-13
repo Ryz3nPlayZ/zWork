@@ -2916,6 +2916,9 @@ pub struct ScheduleCreate {
 pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoResponse {
     let trigger = req.trigger_type.clone().unwrap_or_else(|| "time".to_string());
     if trigger == "email" {
+        if let Err(e) = crate::schedulestore::check_email_trigger_allowed() {
+            return Json(json!({ "error": e }));
+        }
         if req.interval_minutes.is_some() || req.daily_time.is_some() {
             return Json(json!({ "error": "An email job runs when mail arrives: leave out interval_minutes and daily_time" }));
         }
