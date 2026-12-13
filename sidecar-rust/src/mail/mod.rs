@@ -31,14 +31,32 @@ pub fn account() -> Option<auth::Account> {
     auth::account().or_else(connector::account)
 }
 
+/// Mail is hidden from the shipped app for now (its work continues on the
+/// `develop` branch, which flips this back). While false: the agent gets no mail
+/// tools or mail prompt, the "when an email arrives" jobs stay quiet, and the
+/// Gmail connection state isn't tracked. Saved mail on disk is left alone.
+const ENABLED: bool = false;
+
+/// Whether Mail is on. Tests of the mail code itself run with it on.
+pub fn enabled() -> bool {
+    #[cfg(test)]
+    return !TEST_HIDDEN.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(test))]
+    ENABLED
+}
+
+/// Set by a test that checks the hidden state (the shipped one).
+#[cfg(test)]
+pub static TEST_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Connected on this device (the cache may still be filling).
 pub fn is_connected() -> bool {
-    account().is_some()
+    enabled() && account().is_some()
 }
 
 /// The connected mailbox, lowercased.
 pub fn account_email() -> Option<String> {
-    account().map(|a| a.email.to_lowercase())
+    account().filter(|_| enabled()).map(|a| a.email.to_lowercase())
 }
 
 /// Days the cache holds for the current source.
@@ -80,7 +98,7 @@ pub fn status_json() -> Value {
 /// A stable block for the system prompt (no clock or counts, so the cached
 /// prompt holds all day).
 pub fn prompt_block() -> String {
-    let Some(account) = account() else { return String::new() };
+    let Some(account) = account().filter(|_| enabled()) else { return String::new() };
     format!(
         "\n\n## Mail on this device\n\
          The user's Gmail ({}) is cached on this computer for the last {} days. \

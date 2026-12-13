@@ -1089,7 +1089,11 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "manage_schedules",
-            "description": "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour (mail held over 24h is dropped), and only read and report on their own. A From address can be faked: a match doesn't prove who sent it. Free tier: 3 enabled jobs, 15-minute minimum interval.",
+            "description": if crate::mail::enabled() {
+                "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour (mail held over 24h is dropped), and only read and report on their own. A From address can be faked: a match doesn't prove who sent it. Free tier: 3 enabled jobs, 15-minute minimum interval."
+            } else {
+                "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock: every N minutes, or daily at a time. Free tier: 3 enabled jobs, 15-minute minimum interval."
+            },
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1847,6 +1851,9 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
             let text = |k: &str| params.get(k).and_then(|v| v.as_str()).map(str::to_string);
             let (email_from, email_subject) = (text("email_from"), text("email_subject_contains"));
             let trigger = text("trigger_type").unwrap_or_else(|| "time".to_string());
+            if trigger == "email" && !crate::mail::enabled() {
+                return Err("Jobs that run when an email arrives aren't available yet. Use a time (every N minutes, or daily).".to_string());
+            }
             if trigger == "email" {
                 if interval.is_some() || daily_time.is_some() {
                     return Err("An email job runs when mail arrives: leave out interval_minutes and daily_time".to_string());
