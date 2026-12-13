@@ -1,7 +1,8 @@
 // The backend saves streamed text in batches (THE-102). A reload reads the
 // chat from its file and then follows the live reply from that moment, so
-// the file must hold every word so far, including after Stop: no gap where
-// an unsaved part was.
+// the file must hold every word so far: no gap where an unsaved part was.
+// (Stop has no e2e: the run's end saves the text anyway, so the test passed
+// with the Stop save removed. The unit test covers the Stop endpoint.)
 import { expect, test } from "./test";
 import { SLOW_PARTS } from "./fake-model.mjs";
 import { openApp, send, shot, waitForTurnEnd } from "./helpers";
@@ -41,18 +42,4 @@ test("reloading mid-reply shows all of the reply so far", async ({ page }, testI
   await waitForTurnEnd(page);
   await expect(page.getByText(new RegExp(`part${SLOW_PARTS}\\.`))).toBeVisible();
   expectNoGap(await shownParts(page));
-});
-
-test("text shown before Stop is still there after a reload", async ({ page }) => {
-  await send(page, "[e2e:slow] Count for me.");
-  await expect(page.getByText(/part6\./)).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await waitForTurnEnd(page);
-  const before = await shownParts(page);
-
-  await reloadAndReopen(page);
-  await expect(page.getByText(/part1\. /)).toBeVisible();
-  const after = await shownParts(page);
-  expectNoGap(after);
-  expect(after.length, "text shown when Stop was pressed was lost").toBeGreaterThanOrEqual(before.length);
 });
