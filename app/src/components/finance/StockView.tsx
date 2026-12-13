@@ -88,7 +88,7 @@ export function StockView() {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0 flex-1 basis-60">
           <div className="flex flex-wrap items-baseline gap-x-2">
-            <h1 className="min-w-0 max-w-full truncate text-[20px] font-semibold tracking-tight text-ink">{q?.name || symbol}</h1>
+            <h1 title={q?.name || symbol} className="min-w-0 max-w-full truncate text-[20px] font-semibold tracking-tight text-ink">{q?.name || symbol}</h1>
             <span className="shrink-0 text-[13px] text-ink-faint">{symbol}{q?.exchange ? ` · ${q.exchange}` : ""}</span>
           </div>
           {/* Tabs without a price chart show today's move. */}
