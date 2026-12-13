@@ -35,6 +35,11 @@ Prod VM: `./ssh-connect.sh` (the login shell is fish, so wrap commands in `bash 
 
 **Never overwrite the VM Caddyfile:** it has blocks for other projects  that aren't in the repo.
 
+**Live state (2026-12-12, API image ce7421135817):** `~/cloud/api/src/` and `docker-compose.yml` EQUAL origin/main 043d2ba. Rollback: tag `rollback-20261212` (= 3849b9754161) + `main.rs`, `admin_insights.rs`, `docker-compose.yml` `.bak-20261212`. NOT deployed and still different on the VM: auth/index.ts, auth entrypoint.sh, db/schema.sql, Caddyfile. LINEAR_API_KEY and NVIDIA_API_KEY are not in the server .env. Free plan runs on free models (ROUTER_FREE_MODELS defaults on). Full account: `docs/handoff/2026-12-13-deploy-and-checks.md`.
+
+**Admin dashboard broke on 2026-12-12, fixed 2026-12-13:** a build from a clean checkout called https://api.tryzwork.app (CORS blocks it), because `VITE_ADMIN_API_BASE=` lived only in the untracked admin-web/.env. PR 447 makes empty the default. Live since 2026-12-13: main e167d27 (index-DwTgvV8-.js); previous one in `~/admin.tryzwork.app.bak-20261212`.
+**How to apply:** after any admin deploy, make a request from the admin.tryzwork.app page itself (empty-body verify-password → 422, no password); a rendered sign-in page proves nothing.
+
 The landing (tryzwork.app) deploys from `landing/` via Vercel git integration. `landing-legacy/` is archived reference and isn't deployed. zwork.ai is NOT ours (GoDaddy parked), so never reference it. See [[router-run-tagging-quota]].
 
 **Web deploys (2026-11-21):**

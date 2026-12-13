@@ -1,5 +1,7 @@
 # Coordinator handoff
 
+Later work (cloud deploy, THE-150, THE-125): [2026-12-13-deploy-and-checks.md](2026-12-13-deploy-and-checks.md).
+
 Written 2026-12-10 before a restart into a fresh cloud session. No agents are running. Every branch is pushed. Linear states match the list below.
 
 ## Done (PR open, QA passed, waiting for a merge)
