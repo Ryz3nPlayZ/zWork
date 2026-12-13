@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -20,6 +20,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // (vite --mode mock) answers /api/admin/* from mock/mockApi.ts instead.
 export default defineConfig(({ mode }) => ({
   plugins: [react(), ...(mode === "mock" ? [mockAdminApi()] : [])],
+  // Default to same-origin /api: the API's CORS list leaves this site out, and
+  // the setting can't live in an untracked .env that a clean checkout lacks.
+  define: {
+    "import.meta.env.VITE_ADMIN_API_BASE": JSON.stringify(
+      loadEnv(mode, __dirname).VITE_ADMIN_API_BASE ?? "",
+    ),
+  },
   resolve: {
     alias: {
       "@app": resolve(__dirname, "../app/src"),
