@@ -138,6 +138,7 @@ fn allowed(card: &Value, value: &str) -> bool {
 /// its answer. Refuses an unknown card, an answer the card doesn't take, and
 /// changing a connect card that already finished.
 pub fn set_answer(chat_id: &str, card_id: &str, value: &str) -> Result<Value, String> {
+    let _lock = crate::chatstore::chat_lock();
     let mut chat = crate::chatstore::get(chat_id).ok_or("No such chat.")?;
     let card = chat
         .messages
