@@ -31,14 +31,36 @@ pub fn account() -> Option<auth::Account> {
     auth::account().or_else(connector::account)
 }
 
+/// Mail is hidden from the shipped app for now (its work continues on the
+/// `develop` branch, which flips this back). While false: the agent gets no mail
+/// tools or mail prompt, the "when an email arrives" jobs stay quiet, and the
+/// Gmail connection state isn't tracked. Saved mail on disk is left alone.
+#[cfg_attr(test, allow(dead_code))] // tests run with Mail on (see `enabled`)
+const ENABLED: bool = false;
+
+/// Whether Mail is on. Tests of the mail code itself run with it on.
+pub fn enabled() -> bool {
+    #[cfg(test)]
+    return !TEST_HIDDEN.with(|h| h.get());
+    #[cfg(not(test))]
+    ENABLED
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test that checks the hidden state (the shipped one). Per
+    /// thread, so no other test can see it.
+    pub static TEST_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Connected on this device (the cache may still be filling).
 pub fn is_connected() -> bool {
-    account().is_some()
+    enabled() && account().is_some()
 }
 
 /// The connected mailbox, lowercased.
 pub fn account_email() -> Option<String> {
-    account().map(|a| a.email.to_lowercase())
+    account().filter(|_| enabled()).map(|a| a.email.to_lowercase())
 }
 
 /// Days the cache holds for the current source.
@@ -57,8 +79,9 @@ pub(crate) async fn after_sync() {
 }
 
 pub fn status_json() -> Value {
-    let direct = auth::account();
-    let account = direct.clone().or_else(connector::account);
+    // While Mail is hidden the app is told there is no mailbox.
+    let direct = auth::account().filter(|_| enabled());
+    let account = direct.clone().or_else(connector::account).filter(|_| enabled());
     let sync = sync::status();
     json!({
         // Mail can work in this build: Google sign-in, or Gmail through zWork Cloud.
@@ -80,7 +103,7 @@ pub fn status_json() -> Value {
 /// A stable block for the system prompt (no clock or counts, so the cached
 /// prompt holds all day).
 pub fn prompt_block() -> String {
-    let Some(account) = account() else { return String::new() };
+    let Some(account) = account().filter(|_| enabled()) else { return String::new() };
     format!(
         "\n\n## Mail on this device\n\
          The user's Gmail ({}) is cached on this computer for the last {} days. \

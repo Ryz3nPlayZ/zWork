@@ -612,7 +612,7 @@ function loadFinancePref(): boolean | null {
   return null;
 }
 
-export type View = "today" | "mail" | "notes" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
+export type View = "today" | "notes" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "tasks" | "inbox" | "scheduled" | "crew" | "finance";
 
 const SETTINGS_PAGES: Partial<Record<View, SettingsSection>> = {
   analytics: "usage",

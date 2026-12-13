@@ -5,7 +5,6 @@ import {
   Check,
   CircleHelp,
   ExternalLink,
-  Mail,
   MessageSquare,
   Moon,
   NotebookPen,
@@ -17,7 +16,7 @@ import {
 } from "lucide-react";
 import { api, type OvernightRun, type TodayMeeting, type TodayResponse, type TodayWaiting } from "../../lib/api";
 import { START_VIEW_KEY, useApp } from "../../lib/store";
-import { openNoteNext, openThreadNext } from "../../lib/handoff";
+import { openNoteNext } from "../../lib/handoff";
 import { openExternal, timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
@@ -61,6 +60,17 @@ function people(m: TodayMeeting, me: string | null): string {
   return names.length <= 3 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
 }
 
+/// Mail is not part of the shipped app yet (its work continues on the `develop`
+/// branch), so Home treats Gmail as not connected: no "waiting on you" list,
+/// no recent mail under a meeting, no prompt to connect Gmail.
+function withoutMail(d: TodayResponse): TodayResponse {
+  return {
+    ...d,
+    mail: { ...d.mail, configured: false, connected: false, needs_reauth: false, email: null },
+    meetings: d.meetings.map((m) => ({ ...m, related_mail: [] })),
+  };
+}
+
 export function TodayPage() {
   const setView = useApp((s) => s.setView);
   const openChat = useApp((s) => s.openChat);
@@ -71,7 +81,7 @@ export function TodayPage() {
   const load = useCallback(async (refresh = false) => {
     if (refresh) setLoading(true);
     try {
-      setData(await api.today(refresh));
+      setData(withoutMail(await api.today(refresh)));
       setError(null);
     } catch {
       setError("Couldn't load Home. The local service may still be starting.");
@@ -113,7 +123,7 @@ export function TodayPage() {
 
           {data && (
             <>
-              <Setup data={data} onConnectMail={() => setView("mail")} onConnectCalendar={() => setView("connectors")} />
+              <Setup data={data} onConnectCalendar={() => setView("connectors")} />
               {(data.calendar.state !== "not_connected" || data.meetings.length > 0) && (
                 <Meetings data={data} now={now} onChanged={() => void load()} />
               )}
@@ -129,32 +139,11 @@ export function TodayPage() {
   );
 }
 
-function Setup({
-  data,
-  onConnectMail,
-  onConnectCalendar,
-}: {
-  data: TodayResponse;
-  onConnectMail: () => void;
-  onConnectCalendar: () => void;
-}) {
-  // No Google sign-in in this build means Gmail can't be connected here, so don't offer it.
-  const mailMissing = data.mail.configured && (!data.mail.connected || data.mail.needs_reauth);
-  const calendarMissing = data.calendar.state === "not_connected";
-  if (!mailMissing && !calendarMissing) return null;
+function Setup({ data, onConnectCalendar }: { data: TodayResponse; onConnectCalendar: () => void }) {
+  if (data.calendar.state !== "not_connected") return null;
   return (
     <div className="mt-5 flex flex-wrap gap-2">
-      {mailMissing && (
-        <SetupChip
-          icon={<Mail />}
-          text={data.mail.needs_reauth ? "Google asked you to sign in to Gmail again" : "Connect Gmail to see what's waiting on you"}
-          action={data.mail.needs_reauth ? "Sign in" : "Connect"}
-          onClick={onConnectMail}
-        />
-      )}
-      {calendarMissing && (
-        <SetupChip icon={<CalendarDays />} text="Connect Google Calendar to see today's meetings" action="Connect" onClick={onConnectCalendar} />
-      )}
+      <SetupChip icon={<CalendarDays />} text="Connect Google Calendar to see today's meetings" action="Connect" onClick={onConnectCalendar} />
     </div>
   );
 }
@@ -284,28 +273,6 @@ function Meetings({ data, now, onChanged }: { data: TodayResponse; now: number; 
                 {error?.id === m.id && <p className="px-3.5 pb-3 text-[12px] text-error">{error.message}</p>}
                 {isOpen && (
                   <div className="space-y-3 border-t border-line px-3.5 py-3 pl-[118px]">
-                    {m.related_mail.length > 0 && (
-                      <div>
-                        <div className="mb-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-faint">Recent mail</div>
-                        <ul className="space-y-1">
-                          {m.related_mail.map((mail) => (
-                            <li key={mail.thread_id}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  openThreadNext(mail.thread_id);
-                                  setView("mail");
-                                }}
-                                className="ring-focus w-full truncate rounded-md text-left text-[12.5px] text-ink-soft hover:text-ink"
-                              >
-                                <span className="font-medium">{mail.subject || "(no subject)"}</span>
-                                <span className="text-ink-faint"> · {mail.from_name || mail.from_addr} · {timeAgo(mail.date_ms, now)}</span>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
                     {m.past_notes.length > 0 && (
                       <div>
                         <div className="mb-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-faint">Notes from before</div>
@@ -330,7 +297,7 @@ function Meetings({ data, now, onChanged }: { data: TodayResponse; now: number; 
                     )}
                     {extras === 0 && (
                       <p className="text-[12.5px] text-ink-muted">
-                        {data.mail.connected || !data.mail.configured ? "No recent mail or earlier notes about this one." : "Connect Gmail to see recent mail with these people."}
+                        No earlier notes about this one.
                       </p>
                     )}
                   </div>

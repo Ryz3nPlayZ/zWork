@@ -239,3 +239,53 @@ async fn disconnecting_with_both_routes_leaves_the_connection_paused() {
         None => std::env::remove_var("ZWORK_HOME"),
     }
 }
+
+/// While Mail is hidden from the shipped app, a Gmail that is still saved on
+/// disk gives the agent no mail tools or prompt, and no email-arrival jobs run.
+#[test]
+fn hidden_mail_gives_the_agent_nothing_even_with_a_saved_account() {
+    let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_home = std::env::var_os("ZWORK_HOME");
+    let home = std::env::temp_dir().join(format!("zwork-mail-hidden-{}", uuid::Uuid::new_v4()));
+    std::env::set_var("ZWORK_HOME", &home);
+    connector::save(&auth::Account { email: "me@example.com".into(), connected_at: 1, ..Default::default() });
+    let names = |schemas: Vec<serde_json::Value>| -> Vec<String> {
+        schemas.iter().filter_map(|s| s["name"].as_str().map(str::to_string)).collect()
+    };
+
+    // On (what tests of the mail code run with): the account is used.
+    assert!(is_connected() && prompt_block().contains("me@example.com"));
+    assert!(names(crate::tools::get_tool_schemas(false)).contains(&"search_mail".to_string()));
+
+    // Shown again when the test ends, even if an assert fails.
+    struct Shown;
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            TEST_HIDDEN.with(|h| h.set(false));
+        }
+    }
+    let _shown = Shown;
+    TEST_HIDDEN.with(|h| h.set(true));
+    assert!(account().is_some(), "the saved account is left alone");
+    assert!(!is_connected());
+    assert_eq!(account_email(), None);
+    assert_eq!(prompt_block(), "");
+    let tools = names(crate::tools::get_tool_schemas(false));
+    assert!(!tools.contains(&"search_mail".to_string()) && !tools.contains(&"read_mail".to_string()), "{tools:?}");
+    let schedule = crate::tools::get_tool_schemas(false).into_iter().find(|s| s["name"] == "manage_schedules").unwrap();
+    assert!(!schedule["description"].as_str().unwrap().contains("email"), "the schedule tool still talks about email jobs");
+
+    // The same rules reach the app's status and the schedule tool.
+    assert_eq!(status_json()["connected"], false);
+    assert!(crate::schedulestore::check_email_trigger_allowed().is_err());
+    let trigger = schedule["parameters"]["properties"]["trigger_type"]["enum"].clone();
+    assert_eq!(trigger, serde_json::json!(["time"]));
+    TEST_HIDDEN.with(|h| h.set(false));
+    assert!(crate::schedulestore::check_email_trigger_allowed().is_ok());
+
+    match prev_home {
+        Some(p) => std::env::set_var("ZWORK_HOME", p),
+        None => std::env::remove_var("ZWORK_HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}

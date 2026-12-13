@@ -28,7 +28,6 @@ import {
   Bot,
   ChartLine,
   House,
-  Mail,
   NotebookPen,
   ChevronLeft,
   ChevronRight,
@@ -407,19 +406,6 @@ function useProjectsByRecent() {
 function HomePane() {
   // The web app is chat only; everything else lives in the desktop app.
   const demo = IS_WEB;
-  // Mail needs Google sign-in built into the app or a zWork Cloud sign-in (Gmail via Connected apps).
-  // Remembered so the item doesn't pop in after launch.
-  const [mailOn, setMailOn] = useState(() => localStorage.getItem("zwork.mailConfigured") === "1");
-  useEffect(() => {
-    if (demo) return;
-    api
-      .mailStatus()
-      .then((s) => {
-        setMailOn(s.configured);
-        localStorage.setItem("zwork.mailConfigured", s.configured ? "1" : "0");
-      })
-      .catch(() => {});
-  }, [demo]);
   const summaries = useApp((s) => s.chatSummaries);
   const active = useApp((s) => s.activeChatId);
   const openLanding = useApp((s) => s.openLanding);
@@ -468,14 +454,6 @@ function HomePane() {
             badge={inboxUnread}
             onClick={() => setView("inbox")}
             active={view === "inbox"}
-          />
-        )}
-        {!demo && mailOn && (
-          <SidebarButton
-            icon={<Mail />}
-            label="Mail"
-            onClick={() => setView("mail")}
-            active={view === "mail"}
           />
         )}
         {!demo && (

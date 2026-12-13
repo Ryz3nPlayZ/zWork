@@ -407,9 +407,11 @@ async fn run() {
     tokio::spawn(stall_watch());
     tokio::spawn(memory_watch());
 
-    // On-device Gmail cache: syncs every few minutes once the user connects
-    // Gmail on the Mail page; idle until then. See mail::sync.
-    tokio::spawn(mail::sync::sync_loop());
+    // On-device Gmail cache (see mail::sync). Mail is hidden from the shipped
+    // app for now (see mail::enabled); the mail data already on disk is left alone.
+    if mail::enabled() {
+        tokio::spawn(mail::sync::sync_loop());
+    }
 
     // Finance: fill practice limit orders and fire price alerts every 15 minutes.
     tokio::spawn(finance::portfolio::watch_loop());

@@ -248,6 +248,9 @@ pub fn update(task_id: &str, p: UpdateParams) -> Result<ScheduledTask, String> {
         task.interval_minutes = None;
         task.daily_time = None;
         task.daily_weekdays = None;
+        if before.trigger_type != "email" {
+            check_email_trigger_allowed()?;
+        }
         check_email_filter(&task.email_from, &task.email_subject_contains)?;
         // A new or changed filter starts from now: mail already there never fires it.
         if before.trigger_type != "email"
@@ -278,6 +281,16 @@ pub fn update(task_id: &str, p: UpdateParams) -> Result<ScheduledTask, String> {
 /// Trimmed, with empty meaning unset.
 fn clean(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Jobs that run when an email arrives need Mail, which is hidden for now.
+/// Existing ones stay saved and never fire.
+pub fn check_email_trigger_allowed() -> Result<(), String> {
+    if crate::mail::enabled() {
+        Ok(())
+    } else {
+        Err("Jobs that run when an email arrives aren't available yet. Use a time (every N minutes, or daily).".into())
+    }
 }
 
 /// An email trigger needs a sender and/or subject words, and nothing that could

@@ -32,7 +32,10 @@ async function openMail(page: Page) {
   await page.getByRole("button", { name: "Mail", exact: true }).click();
 }
 
-test("Mail asks for Gmail in Connected apps, then shows it once connected there", async ({ page, request }, testInfo) => {
+// Mail is hidden from the shipped app for now (its work continues on the
+// `develop` branch, where these two tests run). They are skipped here because
+// there is no Mail page to open.
+test.skip("Mail asks for Gmail in Connected apps, then shows it once connected there", async ({ page, request }, testInfo) => {
   test.setTimeout(60_000);
   await setGmail(request, false);
   await signIn(request, "e2e-stand-in");
@@ -75,7 +78,7 @@ test("Mail asks for Gmail in Connected apps, then shows it once connected there"
   }
 });
 
-test("Mail's Connected apps prompt fits a short dark window and passes contrast", async ({ page, request }, testInfo) => {
+test.skip("Mail's Connected apps prompt fits a short dark window and passes contrast", async ({ page, request }, testInfo) => {
   await setGmail(request, false);
   await signIn(request, "e2e-stand-in");
   try {
@@ -89,6 +92,51 @@ test("Mail's Connected apps prompt fits a short dark window and passes contrast"
     await shot(page, testInfo, "mail-not-connected-dark-short");
     const scan = await new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag22aa"]).analyze();
     expect(scan.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target} ${n.failureSummary}`))).toEqual([]);
+  } finally {
+    await cleanUp(request);
+  }
+});
+
+test("Mail is not in the app, even with Gmail connected", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await setGmail(request, true);
+  await signIn(request, "e2e-stand-in");
+  // Home as the old build would have drawn it for a person with Gmail connected:
+  // one mail waiting on them, and mail about a meeting.
+  const mail = (subject: string) => ({
+    id: subject, thread_id: subject, from_name: "Ana", from_addr: "ana@acme.com", to: [], subject, snippet: "Can you look at this?",
+    date_ms: Date.now() - 3_600_000, unread: true, labels: ["INBOX"], thread_count: 1,
+  });
+  await page.route("**/api/today*", async (route) => {
+    const real = await (await route.fetch()).json();
+    const start = new Date(Date.now() + 3_600_000).toISOString();
+    await route.fulfill({
+      json: {
+        ...real,
+        calendar: { state: "connected", error: null },
+        mail: { ...real.mail, configured: true, connected: true, needs_reauth: false, email: "me@example.com", messages: 2 },
+        waiting: [{ thread_id: "w1", message_id: "w1", subject: "Invoice question", from_name: "Ana", from_addr: "ana@acme.com", date_ms: Date.now() - 3_600_000, snippet: "Can you look at this?", unread: true, reason: "Asked you something", draft: null }],
+        meetings: [{
+          id: "m1", title: "Standup with Acme", start, end: start, all_day: false, location: "", link: null,
+          attendees: [], source: "google", related_mail: [mail("Budget thread")], past_notes: [], note_id: null,
+          note_ref: { id: "m1", title: "Standup with Acme", start, attendees: [] },
+        }],
+      },
+    });
+  });
+  try {
+    await openApp(page, { waitForModel: false });
+    await expect(page.getByRole("button", { name: "Notes", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Mail", exact: true })).toHaveCount(0);
+    await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true }).click();
+    // The meeting is there; the mail around it is not.
+    await expect(page.getByText("Standup with Acme")).toBeVisible();
+    await page.getByText("Standup with Acme").click();
+    await expect(page.getByText("No earlier notes about this one.")).toBeVisible();
+    await expect(page.getByText("Budget thread")).toHaveCount(0);
+    await expect(page.getByText("Recent mail")).toHaveCount(0);
+    await expect(page.getByText("Invoice question")).toHaveCount(0);
+    await expect(page.getByText(/waiting on (you|an answer)|Connect Gmail/i)).toHaveCount(0);
   } finally {
     await cleanUp(request);
   }

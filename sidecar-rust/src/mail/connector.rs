@@ -30,7 +30,7 @@ pub fn account() -> Option<Account> {
     serde_json::from_str(&std::fs::read_to_string(account_path()).ok()?).ok()
 }
 
-fn save(a: &Account) {
+pub(super) fn save(a: &Account) {
     if let Ok(text) = serde_json::to_string_pretty(a) {
         let _ = crate::paths::replace_file(&account_path(), text.as_bytes());
     }
@@ -83,7 +83,9 @@ pub fn remember(status: &Value) -> Option<bool> {
     let v = status["available"].as_bool().unwrap_or(false).then(|| {
         status["connected_apps"].as_array().into_iter().flatten().any(|a| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case("gmail")))
     });
-    *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v));
+    if super::enabled() {
+        *CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v));
+    }
     v
 }
 

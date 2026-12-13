@@ -48,7 +48,6 @@ const AdminPage = lazy(() => import("./components/AdminPage").then((m) => ({ def
 const TasksPage = page(() => import("./components/tasks/TasksPage").then((m) => ({ default: m.TasksPage })));
 const InboxPage = page(() => import("./components/InboxPage").then((m) => ({ default: m.InboxPage })));
 const TodayPage = page(() => import("./components/today/TodayPage").then((m) => ({ default: m.TodayPage })));
-const MailPage = page(() => import("./components/mail/MailPage").then((m) => ({ default: m.MailPage })));
 const NotesPage = page(() => import("./components/notes/NotesPage").then((m) => ({ default: m.NotesPage })));
 const ScheduledTasksPage = page(() => import("./components/scheduled/ScheduledTasksPage").then((m) => ({ default: m.ScheduledTasksPage })));
 const FinancePage = page(() => import("./components/finance/FinancePage").then((m) => ({ default: m.FinancePage })));
@@ -762,10 +761,6 @@ export default function App() {
           ) : view === "today" ? (
             <Suspense fallback={panelFallback}>
               <TodayPage />
-            </Suspense>
-          ) : view === "mail" ? (
-            <Suspense fallback={panelFallback}>
-              <MailPage />
             </Suspense>
           ) : view === "notes" ? (
             <Suspense fallback={panelFallback}>
