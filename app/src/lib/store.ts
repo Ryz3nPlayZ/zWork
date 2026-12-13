@@ -892,6 +892,8 @@ interface AppState {
       attachments?: SendAttachment[];
       /** Re-attach to the chat's run that is still going (after a reload); `text` is ignored. */
       resume?: boolean;
+      /** With `resume`: the live stream position the loaded text ends at. */
+      resumeAfter?: number;
       /** The press on an action card this message follows (a finished connect). */
       cardAnswer?: { cardId: string; value: CardAnswer };
     },
@@ -1871,7 +1873,7 @@ export const useApp = create<AppState>((set, get) => ({
           },
         }));
         // The run outlived a reload or a closed window: show it working and keep streaming it.
-        if (full.running && get().activeChatId === id) void get().send("", { resume: true });
+        if (full.running && get().activeChatId === id) void get().send("", { resume: true, resumeAfter: full.live_cursor ?? undefined });
       } catch (e) {
         // Fallback to cache if available
         const allChats = readCachedChats();
@@ -2489,6 +2491,7 @@ export const useApp = create<AppState>((set, get) => ({
           effort: get().effort,
           history: priorHistory,
           resume,
+          resume_after: options?.resumeAfter,
           screen_context: get().view === "finance" ? get().financeFocus || undefined : undefined,
           card_answer: options?.cardAnswer
             ? { card_id: options.cardAnswer.cardId, value: options.cardAnswer.value }

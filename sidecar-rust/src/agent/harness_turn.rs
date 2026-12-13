@@ -128,6 +128,9 @@ struct TurnShared {
     /// whole chat file each time; on a slow disk the event mapper then falls
     /// so far behind that the end of a long reply missed the drain window.
     last_delta_persist: Mutex<Option<std::time::Instant>>,
+    /// Event-bus seq of the last text change in `accumulated_text` (set under its lock),
+    /// so a saved copy of the text can say which events it already holds.
+    applied_seq: std::sync::atomic::AtomicU64,
     /// Tools of big MCP servers, which start off until `find_tools` switches them on.
     deferred_tools: Mutex<Vec<String>>,
     /// Fires when the turn ends or is stopped, so its sub-agents stop too.
@@ -174,11 +177,11 @@ impl Drop for LiveReplyGuard {
 }
 
 /// Save the reply streaming into `chat_id`, if any, and wait until it is on disk.
-pub async fn save_live_reply(chat_id: &str) {
-    let shared = live_replies().lock_unpoisoned().get(chat_id).and_then(|w| w.upgrade());
-    if let Some(shared) = shared {
-        shared.persist().await;
-    }
+/// Returns the event-bus seq the saved text holds up to: a reader that follows
+/// the live stream `after` it sees every later piece once, none twice, none missed.
+pub async fn save_live_reply(chat_id: &str) -> Option<u64> {
+    let shared = live_replies().lock_unpoisoned().get(chat_id).and_then(|w| w.upgrade())?;
+    Some(shared.persist().await)
 }
 
 /// Save every reply being streamed (the app is quitting).
@@ -212,12 +215,16 @@ impl TurnShared {
     /// disk. The snapshot is taken after the lock is held, so saves land in
     /// order and the last one always writes the newest text. The file write
     /// runs on the blocking pool so a slow disk doesn't stall the runtime.
-    async fn persist(&self) {
+    /// Returns the event-bus seq the saved text is up to date with.
+    async fn persist(&self) -> u64 {
         // The guard moves into the write: if the caller is dropped mid-write
         // (a reload cancels the request), the lock stays held until the write
         // ends, so a later save can't be overtaken by this older one.
         let guard = self.db_lock.clone().lock_owned().await;
-        let text = self.accumulated_text.lock_unpoisoned().clone();
+        let (text, seq) = {
+            let text = self.accumulated_text.lock_unpoisoned();
+            (text.clone(), self.applied_seq.load(Ordering::SeqCst))
+        };
         let activities = self.activities.lock_unpoisoned().clone();
         let row = self.assistant_row();
         let chat_id = self.chat_id.clone();
@@ -226,6 +233,7 @@ impl TurnShared {
             chatstore::update_message(&chat_id, &row, Some(json!(text)), Some(activities));
         })
         .await;
+        seq
     }
 
     /// Current assistant row id (cloned so no lock is held across awaits).
@@ -1991,7 +1999,11 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                 return;
             }
             shared.shown.store(true, Ordering::SeqCst);
-            shared.accumulated_text.lock_unpoisoned().push_str(&delta);
+            {
+                let mut text = shared.accumulated_text.lock_unpoisoned();
+                text.push_str(&delta);
+                shared.applied_seq.store(seq, Ordering::SeqCst);
+            }
             let due = {
                 let mut last = shared.last_delta_persist.lock_unpoisoned();
                 let due = last.is_none_or(|t| t.elapsed() >= DELTA_PERSIST_EVERY);
@@ -2037,6 +2049,7 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                     false
                 } else {
                     text.clear();
+                    shared.applied_seq.store(seq, Ordering::SeqCst);
                     true
                 }
             };
@@ -2770,6 +2783,7 @@ pub fn run_agent_turn(
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
             stop: stop.clone(),
         });
@@ -3539,6 +3553,7 @@ async fn resume_one_interrupted(
         usage: Mutex::new(Usage::empty()),
         lane: Mutex::new(None),
         last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
         deferred_tools: Mutex::new(Vec::new()),
         stop: AbortSignal::new(),
     });
@@ -3989,6 +4004,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         }
@@ -4260,6 +4276,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         })
@@ -5018,6 +5035,32 @@ mod tests {
         let out: Value = serde_json::from_slice(&bytes).unwrap();
         let last = out["chat"]["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["content"], "a".repeat(20), "the fork lost text streamed since the last save");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_saved_reply_says_where_in_the_stream_it_ends() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let shared = test_shared(drained_tx());
+        let live = LiveReplyGuard::register(&shared);
+        // Pieces numbered by their stream position, as the event bus numbers them.
+        for seq in 1..=30u64 {
+            handle_stream_event(&shared, text_delta(&format!("[{seq}]")), seq).await;
+        }
+        let cursor = save_live_reply(&shared.chat_id).await;
+        assert_eq!(cursor, Some(30));
+        let saved = disk_text(&shared);
+        for seq in 31..=40u64 {
+            handle_stream_event(&shared, text_delta(&format!("[{seq}]")), seq).await;
+        }
+        // A reader that loads the saved text and follows the stream after the cursor
+        // gets every piece once: none missed, none twice.
+        let after: String = (31..=40).map(|n| format!("[{n}]")).collect();
+        let expect: String = (1..=40).map(|n| format!("[{n}]")).collect();
+        assert_eq!(format!("{saved}{after}"), expect);
+        drop(live);
+        assert_eq!(save_live_reply(&shared.chat_id).await, None, "a finished reply has no stream position");
     }
 
 }

@@ -792,10 +792,12 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> impl IntoRespons
 pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
-    crate::agent::harness_turn::save_live_reply(&chat_id).await;
+    let live_cursor = crate::agent::harness_turn::save_live_reply(&chat_id).await;
     match chatstore::get(&chat_id) {
         Some(chat) => {
             let mut body = json!(chat);
+            // Where in the live stream the saved text ends: the app follows the run from there.
+            body["live_cursor"] = json!(live_cursor);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
