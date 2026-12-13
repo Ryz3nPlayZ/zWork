@@ -1873,7 +1873,7 @@ export const useApp = create<AppState>((set, get) => ({
           },
         }));
         // The run outlived a reload or a closed window: show it working and keep streaming it.
-        if (full.running && get().activeChatId === id) void get().send("", { resume: true, resumeAfter: full.live_cursor ?? undefined });
+        if (full.running && get().activeChatId === id) void get().send("", { resume: true, resumeAfter: full.live_after });
       } catch (e) {
         // Fallback to cache if available
         const allChats = readCachedChats();

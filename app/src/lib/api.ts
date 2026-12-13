@@ -111,8 +111,8 @@ export interface ApiChat {
   messages: ApiMessage[];
   /** True while a run is still writing this chat's reply. */
   running?: boolean;
-  /** With `running`: the live stream position the saved reply is up to date with. */
-  live_cursor?: number | null;
+  /** With `running`: the live stream position the saved reply is up to date with (-1: before the first event). */
+  live_after?: number;
 }
 
 export interface ApiChatSummary {

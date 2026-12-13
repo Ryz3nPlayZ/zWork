@@ -792,15 +792,23 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> impl IntoRespons
 pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
-    let live_cursor = crate::agent::harness_turn::save_live_reply(&chat_id).await;
-    match chatstore::get(&chat_id) {
+    let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
+    // For a reply being streamed, the file is the one read under the save's lock.
+    let chat = match &live {
+        Some(live) if live.chat.is_some() => live.chat.clone(),
+        _ => chatstore::get(&chat_id),
+    };
+    match chat {
         Some(chat) => {
             let mut body = json!(chat);
-            // Where in the live stream the saved text ends: the app follows the run from there.
-            body["live_cursor"] = json!(live_cursor);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
+            // Where in the live stream the saved text ends (-1: before the first
+            // event): the app follows the run after that, so no piece is lost or shown twice.
+            if let Some(live) = &live {
+                body["live_after"] = json!(live.applied.map_or(-1, |s| s as i64));
+            }
             Json(body)
         }
         None => Json(json!({ "error": "Chat not found" })),
@@ -970,8 +978,9 @@ pub async fn chat_run_live(
     Path(chat_id): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let cursor = params.get("after").and_then(|v| v.parse::<u64>().ok());
-    let stream = crate::agent::run_state::attach_or_idle(&chat_id, cursor);
+    // `after=<seq>`: the events after seq; `after=-1`: every retained event; none: from now.
+    let replay = params.get("after").and_then(|v| v.parse::<i64>().ok()).map(|n| u64::try_from(n).ok());
+    let stream = crate::agent::run_state::attach_or_idle_replay(&chat_id, replay);
     let mapped = stream.map(|val| {
         let s = serde_json::to_string(&val).unwrap_or_default();
         Ok::<Event, Infallible>(Event::default().data(s))
