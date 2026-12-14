@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Bot, Download, FileUp, MessageSquarePlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Bot, Download, FileUp, MessageSquarePlus, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useApp } from "../../lib/store";
 import { api, type CrewMember } from "../../lib/api";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../page/Page";
 import { CrewAvatar } from "./CrewAvatar";
 import { CrewEditor } from "./CrewEditor";
+import { GroupChatDialog } from "./GroupChatDialog";
 import { CREW_TEMPLATES } from "./crewTemplates";
 import { CREW_FILE_MAX, crewFileName, fromCrewFile, toCrewFile, type CrewDraft } from "./crewFile";
 
@@ -31,6 +32,7 @@ export function CrewPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ member: CrewMember | null; template?: Omit<CrewDraft, "apps"> & { apps?: string[] } } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [groupOpen, setGroupOpen] = useState(false);
   const [confirmDialog, confirm] = useConfirm();
 
   const fetchSchedules = useApp((s) => s.fetchSchedules);
@@ -144,6 +146,7 @@ export function CrewPage() {
         ) : crew.length > 0 ? (
           <>
             {fromFile}
+            <Button icon={<Users />} onClick={() => setGroupOpen(true)}>New group chat</Button>
             {newMember}
           </>
         ) : (
@@ -234,6 +237,7 @@ export function CrewPage() {
         </>
       )}
 
+      {groupOpen && <GroupChatDialog crew={crew} onClose={() => setGroupOpen(false)} />}
       {editor && (
         <CrewEditor
           key={editor.member?.id ?? editor.template?.name ?? "new"}

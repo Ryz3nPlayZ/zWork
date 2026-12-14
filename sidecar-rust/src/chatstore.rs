@@ -25,6 +25,9 @@ pub struct ChatMessage {
     /// so the last write equals the run's total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// In a crew group chat: the id of the member who wrote this reply.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub speaker: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -41,6 +44,10 @@ pub struct Chat {
     pub project_id: String,
     #[serde(default)]
     pub crew_id: String,
+    /// A crew group chat: the members (1 to 4). `crew_id` then holds whoever
+    /// answered last. Empty for every other chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crew_ids: Vec<String>,
     #[serde(default)]
     pub compacted_summary: String,
     #[serde(default)]
@@ -114,6 +121,7 @@ pub fn create_kind(title: &str, model: &str, project_id: &str, kind: &str) -> Ch
         model: model.to_string(),
         project_id: project_id.to_string(),
         crew_id: String::new(),
+        crew_ids: Vec::new(),
         compacted_summary: String::new(),
         compaction_cursor: 0,
         kind: kind.to_string(),
@@ -144,6 +152,7 @@ pub fn list_all() -> Vec<Value> {
                         let model = d.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let project_id = d.get("project_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let crew_id = d.get("crew_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let crew_ids = d.get("crew_ids").cloned().unwrap_or(serde_json::json!([]));
                         let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("chat").to_string();
                         let preview = messages
                             .and_then(|a| preview_for_summary(a))
@@ -158,6 +167,7 @@ pub fn list_all() -> Vec<Value> {
                             "model": model,
                             "project_id": project_id,
                             "crew_id": crew_id,
+                            "crew_ids": crew_ids,
                             "kind": kind,
                             "preview": preview
                         }));
@@ -436,6 +446,12 @@ pub fn auto_title(text: &str) -> String {
 }
 
 pub fn append_message(chat_id: &str, role: &str, content: Value) -> Option<ChatMessage> {
+    append_message_as(chat_id, role, content, None)
+}
+
+/// Like `append_message`; in a group chat an assistant row is stamped with `speaker`
+/// (the member this turn was given), falling back to the chat's current member.
+pub fn append_message_as(chat_id: &str, role: &str, content: Value, speaker: Option<&str>) -> Option<ChatMessage> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
     let msg = ChatMessage {
@@ -446,6 +462,7 @@ pub fn append_message(chat_id: &str, role: &str, content: Value) -> Option<ChatM
         activities: Vec::new(),
         tool_trace: Vec::new(),
         usage: None,
+        speaker: if role == "assistant" && !c.crew_ids.is_empty() { speaker.map_or_else(|| c.crew_id.clone(), str::to_string) } else { String::new() },
     };
     
     c.messages.push(msg.clone());
@@ -713,6 +730,7 @@ pub fn fork_chat(chat_id: &str, at_message_id: Option<&str>, before: bool) -> Op
         model: source.model.clone(),
         project_id: source.project_id.clone(),
         crew_id: source.crew_id.clone(),
+        crew_ids: source.crew_ids.clone(),
         compacted_summary: source.compacted_summary.clone(),
         compaction_cursor: source.compaction_cursor,
         kind: "chat".to_string(),
@@ -1087,4 +1105,33 @@ mod tests {
         restore_home(prev, home);
     }
 
+    /// Env-mutating test — same convention as above.
+    #[test]
+    fn group_rows_carry_the_speaker_they_were_given_and_old_chats_stay_plain() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-chatstore-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        // A chat file from before group chats: no crew_ids, no speaker. It loads, and replies stay unlabelled.
+        let old = create("old", "m", "");
+        let path = chats_dir().join(format!("{}.json", old.id));
+        let mut raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("crew_ids");
+        std::fs::write(&path, raw.to_string()).unwrap();
+        let reply = append_message(&old.id, "assistant", serde_json::json!("hi")).unwrap();
+        assert!(reply.speaker.is_empty());
+        assert!(get(&old.id).unwrap().crew_ids.is_empty());
+
+        // In a group, the row takes the speaker passed in, not whoever the chat last pointed at.
+        let mut group = create("g", "m", "");
+        group.crew_ids = vec!["a".into(), "b".into()];
+        group.crew_id = "a".into();
+        save(&group);
+        assert_eq!(append_message_as(&group.id, "assistant", serde_json::json!("x"), Some("b")).unwrap().speaker, "b");
+        assert_eq!(append_message(&group.id, "assistant", serde_json::json!("y")).unwrap().speaker, "a");
+        assert!(append_message(&group.id, "user", serde_json::json!("z")).unwrap().speaker.is_empty());
+
+        restore_home(prev, home);
+    }
 }

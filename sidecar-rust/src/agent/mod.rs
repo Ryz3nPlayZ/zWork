@@ -497,10 +497,11 @@ pub fn run_agent_turn(
     extra_system_prompt: Option<String>,
     extra_data: Option<String>,
     effort: Option<String>,
+    speaker: Option<String>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> + Send {
     harness_turn::run_agent_turn(
         chat_id, run_id, model_id, user_message, attachments, project_id,
-        plan_mode, auto_approve, artifact_mode, web_search_enabled, extra_system_prompt, extra_data, effort,
+        plan_mode, auto_approve, artifact_mode, web_search_enabled, extra_system_prompt, extra_data, effort, speaker,
     )
 }
 

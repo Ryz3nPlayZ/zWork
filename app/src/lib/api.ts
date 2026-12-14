@@ -93,6 +93,8 @@ export interface ApiMessage {
   role: "user" | "assistant" | "system";
   content: string;
   created_at: number;
+  /** In a group chat: the crew member who wrote this reply. */
+  speaker?: string;
   activities?: Array<{
     id: string;
     label: string;
@@ -108,6 +110,8 @@ export interface ApiChat {
   updated_at: number;
   model: string;
   crew_id?: string;
+  /** A crew group chat's members (empty or absent for other chats). */
+  crew_ids?: string[];
   messages: ApiMessage[];
   /** True while a run is still writing this chat's reply. */
   running?: boolean;
@@ -124,6 +128,7 @@ export interface ApiChatSummary {
   model: string;
   project_id?: string;
   crew_id?: string;
+  crew_ids?: string[];
   /** Short plaintext snippet of the most recent message — powers content
    *  matching in SearchModal. Empty string when unavailable. */
   preview?: string;
@@ -1496,6 +1501,14 @@ export const api = {
       body: JSON.stringify({ project_id: projectId }),
     }).then((r) => j<ApiChat>(r)),
 
+  /** Starts a group chat with 1 to 4 crew members. */
+  createGroupChat: (crewIds: string[]) =>
+    localFetch("/api/chats", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ crew_ids: crewIds }),
+    }).then((r) => j<ApiChat>(r)),
+
   setChatCrew: (id: string, crewId: string) =>
     localFetch(`/api/chats/${id}`, {
       method: "PATCH",
@@ -1896,6 +1909,7 @@ export interface QueuedItem {
 
 export type StreamEvent =
   | { type: "chat"; id: string; title: string }
+  | { type: "speaker"; crew_id: string }
   | { type: "status"; text: string }
   | { type: "delta"; text: string }
   | { type: "thinking_delta"; text: string }

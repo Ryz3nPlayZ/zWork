@@ -52,7 +52,12 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
   const sidebarOpen = useApp((s) => s.sidebarOpen);
   const resolveGate = useApp((s) => s.resolveGate);
   const planMode = useApp((s) => s.planMode);
-  const crewMember = useApp((s) => chat?.crewId ? s.crew.find((member) => member.id === chat.crewId) : undefined);
+  const crew = useApp((s) => s.crew);
+  // A group chat: its members who are still in the crew, and how many were removed since.
+  const groupIds = chat?.crewIds ?? [];
+  const groupMembers = groupIds.flatMap((id) => crew.find((member) => member.id === id) ?? []);
+  const isGroup = groupIds.length > 0;
+  const crewMember = !isGroup && chat?.crewId ? crew.find((member) => member.id === chat.crewId) : undefined;
   const endRef = useRef<HTMLDivElement>(null);
   // The composer floats over the messages; pad them by its live height so the
   // todo box (and a grown draft) push the chat up instead of covering it.
@@ -232,6 +237,15 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden />
               </span>
             )}
+            {isGroup && !embedded && (
+              <span data-no-drag className="flex shrink-0 -space-x-2" aria-label={`Members: ${groupMembers.map((m) => m.name).join(", ") || "none left"}`}>
+                {groupMembers.map((member) => (
+                  <span key={member.id} title={member.name} className="rounded-full ring-2 ring-paper">
+                    <CrewAvatar member={member} size={26} />
+                  </span>
+                ))}
+              </span>
+            )}
             {crewMember && !embedded && (
               <span data-no-drag title={`Crew member: ${crewMember.name}`} className="inline-flex shrink-0">
                 <CrewAvatar member={crewMember} size={28} />
@@ -395,6 +409,23 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
               </div>
             )}
             <ConcurrentWorkBanner />
+            {isGroup && chat.messages.length === 0 && (
+              <div data-testid="group-empty" className="mx-auto mt-10 flex max-w-[360px] flex-col items-center text-center">
+                <div className="flex -space-x-3">
+                  {groupMembers.map((member) => (
+                    <span key={member.id} className="rounded-full ring-4 ring-paper"><CrewAvatar member={member} size={56} /></span>
+                  ))}
+                </div>
+                <h2 className="mt-4 text-[15px] font-semibold text-ink">
+                  {groupMembers.length ? `Say hi to ${groupMembers.map((m) => m.name).join(", ")}` : "Everyone here has left your crew"}
+                </h2>
+                <p className="mt-1 text-[13px] text-ink-muted text-balance">
+                  {groupMembers.length
+                    ? "One of them answers each message. Put @ and a name first to pick who."
+                    : "Start a new group chat from the Crew page."}
+                </p>
+              </div>
+            )}
             {chat.messages.map((m, idx) => {
               const isLast = idx === chat.messages.length - 1;
               const isStreaming = !!chat.working && isLast;
@@ -459,7 +490,7 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
             <TodoPanel />
             <ChatInput
               autoFocus
-              placeholder="Reply to zWork"
+              placeholder={isGroup ? "Message the group, or @name someone" : "Reply to zWork"}
               compact={embedded}
               mode={composerMode}
               question={chat.pendingQuestion ? { question: chat.pendingQuestion.question, options: chat.pendingQuestion.options } : undefined}

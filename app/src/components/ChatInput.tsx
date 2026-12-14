@@ -310,6 +310,7 @@ export function ChatInput({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new nonce starts dictation
   }, [dictateNonce]);
 
+  const inGroup = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const sendWhileBusy = useApp((s) => s.sendWhileBusy);
@@ -485,7 +486,8 @@ export function ChatInput({
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !working && !uploading;
   // Queue-while-busy needs the sidecar's live-run endpoints — web demo and
   // hosted-web paths have no sidecar run to queue against.
-  const queueSupported = !IS_WEB && !isDemoMode();
+  // A group message needs its own speaker and cap check, so nothing queues behind a live reply.
+  const queueSupported = !IS_WEB && !isDemoMode() && !inGroup;
   const canQueue =
     working && queueSupported && value.trim().length > 0 && attachments.length === 0;
 
@@ -1230,7 +1232,7 @@ export function ChatInput({
             ref={areaRef}
             rows={1}
             value={value}
-            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : placeholder}
+            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : working && inGroup ? "Wait for this reply to finish" : placeholder}
             disabled={working && !queueSupported}
             onChange={(e) => {
               const next = e.target.value;
@@ -1286,7 +1288,7 @@ export function ChatInput({
             ref={areaRef}
             rows={1}
             value={value}
-            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : placeholder}
+            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : working && inGroup ? "Wait for this reply to finish" : placeholder}
             disabled={working && !queueSupported}
             onChange={(e) => {
               const next = e.target.value;
@@ -1350,7 +1352,7 @@ export function ChatInput({
             {!IS_WEB && !compact && (
               <>
                 <SecurityPresetPicker value={securityPreset} onChange={setSecurityPreset} />
-                <CrewPicker disabled={working} />
+                {!inGroup && <CrewPicker disabled={working} />}
               </>
             )}
           </div>

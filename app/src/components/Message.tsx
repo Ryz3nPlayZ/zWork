@@ -25,6 +25,7 @@ import {
   GitFork,
   BookmarkPlus,
   ArrowRightLeft,
+  User,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { protectCurrency } from "../lib/markdown";
@@ -796,6 +797,9 @@ function MessageView({
   // against the right chat's gate endpoint.
   const chatId = useApp((s) => s.activeChatId) ?? undefined;
   const showWorkingPlaceholder = !isUser && !!streaming && message.parts.length === 0;
+  // A group chat shows who wrote each reply; a member who was removed from the crew still reads as "A former member".
+  const group = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
+  const speakerMember = useApp((s) => (message.speaker ? s.crew.find((m) => m.id === message.speaker) : undefined));
 
   // All hooks must run before any early return, or React throws error #300
   // ("Rendered fewer hooks than expected"). The textEntries useMemo below is
@@ -841,7 +845,7 @@ function MessageView({
 
   return (
     <div className="group flex w-full gap-3 justify-start">
-      <AssistantMark orbState={streaming ? orbStateForParts(parts) : null} />
+      <AssistantMark orbState={streaming ? orbStateForParts(parts) : null} speaker={message.speaker} />
       <div className="min-w-0 flex-1 max-w-[min(92%,660px)]">
         {message.backupNote && (
           <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
@@ -849,7 +853,16 @@ function MessageView({
             <span className="min-w-0">{message.backupNote}</span>
           </p>
         )}
-        <div className="font-[family-name:var(--message-font)] text-[length:var(--message-size,15px)] leading-[1.7333] text-ink">
+        {group && (
+          <p className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-ink-soft">
+            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full border border-line-strong bg-paper-sunken" style={speakerMember?.color ? { backgroundColor: speakerMember.color } : undefined} />
+            <span className="truncate">{speakerMember ? speakerMember.name : "A former member"}</span>
+          </p>
+        )}
+        <div className={cn(
+          "font-[family-name:var(--message-font)] text-[length:var(--message-size,15px)] leading-[1.7333] text-ink",
+          group && "w-fit max-w-full rounded-2xl rounded-tl-md border border-line bg-paper-raised px-3.5 py-2",
+        )}>
           {hasProcess && (
             <ProcessPanel
               parts={parts}
@@ -1073,16 +1086,20 @@ function hashLabel(s: string): number {
 /** The assistant's avatar slot: the thinking orb while a reply is in
  *  progress, the bare zWork logo once it is done. One fixed 28px slot so
  *  nothing shifts when the orb hands over to the logo. */
-function AssistantMark({ orbState }: { orbState: OrbState | null }) {
+function AssistantMark({ orbState, speaker }: { orbState: OrbState | null; speaker?: string }) {
   // A crew chat answers as that member: their avatar (it animates while working) stands in for orb and logo.
+  // In a group chat each reply carries its own speaker; one whose member was removed gets a plain placeholder.
   const member = useApp((s) => {
-    const id = s.activeChatId ? s.chats[s.activeChatId]?.crewId : s.newChatCrewId;
+    const id = speaker || (s.activeChatId ? s.chats[s.activeChatId]?.crewId : s.newChatCrewId);
     return id ? s.crew.find((m) => m.id === id) : undefined;
   });
+  const group = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
   return (
     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center" aria-hidden="true">
       {member ? (
         <CrewAvatar member={member} size={28} />
+      ) : group ? (
+        <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-paper-sunken text-ink-muted"><User className="h-3.5 w-3.5" /></span>
       ) : orbState ? (
         // The package's small presets draw sub-pixel dots that vanish at
         // inline scale; the denser 64px design shown at 32px stays legible.

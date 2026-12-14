@@ -125,6 +125,11 @@ function plan(req) {
   const text = lastUserText(messages);
   const done = toolResultsSinceLastUser(messages) > 0;
   const hasTools = Array.isArray(req.tools) && req.tools.length > 0;
+  // Group chat: answer with the name of the crew member who was asked.
+  if (text.includes("[e2e:who]")) {
+    const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
+    return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };
+  }
   if (hasTools && text.includes("[e2e:tool]")) {
     return done
       ? { text: REPLIES.toolDone }
