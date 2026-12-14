@@ -2400,7 +2400,7 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
 }
 
 const TITLE_MAX_TOKENS: u64 = 4000;
-const TITLE_TIMEOUT_SECS: u64 = 60;
+const TITLE_TIMEOUT_SECS: u64 = 40;
 
 const TITLE_PROMPT: &str = "Write a short title (2 to 6 words) for a conversation that starts with the user's message below. \
 Plain words, sentence case, no quotes, no trailing punctuation, no emoji. Reply with the title only.";
