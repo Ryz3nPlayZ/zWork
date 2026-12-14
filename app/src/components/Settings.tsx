@@ -55,7 +55,7 @@ import { ChatGptPlan } from "./ChatGptPlan";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
-import { Badge, Button, EmbeddedPage, EmptyState, Switch, useConfirm } from "./page/Page";
+import { Badge, Button, EmbeddedPage, EmptyState, Fold, Switch, useConfirm } from "./page/Page";
 import { AnalyticsPage } from "./AnalyticsPage";
 import { ConnectorsPage } from "./ConnectorsPage";
 import { SkillsPage } from "./SkillsPage";
@@ -333,13 +333,14 @@ export function SettingsPage() {
                     onUpsert={upsertCustomModel}
                     onDelete={deleteCustomModel}
                     onSaveSettings={saveSettings}
-                  />
-                  <AiAppsSection
-                    integrations={integrations}
-                    onRefresh={refreshSettingsPage}
-                    settings={settings}
-                    onSave={saveSettings}
-                  />
+                  >
+                    <AiAppsSection
+                      integrations={integrations}
+                      onRefresh={refreshSettingsPage}
+                      settings={settings}
+                      onSave={saveSettings}
+                    />
+                  </ModelsPanel>
                 </>
               )}
             </div>
@@ -540,11 +541,11 @@ const LOCAL_CONFIG = "claude_code";
 const CUSTOM_ENDPOINT = "custom";
 
 const PROTOCOLS: Array<{ value: string; label: string }> = [
-  { value: "auto", label: "Automatic (from catalog)" },
-  { value: "anthropic", label: "Anthropic Messages" },
-  { value: "openai", label: "OpenAI Chat Completions" },
-  { value: "openai-responses", label: "OpenAI Responses" },
-  { value: "google", label: "Google Gemini" },
+  { value: "auto", label: "Automatic" },
+  { value: "anthropic", label: "Anthropic style" },
+  { value: "openai", label: "OpenAI style (chat)" },
+  { value: "openai-responses", label: "OpenAI style (newer)" },
+  { value: "google", label: "Google style" },
 ];
 
 const inputClass =
@@ -588,9 +589,9 @@ function ProviderPicker({
   const current = providers.find((p) => p.id === value);
   const label =
     value === LOCAL_CONFIG
-      ? "Local config (reuse credentials)"
+      ? "Claude account on this computer"
       : value === CUSTOM_ENDPOINT
-        ? "Custom OpenAI-compatible endpoint"
+        ? "Another provider (your own address)"
         : value === "zwork_router"
           ? "zWork Router (managed)"
           : current?.name || value;
@@ -655,13 +656,13 @@ function ProviderPicker({
           </div>
           <ul className="mt-1 max-h-64 overflow-y-auto">
             {options.map((p) => row(p.id, p.name, p.keyless ? "local" : `${p.model_count} models`, p.configured))}
-            {!query && row(LOCAL_CONFIG, "Local config (reuse credentials)", "no key", false)}
-            {!query && row(CUSTOM_ENDPOINT, "Custom OpenAI-compatible endpoint", "any URL", false)}
+            {!query && row(LOCAL_CONFIG, "Claude account on this computer", "no key", false)}
+            {!query && row(CUSTOM_ENDPOINT, "Another provider (your own address)", "any address", false)}
             {query && options.length === 0 && (
               <li className="px-2.5 py-2 text-[12px] text-ink-muted">
                 No match.{" "}
                 <button type="button" className="underline underline-offset-2" onClick={() => pick(CUSTOM_ENDPOINT)}>
-                  Use a custom endpoint
+                  Use another provider
                 </button>
               </li>
             )}
@@ -678,7 +679,9 @@ function ModelsPanel({
   onUpsert,
   onDelete,
   onSaveSettings,
+  children,
 }: {
+  children?: React.ReactNode;
   providers: ReturnType<typeof useApp.getState>["providers"];
   settings: ReturnType<typeof useApp.getState>["settings"];
   onUpsert: (m: typeof EMPTY_MODEL & { id?: string }) => Promise<void>;
@@ -696,6 +699,7 @@ function ModelsPanel({
   const [vars, setVars] = useState<Record<string, string>>({});
   const [revealKey, setRevealKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [editId, setEditId] = useState<string | undefined>();
@@ -759,7 +763,7 @@ function ModelsPanel({
       setOllamaError(res.error || "");
       setOllamaModels(res.error ? [] : res.models || []);
     } catch {
-      setOllamaError("Couldn't reach Ollama. Is it running on localhost:11434?");
+      setOllamaError("Couldn't reach Ollama. Is it open on this computer?");
       setOllamaModels([]);
     } finally {
       setOllamaLoading(false);
@@ -865,12 +869,9 @@ function ModelsPanel({
         <div>
           <h2 className="text-[17px] font-semibold tracking-tight text-ink">Models</h2>
           <p className="mt-1 text-[13px] leading-5 text-ink-muted">
-            Bring any model from 150+ providers: Anthropic, OpenAI, Gemini, OpenRouter, local Ollama and more.
+            zWork picks the right model for each job. Models you add yourself show up here too.
           </p>
         </div>
-        <Button icon={<Plus />} onClick={openNew}>
-          Add model
-        </Button>
       </div>
 
       <ChatGptPlan />
@@ -931,11 +932,23 @@ function ModelsPanel({
           compact
           icon={<Cpu />}
           title="No models yet"
-          body="Add a model with a key from any AI provider, or sign in to zWork to use its models."
+          body="Sign in to zWork to use its models, or add your own under Advanced."
         />
       )}
 
-      {/* Add / Edit form */}
+      {/* Own models and other accounts stay out of the way until asked for. */}
+      <Fold title="Advanced" hint="Your own models and other accounts" open={advancedOpen || showForm} onToggle={() => setAdvancedOpen((v) => !v)}>
+      {!showForm && (
+        <div className="flex items-center justify-between gap-4 rounded-2xl bg-paper hairline-ring p-4">
+          <div>
+            <h3 className="text-[13.5px] font-semibold text-ink">Use your own model</h3>
+            <p className="mt-0.5 text-[12px] text-ink-muted">Already pay for another AI service? Add it with your key.</p>
+          </div>
+          <Button icon={<Plus />} onClick={openNew}>
+            Add model
+          </Button>
+        </div>
+      )}
       {showForm && (
         <section className="rounded-2xl bg-paper hairline-ring p-4">
           <div className="mb-3 flex items-center justify-between">
@@ -979,8 +992,8 @@ function ModelsPanel({
                     <CircleDashed className="h-3.5 w-3.5 text-ink-faint" />
                   )}
                   {credStatus?.configured
-                    ? "Reusing local credentials from ~/.claude/"
-                    : "Local credentials not detected. Install them first"}
+                    ? "Using the Claude account already on this computer"
+                    : "No Claude account found on this computer. Sign in to Claude first"}
                 </span>
               </div>
             ) : (
@@ -990,10 +1003,8 @@ function ModelsPanel({
                   maskedKey
                     ? `Currently stored: ${maskedKey}. Leave blank to keep it.`
                     : credStatus?.source === "env"
-                      ? "Found in your environment. Leave blank to use it."
-                      : provider?.env?.length
-                        ? `Stored locally. You can also set ${provider.env[0]} in your environment.`
-                        : "Stored locally. Only ever sent to this provider."
+                      ? "Found on this computer. Leave blank to use it."
+                      : "Stored on this computer. Only ever sent to this provider."
                 }
               >
                 <div className="flex items-center rounded-lg border border-line bg-paper focus-within:border-line-strong">
@@ -1001,7 +1012,7 @@ function ModelsPanel({
                     type={revealKey ? "text" : "password"}
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={provider?.keyless ? "Leave blank for a local server" : provider?.env?.[0] || "API key"}
+                    placeholder={provider?.keyless ? "Leave blank for a model on this computer" : "Paste your key"}
                     className="block w-full bg-transparent px-3 py-2 font-mono text-[12.5px] text-ink placeholder:text-ink-faint focus:outline-none"
                   />
                   <IconButton
@@ -1026,7 +1037,7 @@ function ModelsPanel({
               </Field>
             ))}
 
-            <Field label="Model" description={catalogModels.length ? "Pick from the list or type any model ID." : "The exact model ID sent to the API."}>
+            <Field label="Model" description={catalogModels.length ? "Pick from the list or type the model's name." : "The model's name, as the provider writes it."}>
               <input
                 className={cn(inputClass, "font-mono")}
                 placeholder={catalogModels[0]?.id || (isOllama ? "llama3.2" : "model-id")}
@@ -1078,7 +1089,7 @@ function ModelsPanel({
                     {ollamaLoading
                       ? "Detecting installed models…"
                       : ollamaModels === null
-                        ? "Models auto-load when Ollama is running."
+                        ? "Models show up here when Ollama is open on this computer."
                         : ollamaModels.length === 0
                           ? ollamaError || "No models found."
                           : `${ollamaModels.length} model${ollamaModels.length === 1 ? "" : "s"} installed. Click one to use it:`}
@@ -1138,7 +1149,7 @@ function ModelsPanel({
                 {ollamaError && (
                   <p className="text-[11px] leading-relaxed text-warning">
                     {ollamaError}{" "}
-                    <span className="text-ink-faint">Make sure Ollama is installed and running (localhost:11434).</span>
+                    <span className="text-ink-faint">Make sure Ollama is installed and open on this computer.</span>
                   </p>
                 )}
               </div>
@@ -1161,13 +1172,13 @@ function ModelsPanel({
                   className="inline-flex items-center gap-1 text-[12px] font-medium text-ink-muted hover:text-ink"
                 >
                   <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", !showAdvanced && "-rotate-90")} />
-                  {isCustom ? "Endpoint" : "Advanced"}
+                  More options
                 </button>
                 {showAdvanced && (
                   <div className="mt-2 flex flex-col gap-3">
                     <Field
-                      label={isCustom ? "Base URL" : "Base URL override (optional)"}
-                      description="Point this model at a proxy or self-hosted gateway. The provider's saved endpoint is unchanged."
+                      label={isCustom ? "Address" : "Different address (optional)"}
+                      description="Only needed for your own server or a company gateway. Leave blank otherwise."
                     >
                       <input
                         className={cn(inputClass, "font-mono")}
@@ -1176,7 +1187,7 @@ function ModelsPanel({
                         onChange={(e) => setForm((f) => ({ ...f, base_url_override: e.target.value }))}
                       />
                     </Field>
-                    <Field label="Protocol" description="Automatic picks the right wire format per model.">
+                    <Field label="Connection style" description="Leave on Automatic unless the provider tells you otherwise.">
                       <div className="relative">
                         <select
                           value={form.shape || "auto"}
@@ -1211,6 +1222,8 @@ function ModelsPanel({
           </div>
         </section>
       )}
+      {children}
+      </Fold>
     </div>
   );
 }
@@ -1244,8 +1257,8 @@ function AiAppsSection({
 
   return (
     <Group
-      title="AI apps on this computer"
-      hint="zWork can use the accounts of AI apps you already have, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connectors in the sidebar."
+      title="Accounts on this computer"
+      hint="zWork can use AI accounts you already have here, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connected apps in Settings."
       action={
         <Button icon={<RefreshCw />} onClick={() => void onRefresh()}>
           Check again
@@ -1253,8 +1266,8 @@ function AiAppsSection({
       }
     >
       <Row
-        label="Use my Claude Code sign-in"
-        hint="If you use Claude Code on this computer and haven't added a key here, zWork can use the same account."
+        label="Use the Claude account on this computer"
+        hint="If you're already signed in to Claude here and haven't added a key, zWork can use that account."
       >
         <Switch
           checked={useClaude}
@@ -1263,7 +1276,7 @@ function AiAppsSection({
             setUseClaude(next);
             void onSave({ use_claude_code_config: next });
           }}
-          label="Use my Claude Code sign-in"
+          label="Use the Claude account on this computer"
         />
       </Row>
       {integrations.map((i) => (
@@ -1280,7 +1293,6 @@ function AiAppsSection({
           hint={
             <>
               {i.detail || "Not found on this computer."}
-              {i.path && <span className="mt-0.5 block font-mono text-[11px] text-ink-faint">{i.path}</span>}
             </>
           }
         >
@@ -1757,12 +1769,13 @@ function HelpSection() {
       </Row>
       <Row
         label="Version"
-        hint="If these two numbers differ after an update, quit zWork completely (Cmd+Q) and open it again."
+        hint="zWork has two parts, and both should show the same number. If they differ after an update, quit zWork completely (Cmd+Q) and open it again."
       >
         <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
+          <span>app</span>
           <span className="font-mono">{appVersion}</span>
           <span className="text-ink-faint">·</span>
-          <span>engine</span>
+          <span>helper</span>
           <span className="font-mono">{backendVersion ?? "…"}</span>
         </span>
       </Row>
@@ -2578,7 +2591,7 @@ function LogsRow() {
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium text-ink">Send logs</div>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-            Problem with zWork? Send us its error logs and give whoever is helping you the code you get back.
+            Something not working? Send the team a report of what went wrong. You get a code to give whoever is helping you.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -2648,42 +2661,42 @@ function RuntimeRow() {
   let detail: string;
   switch (status.state) {
     case "ready":
-      detail = `Python ${status.python} with document and data libraries, Node ${status.node}.`;
+      detail = "Ready to use.";
       break;
     case "installing":
       detail = `${status.step}…`;
       break;
     case "failed":
-      detail = status.error;
+      detail = "Setup didn't finish. Check your internet connection and try again.";
       break;
     default:
-      detail = "Not installed yet.";
+      detail = "Not set up yet.";
   }
 
   const badge =
     status.state === "ready" ? (
       <Badge tone="success">Ready</Badge>
     ) : status.state === "failed" ? (
-      <Badge tone="error">Failed</Badge>
+      <Badge tone="error">Didn't finish</Badge>
     ) : status.state === "installing" ? (
-      <Badge tone="warning">Installing</Badge>
+      <Badge tone="warning">Setting up</Badge>
     ) : (
-      <Badge>Not installed</Badge>
+      <Badge>Not set up</Badge>
     );
 
   return (
     <Row
-      label="Built-in tools"
+      label="Office file support"
       badge={badge}
       hint={
         <>
-          What zWork uses to create Word, Excel, PowerPoint and PDF files and to run connectors.{" "}
-          <span className={status.state === "failed" ? "text-error" : undefined}>{detail}</span>
+          What zWork needs to create Word, Excel, PowerPoint and PDF files.{" "}
+          <span className={status.state === "failed" ? "text-error" : undefined} title={status.state === "failed" ? status.error : undefined}>{detail}</span>
         </>
       }
     >
       {(status.state === "failed" || status.state === "missing") && (
-        <Button onClick={() => void retry()}>{status.state === "failed" ? "Try again" : "Install"}</Button>
+        <Button onClick={() => void retry()}>{status.state === "failed" ? "Try again" : "Set up"}</Button>
       )}
     </Row>
   );

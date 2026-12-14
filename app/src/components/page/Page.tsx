@@ -14,13 +14,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
   type ButtonHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { MoreHorizontal, X } from "lucide-react";
+import { ChevronDown, MoreHorizontal, X } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { GlideGroup } from "../Glide";
 
@@ -111,6 +112,45 @@ export function SectionHeading({
 }
 
 // ---- Buttons ----
+
+/** A quiet "Advanced" / "More" fold: closed by default, so the page stays short. */
+export function Fold({
+  title,
+  hint,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  hint?: ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={onToggle}
+        className="press ring-focus -mx-1 flex w-full items-center gap-1.5 rounded-lg px-1 py-1.5 text-left text-[13px] font-semibold text-ink transition-colors hover:bg-state-hover"
+      >
+        <ChevronDown
+          className={cn("h-4 w-4 text-ink-muted transition-transform duration-200 ease-smooth motion-reduce:transition-none", !open && "-rotate-90")}
+        />
+        {title}
+        {hint && <span className="ml-1 text-[12px] font-normal text-ink-muted">{hint}</span>}
+      </button>
+      {open && (
+        <div id={id} className="mt-3 flex animate-fade-in flex-col gap-4 motion-reduce:animate-none">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function Button({
   variant = "secondary",
