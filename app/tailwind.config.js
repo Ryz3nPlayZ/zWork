@@ -131,6 +131,7 @@ export default {
       },
       animation: {
         "fade-in": "fade-in 180ms ease-out both",
+        "fold-in": "fade-in 300ms cubic-bezier(0.22,1,0.36,1) both",
         "menu-in": "menu-in 260ms cubic-bezier(.32,.72,0,1) both",
         shimmer:   "shimmer 2.2s linear infinite",
         "logo-spin": "logo-spin 60s linear infinite",

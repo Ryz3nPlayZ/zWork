@@ -96,8 +96,8 @@ export function McpConnectors({
         className="mt-10"
         description={
           <>
-            Many apps offer an MCP server for AI assistants. If an app&rsquo;s help page gives you one, add it here
-            and zWork can use that app too.
+            Some apps offer a way for AI assistants to connect to them (an MCP server). If an app&rsquo;s help page
+            gives you one, add it here and zWork can use that app too.
           </>
         }
         action={
@@ -389,17 +389,17 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
     setError(null);
     let body: Parameters<typeof api.mcpAdd>[0];
     if (mode === "paste") {
-      if (!paste.trim()) return setError("Paste the JSON from the server's setup instructions.");
+      if (!paste.trim()) return setError("Paste the setup text from the app's instructions.");
       body = { paste };
     } else {
       const finalName = (name.trim() || suggestName(mode, commandLine, url)).replace(/[^A-Za-z0-9_-]+/g, "-");
       if (!finalName) return setError("Give this connector a name.");
       if (mode === "command") {
         const [command, ...args] = splitCommandLine(commandLine);
-        if (!command) return setError("Enter the command that starts the server.");
+        if (!command) return setError("Enter the program that starts it.");
         body = { name: finalName, config: { command, args, env: parsePairs(env, "=") } };
       } else {
-        if (!/^https?:\/\//i.test(url.trim())) return setError("Enter the server's full URL (https://…).");
+        if (!/^https?:\/\//i.test(url.trim())) return setError("Enter the full web address (https://…).");
         body = { name: finalName, config: { url: url.trim(), headers: parsePairs(headers, ":") } };
       }
     }
@@ -440,14 +440,14 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
         value={mode}
         onChange={setMode}
         options={[
-          { value: "paste", label: "Paste config" },
-          { value: "command", label: "Command" },
-          { value: "url", label: "URL" },
+          { value: "paste", label: "Paste setup" },
+          { value: "command", label: "Program" },
+          { value: "url", label: "Web address" },
         ]}
       />
 
       {mode === "paste" && (
-        <Field label="Setup text" hint="Most servers' instructions include a JSON block for Claude, Cursor or VS Code. Paste it as is.">
+        <Field label="Setup text" hint="Most instructions include a block of text for Claude, Cursor or VS Code. Paste it as is.">
           <textarea
             value={paste}
             onChange={(e) => setPaste(e.target.value)}
@@ -472,7 +472,7 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
           </Field>
           {mode === "command" ? (
             <>
-              <Field label="Command" htmlFor="mcp-add-command">
+              <Field label="Program to run" htmlFor="mcp-add-command">
                 <input
                   id="mcp-add-command"
                   value={commandLine}
@@ -482,7 +482,7 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
                   className={cn(inputClass, "font-mono text-[12px]")}
                 />
               </Field>
-              <Field label="Environment variables" hint="One KEY=value per line.">
+              <Field label="Extra settings" hint="One name=value per line.">
                 <textarea
                   value={env}
                   onChange={(e) => setEnv(e.target.value)}
@@ -495,7 +495,7 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
             </>
           ) : (
             <>
-              <Field label="Server URL" htmlFor="mcp-add-url">
+              <Field label="Web address" htmlFor="mcp-add-url">
                 <input
                   id="mcp-add-url"
                   value={url}

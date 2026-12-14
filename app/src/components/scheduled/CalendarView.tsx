@@ -1,3 +1,4 @@
+// Not used yet: kept on purpose (moved here from the removed Tasks page) for a later calendar view.
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Clock } from "lucide-react";
 import { cn } from "../../lib/cn";

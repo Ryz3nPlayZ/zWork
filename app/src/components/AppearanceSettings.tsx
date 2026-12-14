@@ -49,7 +49,7 @@ import {
   translucencySupported,
   useTranslucencyPref,
 } from "../lib/translucency";
-import { Button, Segmented, Switch } from "./page/Page";
+import { Button, Fold, Segmented, Switch } from "./page/Page";
 import { useAppIconPref, type AppIconPref } from "../lib/appIcon";
 import { hasTrafficLights } from "../lib/platform";
 
@@ -297,6 +297,7 @@ export function AppearanceSettings() {
   const [zoom, setZoom] = useState(() => Math.round(loadZoom() * 100));
   const [themeName, setThemeName] = useState("");
   const [naming, setNaming] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
 
   const hasWallpaper = look.wallpaper !== "none";
@@ -384,9 +385,64 @@ export function AppearanceSettings() {
       )}
 
       {/* ---- Theme ---- */}
-      <Group title="Theme" hint="Pick a starting point, then change any of it below.">
+      <Group title="Theme" hint="Pick a look. Your own colors, wallpaper and saved themes are under More.">
         <ThemeTiles className="py-3.5" run={guard} />
 
+      </Group>
+
+      {/* ---- Interface size ---- */}
+      <Group title="Interface size" hint="Makes text, icons, and controls bigger or smaller everywhere.">
+        <Row label="Interface size" hint="Shortcut: Cmd + and Cmd −.">
+          <Slider
+            label="Interface size"
+            value={zoom}
+            min={70}
+            max={160}
+            step={10}
+            onChange={setZoom}
+            onCommit={(v) => void applyZoom(v / 100)}
+          />
+          <Button
+            disabled={zoom === 100}
+            onClick={() => {
+              setZoom(100);
+              void applyZoom(1);
+            }}
+          >
+            Reset
+          </Button>
+        </Row>
+      </Group>
+
+      {/* ---- Replies ---- */}
+      <Group title="Replies">
+        <Row label="Reply font" hint="The typeface zWork answers in.">
+          <Select label="Reply font" value={look.messageFont} onChange={(messageFont) => patch({ messageFont, preset: look.preset })}>
+            {(Object.keys(MESSAGE_FONTS) as MessageFont[]).map((f) => (
+              <option key={f} value={f}>
+                {MESSAGE_FONTS[f].label}
+              </option>
+            ))}
+          </Select>
+        </Row>
+        <Row label="Chat text size" hint="Replies and your own messages.">
+          <Slider
+            label="Chat text size"
+            value={look.messageSize}
+            min={13}
+            max={19}
+            unit="px"
+            onChange={(messageSize) => patch({ messageSize, preset: look.preset })}
+          />
+          <Button disabled={look.messageSize === 15} onClick={() => patch({ messageSize: 15, preset: look.preset })}>
+            Reset
+          </Button>
+        </Row>
+      </Group>
+
+      {/* Everything past the theme grid stays folded away; stored values keep applying. */}
+      <Fold title="More" hint="Colors, wallpaper, saved themes" open={moreOpen} onToggle={() => setMoreOpen((v) => !v)}>
+      <Group title="Colors and saved themes">
         <Row
           label="Colors"
           hint={
@@ -510,56 +566,6 @@ export function AppearanceSettings() {
             )}
           </div>
           {saved.length >= MAX_SAVED && <p className="text-[11.5px] text-ink-muted">Remove a saved theme to save another.</p>}
-        </Row>
-      </Group>
-
-      {/* ---- Interface size ---- */}
-      <Group title="Interface size" hint="Makes text, icons, and controls bigger or smaller everywhere.">
-        <Row label="Interface size" hint="Shortcut: Cmd + and Cmd −.">
-          <Slider
-            label="Interface size"
-            value={zoom}
-            min={70}
-            max={160}
-            step={10}
-            onChange={setZoom}
-            onCommit={(v) => void applyZoom(v / 100)}
-          />
-          <Button
-            disabled={zoom === 100}
-            onClick={() => {
-              setZoom(100);
-              void applyZoom(1);
-            }}
-          >
-            Reset
-          </Button>
-        </Row>
-      </Group>
-
-      {/* ---- Replies ---- */}
-      <Group title="Replies">
-        <Row label="Reply font" hint="The typeface zWork answers in.">
-          <Select label="Reply font" value={look.messageFont} onChange={(messageFont) => patch({ messageFont, preset: look.preset })}>
-            {(Object.keys(MESSAGE_FONTS) as MessageFont[]).map((f) => (
-              <option key={f} value={f}>
-                {MESSAGE_FONTS[f].label}
-              </option>
-            ))}
-          </Select>
-        </Row>
-        <Row label="Chat text size" hint="Replies and your own messages.">
-          <Slider
-            label="Chat text size"
-            value={look.messageSize}
-            min={13}
-            max={19}
-            unit="px"
-            onChange={(messageSize) => patch({ messageSize, preset: look.preset })}
-          />
-          <Button disabled={look.messageSize === 15} onClick={() => patch({ messageSize: 15, preset: look.preset })}>
-            Reset
-          </Button>
         </Row>
       </Group>
 
@@ -765,6 +771,7 @@ export function AppearanceSettings() {
           </div>
         </Row>
       </Group>
+      </Fold>
     </div>
   );
 }
