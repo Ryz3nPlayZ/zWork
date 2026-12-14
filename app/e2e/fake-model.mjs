@@ -12,6 +12,10 @@
 //   [e2e:styled-page]  saves e2e-style.css, then e2e-styled.html that links it
 //                as ./e2e-style.css (relative assets in the web page preview)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
+//   [e2e:visuals]  a reply with diagrams and charts: the physics flowchart
+//                from the owner's screenshot (two subgraphs, math-ish labels),
+//                a bar, a donut and a two-series line chart, and one broken chart
+//   [e2e:visuals-slow]  the same reply streamed slowly, to see the placeholders
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
@@ -99,6 +103,58 @@ const LONG = [
   "```",
   "",
   "That is the end of the long answer.",
+].join("\n");
+
+const VISUALS = [
+  "At the bottom of the swing, tension pulls up and weight pulls down. What's left over is the centripetal force.",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  subgraph forces[Forces on the bob]",
+  "    T[Tension T, up]",
+  "    W[Weight mg, down]",
+  "  end",
+  "  subgraph net[What they add up to]",
+  "    F[\"F_c = T - mg = mv^2/r\"]",
+  "    A[\"$$a_c = \\frac{v^2}{r}$$\"]",
+  "  end",
+  "  T --> F",
+  "  W --> F",
+  "  F --> A",
+  "```",
+  "",
+  "Here is where November's money went.",
+  "",
+  "```chart",
+  "{",
+  '  "type": "bar",',
+  '  "title": "Spending by category, November",',
+  '  "x": "category",',
+  '  "series": ["amount"],',
+  '  "unit": "$",',
+  '  "data": [',
+  '    {"category": "Rent", "amount": 1450},',
+  '    {"category": "Groceries", "amount": 420},',
+  '    {"category": "Eating out", "amount": 235},',
+  '    {"category": "Transport", "amount": 160},',
+  '    {"category": "Utilities", "amount": 120}',
+  "  ]",
+  "}",
+  "```",
+  "",
+  "```chart",
+  '{"type": "donut", "title": "Share of the month", "x": "category", "series": ["amount"], "unit": "$", "data": [{"category": "Rent", "amount": 1450}, {"category": "Groceries", "amount": 420}, {"category": "Eating out", "amount": 235}, {"category": "Transport", "amount": 160}, {"category": "Utilities", "amount": 120}]}',
+  "```",
+  "",
+  "```chart",
+  '{"type": "line", "title": "Food over six months", "x": "month", "series": ["groceries", "eatingOut"], "unit": "$", "data": [{"month": "Jun", "groceries": 380, "eatingOut": 310}, {"month": "Jul", "groceries": 395, "eatingOut": 290}, {"month": "Aug", "groceries": 410, "eatingOut": 260}, {"month": "Sep", "groceries": 400, "eatingOut": 250}, {"month": "Oct", "groceries": 430, "eatingOut": 240}, {"month": "Nov", "groceries": 420, "eatingOut": 235}]}',
+  "```",
+  "",
+  "```chart",
+  '{"type": "bar", "x": "category", "series": ["amount"], "data": "not a list"}',
+  "```",
+  "",
+  "Rent is most of it; eating out is falling month by month.",
 ].join("\n");
 
 function lastUserText(messages) {
@@ -218,6 +274,8 @@ function plan(req) {
   if (text.includes("[e2e:long]")) return { text: LONG };
   // A reply big enough to cost real money on a priced model (spend.e2e.ts).
   if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };
+  if (text.includes("[e2e:visuals-slow]")) return { text: VISUALS, everyMs: 25 };
+  if (text.includes("[e2e:visuals]")) return { text: VISUALS };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
   return { text: REPLIES.hello };
 }
