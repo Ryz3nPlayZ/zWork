@@ -149,7 +149,7 @@ const HOUSE_CSS: &str = r#"
 :root{--font:"Inter Variable",Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
 --up:color-mix(in oklab,rgb(var(--success)) var(--tint),rgb(var(--ink)));--down:color-mix(in oklab,rgb(var(--error)) var(--tint),rgb(var(--ink)))}
 html,body{background:transparent!important}
-body{margin:0;padding:2px 14px 14px;color:rgb(var(--ink));font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+body{margin:0;padding:2px 14px 14px;color:rgb(var(--ink));font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;overflow-wrap:break-word}
 *{font-family:var(--font)!important;text-transform:none!important;letter-spacing:normal!important}
 :is(code,pre,kbd,samp),:is(code,pre,kbd,samp) *{font-family:ui-monospace,SFMono-Regular,Menlo,monospace!important}
 h1,h2,h3,h4,h5,h6{margin:0 0 6px;font-size:13px;font-weight:600;line-height:1.35;color:rgb(var(--ink))}
@@ -158,7 +158,7 @@ small,.muted{color:rgb(var(--ink-muted))}
 ul,ol{margin:0;padding:0}
 ul{list-style:none}
 ol{list-style-position:inside}
-li,.rows>*{padding:7px 0}
+li,.rows>*{padding:7px 0;border:0}
 li+li,.rows>*+*{border-top:1px solid rgb(var(--line))}
 hr{margin:10px 0;border:0;border-top:1px solid rgb(var(--line))}
 table{width:100%;border-collapse:collapse}
@@ -264,7 +264,7 @@ pub fn prompt_block() -> String {
          Write plain HTML and add only layout CSS (flex, grid, gaps). Don't set fonts, colours or backgrounds, and no capitals with letter-spacing. \
          When you need a colour, use the theme's: `rgb(var(--ink))`, `rgb(var(--ink-muted))`, `rgb(var(--line))`, `var(--up)` and `var(--down)`. \
          Classes: `big` for the one large number, `muted` for quiet secondary text, `up` and `down` for gains and losses (with a + or − sign so colour isn't the only cue), `row` for a label on the left and a value on the right. \
-         Keep it to one idea: lead with the number or list that matters, short labels, no decoration. Keep it current with `setInterval` instead of a Refresh button; add a button only for something the user decides. \
+         Keep it to one idea: lead with the number or list that matters, short labels, no emoji, icons, badges, gradients or shadows. Keep it current with `setInterval` instead of a Refresh button; add a button only for something the user decides. \
          `window.zwork.state` holds what it saved last; `window.zwork.save(obj)` keeps state (ticks, logs, settings) across restarts; \
          `await window.zwork.quotes([\"AAPL\"])` returns [{{symbol, name, price, change, changePct}}] for live prices. {have}"
     )
