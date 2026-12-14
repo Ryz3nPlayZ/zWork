@@ -111,6 +111,8 @@ export interface ApiChat {
   messages: ApiMessage[];
   /** True while a run is still writing this chat's reply. */
   running?: boolean;
+  /** With `running`: the live stream position the saved reply is up to date with (-1: before the first event). */
+  live_after?: number;
 }
 
 export interface ApiChatSummary {
@@ -2377,6 +2379,8 @@ export async function streamChat(
     history?: { role: "user" | "assistant"; content: string }[];
     /** Watch the chat's run that is already going (after a reload) instead of sending a message. */
     resume?: boolean;
+    /** With `resume`: follow the run after this stream position (the saved text ends there), not from now. */
+    resume_after?: number;
     /** What the user has open next to the chat, e.g. the Finance tab's stock. */
     screen_context?: string;
     /** The press on an action card this message follows (a finished connect). */
@@ -2496,8 +2500,8 @@ export async function streamChat(
     // first bus event), from 0 so nothing is missed. The replay can include
     // the chat's history and the prompt's own entry; the sidecar only sends
     // queued messages as user_message, so neither comes back as a bubble.
-    // A resume starts from now (no `after`): the reloaded chat already shows what the run saved so far.
-    const after = lastSeq ?? (body.resume ? undefined : 0);
+    // A resume follows on from where the loaded chat's saved text ends (else from now).
+    const after = lastSeq ?? (body.resume ? body.resume_after : 0);
     const url = u(`/api/chats/${liveChatId}/run/live`) + (after === undefined ? "" : `?after=${after}`);
     let resp: Response;
     try {
@@ -2559,7 +2563,6 @@ export async function streamChat(
   };
 
   if (body.resume) {
-    // shortcut: events between the reload's chat fetch and this attach are missed (a few deltas at most); attach before the fetch if that shows.
     for (let tries = 0; tries < 5; tries++) {
       const attached = await attachLive();
       if (sawTerminal || sawServerError) return;

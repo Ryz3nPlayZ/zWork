@@ -128,6 +128,11 @@ struct TurnShared {
     /// whole chat file each time; on a slow disk the event mapper then falls
     /// so far behind that the end of a long reply missed the drain window.
     last_delta_persist: Mutex<Option<std::time::Instant>>,
+    /// One more than the event-bus seq of the last event whose effect the saved row
+    /// holds (0: none yet). Text changes set it under the text lock, a queued
+    /// message under `db_lock`, other events once handled; a save reads it with the
+    /// text, so a reader knows which events the saved copy already has.
+    applied_seq: std::sync::atomic::AtomicU64,
     /// Tools of big MCP servers, which start off until `find_tools` switches them on.
     deferred_tools: Mutex<Vec<String>>,
     /// Fires when the turn ends or is stopped, so its sub-agents stop too.
@@ -173,12 +178,21 @@ impl Drop for LiveReplyGuard {
     }
 }
 
-/// Save the reply streaming into `chat_id`, if any, and wait until it is on disk.
-pub async fn save_live_reply(chat_id: &str) {
-    let shared = live_replies().lock_unpoisoned().get(chat_id).and_then(|w| w.upgrade());
-    if let Some(shared) = shared {
-        shared.persist().await;
-    }
+/// What `save_live_reply` leaves behind for a reader.
+pub struct LiveSave {
+    /// Bus seq the saved reply is up to date with; None: no event yet.
+    pub applied: Option<u64>,
+    /// The chat file right after the save, read under the save's lock.
+    pub chat: Option<chatstore::Chat>,
+}
+
+/// Save the reply streaming into `chat_id`, if any, and wait until it is on
+/// disk. A reader that follows the live stream after `applied` sees every
+/// later piece once: none missed, none twice.
+pub async fn save_live_reply(chat_id: &str) -> Option<LiveSave> {
+    let shared = live_replies().lock_unpoisoned().get(chat_id).and_then(|w| w.upgrade())?;
+    let (applied, chat) = shared.persist_inner(true).await;
+    Some(LiveSave { applied, chat })
 }
 
 /// Save every reply being streamed (the app is quitting).
@@ -208,24 +222,43 @@ impl TurnShared {
         self.turn.load(Ordering::SeqCst)
     }
 
+    /// Note that the saved row now holds the effect of bus event `seq`.
+    fn mark_applied(&self, seq: u64) {
+        self.applied_seq.fetch_max(seq + 1, Ordering::SeqCst);
+    }
+
     /// Persist the assistant row (text + activities) and wait until it is on
     /// disk. The snapshot is taken after the lock is held, so saves land in
     /// order and the last one always writes the newest text. The file write
     /// runs on the blocking pool so a slow disk doesn't stall the runtime.
     async fn persist(&self) {
+        self.persist_inner(false).await;
+    }
+
+    /// `persist`, also returning the bus seq the saved text is up to date with
+    /// (None: no event yet) and, with `read_back`, the chat file as it was right
+    /// after this save, read under the same lock so the pair always matches.
+    async fn persist_inner(&self, read_back: bool) -> (Option<u64>, Option<chatstore::Chat>) {
         // The guard moves into the write: if the caller is dropped mid-write
         // (a reload cancels the request), the lock stays held until the write
         // ends, so a later save can't be overtaken by this older one.
         let guard = self.db_lock.clone().lock_owned().await;
-        let text = self.accumulated_text.lock_unpoisoned().clone();
+        let (text, applied) = {
+            let text = self.accumulated_text.lock_unpoisoned();
+            (text.clone(), self.applied_seq.load(Ordering::SeqCst))
+        };
         let activities = self.activities.lock_unpoisoned().clone();
         let row = self.assistant_row();
         let chat_id = self.chat_id.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let chat = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             chatstore::update_message(&chat_id, &row, Some(json!(text)), Some(activities));
+            if read_back { chatstore::get(&chat_id) } else { None }
         })
-        .await;
+        .await
+        .ok()
+        .flatten();
+        (applied.checked_sub(1), chat)
     }
 
     /// Current assistant row id (cloned so no lock is held across awaits).
@@ -240,24 +273,33 @@ impl TurnShared {
     /// matches the live wire and keeps the next turn's seeded history
     /// faithful. The usage baseline resets so row 2 doesn't re-attribute
     /// row 1's tokens (per-chat totals only ever see each delta once).
-    async fn consume_queued_message(&self, text: &str) {
+    async fn consume_queued_message(&self, text: &str, seq: u64) {
         // The user's steer is in the run now: a backup can't start over.
         self.shown.store(true, Ordering::SeqCst);
         close_thinking(self).await;
+        // The new rows, the reset reply and the seq go in together under db_lock,
+        // so a save or a reload sees either all of this event or none of it.
         let new_row = {
             let _guard = self.db_lock.lock().await;
             chatstore::append_message(&self.chat_id, "user", json!(text));
-            chatstore::append_message(&self.chat_id, "assistant", json!(""))
+            let new_row = chatstore::append_message(&self.chat_id, "assistant", json!(""))
                 .map(|m| m.id)
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if !new_row.is_empty() {
+                *self.assistant_msg_id.lock_unpoisoned() = new_row.clone();
+                {
+                    let mut shown = self.accumulated_text.lock_unpoisoned();
+                    *shown = String::new();
+                    self.mark_applied(seq);
+                }
+                *self.activities.lock_unpoisoned() = Vec::new();
+                *self.usage.lock_unpoisoned() = Usage::empty();
+            }
+            new_row
         };
         if new_row.is_empty() {
             return;
         }
-        *self.assistant_msg_id.lock_unpoisoned() = new_row.clone();
-        *self.accumulated_text.lock_unpoisoned() = String::new();
-        *self.activities.lock_unpoisoned() = Vec::new();
-        *self.usage.lock_unpoisoned() = Usage::empty();
         let _ = self
             .send(json!({ "type": "user_message", "text": text, "assistant_id": new_row }))
             .await;
@@ -1427,15 +1469,15 @@ async fn map_harness_events(
                 record_assistant_end(&shared, &message, seq).await;
             }
             HarnessEvent::EntryAdded { entry, recovery, .. } => {
-                if recovery == Some(true) {
-                    continue;
-                }
                 // History and the prompt are already persisted and on screen
                 // (the prompt's entry also carries the hidden turn context);
                 // only queued messages consumed mid-run project.
-                let Some(text) = entry_user_text(&entry) else { continue };
-                if user_entries.is_queued_message(&entry.id) {
-                    shared.consume_queued_message(&text).await;
+                if recovery != Some(true) {
+                    if let Some(text) = entry_user_text(&entry) {
+                        if user_entries.is_queued_message(&entry.id) {
+                            shared.consume_queued_message(&text, seq).await;
+                        }
+                    }
                 }
             }
             HarnessEvent::ToolEnd { tool_call_id, tool_name, result, is_error, .. } => {
@@ -1472,6 +1514,8 @@ async fn map_harness_events(
             HarnessEvent::RunEnd { .. } => break,
             _ => {}
         }
+        // Whatever this event changed is in the shared state now.
+        shared.mark_applied(seq);
     }
 }
 
@@ -1991,7 +2035,11 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                 return;
             }
             shared.shown.store(true, Ordering::SeqCst);
-            shared.accumulated_text.lock_unpoisoned().push_str(&delta);
+            {
+                let mut text = shared.accumulated_text.lock_unpoisoned();
+                text.push_str(&delta);
+                shared.mark_applied(seq);
+            }
             let due = {
                 let mut last = shared.last_delta_persist.lock_unpoisoned();
                 let due = last.is_none_or(|t| t.elapsed() >= DELTA_PERSIST_EVERY);
@@ -2037,6 +2085,7 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                     false
                 } else {
                     text.clear();
+                    shared.mark_applied(seq);
                     true
                 }
             };
@@ -2770,6 +2819,7 @@ pub fn run_agent_turn(
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
             stop: stop.clone(),
         });
@@ -3539,6 +3589,7 @@ async fn resume_one_interrupted(
         usage: Mutex::new(Usage::empty()),
         lane: Mutex::new(None),
         last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
         deferred_tools: Mutex::new(Vec::new()),
         stop: AbortSignal::new(),
     });
@@ -3989,6 +4040,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         }
@@ -4260,6 +4312,7 @@ mod tests {
             usage: Mutex::new(Usage::empty()),
             lane: Mutex::new(None),
             last_delta_persist: Mutex::new(None),
+            applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         })
@@ -4354,7 +4407,7 @@ mod tests {
             rx
         });
         if opts.steer {
-            shared.consume_queued_message("also this").await;
+            shared.consume_queued_message("also this", 0).await;
         }
         let system = if opts.system.is_empty() { "system" } else { opts.system.as_str() };
         let prompt = opts.prompt.unwrap_or_else(|| AgentMessage::user_text("hello"));
@@ -5018,6 +5071,170 @@ mod tests {
         let out: Value = serde_json::from_slice(&bytes).unwrap();
         let last = out["chat"]["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["content"], "a".repeat(20), "the fork lost text streamed since the last save");
+    }
+
+    /// A run on a real event bus with the live mapper reading it, registered as
+    /// the chat's live run. `own_bus`: a bus we push text events into; else the
+    /// harness's own bus, which the lane's entries go through.
+    struct RealRun {
+        shared: Arc<TurnShared>,
+        bus: Arc<crate::harness::runtime::harness::HarnessEventBus>,
+        tx: Option<tokio::sync::mpsc::UnboundedSender<crate::harness::runtime::events::HarnessEvent>>,
+        lane: Arc<crate::harness::runtime::lane::Lane>,
+        session_id: String,
+        _live: LiveReplyGuard,
+    }
+
+    impl Drop for RealRun {
+        fn drop(&mut self) {
+            run_state::unregister_run(&self.shared.chat_id, &self.session_id);
+        }
+    }
+
+    async fn real_run(own_bus: bool) -> RealRun {
+        let (harness, lane) = run_state::tests::test_harness_lane().await;
+        let shared = test_shared(drained_tx());
+        let live = LiveReplyGuard::register(&shared);
+        let user_entries = Arc::new(run_state::UserEntries::for_resume());
+        let (bus, tx) = if own_bus {
+            let (bus, tx) = crate::harness::runtime::harness::HarnessEventBus::new();
+            (bus, Some(tx))
+        } else {
+            (harness.events.clone(), None)
+        };
+        let session_id = format!("s-{}", shared.chat_id);
+        run_state::register_run(
+            &shared.chat_id,
+            run_state::LiveRun {
+                run_id: "r".into(),
+                session_id: session_id.clone(),
+                bus: bus.clone(),
+                lane: lane.clone(),
+                harness,
+                started_at: 0,
+                user_entries: user_entries.clone(),
+            },
+        );
+        tokio::spawn(map_harness_events(shared.clone(), lane.clone(), bus.subscribe(None), user_entries));
+        RealRun { shared, bus, tx, lane, session_id, _live: live }
+    }
+
+    impl RealRun {
+        /// Stream `[n]` pieces for n in `range` through the bus and wait for the mapper to apply them.
+        async fn stream(&self, range: std::ops::RangeInclusive<u32>) {
+            let tx = self.tx.as_ref().unwrap();
+            for n in range.clone() {
+                tx.send(run_state::tests::text_delta(&format!("[{n}]"))).unwrap();
+            }
+            let want = format!("[{}]", range.end());
+            for _ in 0..200 {
+                if self.shared.accumulated_text.lock_unpoisoned().ends_with(&want) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("the mapper never applied {want}");
+        }
+
+        /// The text of the text-delta events the bus replays for this reader.
+        fn replayed_text(&self, replay: Option<Option<u64>>) -> String {
+            use crate::harness::runtime::events::HarnessEvent;
+            let mut rx = self.bus.subscribe_replay(replay);
+            let mut text = String::new();
+            while let Ok((_, event)) = rx.try_recv() {
+                if let HarnessEvent::MessageUpdate { event: AssistantMessageEvent::TextDelta { delta, .. }, .. } = event {
+                    text.push_str(&delta);
+                }
+            }
+            text
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_reload_mid_reply_gets_every_piece_once_through_the_real_bus() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let run = real_run(true).await;
+
+        // Nothing streamed yet: no event applied (None is not "event 0").
+        let first = save_live_reply(&run.shared.chat_id).await.unwrap();
+        assert_eq!(first.applied, None);
+
+        run.stream(1..=30).await;
+        let saved = save_live_reply(&run.shared.chat_id).await.unwrap();
+        // Events are numbered from 0, so 30 pieces end at seq 29.
+        assert_eq!(saved.applied, Some(29));
+        let file_text = saved.chat.unwrap().messages.iter().find(|m| m.id == run.shared.assistant_row()).unwrap().content.clone();
+        run.stream(31..=40).await;
+
+        // What the app does: the saved text, then the stream after the cursor.
+        let all: String = (1..=40).map(|n| format!("[{n}]")).collect();
+        let after = run.replayed_text(Some(saved.applied.map(|s| s)));
+        assert_eq!(format!("{}{after}", file_text.as_str().unwrap()), all);
+        // A cursor past everything replays nothing; no cursor at all, every piece.
+        assert_eq!(run.replayed_text(Some(Some(10_000))), "");
+        assert_eq!(run.replayed_text(Some(None)), all);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_chat_route_says_where_the_saved_reply_ends() {
+        use axum::response::IntoResponse;
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let run = real_run(true).await;
+        let fetch = |id: String| async move {
+            let res = crate::server::get_chat(axum::extract::Path(id)).await.into_response();
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        };
+        assert_eq!(fetch(run.shared.chat_id.clone()).await["live_after"], -1);
+        run.stream(1..=12).await;
+        let body = fetch(run.shared.chat_id.clone()).await;
+        assert_eq!(body["live_after"], 11);
+        let row = body["messages"].as_array().unwrap().iter().find(|m| m["id"] == run.shared.assistant_row()).unwrap().clone();
+        assert_eq!(row["content"], (1..=12).map(|n| format!("[{n}]")).collect::<String>());
+
+        // A chat whose reply is finished or was cancelled has no stream position.
+        let chat_id = run.shared.chat_id.clone();
+        drop(run);
+        assert!(fetch(chat_id).await.get("live_after").is_none());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_queued_message_is_not_replayed_to_a_reader_who_already_has_it() {
+        use futures_util::StreamExt;
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let run = real_run(false).await;
+        run.lane.append_message(crate::harness::agent_types::AgentMessage::user_text("also this")).await.unwrap();
+        // The mapper saves the user's message and starts a fresh reply row.
+        for _ in 0..200 {
+            if chatstore::get(&run.shared.chat_id).unwrap().messages.iter().any(|m| m.role == "user") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let saved = save_live_reply(&run.shared.chat_id).await.unwrap();
+        let cursor = saved.applied.expect("the queued entry counts as applied");
+
+        let user_messages = |replay: Option<Option<u64>>| {
+            let chat_id = run.shared.chat_id.clone();
+            async move {
+                let mut stream = run_state::attach_or_idle_replay(&chat_id, replay);
+                let mut texts = Vec::new();
+                while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_millis(200), stream.next()).await {
+                    if event["type"] == "user_message" {
+                        texts.push(event["text"].as_str().unwrap_or_default().to_string());
+                    }
+                }
+                texts
+            }
+        };
+        assert_eq!(user_messages(Some(Some(cursor))).await, Vec::<String>::new(), "a bubble the saved chat already shows came back");
+        assert_eq!(user_messages(Some(None)).await, vec!["also this".to_string()]);
     }
 
 }

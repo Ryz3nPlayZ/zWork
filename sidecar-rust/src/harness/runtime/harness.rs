@@ -94,11 +94,20 @@ impl HarnessEventBus {
         &self,
         cursor: Option<u64>,
     ) -> tokio::sync::mpsc::UnboundedReceiver<(u64, HarnessEvent)> {
+        self.subscribe_replay(cursor.map(Some))
+    }
+
+    /// `None`: live events only. `Some(None)`: every retained event first.
+    /// `Some(Some(c))`: the retained events after `c` first.
+    pub fn subscribe_replay(
+        &self,
+        replay: Option<Option<u64>>,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<(u64, HarnessEvent)> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         {
             let mut inner = self.inner.lock().unwrap();
-            if let Some(cursor) = cursor {
-                for (seq, event) in inner.ring.iter().filter(|(seq, _)| *seq > cursor) {
+            if let Some(cursor) = replay {
+                for (seq, event) in inner.ring.iter().filter(|(seq, _)| cursor.is_none_or(|c| *seq > c)) {
                     let _ = tx.send((*seq, event.clone()));
                 }
             }

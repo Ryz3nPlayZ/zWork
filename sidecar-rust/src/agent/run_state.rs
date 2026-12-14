@@ -471,6 +471,15 @@ pub fn attach_or_idle(
     chat_id: &str,
     cursor: Option<u64>,
 ) -> Pin<Box<dyn futures_util::Stream<Item = Value> + Send>> {
+    attach_or_idle_replay(chat_id, cursor.map(Some))
+}
+
+/// `replay`: `None` follows from now; `Some(None)` replays every retained
+/// event; `Some(Some(c))` replays the events after `c`.
+pub fn attach_or_idle_replay(
+    chat_id: &str,
+    replay: Option<Option<u64>>,
+) -> Pin<Box<dyn futures_util::Stream<Item = Value> + Send>> {
     use tokio_stream::wrappers::ReceiverStream;
 
     let Some(run) = live_run(chat_id) else {
@@ -485,7 +494,7 @@ pub fn attach_or_idle(
         "cursor": run.bus.latest_seq(),
         "started_at": run.started_at,
     });
-    let mut events = run.bus.subscribe(cursor);
+    let mut events = run.bus.subscribe_replay(replay);
     let user_entries = run.user_entries.clone();
     let (tx, rx) = tokio::sync::mpsc::channel::<Value>(64);
     tokio::spawn(async move {
@@ -526,7 +535,7 @@ pub fn attach_or_idle(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::harness::agent_types::AgentMessage;
     use crate::harness::session::memory::MemoryStorage;
@@ -538,7 +547,7 @@ mod tests {
         crate::harness::test_support::default_model()
     }
 
-    fn text_delta(delta: &str) -> HarnessEvent {
+    pub(crate) fn text_delta(delta: &str) -> HarnessEvent {
         let mut message = AssistantMessage::pending(&default_model());
         message.content.push(crate::harness::types::AssistantContent::Text(
             crate::harness::types::TextContent { text: String::new(), text_signature: None },
@@ -584,7 +593,7 @@ mod tests {
         }
     }
 
-    async fn test_harness_lane() -> (Arc<crate::harness::runtime::harness::Harness>, Arc<Lane>) {
+    pub(crate) async fn test_harness_lane() -> (Arc<crate::harness::runtime::harness::Harness>, Arc<Lane>) {
         use crate::harness::runtime::harness::{Harness, HarnessOptions};
         let storage = Arc::new(MemoryStorage::new());
         let session = crate::harness::session::session::Session::new(
