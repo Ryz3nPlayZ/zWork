@@ -39,6 +39,8 @@ for (const dark of [false, true]) {
       go: async (page) => {
         await openSettings(page);
         await page.getByRole("button", { name: /^Appearance/ }).click();
+        await page.getByRole("button", { name: /^More Colors/ }).click(); // scan the folded part too
+        await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
       },
     },
     {

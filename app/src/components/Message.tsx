@@ -114,9 +114,17 @@ function CodeBlock({
     if (langLower === "python" || langLower === "py") {
       try {
         const res = await api.runPythonCode(code);
-        setRunOutput(res);
+        // The engine reports a missing Python as plain stderr; say where to fix it.
+        const noPython = !res.stdout && /os error 2|program not found|cannot find the (file|path)/i.test(res.stderr);
+        setRunOutput(noPython ? { stdout: "", stderr: "Python isn't set up yet. Open Settings, Help & about, Office file support to set it up." } : res);
       } catch (e: any) {
-        setRunOutput({ stdout: "", stderr: e.message || "Failed to execute Python code" });
+        const missing = /python|runtime|not (installed|set up)|no such file/i.test(String(e?.message));
+        setRunOutput({
+          stdout: "",
+          stderr: missing
+            ? "Python isn't set up yet. Open Settings, Help & about, Office file support to set it up."
+            : "zWork couldn't run this code. Try again in a moment.",
+        });
       }
     } else if (langLower === "javascript" || langLower === "js") {
       const logs: string[] = [];
@@ -131,7 +139,7 @@ function CodeBlock({
         }
         setRunOutput({ stdout: logs.join("\n"), stderr: "" });
       } catch (e: any) {
-        setRunOutput({ stdout: logs.join("\n"), stderr: e.message || "Runtime Error" });
+        setRunOutput({ stdout: logs.join("\n"), stderr: e.message || "This code stopped with an error." });
       } finally {
         console.log = originalLog;
       }

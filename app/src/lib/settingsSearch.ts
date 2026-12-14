@@ -67,7 +67,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   help: [
     { label: "zWork updates", keywords: "update check new version upgrade install", desktop: true },
     { label: "Send logs", keywords: "problem bug report help error support crash logs", desktop: true },
-    { label: "Built-in tools", keywords: "python node runtime install word excel powerpoint pdf", desktop: true },
+    { label: "Office file support", keywords: "built-in tools python node runtime install set up word excel powerpoint pdf", desktop: true },
     { label: "Welcome screen", keywords: "onboarding redo start over setup intro" },
     { label: "Version", keywords: "update about release number" },
   ],
@@ -104,10 +104,10 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   // Memory is switched off until it is rebuilt (sidecar `memory::ENABLED`), so nothing points there.
   memory: [],
   models: [
-    { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol" },
+    { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol advanced own" },
     { label: "Use your ChatGPT subscription", keywords: "chatgpt subscription plan sign in codex openai account" },
-    { label: "AI apps on this computer", keywords: "claude code codex installed apps reuse rescan integrations" },
-    { label: "Use my Claude Code sign-in", keywords: "claude code login reuse credentials" },
+    { label: "Accounts on this computer", keywords: "ai apps claude code codex installed reuse rescan integrations" },
+    { label: "Use the Claude account on this computer", keywords: "claude code sign in login reuse credentials" },
   ],
 };
 
