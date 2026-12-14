@@ -9,7 +9,7 @@ import { CrewAvatar } from "./CrewAvatar";
 export function GroupHeaderStrip({ chatId, onOpen }: { chatId: string; onOpen: () => void }) {
   const crew = useApp((s) => s.crew);
   const ids = useApp((s) => s.chats[chatId]?.crewIds);
-  const replying = useApp((s) => (s.chats[chatId] as { replying?: string[] } | undefined)?.replying);
+  const replying = useApp((s) => s.chats[chatId]?.replying);
   const working = useApp((s) => !!s.chats[chatId]?.working);
   const lastSpeaker = useApp((s) => [...(s.chats[chatId]?.messages ?? [])].reverse().find((m) => m.role === "assistant")?.speaker);
   const members = useMemo(() => (ids ?? []).flatMap((id) => crew.find((m) => m.id === id) ?? []), [crew, ids]);

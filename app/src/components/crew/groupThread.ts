@@ -141,3 +141,21 @@ export function filterMembers<T extends Mentionable>(members: T[], query: string
   const rest = members.filter((m) => !first.includes(m) && words(m).some((w) => w.startsWith(q)));
   return [...first, ...rest];
 }
+
+/** Where a message sits in the thread, so its bubbles know their neighbours. */
+export interface GroupSlot {
+  /** "me" bubbles sit on the right; members on the left. */
+  side: "me" | "them";
+  /** The speaker, for a member's message (undefined when they have since left the crew). */
+  member?: CrewMember;
+  /** The group's members, for @mention chips. */
+  members: CrewMember[];
+  /** First and last message of a cluster of the same speaker. */
+  first: boolean;
+  last: boolean;
+  /** Arrived while the thread was open: it settles in once. */
+  arrive: boolean;
+  /** The page and ink colours as "r g b", so names and chips can be made to read. */
+  paper: string;
+  ink: string;
+}
