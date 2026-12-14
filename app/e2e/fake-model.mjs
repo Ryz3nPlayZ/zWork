@@ -11,6 +11,9 @@
 //                its heading and tries to reach the app, its storage and the network
 //   [e2e:styled-page]  saves e2e-style.css, then e2e-styled.html that links it
 //                as ./e2e-style.css (relative assets in the web page preview)
+//   [e2e:widgets]  saves the Home widgets in fixtures/widgets.mjs with
+//                save_widget, one per step (written the way models did before
+//                the house style: own fonts and greys, a repeated title)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
@@ -29,6 +32,7 @@
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
 import http from "node:http";
+import { E2E_WIDGETS } from "./fixtures/widgets.mjs";
 
 // The page's script proves scripts run (it writes the heading), then reports
 // what the sandbox lets it reach: the app's page, its storage, the network.
@@ -58,6 +62,7 @@ const E2E_STYLE = "body { font-family: sans-serif; margin: 24px } h1 { color: rg
 
 export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
+  widgetsDone: "Your widgets are on Home.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
   csvDone: "I saved `e2e-sales.csv` with the numbers.",
@@ -205,6 +210,10 @@ function plan(req) {
         : { text: REPLIES.toolNotFound };
     }
     return { text: REPLIES.calendarRead };
+  }
+  if (hasTools && text.includes("[e2e:widgets]")) {
+    const w = E2E_WIDGETS[toolResultsSinceLastUser(messages)];
+    return w ? { text: `Adding ${w.title}.`, tool: { name: "save_widget", args: w } } : { text: REPLIES.widgetsDone };
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
