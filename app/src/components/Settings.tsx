@@ -199,15 +199,23 @@ export function SettingsPage() {
       if (!root) return;
       const want = focusLabel.toLowerCase();
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        if (n.textContent?.trim().toLowerCase() !== want) continue;
-        const el = n.parentElement!.closest("section > div > div, section, h3, label") ?? n.parentElement!;
+      const reveal = (el: Element) => {
         // Scroll only the content pane: scrollIntoView also shifts overflow-hidden ancestors.
         const r = el.getBoundingClientRect(), box = root.getBoundingClientRect();
         root.scrollTo({ top: root.scrollTop + r.top - box.top - (box.height - r.height) / 2, behavior: "smooth" });
         el.classList.remove("setting-flash");
         void (el as HTMLElement).offsetWidth;
         el.classList.add("setting-flash");
+      };
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (n.textContent?.trim().toLowerCase() !== want) continue;
+        const el = n.parentElement!.closest("section > div > div, section, h3, label") ?? n.parentElement!;
+        const fold = el.closest("[data-fold][hidden]");
+        if (fold) {
+          // The setting sits in a closed fold: open it, then scroll on the next frame.
+          root.querySelector<HTMLElement>(`[aria-controls="${fold.id}"]`)?.click();
+          requestAnimationFrame(() => reveal(el));
+        } else reveal(el);
         break;
       }
       setFocusLabel(null);
@@ -937,7 +945,19 @@ function ModelsPanel({
       )}
 
       {/* Own models and other accounts stay out of the way until asked for. */}
-      <Fold title="Advanced" hint="Your own models and other accounts" open={advancedOpen || showForm} onToggle={() => setAdvancedOpen((v) => !v)}>
+      <Fold
+        title="Advanced"
+        hint="Your own models and other accounts"
+        open={advancedOpen || showForm}
+        // With the form open, the header closes the form (and the fold) so it never does nothing.
+        onToggle={() => {
+          if (showForm) {
+            setShowForm(false);
+            setEditId(undefined);
+            setAdvancedOpen(false);
+          } else setAdvancedOpen((v) => !v);
+        }}
+      >
       {!showForm && (
         <div className="flex items-center justify-between gap-4 rounded-2xl bg-paper hairline-ring p-4">
           <div>
@@ -1775,7 +1795,7 @@ function HelpSection() {
           <span>app</span>
           <span className="font-mono">{appVersion}</span>
           <span className="text-ink-faint">·</span>
-          <span>helper</span>
+          <span>engine</span>
           <span className="font-mono">{backendVersion ?? "…"}</span>
         </span>
       </Row>

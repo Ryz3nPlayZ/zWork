@@ -143,11 +143,15 @@ export function Fold({
         {title}
         {hint && <span className="ml-1 text-[12px] font-normal text-ink-muted">{hint}</span>}
       </button>
-      {open && (
-        <div id={id} className="mt-3 flex animate-fade-in flex-col gap-4 motion-reduce:animate-none">
-          {children}
-        </div>
-      )}
+      {/* Always rendered, so Settings search can find what is inside and open the fold. */}
+      <div
+        id={id}
+        data-fold=""
+        hidden={!open}
+        className={open ? "mt-3 flex animate-fold-in flex-col gap-4 motion-reduce:animate-none" : "hidden"}
+      >
+        {children}
+      </div>
     </section>
   );
 }
