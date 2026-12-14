@@ -113,6 +113,19 @@ test("Stop ends the reply being written and the message waiting still gets its a
   await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0);
 });
 
+test("Stop on a reply that names someone hands nothing over", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await send(page, "[e2e:slowpass] @Maxine go");
+  await page.getByRole("button", { name: "Stop reply" }).click();
+  await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: 15_000 });
+  await idle(request);
+  // Orla was named, but the reply was stopped, so she never starts.
+  await expect(page.getByText(/here\. @\w+ baton/)).toHaveCount(0);
+  await expect(page.getByText("Orla Notes here.")).toHaveCount(0);
+  await shot(page, testInfo, "stopped-no-hand-off");
+});
+
 test("a reply that @mentions someone hands over, at most twice", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1], NAMES[2]]);
@@ -166,6 +179,11 @@ test("a regenerated group reply is answered again in turn", async ({ page, reque
   await expect(page.getByText("Orla Notes here.")).toHaveCount(1, { timeout: 30_000 });
   await idle(request);
   await expect(page.getByText(/ here\.$/)).toHaveCount(1);
+  // Still one copy of your message, in the thread and in the saved chat.
+  await expect(page.getByText("[e2e:who] @Orla hello")).toHaveCount(1);
+  const { id } = await newestGroup(request);
+  const saved = await (await request.get(`${backend()}/api/chats/${id}`, { headers: headers() })).json();
+  expect(saved.messages.filter((m: { role: string }) => m.role === "user")).toHaveLength(1);
 });
 
 test("the group stops replying at the hourly cap and says so", async ({ page, request }, testInfo) => {

@@ -167,6 +167,8 @@ pub struct State {
     running: bool,
     replying: Vec<String>,
     ctx: Option<SendCtx>,
+    /// How many times Stop was pressed; a turn that saw it change was stopped.
+    stops: u64,
 }
 
 impl State {
@@ -217,13 +219,16 @@ impl Drop for ReplyingMark {
     }
 }
 
-/// If the pump dies mid-chain, the chat must not stay stuck "running".
-struct PumpGuard(String);
+/// If the pump dies mid-chain (a panic, an aborted task), the chat must not stay stuck "running".
+/// A pump that ends normally disarms it, so it never wipes the flags of a newer pump.
+struct PumpGuard(Option<String>);
 impl Drop for PumpGuard {
     fn drop(&mut self) {
-        if let Some(st) = lock().get_mut(&self.0) {
-            st.running = false;
-            st.replying.clear();
+        if let Some(id) = self.0.take() {
+            if let Some(st) = lock().get_mut(&id) {
+                st.running = false;
+                st.replying.clear();
+            }
         }
     }
 }
@@ -235,6 +240,8 @@ pub enum Plan {
     NoMembers,
     /// The hourly cap is reached; minutes until a reply frees up.
     Capped(u64),
+    /// A hand-off to a member who has since left: nobody else steps in.
+    Skip,
     /// Index into the members that answers.
     Speak(usize),
 }
@@ -248,8 +255,10 @@ pub fn plan_job(messages: &[ChatMessage], members: &[CrewMember], job: &Job, now
     if let Some(min) = minutes_until_next_reply(messages, now_ms, cap) {
         return Plan::Capped(min);
     }
-    let named = job.target.as_ref().and_then(|t| members.iter().position(|m| &m.id == t));
-    Plan::Speak(named.or_else(|| pick_speaker(members, &job.text)).unwrap_or(0))
+    if let Some(target) = &job.target {
+        return members.iter().position(|m| &m.id == target).map_or(Plan::Skip, Plan::Speak);
+    }
+    Plan::Speak(pick_speaker(members, &job.text).unwrap_or(0))
 }
 
 /// The member a reply hands over to: the earliest @mention of someone other than the speaker,
@@ -323,21 +332,46 @@ fn members_of(chat_id: &str) -> Vec<CrewMember> {
 
 /// Put a user message in the chat and queue it for an answer. Returns the stored row.
 pub fn send(chat_id: &str, text: &str, ctx: SendCtx) -> Option<ChatMessage> {
-    // The row and the queue entry go in under one lock, so nothing reads the chat in between
-    // and takes a message that is about to be answered for one that never will be.
+    // The row and the queue entry go in under one lock, so nothing reads the chat in between.
     let (row, start) = {
         let mut all = lock();
         let row = crate::chatstore::append_message(chat_id, "user", json!(text))?;
-        let st = all.entry(chat_id.to_string()).or_default();
-        st.ctx = Some(ctx);
-        st.push_user(Job { row_id: row.id.clone(), text: text.to_string(), depth: 0, target: None, from: String::new() });
-        (row, !std::mem::replace(&mut st.running, true))
+        let start = enqueue(&mut all, chat_id, &row, ctx);
+        (row, start)
     };
     if start {
-        let id = chat_id.to_string();
-        tokio::spawn(pump(id));
+        tokio::spawn(pump(chat_id.to_string()));
     }
     Some(row)
+}
+
+/// Queue an answer to a user row already in the chat (regenerate): no new row is added.
+pub fn answer(chat_id: &str, row_id: &str, ctx: SendCtx) -> Option<ChatMessage> {
+    let start;
+    let row = {
+        let mut all = lock();
+        let row = crate::chatstore::get(chat_id)?.messages.into_iter().find(|m| m.id == row_id && m.role == "user")?;
+        start = enqueue(&mut all, chat_id, &row, ctx);
+        row
+    };
+    if start {
+        tokio::spawn(pump(chat_id.to_string()));
+    }
+    Some(row)
+}
+
+/// Queue the job; true when the caller must start the pump.
+fn enqueue(all: &mut HashMap<String, State>, chat_id: &str, row: &ChatMessage, ctx: SendCtx) -> bool {
+    let st = all.entry(chat_id.to_string()).or_default();
+    st.ctx = Some(ctx);
+    st.push_user(Job {
+        row_id: row.id.clone(),
+        text: crate::chatstore::content_to_text(&row.content),
+        depth: 0,
+        target: None,
+        from: String::new(),
+    });
+    !std::mem::replace(&mut st.running, true)
 }
 
 /// True when the chat ends on a user message nobody answered or said anything about.
@@ -345,24 +379,38 @@ pub fn is_unanswered(messages: &[ChatMessage]) -> bool {
     messages.last().is_some_and(|m| m.role == "user")
 }
 
-/// After a restart the queue is gone: a message left without an answer would hang silently, so say so once.
-pub fn note_unanswered(chat_id: &str) {
-    let all = lock();
-    if all.get(chat_id).is_some_and(|s| s.running || !s.queue.is_empty()) {
-        return;
-    }
-    if crate::chatstore::get(chat_id).is_some_and(|c| !c.crew_ids.is_empty() && is_unanswered(&c.messages)) {
-        crate::chatstore::append_message(chat_id, "system", json!("This message didn't get an answer. Send it again."));
+/// Stop was pressed in this chat.
+pub fn note_stop(chat_id: &str) {
+    if let Some(st) = lock().get_mut(chat_id) {
+        st.stops += 1;
     }
 }
 
-/// Drop the messages still waiting their turn (the current reply is not touched).
-pub fn clear_queue(chat_id: &str) {
-    lock().entry(chat_id.to_string()).or_default().queue.clear();
+fn stop_count(chat_id: &str) -> u64 {
+    lock().get(chat_id).map_or(0, |s| s.stops)
+}
+
+/// A deleted chat leaves nothing behind.
+pub fn forget(chat_id: &str) {
+    lock().remove(chat_id);
+}
+
+/// After a restart the queue is gone: a group chat ending on a message nobody answered would hang
+/// silently, so say so once, at startup.
+pub fn note_unanswered_all() {
+    for summary in crate::chatstore::list_all() {
+        let Some(id) = summary.get("id").and_then(|v| v.as_str()) else { continue };
+        if summary.get("crew_ids").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()) {
+            continue;
+        }
+        if crate::chatstore::get(id).is_some_and(|c| is_unanswered(&c.messages)) {
+            crate::chatstore::append_message(id, "system", json!("This message didn't get an answer. Send it again."));
+        }
+    }
 }
 
 async fn pump(chat_id: String) {
-    let _guard = PumpGuard(chat_id.clone());
+    let mut guard = PumpGuard(Some(chat_id.clone()));
     loop {
         let next = {
             let mut all = lock();
@@ -375,7 +423,10 @@ async fn pump(chat_id: String) {
                 }
             }
         };
-        let Some((job, ctx)) = next else { return };
+        let Some((job, ctx)) = next else {
+            guard.0 = None;
+            return;
+        };
         run_job(&chat_id, job, ctx).await;
     }
 }
@@ -406,9 +457,11 @@ async fn run_job(chat_id: &str, job: Job, ctx: SendCtx) {
             say(chat_id, cap_message(min));
             return;
         }
+        Plan::Skip => return,
         Plan::Speak(i) => members[i].clone(),
     };
     let _mark = ReplyingMark::new(chat_id, &speaker.id);
+    let stops_before = stop_count(chat_id);
     let prompt = if job.depth == 0 {
         job.text.clone()
     } else {
@@ -435,6 +488,10 @@ async fn run_job(chat_id: &str, job: Job, ctx: SendCtx) {
     while stream.next().await.is_some() {}
     drop(_mark);
 
+    // A stopped reply hands nothing over, even if its partial text names someone.
+    if stop_count(chat_id) != stops_before {
+        return;
+    }
     // A reply that @mentions another member hands the turn to them.
     let Some(after) = crate::chatstore::get(chat_id) else { return };
     let reply = after
@@ -556,11 +613,12 @@ mod tests {
         let now = 10 * HOUR_MS;
         let mut j = job("u1", "@maxine hello", 0);
         assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Speak(2));
-        // A hand-off's target wins over what the text says; a target who left falls back to the rules.
+        // A hand-off's target wins over what the text says.
         j.target = Some("a".into());
         assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Speak(0));
+        // A target who has left means nobody else steps in.
         j.target = Some("gone".into());
-        assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Speak(2));
+        assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Skip);
         assert_eq!(plan_job(&[], &[], &j, now, 20), Plan::NoMembers);
     }
 
@@ -611,5 +669,34 @@ mod tests {
         assert!(!is_unanswered(&[user.clone(), reply(3, "a")]));
         assert!(!is_unanswered(&[user, system]));
         assert!(!is_unanswered(&[]));
+    }
+
+    #[test]
+    fn stop_is_counted_without_creating_state_and_forget_clears_it() {
+        note_stop("never-seen");
+        assert!(lock().get("never-seen").is_none());
+        assert_eq!(replying("never-seen"), Vec::<String>::new());
+        assert!(!busy("never-seen"));
+        assert!(lock().get("never-seen").is_none());
+        lock().entry("c-stop".into()).or_default();
+        assert_eq!(stop_count("c-stop"), 0);
+        note_stop("c-stop");
+        assert_eq!(stop_count("c-stop"), 1);
+        forget("c-stop");
+        assert!(lock().get("c-stop").is_none());
+    }
+
+    #[test]
+    fn a_pump_that_ends_normally_leaves_a_newer_pumps_flags_alone() {
+        lock().entry("c-guard".into()).or_default().running = true;
+        // Normal end: disarmed, so a newer pump's `running` stays.
+        let mut g = PumpGuard(Some("c-guard".into()));
+        g.0 = None;
+        drop(g);
+        assert!(lock().get("c-guard").unwrap().running);
+        // Dying mid-chain: armed, so the chat is not left stuck.
+        drop(PumpGuard(Some("c-guard".into())));
+        assert!(!lock().get("c-guard").unwrap().running);
+        forget("c-guard");
     }
 }

@@ -50,6 +50,9 @@ pub struct ChatStreamRequest {
     #[serde(default)]
     pub run_id: String,
     pub message: String,
+    /// Group chat: answer this existing user message again (regenerate) instead of adding a new one.
+    #[serde(default)]
+    pub answer_row: Option<String>,
     pub model: Option<String>,
     pub project_id: Option<String>,
     pub crew_id: Option<String>,
@@ -821,8 +824,6 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::
 }
 
 pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
-    // A group chat's message left unanswered by a restart gets a note, not a silent hang.
-    crate::crewgroup::note_unanswered(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -896,6 +897,7 @@ pub async fn patch_chat(
 
 pub async fn delete_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
     let ok = chatstore::delete(&chat_id);
+    crate::crewgroup::forget(&chat_id);
     Json(json!({ "success": ok }))
 }
 
@@ -914,18 +916,9 @@ pub async fn save_live_replies() -> impl IntoResponse {
     Json(json!({ "success": true }))
 }
 
-/// Stop route. In a group chat Stop ends the current reply; messages waiting their turn stay unless asked to go (`?clear_queue=1`).
-pub async fn stop_chat_route(
-    Path(chat_id): Path<String>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> impl IntoResponse {
-    if params.get("clear_queue").is_some_and(|v| v == "1") {
-        crate::crewgroup::clear_queue(&chat_id);
-    }
-    stop_chat(Path(chat_id)).await
-}
-
 pub async fn stop_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
+    // A group chat's reply that was stopped hands nothing over; the messages waiting their turn stay.
+    crate::crewgroup::note_stop(&chat_id);
     // Durable abort first so the open operation reconciles as cancelled
     // (never auto-resumes) even when the task is killed before it settles.
     // Unconsumed steer/follow-up messages come back for the composer.
@@ -972,19 +965,29 @@ fn queue_outcome_json<T: serde::Serialize>(outcome: crate::agent::run_state::Que
     }
 }
 
+/// A group chat's messages each get their own turn, speaker choice and cap check, so none may join a live reply.
+fn group_no_queue(chat_id: &str) -> Option<Json<Value>> {
+    chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty()).map(|_| {
+        Json(json!({ "queued": false, "reason": "error", "error": "Messages in a group chat wait their turn on their own. Send it as a normal message." }))
+    })
+}
+
 /// Steer the live run (message joins the current operation at its next
 /// checkpoint).
 pub async fn steer_chat(Path(chat_id): Path<String>, Json(req): Json<QueueMessageRequest>) -> impl IntoResponse {
+    if let Some(no) = group_no_queue(&chat_id) { return no; }
     queue_outcome_json(crate::agent::run_state::steer(&chat_id, &req.message).await)
 }
 
 /// Queue a follow-up message for when the live run finishes.
 pub async fn follow_up_chat(Path(chat_id): Path<String>, Json(req): Json<QueueMessageRequest>) -> impl IntoResponse {
+    if let Some(no) = group_no_queue(&chat_id) { return no; }
     queue_outcome_json(crate::agent::run_state::queue_follow_up(&chat_id, &req.message).await)
 }
 
 /// Queue a whole next run.
 pub async fn next_run_chat(Path(chat_id): Path<String>, Json(req): Json<QueueMessageRequest>) -> impl IntoResponse {
+    if let Some(no) = group_no_queue(&chat_id) { return no; }
     queue_outcome_json(crate::agent::run_state::queue_next_run(&chat_id, &req.message).await)
 }
 
@@ -1051,8 +1054,32 @@ fn group_ctx(req: &ChatStreamRequest) -> crate::crewgroup::SendCtx {
     }
 }
 
+/// What is wrong with a group message, in plain words.
+fn group_text_error(text: &str) -> Option<&'static str> {
+    if text.trim().is_empty() {
+        Some("Type a message to send.")
+    } else if text.chars().count() > 20_000 {
+        Some("That message is too long to send in a group chat. Shorten it and try again.")
+    } else {
+        None
+    }
+}
+
 /// Send a message in a group chat. Never waits: the row is saved and an answer is queued.
 pub async fn group_send(Path(chat_id): Path<String>, Json(req): Json<ChatStreamRequest>) -> impl IntoResponse {
+    // Regenerate: answer a message already in the chat, without adding it again.
+    if let Some(row_id) = &req.answer_row {
+        return match crate::crewgroup::answer(&chat_id, row_id, group_ctx(&req)) {
+            Some(row) => Json(json!({ "message": row })),
+            None => Json(json!({ "error": "That message isn't in this group chat." })),
+        };
+    }
+    if let Some(error) = group_text_error(&req.message) {
+        return Json(json!({ "error": error }));
+    }
+    if !req.attachments.is_empty() {
+        return Json(json!({ "error": "Files can't be shared in a group chat yet." }));
+    }
     if chatstore::get(&chat_id).filter(|c| !c.crew_ids.is_empty()).is_none() {
         return Json(json!({ "error": "This isn't a group chat." }));
     }
@@ -1090,8 +1117,13 @@ pub async fn chat_stream_route(
     // A group chat: the message is a row at once and an answer is queued (see crewgroup).
     if let Some(chat) = req.chat_id.as_deref().and_then(chatstore::get).filter(|c| !c.crew_ids.is_empty()) {
         let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
-        crate::crewgroup::send(&chat.id, &req.message, group_ctx(&req));
-        let events = vec![json!({ "type": "chat", "id": chat.id, "title": chat.title }), json!({ "type": "end" })];
+        let error = group_text_error(&req.message).or(if req.attachments.is_empty() { None } else { Some("Files can't be shared in a group chat yet.") });
+        if error.is_none() {
+            crate::crewgroup::send(&chat.id, &req.message, group_ctx(&req));
+        }
+        let mut events = vec![json!({ "type": "chat", "id": chat.id, "title": chat.title })];
+        events.extend(error.map(|e| json!({ "type": "error", "text": e })));
+        events.push(json!({ "type": "end" }));
         return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
     }
 

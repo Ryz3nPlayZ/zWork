@@ -1062,17 +1062,17 @@ export function ChatInput({
   // A group reply can be stopped on its own: it ends the reply being written, and messages waiting their turn stay.
   const groupReplying = useApp((st) => !!(st.activeChatId && st.chats[st.activeChatId]?.replying?.length));
   const groupStopButton = inGroup && groupReplying && (
-    <button
-      type="button"
-      aria-label="Stop reply"
+    <IconButton
+      icon={<Square className="h-3 w-3 fill-ink" />}
+      label="Stop reply"
+      tooltipSide="top"
+      variant="ghost"
+      size="md"
       onClick={() => {
         const id = useApp.getState().activeChatId;
         if (id) void api.stopChat(id).catch(() => {});
       }}
-      className="press ring-focus inline-flex h-8 w-8 items-center justify-center rounded-full bg-paper-sunken text-ink transition-colors hover:bg-state-hover"
-    >
-      <Square className="h-3 w-3 fill-ink" />
-    </button>
+    />
   );
 
   // Queue-while-busy: two labelled choices instead of icons. Queue (Enter)

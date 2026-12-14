@@ -133,6 +133,8 @@ function plan(req) {
     const next = { "Maxine Ops": "Orla", "Orla Notes": "Pip", "Pip Quick": "Maxine" }[me] || "Maxine";
     return { text: `${me} here. @${next} baton` };
   }
+  // A slow reply that starts by naming the next member, to check Stop hands nothing over.
+  if (text.includes("[e2e:slowpass]")) return { text: `@Orla baton ${SLOW}`, everyMs: 200 };
   if (text.includes("[e2e:who]")) {
     const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
     return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };
