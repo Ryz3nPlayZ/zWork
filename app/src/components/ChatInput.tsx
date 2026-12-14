@@ -58,6 +58,7 @@ import { dragRegionAttrs } from "../lib/drag";
 import { ModelPicker } from "./ModelPicker";
 import { SlashMenu } from "./SlashMenu";
 import { GlideGroup } from "./Glide";
+import { useGroupMembers, useMentionPicker } from "./crew/MentionPicker";
 import { CrewPicker } from "./crew/CrewPicker";
 
 interface ComposerAttachment {
@@ -311,6 +312,7 @@ export function ChatInput({
   }, [dictateNonce]);
 
   const inGroup = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
+  const mention = useMentionPicker({ value, setValue, areaRef, members: useGroupMembers() });
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const sendWhileBusy = useApp((s) => s.sendWhileBusy);
@@ -872,6 +874,7 @@ export function ChatInput({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mention.onKeyDown(e)) return;
     if (slashOpen && !e.nativeEvent.isComposing) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1244,6 +1247,7 @@ export function ChatInput({
           {queueChips}
           {attachmentList}
           {slashMenu}
+          {mention.menu}
           <textarea
             ref={areaRef}
             rows={1}
@@ -1300,6 +1304,7 @@ export function ChatInput({
           {queueChips}
           {attachmentList}
           {slashMenu}
+          {mention.menu}
           <textarea
             ref={areaRef}
             rows={1}
