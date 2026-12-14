@@ -1,0 +1,119 @@
+# Group chat with people: plan
+
+Status: plan plus first version (cloud relay and sidecar sync, no UI). Written 2026-12-14.
+
+Today a group chat lives on one computer: you plus 1 to 4 crew members
+(`sidecar-rust/src/crewgroup.rs`, merged in #470; the look is #475). This plan
+lets one group hold you, other zWork users, and crew members, like a real group
+chat.
+
+## 1. How a group becomes shared
+
+- Any group chat has a **Share** action. It creates a **room** in the zWork
+  cloud for that chat and gives back an **invite link**
+  (`https://tryzwork.app/join/<code>`, the code is 32 random bytes).
+- The other person opens the link or pastes it into zWork ("Join a group").
+  Their app calls the cloud, they become a member, and a group chat with the
+  same room appears in their sidebar.
+- Links expire after 7 days and can be turned off by the person who made them.
+  A link joins at most 8 people (the room cap, below).
+- Later: invite by email or username. That needs a people directory and a
+  pending-invite inbox; the link covers the real need first and leaks nothing
+  about who has an account.
+
+## 2. Where messages live and how apps sync
+
+- **Cloud relay** in `cloud-src/api` (Postgres, same server as accounts):
+  `chat_rooms`, `chat_room_members`, `chat_room_invites`,
+  `chat_room_messages`. The cloud only stores and relays; it never runs a model
+  for a room.
+- **Order**: the cloud gives each message an increasing id (`BIGSERIAL`). That id
+  is the order everyone sees. Each app keeps "last id seen" per room and asks for
+  `messages?after=<id>`.
+- **Sending is idempotent**: each message carries the sender's local message id
+  as `client_id`; `(room, author, client_id)` is unique, so a retry after a
+  dropped connection never posts twice.
+- **Sync**: the sidecar polls each shared room every 3 s while the app is open
+  (one cheap indexed query). SSE or long-poll later, when rooms are busy enough
+  to matter; the cursor and `after` API stay the same.
+- **Offline**: messages written offline stay in the local chat and go up, in
+  order, on the next successful poll. Messages from others arrive on reconnect.
+  A local message is shown where it was typed; the cloud order can differ by a
+  few seconds for two people typing at once. Accepted for v1.
+
+## 3. Whose machine runs crew members
+
+- A crew member always runs on the computer of the person who added it, with
+  that person's model, allowance, apps and files. Nobody else's account pays
+  for it or can use its tools.
+- Its finished reply is posted to the room, labelled with the crew member's name
+  and whose crew it is ("Ada (Sam's crew)").
+- **Who answers**: your own message wakes your crew as today (one member
+  answers, @mention picks who). Another person's message wakes your crew **only
+  if it @mentions one of your crew**. Crew replies never wake another person's
+  crew. So a message never sets off every crew in the room, and two apps can't
+  loop.
+- **When that person's app is closed**, their crew can't answer. v1: the
+  message waits; when they open zWork the sidecar sees the unanswered @mention
+  and answers it then. Later: show "Ada is away" from presence.
+
+## 4. Privacy
+
+- Only current members can read a room, list its members, post, or make
+  invites. Anyone else gets 404 (not 403), so room ids don't confirm a room
+  exists.
+- Leaving or being removed ends access at once, including to old messages.
+- The cloud stores: room title, member user ids and join times, invite codes,
+  and message text with author and time. Not files, tool calls, tool results or
+  crew instructions: only the text a crew member says in the room leaves the
+  owner's computer.
+- Members see each other's display names, not emails.
+- When the last member leaves, the room and all its messages are deleted.
+
+## 5. Limits and abuse
+
+| Limit | v1 value |
+| --- | --- |
+| People in a room | 8 |
+| Message length | 4,000 characters |
+| Posting rate | 30 messages a minute per person per room (crew replies count for their owner) |
+| Open invite links per room | 20 |
+| Rooms a person can create | 50 |
+
+- Leave any time. The room's creator can remove a member. If the creator
+  leaves, the longest-standing member takes over.
+- Blocking a person (hide them everywhere, stop them inviting you) is v2. In v1,
+  leave the room, and invites are link-only, so nobody can pull you into a room.
+- Report abuse: v2, through the existing error-report path.
+
+## 6. The smallest first version that feels real
+
+Two people plus crew, text only, invite by link.
+
+1. Cloud (this PR): rooms, members, invite links, messages, membership checks
+   and limits, with tests. Not deployed.
+2. Sidecar (this PR): `rooms.rs` with `/api/rooms/share`, `/api/rooms/join`,
+   `/api/rooms`, `/api/rooms/:chat_id/leave`, and a 3 s sync loop that mirrors
+   the room into the local group chat and posts local messages and finished
+   crew replies up. It lives in its own files, outside #475's.
+3. UI (next PR, after #475 lands): Share button with copy-link, "Join a group"
+   field, people's messages with their name, "(Sam's crew)" labels. Until then
+   the sidecar routes are there but no screen calls them.
+
+Not in v1: files and images, reactions, edits and deletes, read receipts,
+typing indicators, push notifications, email invites, blocking.
+
+## 7. Owner decisions
+
+| # | Decision | Recommended default |
+| --- | --- | --- |
+| D1 | Invite method for v1 | Link only. Email/username invites in v2 |
+| D2 | Who can make invite links | Any member |
+| D3 | Room size | 8 people (crew members don't count) |
+| D4 | Whose crew answers another person's message | Only crew that person @mentions |
+| D5 | Free-plan access | Free users can create and join rooms; crew replies spend the crew owner's normal allowance |
+| D6 | Message retention | Kept while the room exists; deleted with the room. No server-side expiry in v1 |
+| D7 | Sync transport | Polling every 3 s; SSE when needed |
+| D8 | Link domain | `tryzwork.app/join/<code>` page that opens the app, with the code shown to paste as a fallback |
+| D9 | Cloud deploy | Needs the owner's yes; the new tables are created on startup like the existing ones |
+| D10 | End-to-end encryption | Not in v1 (the server can read room text, like most chat apps). Say so in the Share dialog |
