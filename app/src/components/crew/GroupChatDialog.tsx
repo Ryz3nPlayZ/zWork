@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Check } from "lucide-react";
 import { useApp } from "../../lib/store";
 import type { CrewMember } from "../../lib/api";
 import { cn } from "../../lib/cn";
@@ -33,11 +34,10 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
   return (
     <Dialog
       title="New group chat"
-      description={`Choose up to ${GROUP_MAX} members. When you send a message, one of them answers: the one you @name, or whoever fits best.`}
       onClose={onClose}
       footer={
         <>
-          <span className="mr-auto text-[12px] tabular-nums text-ink-muted" aria-live="polite">
+          <span className="mr-auto text-[12px] tabular-nums text-ink-soft" aria-live="polite">
             {picked.length} of {GROUP_MAX} chosen
           </span>
           <Button onClick={onClose}>Cancel</Button>
@@ -47,6 +47,9 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
         </>
       }
     >
+      <p className="text-[12.5px] leading-relaxed text-ink-soft">
+        {`Choose up to ${GROUP_MAX} members. When you send a message, one of them answers: the one you @name, or whoever fits best.`}
+      </p>
       <ul className="space-y-1.5">
         {crew.map((member) => {
           const on = picked.includes(member.id);
@@ -55,7 +58,7 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
             <li key={member.id}>
               <label
                 className={cn(
-                  "flex cursor-pointer items-center gap-3 rounded-xl border p-2 transition-[background-color,border-color] duration-[140ms] ease-out focus-within:ring-2 focus-within:ring-focus",
+                  "flex cursor-pointer items-center gap-3 rounded-xl border p-2 transition-[background-color,border-color] duration-[140ms] ease-out ring-focus-within",
                   on ? "border-ink bg-paper" : "border-line bg-paper-raised hover:bg-paper",
                   full && "cursor-not-allowed opacity-40 hover:bg-paper-raised",
                 )}
@@ -76,11 +79,11 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[12px] font-semibold",
-                    on ? "border-ink bg-ink text-paper" : "border-line-strong text-transparent",
+                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border",
+                    on ? "border-ink bg-ink text-paper" : "border-line-strong",
                   )}
                 >
-                  ✓
+                  {on && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
                 </span>
               </label>
             </li>

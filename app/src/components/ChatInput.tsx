@@ -486,7 +486,8 @@ export function ChatInput({
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !working && !uploading;
   // Queue-while-busy needs the sidecar's live-run endpoints — web demo and
   // hosted-web paths have no sidecar run to queue against.
-  const queueSupported = !IS_WEB && !isDemoMode();
+  // A group message needs its own speaker and cap check, so nothing queues behind a live reply.
+  const queueSupported = !IS_WEB && !isDemoMode() && !inGroup;
   const canQueue =
     working && queueSupported && value.trim().length > 0 && attachments.length === 0;
 
@@ -1231,7 +1232,7 @@ export function ChatInput({
             ref={areaRef}
             rows={1}
             value={value}
-            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : placeholder}
+            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : working && inGroup ? "Wait for this reply to finish" : placeholder}
             disabled={working && !queueSupported}
             onChange={(e) => {
               const next = e.target.value;
@@ -1287,7 +1288,7 @@ export function ChatInput({
             ref={areaRef}
             rows={1}
             value={value}
-            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : placeholder}
+            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : working && inGroup ? "Wait for this reply to finish" : placeholder}
             disabled={working && !queueSupported}
             onChange={(e) => {
               const next = e.target.value;

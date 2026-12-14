@@ -67,6 +67,39 @@ test("start a group chat, one member answers, @name picks who", async ({ page },
   await expect(page.getByText("Pip Quick", { exact: true }).first()).toBeVisible();
 });
 
+test("nothing queues behind a live group reply", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await send(page, "[e2e:slow] @Orla count for me");
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible({ timeout: 30_000 });
+  // The composer waits for the reply, and the backend refuses a queued message too.
+  await expect(composer(page)).toBeDisabled();
+  await expect(composer(page)).toHaveAttribute("placeholder", "Wait for this reply to finish");
+  await shot(page, testInfo, "busy");
+  const { chats } = await (await request.get(`${backend()}/api/chats`, { headers: headers() })).json();
+  const id = chats.find((c: { crew_ids?: string[] }) => c.crew_ids?.length)?.id;
+  for (const path of ["follow-up", "steer"]) {
+    const res = await request.post(`${backend()}/api/chats/${id}/${path}`, { headers: headers(), data: { message: "@Maxine you too" } });
+    expect((await res.json()).queued).toBe(false);
+  }
+  await waitForTurnEnd(page);
+  // Still exactly one reply, from the member who was asked.
+  await expect(page.getByText("Maxine Ops", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/part40\./)).toHaveCount(1);
+});
+
+test("regenerating a group reply gives one new reply from one member", async ({ page }) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await send(page, "[e2e:who] @Orla hello");
+  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await page.getByRole("button", { name: "Regenerate" }).click();
+  await expect(page.getByText("Orla Notes here.")).toHaveCount(1, { timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await expect(page.getByText(/ here\.$/)).toHaveCount(1);
+});
+
 test("the group stops replying at the hourly cap and says so", async ({ page }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);

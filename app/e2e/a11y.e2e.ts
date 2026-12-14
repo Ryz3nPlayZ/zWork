@@ -13,13 +13,13 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
-import { openApp, openSettings, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
+import { openApp, openSettings, removeCrew, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
 
 type Counts = Record<string, number>;
 const baselinePath = fileURLToPath(new URL("./a11y-baseline.json", import.meta.url));
 const baseline: Record<string, Counts> = JSON.parse(readFileSync(baselinePath, "utf8"));
 
-const screens: Array<{ name: string; dark: boolean; go: (page: Page) => Promise<void> }> = [];
+const screens: Array<{ name: string; dark: boolean; go: (page: Page) => Promise<void>; scope?: string }> = [];
 for (const dark of [false, true]) {
   const theme = dark ? "dark" : "light";
   screens.push(
@@ -41,8 +41,30 @@ for (const dark of [false, true]) {
         await page.getByRole("button", { name: /^Appearance/ }).click();
       },
     },
+    {
+      name: `group-dialog/${theme}`,
+      dark,
+      // The page behind a dialog is dimmed and inert; scan the dialog itself.
+      scope: '[role="dialog"]',
+      go: async (page) => {
+        const port = process.env.E2E_BACKEND_PORT || 8799;
+        const res = await page.request.post(`http://127.0.0.1:${port}/api/crew`, {
+          headers: { "x-zwork-token": process.env.E2E_TOKEN || "e2e" },
+          data: { name: "A11y Helper", instructions: "Checks the group chat dialog." },
+        });
+        expect(res.ok()).toBe(true);
+        await page.getByRole("button", { name: "Crew", exact: true }).click();
+        await page.getByRole("button", { name: "New group chat" }).click();
+        const dialog = page.getByRole("dialog", { name: "New group chat" });
+        await dialog.getByRole("checkbox", { name: "A11y Helper" }).check({ force: true });
+        // Scan the settled dialog, not its fade-in.
+        await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
+      },
+    },
   );
 }
+
+test.afterEach(({ request }) => removeCrew(request, ["A11y Helper"]));
 
 for (const screen of screens) {
   test(`a11y: ${screen.name}`, async ({ page }, testInfo) => {
@@ -51,7 +73,9 @@ for (const screen of screens) {
     await screen.go(page);
     await shot(page, testInfo, screen.name.replace("/", "-"));
 
-    const results = await new AxeBuilder({ page })
+    const builder = new AxeBuilder({ page });
+    if (screen.scope) builder.include(screen.scope);
+    const results = await builder
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();
     // One count per kind of element: list rows differ only by :nth-child.

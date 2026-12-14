@@ -2499,7 +2499,7 @@ fn thinking_level_for(model: &Model, effort: Option<&str>) -> crate::harness::ty
 /// rows are merged and empty assistant rows dropped so the transcript
 /// alternates cleanly (what `repair_history_alternation` did for the legacy
 /// loop).
-fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model) -> Vec<AgentMessage> {
+fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str) -> Vec<AgentMessage> {
     let mut out: Vec<AgentMessage> = Vec::new();
     for row in rows {
         let text = chatstore::content_to_text(&row.content);
@@ -2516,8 +2516,8 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model) -> Vec<Ag
                 if text.trim().is_empty() {
                     continue;
                 }
-                // In a group chat the model reads who said what.
-                let text = if row.speaker.is_empty() {
+                // In a group chat the model reads who else said what (its own earlier lines stay plain, so it doesn't copy a label).
+                let text = if row.speaker.is_empty() || row.speaker == me {
                     text
                 } else {
                     let name = crate::crewstore::get(&row.speaker).map_or_else(|| "A former member".to_string(), |m| m.name);
@@ -2593,6 +2593,8 @@ pub fn run_agent_turn(
     extra_system_prompt: Option<String>,
     extra_data: Option<String>,
     effort: Option<String>,
+    // Group chat: the member answering this turn, carried with the turn so two sends can't swap them.
+    speaker: Option<String>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> {
     let (tx, rx) = mpsc::channel(100);
 
@@ -2631,6 +2633,9 @@ pub fn run_agent_turn(
             if let Some(refreshed) = chatstore::get(&chat.id) {
                 chat = refreshed;
             }
+        }
+        if let Some(sp) = &speaker {
+            chat.crew_id = sp.clone();
         }
         let _ = tx.send(json!({ "type": "chat", "id": chat.id, "title": chat.title, "crew_id": chat.crew_id })).await;
         let first_message = !is_dup && chat.messages.iter().filter(|m| m.role == "user").count() == 1;
@@ -2780,7 +2785,7 @@ pub fn run_agent_turn(
             }
             _ => &chat.messages[..],
         };
-        let history = history_to_messages(history_rows, model);
+        let history = history_to_messages(history_rows, model, &chat.crew_id);
 
         // `/command args` → the prompt it stands for (the chat keeps what was typed).
         let prompt_text = crate::commands::expand(&user_message).unwrap_or_else(|| user_message.clone());
@@ -2794,7 +2799,7 @@ pub fn run_agent_turn(
         };
 
         // ── Assistant row + shared state ────────────────────────────────
-        let assistant_msg_id = chatstore::append_message(&chat.id, "assistant", json!("")).map(|m| m.id).unwrap_or_default();
+        let assistant_msg_id = chatstore::append_message_as(&chat.id, "assistant", json!(""), speaker.as_deref()).map(|m| m.id).unwrap_or_default();
         // Stored ids for this turn's rows, so the app can address them later
         // (edit / regenerate) without reloading the chat.
         let user_msg_id = chat.messages.last().filter(|m| m.role == "user").map(|m| m.id.clone());
@@ -3876,10 +3881,26 @@ mod tests {
             row("assistant", "ok"),
             row("assistant", "more"),
         ];
-        let msgs = history_to_messages(&rows, &model);
+        let msgs = history_to_messages(&rows, &model, "");
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].as_llm().and_then(|m| m.as_user()).unwrap().content.text(), "hi\n\nagain");
         assert_eq!(msgs[1].as_assistant().unwrap().text(), "ok\n\nmore");
+    }
+
+    #[test]
+    fn group_history_labels_only_the_other_members() {
+        let model = crate::harness::test_support::default_model();
+        let mut mine = row("assistant", "my earlier line");
+        mine.speaker = "me".into();
+        let mut theirs = row("assistant", "their line");
+        theirs.speaker = "gone".into(); // not in the crew any more
+        let rows = vec![row("user", "hi"), theirs, row("user", "and you?"), mine];
+        let msgs = history_to_messages(&rows, &model, "me");
+        assert_eq!(msgs[1].as_assistant().unwrap().text(), "A former member: their line");
+        assert_eq!(msgs[3].as_assistant().unwrap().text(), "my earlier line");
+        // A single-member chat's rows have no speaker and stay plain.
+        let plain = history_to_messages(&[row("user", "hi"), row("assistant", "yo")], &model, "me");
+        assert_eq!(plain[1].as_assistant().unwrap().text(), "yo");
     }
 
     #[test]

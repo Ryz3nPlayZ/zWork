@@ -75,6 +75,8 @@ pub fn pick_speaker(members: &[CrewMember], message: &str) -> Option<usize> {
     Some(best)
 }
 
+/// The cap keeps a chat calm; it is not a cost limit. It counts the replies still in the chat,
+/// so deleting or regenerating a reply gives that reply back.
 /// Minutes until the chat may be answered again, when it has already had its
 /// replies for this hour; None while it is under the cap.
 pub fn minutes_until_next_reply(messages: &[ChatMessage], now_ms: u64, cap: usize) -> Option<u64> {
