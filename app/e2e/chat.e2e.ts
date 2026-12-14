@@ -32,6 +32,16 @@ test("runs a tool and reports what it found", async ({ page }, testInfo) => {
   await shot(page, testInfo, "tool-steps-open");
 });
 
+test("the next message still has the earlier tool call and its result", async ({ page }, testInfo) => {
+  await send(page, "[e2e:tool] Check the command works.");
+  await expect(page.getByText(REPLIES.toolDone)).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await send(page, "[e2e:recall] What did that command print?");
+  await expect(page.getByText(REPLIES.recalled)).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await shot(page, testInfo, "tool-recall");
+});
+
 test("writes a file and offers it as a chip", async ({ page }, testInfo) => {
   await send(page, "[e2e:file] Save a short report.");
   // The chip only appears when the backend confirms the file exists.

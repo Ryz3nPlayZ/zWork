@@ -654,6 +654,10 @@ pub fn set_project(chat_id: &str, project_id: &str) -> Option<Chat> {
 /// turn's trace ~1–2 KB even with chatty tools.
 const TRACE_ARGS_CAP: usize = 120;
 const TRACE_DIGEST_CAP: usize = 200;
+/// Caps on the full call input and result kept for the next turn's history
+/// (chars). Long results keep their start; the model can run the tool again.
+const TRACE_INPUT_CAP: usize = 4_000;
+const TRACE_OUTPUT_CAP: usize = 4_000;
 /// Cap on the rendered "Work done so far" block (chars). Tail-biased: recent
 /// work matters most.
 const TRACE_BLOCK_CAP: usize = 4_000;
@@ -671,13 +675,32 @@ fn trace_clip(s: &str, max: usize) -> String {
 /// Build one capped tool-trace entry: tool name, brief args summary, and a
 /// one-line result digest. Provider-agnostic plain data — not a tool_use
 /// block — so it works on every wire shape.
+///
+/// `input` and `output` hold the call itself (capped) so the next turn's
+/// history replays real tool calls and results (THE-87).
 pub fn tool_trace_entry(name: &str, params: &Value, ok: bool, result: &str) -> Value {
+    let raw = params.to_string();
+    let input = if raw.chars().count() <= TRACE_INPUT_CAP {
+        params.clone()
+    } else {
+        serde_json::json!({ "clipped": cut(&raw, TRACE_INPUT_CAP) })
+    };
     serde_json::json!({
         "name": name,
-        "args": trace_clip(&params.to_string(), TRACE_ARGS_CAP),
+        "args": trace_clip(&raw, TRACE_ARGS_CAP),
         "ok": ok,
         "digest": trace_clip(result, TRACE_DIGEST_CAP),
+        "input": input,
+        "output": cut(result, TRACE_OUTPUT_CAP),
     })
+}
+
+/// The first `max` chars, with a note when something was cut.
+fn cut(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        None => s.to_string(),
+        Some((i, _)) => format!("{}\n[…cut; run the tool again for the rest]", &s[..i]),
+    }
 }
 
 /// Append a turn's tool-trace entries to the assistant message that produced
@@ -714,7 +737,8 @@ pub fn render_tool_traces(messages: &[ChatMessage]) -> Option<String> {
         if msg.role != "assistant" {
             continue;
         }
-        for entry in &msg.tool_trace {
+        // Newer entries go back to the model as real tool calls instead.
+        for entry in msg.tool_trace.iter().filter(|e| e.get("input").is_none()) {
             let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
             let args = entry.get("args").and_then(|v| v.as_str()).unwrap_or("");
             let ok = entry.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1043,6 +1067,21 @@ mod tests {
             std::env::set_var("ZWORK_HOME", p);
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn trace_entries_keep_capped_calls_and_leave_the_digest_block() {
+        let big = "x".repeat(TRACE_OUTPUT_CAP + 50);
+        let e = tool_trace_entry("read", &json!({ "path": "a.txt" }), true, &big);
+        assert_eq!(e["input"], json!({ "path": "a.txt" }));
+        let out = e["output"].as_str().unwrap();
+        assert!(out.starts_with(&big[..TRACE_OUTPUT_CAP]) && out.ends_with("for the rest]") && out.len() < big.len() + 60);
+        let huge = tool_trace_entry("write", &json!({ "content": "y".repeat(TRACE_INPUT_CAP) }), true, "ok");
+        assert!(huge["input"]["clipped"].as_str().unwrap().ends_with("for the rest]"));
+        let mut m = ChatMessage { id: "a".into(), role: "assistant".into(), content: json!("x"), created_at: 0, activities: vec![], tool_trace: vec![e], usage: None, spend: None, speaker: String::new() };
+        assert!(render_tool_traces(std::slice::from_ref(&m)).is_none(), "full calls are replayed, not digested");
+        m.tool_trace.push(json!({ "name": "bash", "args": "{}", "ok": true, "digest": "old" }));
+        assert!(render_tool_traces(&[m]).unwrap().contains("old"));
     }
 
     /// Env-mutating test — must stay single and self-cleaning.

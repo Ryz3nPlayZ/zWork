@@ -30,6 +30,8 @@
 //                e2e-spare-model, which answers SPARE_REPLY: the backup model flow
 //   "Save what you just did as a skill" (what the Save as a skill button sends):
 //                calls save_skill for "e2e-weekly-report", then confirms
+//   [e2e:recall]  says whether an earlier turn's bash call and its result
+//                came back as real tool messages (history keeps tool work)
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -66,6 +68,8 @@ export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
   widgetsDone: "Your widgets are on Home.",
   toolDone: "The command printed e2e-tool-ok.",
+  recalled: "Earlier, the bash command printed e2e-tool-ok.",
+  forgot: "I can't see the earlier tool call.",
   fileDone: "I saved `e2e-report.md` with the summary.",
   csvDone: "I saved `e2e-sales.csv` with the numbers.",
   htmlDone: "I saved `e2e-page.html` for you to look at.",
@@ -145,6 +149,11 @@ function plan(req) {
   if (text.includes("[e2e:who]")) {
     const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
     return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };
+  }
+  if (text.includes("[e2e:recall]")) {
+    const called = messages.some((m) => m.role === "assistant" && (m.tool_calls || []).some((c) => c.function?.name === "bash"));
+    const result = messages.some((m) => m.role === "tool" && JSON.stringify(m.content).includes("e2e-tool-ok"));
+    return { text: called && result ? REPLIES.recalled : REPLIES.forgot };
   }
   if (hasTools && text.includes("[e2e:tool]")) {
     return done
