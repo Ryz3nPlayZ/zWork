@@ -2593,8 +2593,8 @@ pub fn run_agent_turn(
     extra_system_prompt: Option<String>,
     extra_data: Option<String>,
     effort: Option<String>,
-    // Group chat: the member answering this turn, carried with the turn so two sends can't swap them.
-    speaker: Option<String>,
+    // Group chat: who answers this turn and which row it answers, carried with the turn so queued sends can't swap them.
+    group: Option<crate::crewgroup::GroupTurn>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> {
     let (tx, rx) = mpsc::channel(100);
 
@@ -2624,18 +2624,20 @@ pub fn run_agent_turn(
         // resolved/created (a caller may pass an unknown id; the wire
         // `chat` event tells it the real one) — not the id it asked for.
         let chat_id = chat.id.clone();
-        let is_dup = chat
-            .messages
-            .last()
-            .map_or(false, |m| m.role == "user" && chatstore::content_to_text(&m.content) == user_message);
+        // A group turn answers a row that is already in the chat (or a hand-off): it never adds a user row.
+        let is_dup = group.is_some()
+            || chat
+                .messages
+                .last()
+                .map_or(false, |m| m.role == "user" && chatstore::content_to_text(&m.content) == user_message);
         if !is_dup && (!user_message.is_empty() || !attachments.is_empty()) {
             chatstore::append_message(&chat.id, "user", json!(user_message));
             if let Some(refreshed) = chatstore::get(&chat.id) {
                 chat = refreshed;
             }
         }
-        if let Some(sp) = &speaker {
-            chat.crew_id = sp.clone();
+        if let Some(g) = &group {
+            chat.crew_id = g.speaker.clone();
         }
         let _ = tx.send(json!({ "type": "chat", "id": chat.id, "title": chat.title, "crew_id": chat.crew_id })).await;
         let first_message = !is_dup && chat.messages.iter().filter(|m| m.role == "user").count() == 1;
@@ -2779,7 +2781,12 @@ pub fn run_agent_turn(
         let prefix = prefix.join("\n\n");
 
         // History = everything before the message we're about to send.
+        let group_cut = group
+            .as_ref()
+            .and_then(|g| g.history_before.as_deref())
+            .and_then(|id| chat.messages.iter().position(|m| m.id == id));
         let history_rows: &[chatstore::ChatMessage] = match chat.messages.last() {
+            _ if group.is_some() => &chat.messages[..group_cut.unwrap_or(chat.messages.len())],
             Some(last) if last.role == "user" && chatstore::content_to_text(&last.content) == user_message => {
                 &chat.messages[..chat.messages.len() - 1]
             }
@@ -2799,10 +2806,13 @@ pub fn run_agent_turn(
         };
 
         // ── Assistant row + shared state ────────────────────────────────
-        let assistant_msg_id = chatstore::append_message_as(&chat.id, "assistant", json!(""), speaker.as_deref()).map(|m| m.id).unwrap_or_default();
+        let assistant_msg_id = chatstore::append_message_as(&chat.id, "assistant", json!(""), group.as_ref().map(|g| g.speaker.as_str())).map(|m| m.id).unwrap_or_default();
         // Stored ids for this turn's rows, so the app can address them later
         // (edit / regenerate) without reloading the chat.
-        let user_msg_id = chat.messages.last().filter(|m| m.role == "user").map(|m| m.id.clone());
+        let user_msg_id = match group.as_ref().and_then(|g| g.history_before.clone()) {
+            Some(id) => Some(id),
+            None => chat.messages.last().filter(|m| m.role == "user").map(|m| m.id.clone()),
+        };
         let _ = tx
             .send(json!({ "type": "message_ids", "user": user_msg_id, "assistant": assistant_msg_id }))
             .await;
