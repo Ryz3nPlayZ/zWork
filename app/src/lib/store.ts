@@ -3392,7 +3392,9 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } finally {
       clearTimeout(safetyTimer);
-      set({ _abort: null });
+      // The stream can stay open a while after `done` (the chat title is still
+      // coming); by then a second send may own the Stop handle. Keep it.
+      if (get()._abort === controller) set({ _abort: null });
       // Refresh history so the new chat shows up in the sidebar.
       get().refreshChats();
       // Notify the other window (overlay ↔ main) so its sidebar updates too.
