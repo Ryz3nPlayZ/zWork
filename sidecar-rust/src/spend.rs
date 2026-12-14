@@ -117,10 +117,15 @@ fn all_chats() -> Vec<Chat> {
         .collect()
 }
 
+/// Ids of the models in Settings → Models that run on the user's own key. The
+/// zWork plan's models are listed there too, under the `zwork_router` credential.
+fn own_key_ids(s: &crate::settings::Settings) -> Vec<String> {
+    s.custom_models.iter().filter(|m| !plan_pays(&m.credential)).map(|m| m.id.clone()).collect()
+}
+
 pub fn this_month(s: &crate::settings::Settings) -> Month {
     // shortcut: reads every chat file on each call; keep a running monthly total if that gets slow.
-    let ids: Vec<String> = s.custom_models.iter().map(|m| m.id.clone()).collect();
-    summarize(&all_chats(), &Local::now(), &ids)
+    summarize(&all_chats(), &Local::now(), &own_key_ids(s))
 }
 
 #[derive(Debug, PartialEq)]
@@ -161,8 +166,7 @@ pub fn gate(spent: f64, limit: f64) -> Gate {
 /// keys count against the limit, so plan models always go ahead.
 pub fn check(model_id: &str) -> Gate {
     let s = crate::settings::load();
-    let ids: Vec<String> = s.custom_models.iter().map(|m| m.id.clone()).collect();
-    if s.monthly_limit_usd <= 0.0 || !billed_to_you(model_id, &ids) {
+    if s.monthly_limit_usd <= 0.0 || !billed_to_you(model_id, &own_key_ids(&s)) {
         return Gate::Go;
     }
     gate(this_month(&s).spent, s.monthly_limit_usd)
@@ -246,5 +250,20 @@ mod tests {
         assert_eq!(money(12.5), "$12.50");
         assert!(billed_to_you("__claude_code__", &[]));
         assert!(!billed_to_you("deepseek-flash", &["x".into()]));
+    }
+
+    #[test]
+    fn plan_models_in_settings_are_not_own_keys() {
+        let mut s: crate::settings::Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        let model = |id: &str, credential: &str| crate::settings::CustomModel {
+            id: id.into(),
+            name: id.into(),
+            shape: "openai".into(),
+            credential: credential.into(),
+            model_id: id.into(),
+            base_url_override: String::new(),
+        };
+        s.custom_models = vec![model("zwork-auto", "zwork_router"), model("mine", "openai")];
+        assert_eq!(own_key_ids(&s), vec!["mine".to_string()]);
     }
 }

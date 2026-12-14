@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pencil, Check, X, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ChevronRight, NotebookPen, History } from "lucide-react";
+import { Pencil, Check, X, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ChevronRight, NotebookPen, History, Gauge } from "lucide-react";
 import { GlideGroup } from "./Glide";
 import { useApp } from "../lib/store";
 
@@ -40,6 +40,7 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
   const rename = useApp((s) => s.renameChat);
   const retry = useApp((s) => s.retry);
   const setView = useApp((s) => s.setView);
+  const openSettings = useApp((s) => s.openSettings);
   const openProject = useApp((s) => s.openProject);
   const chatProject = useApp((s) => (chat?.projectId ? s.projects.find((p) => p.id === chat.projectId) : undefined));
   const regenerateMessage = useApp((s) => s.regenerateMessage);
@@ -458,6 +459,23 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
               <div className="flex animate-fade-in items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span className="break-words">{chat.error}</span>
+              </div>
+            )}
+            {chat.limitReached && (
+              <div
+                role="status"
+                data-testid="spend-limit-card"
+                className="flex animate-fade-in flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-paper-raised px-3.5 py-3"
+              >
+                <Gauge className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden />
+                <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink">{chat.limitReached}</p>
+                <button
+                  type="button"
+                  onClick={() => openSettings("usage")}
+                  className="press inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line px-2.5 py-1 text-[12.5px] font-medium text-ink hover:bg-state-hover"
+                >
+                  Open Usage
+                </button>
               </div>
             )}
             {chat.needsSetup && !chat.working && (

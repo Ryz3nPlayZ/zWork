@@ -25,6 +25,7 @@ import {
   GitFork,
   BookmarkPlus,
   ArrowRightLeft,
+  Gauge,
   User,
 } from "lucide-react";
 import { cn } from "../lib/cn";
@@ -859,6 +860,12 @@ function MessageView({
           <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
             <ArrowRightLeft className="mt-[3px] h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="min-w-0">{message.backupNote}</span>
+          </p>
+        )}
+        {message.spendNote && (
+          <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
+            <Gauge className="mt-[3px] h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0">{message.spendNote}</span>
           </p>
         )}
         {group && (

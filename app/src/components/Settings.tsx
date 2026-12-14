@@ -57,6 +57,7 @@ import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
 import { Badge, Button, EmbeddedPage, EmptyState, Fold, Switch, useConfirm } from "./page/Page";
 import { AnalyticsPage } from "./AnalyticsPage";
+import { SpendPanel } from "./SpendPanel";
 import { ConnectorsPage } from "./ConnectorsPage";
 import { SkillsPage } from "./SkillsPage";
 import { KeyCombo, shortcutCategories } from "./KeybindingsModal";
@@ -310,8 +311,8 @@ export function SettingsPage() {
               {section === "profile" && <ProfilePanel onOpenMemory={memoryOn ? () => setSection("memory") : undefined} />}
               {section === "account" && <AccountPanel />}
               {section === "usage" && (
-                <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, and when you've worked with zWork." }}>
-                  <AnalyticsPage />
+                <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "What you've spent this month, how much of your plan you've used, and when you've worked with zWork." }}>
+                  <AnalyticsPage lead={<SpendPanel />} />
                 </EmbeddedPage.Provider>
               )}
               {section === "general" && <GeneralPanel settings={settings} onSave={saveSettings} />}

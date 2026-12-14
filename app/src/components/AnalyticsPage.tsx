@@ -59,7 +59,8 @@ type Load =
   | { state: "failed" }
   | { state: "ready"; summary: AnalyticsSummary };
 
-export function AnalyticsPage() {
+/** `lead` shows above the plan usage (Settings puts this month's spending there). */
+export function AnalyticsPage({ lead }: { lead?: ReactNode } = {}) {
   const userId = useApp((s) => s.user?.id ?? null);
   const signingIn = useApp((s) => s.isLoadingAuth);
   const signInWithGoogle = useApp((s) => s.signInWithGoogle);
@@ -101,6 +102,7 @@ export function AnalyticsPage() {
       title="Analytics"
       subtitle="How much of your plan you've used, and when you've worked with zWork."
     >
+      {lead && <div className="mb-8">{lead}</div>}
       {load.state === "loading" ? (
         <div className="flex flex-1 items-center justify-center py-20 text-[13px] text-ink-muted">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
