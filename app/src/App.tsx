@@ -45,7 +45,6 @@ const PlanPage = page(() => import("./components/PlanPage").then((m) => ({ defau
 const ConnectorsPage = page(() => import("./components/ConnectorsPage").then((m) => ({ default: m.ConnectorsPage })));
 const SkillsPage = page(() => import("./components/SkillsPage").then((m) => ({ default: m.SkillsPage })));
 const AdminPage = lazy(() => import("./components/AdminPage").then((m) => ({ default: m.AdminPage })));
-const TasksPage = page(() => import("./components/tasks/TasksPage").then((m) => ({ default: m.TasksPage })));
 const InboxPage = page(() => import("./components/InboxPage").then((m) => ({ default: m.InboxPage })));
 const TodayPage = page(() => import("./components/today/TodayPage").then((m) => ({ default: m.TodayPage })));
 const NotesPage = page(() => import("./components/notes/NotesPage").then((m) => ({ default: m.NotesPage })));
@@ -749,10 +748,6 @@ export default function App() {
           ) : view === "skills" ? (
             <Suspense fallback={panelFallback}>
               <SkillsPage />
-            </Suspense>
-          ) : view === "tasks" ? (
-            <Suspense fallback={panelFallback}>
-              <TasksPage />
             </Suspense>
           ) : view === "inbox" ? (
             <Suspense fallback={panelFallback}>
