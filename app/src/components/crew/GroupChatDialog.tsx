@@ -48,7 +48,7 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
       }
     >
       <p className="text-[12.5px] leading-relaxed text-ink-soft">
-        {`Choose up to ${GROUP_MAX} members. When you send a message, one of them answers: the one you @name, or whoever fits best.`}
+        {`Choose up to ${GROUP_MAX} members. Each message is answered by the one you @name, or whoever fits best. You can add or remove members later.`}
       </p>
       <ul className="space-y-1.5">
         {crew.map((member) => {
@@ -74,7 +74,7 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
                 <CrewAvatar member={member} size={36} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13.5px] font-medium text-ink">{member.name}</span>
-                  <span className="block truncate text-[12px] text-ink-muted">{member.instructions}</span>
+                  <span className="block truncate text-[12px] text-ink-soft">{member.instructions}</span>
                 </span>
                 <span
                   aria-hidden="true"

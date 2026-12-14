@@ -401,7 +401,7 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
         Some(extra),
         saved_notes,
         None,                   // effort: the default
-        None,                   // speaker: not a group chat
+        None,                   // group: not a group chat
     );
 
     report_run(&task, &chat.id, stream, started_at, mail_from.as_deref()).await;
