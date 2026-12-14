@@ -226,6 +226,9 @@ async fn run() {
                 .patch(server::patch_chat)
                 .delete(server::delete_chat),
         )
+        .route("/api/chats/:chat_id/group/send", post(server::group_send))
+        .route("/api/chats/:chat_id/members", post(server::add_group_member))
+        .route("/api/chats/:chat_id/members/:crew_id", delete(server::remove_group_member))
         .route("/api/chats/:chat_id/messages/:message_id", patch(server::patch_message))
         .route("/api/chats/:chat_id/messages/:message_id/truncate", post(server::truncate_message))
         .route("/api/chats/:chat_id/messages/:message_id/rewind", post(server::rewind_message))
@@ -408,6 +411,8 @@ async fn run() {
     // schedules (every N min, or daily at HH:MM) and posts findings to the
     // inbox. See scheduler::scheduler_loop.
     tokio::spawn(scheduler::scheduler_loop());
+    // Group chats whose last message lost its answer to a restart get a note.
+    tokio::spawn(async { tokio::task::spawn_blocking(crewgroup::note_unanswered_all).await.ok(); });
     // After an app update, the Chrome extension folder zWork hands out is brought up to date.
     tokio::task::spawn_blocking(|| { extension_pair::refresh_extension_copy(); });
     tokio::spawn(stall_watch());

@@ -18,6 +18,7 @@ import {
   type ScheduledTask,
   type InboxItem,
   type QueuedItem,
+  type ApiMessage,
 } from "./api";
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
@@ -161,7 +162,7 @@ function rememberOnboardingDone(done: boolean) {
   }
 }
 
-export type Role = "user" | "assistant";
+export type Role = "user" | "assistant" | "system";
 
 export interface Task {
   id: string;
@@ -603,6 +604,8 @@ export interface Chat {
   crewId?: string | null;
   /** A crew group chat: its members' ids (`crewId` is whoever answered last). */
   crewIds?: string[];
+  /** Group chat: crew ids of the members replying right now. */
+  replying?: string[];
   /** Messages queued against the live run (steer / follow-up / next-run),
    *  rendered as chips in the composer. Authoritative copy comes from
    *  `queue` events on the stream. */
@@ -979,6 +982,10 @@ interface AppState {
   setChatCrew: (crewId: string) => Promise<void>;
   /** Start a group chat with these crew members and open it. */
   startGroupChat: (crewIds: string[]) => Promise<void>;
+  sendGroup: (text: string) => Promise<void>;
+  answerGroup: (rowId: string) => Promise<void>;
+  addGroupMember: (crewId: string) => Promise<string | null>;
+  removeGroupMember: (crewId: string) => Promise<string | null>;
 
   // Scheduled Tasks + Inbox
   scheduledTasks: ScheduledTask[];
@@ -1058,6 +1065,79 @@ function loadSidebarOpen(): boolean {
 }
 
 let bridgeCheckFailed = false;
+
+/** Rows from the server as messages. A group chat keeps its "Sam joined" lines (system rows). */
+function rowsToMessages(rows: ApiMessage[], group: boolean): Message[] {
+  const messages: Message[] = rows
+    .filter((m) => m.role !== "system" || group)
+    .map((m) => {
+      const activities = m.activities || [];
+      const parts = normalizeToParts({ content: m.content, activities });
+      return {
+        id: m.id,
+        role: m.role as Role,
+        content: contentToText(m.content),
+        parts,
+        createdAt: m.created_at,
+        activities,
+        usage: usageFromRow((m as { usage?: unknown }).usage),
+        speaker: m.speaker || undefined,
+      } as Message;
+    });
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === "assistant" && /\[\[(ARTIFACT|DOCUMENT)\s/.test(m.content)) {
+      messages[i] = withParts(m, replaceTextParts(m.parts, inlineArtifactTags(m.content)));
+    }
+  }
+  return messages;
+}
+
+/** Group chats being followed right now (one loop per chat). */
+const groupPolls = new Set<string>();
+
+/**
+ * A group chat's answers arrive while you type, one member at a time. While anyone is
+ * replying or a message is waiting its turn, ask the backend for the chat about twice a second.
+ */
+function startGroupPoll(id: string) {
+  if (groupPolls.has(id)) return;
+  groupPolls.add(id);
+  void (async () => {
+    try {
+      for (;;) {
+        const full = await api.getChat(id);
+        const keep = (useApp.getState().chats[id]?.messages ?? []).filter((m) => m.id.startsWith("tmp_"));
+        useApp.setState((s) => {
+          const c = s.chats[id];
+          if (!c) return s;
+          const rows = rowsToMessages(full.messages, true);
+          // A message still being saved stays at the end until the server has its row.
+          const pending = keep.filter((k) => !rows.some((r) => r.role === "user" && r.content === k.content));
+          return {
+            chats: {
+              ...s.chats,
+              [id]: {
+                ...c,
+                title: full.title,
+                updatedAt: full.updated_at,
+                messages: [...rows, ...pending],
+                crewIds: full.crew_ids?.length ? full.crew_ids : c.crewIds,
+                replying: full.replying?.length ? full.replying : undefined,
+              },
+            },
+          };
+        });
+        if (!full.group_busy && keep.length === 0) break;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    } catch {
+      /* offline or the chat is gone: the next open or send asks again */
+    } finally {
+      groupPolls.delete(id);
+    }
+  })();
+}
 
 export const useApp = create<AppState>((set, get) => ({
   sidebarOpen: loadSidebarOpen(),
@@ -1460,6 +1540,89 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshChats();
   },
 
+  sendGroup: async (text) => {
+    const trimmed = text.trim();
+    const id = get().activeChatId;
+    if (!trimmed || !id || !get().chats[id]?.crewIds?.length) return;
+    // The message shows as sent at once; answers follow in turn.
+    const local: Message = { id: `tmp_${uid()}`, role: "user", content: trimmed, parts: [{ kind: "text", text: trimmed }], createdAt: Date.now() };
+    set((s) => {
+      const c = s.chats[id];
+      return c ? { chats: { ...s.chats, [id]: { ...c, messages: [...c.messages, local], error: undefined, updatedAt: Date.now() } } } : s;
+    });
+    try {
+      const res = await api.groupSend(id, {
+        message: trimmed,
+        model: get().model,
+        effort: get().effort,
+        plan_mode: get().planMode,
+        auto_approve_destructive: get().autoApproveDestructive,
+        web_search_enabled: get().webSearchEnabled,
+      });
+      if (res.error || !res.message) throw new Error(res.error || "not saved");
+      startGroupPoll(id);
+    } catch {
+      set((s) => {
+        const c = s.chats[id];
+        if (!c) return s;
+        return {
+          chats: {
+            ...s.chats,
+            [id]: {
+              ...c,
+              messages: c.messages.filter((m) => m.id !== local.id),
+              error: "Couldn't send your message. Check that zWork is running, then try again.",
+            },
+          },
+        };
+      });
+    }
+  },
+
+  answerGroup: async (rowId) => {
+    // Regenerate: the message is already in the chat, so it is answered again, not added again.
+    const id = get().activeChatId;
+    if (!id || !get().chats[id]?.crewIds?.length) return;
+    try {
+      const res = await api.groupSend(id, { message: "", answer_row: rowId, model: get().model, effort: get().effort });
+      if (res.error) throw new Error(res.error);
+      startGroupPoll(id);
+    } catch {
+      set((s) => {
+        const c = s.chats[id];
+        return c ? { chats: { ...s.chats, [id]: { ...c, error: "Couldn't ask for another answer. Check that zWork is running, then try again." } } } : s;
+      });
+    }
+  },
+
+  addGroupMember: async (crewId) => {
+    const id = get().activeChatId;
+    if (!id) return null;
+    try {
+      const res = await api.addGroupMember(id, crewId);
+      if (res.error) return res.error;
+      startGroupPoll(id);
+      await get().refreshChats();
+      return null;
+    } catch {
+      return "Couldn't change the group. Check that zWork is running, then try again.";
+    }
+  },
+
+  removeGroupMember: async (crewId) => {
+    const id = get().activeChatId;
+    if (!id) return null;
+    try {
+      const res = await api.removeGroupMember(id, crewId);
+      if (res.error) return res.error;
+      startGroupPoll(id);
+      await get().refreshChats();
+      return null;
+    } catch {
+      return "Couldn't change the group. Check that zWork is running, then try again.";
+    }
+  },
+
   setChatCrew: async (crewId) => {
     const id = get().activeChatId;
     if (!id || id.startsWith("tmp_")) {
@@ -1853,41 +2016,19 @@ export const useApp = create<AppState>((set, get) => ({
         return;
       }
     }
+    // A group chat answers while you're away: catch up.
+    if (get().chats[id]?.crewIds?.length) startGroupPoll(id);
     // Fetch full chat lazily
     if (!get().chats[id]) {
       try {
         const full = await api.getChat(id);
-        const messages: Message[] = full.messages
-          .filter((m) => m.role !== "system")
-          .map((m) => {
-            const activities = m.activities || [];
-            const parts = normalizeToParts({
-              content: m.content,
-              activities,
-            });
-            return {
-              id: m.id,
-              role: m.role as Role,
-              content: contentToText(m.content),
-              parts,
-              createdAt: m.created_at,
-              activities,
-              usage: usageFromRow((m as { usage?: unknown }).usage),
-              speaker: m.speaker || undefined,
-            } as Message;
-          });
+        const messages = rowsToMessages(full.messages, !!full.crew_ids?.length);
         const latestActivities = [...messages].reverse().find((m) => m.role === "assistant" && (m.activities || []).length > 0)?.activities || [];
-        for (let i = 0; i < messages.length; i++) {
-          const m = messages[i];
-          if (m.role === "assistant" && /\[\[(ARTIFACT|DOCUMENT)\s/.test(m.content)) {
-            messages[i] = withParts(m, replaceTextParts(m.parts, inlineArtifactTags(m.content)));
-          }
-        }
         const fetchedProjectId = (full as any).project_id || null;
         // A run that failed before its answer leaves a reply with no text;
         // say so instead of showing a blank bubble.
         const last = messages[messages.length - 1];
-        const unfinished = !full.running && last?.role === "assistant" && !last.content.trim();
+        const unfinished = !full.crew_ids?.length && !full.running && last?.role === "assistant" && !last.content.trim();
         set((s) => ({
           activeProjectId: fetchedProjectId,
           view,
@@ -1902,12 +2043,16 @@ export const useApp = create<AppState>((set, get) => ({
               projectId: fetchedProjectId,
               crewId: full.crew_id || null,
               crewIds: full.crew_ids?.length ? full.crew_ids : undefined,
+              replying: full.replying?.length ? full.replying : undefined,
               error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
             },
           },
         }));
         // The run outlived a reload or a closed window: show it working and keep streaming it.
-        if (full.running && get().activeChatId === id) void get().send("", { resume: true, resumeAfter: full.live_after });
+        if (full.crew_ids?.length) {
+          // A group chat is followed by asking again while members are replying, not by a live stream.
+          if (full.group_busy) startGroupPoll(id);
+        } else if (full.running && get().activeChatId === id) void get().send("", { resume: true, resumeAfter: full.live_after });
       } catch (e) {
         // Fallback to cache if available
         const allChats = readCachedChats();
@@ -2146,6 +2291,12 @@ export const useApp = create<AppState>((set, get) => ({
     if (!c) return;
     const last = c.lastUserMessage;
     if (!last) return;
+    // A group chat answers the message already in the chat again; it never adds it a second time.
+    if (c.crewIds?.length) {
+      const row = [...c.messages].reverse().find((m) => m.role === "user" && !m.id.startsWith("tmp_"));
+      if (row) await get().answerGroup(row.id);
+      return;
+    }
 
     // Remove the last assistant message (the setup error) and the prior user
     // message — `send` will re-append both cleanly.
@@ -2223,7 +2374,7 @@ export const useApp = create<AppState>((set, get) => ({
     const p = get().providers;
     const fallback = pickAvailableModel(p, get().model);
     if (fallback !== get().model) set({ model: fallback });
-    await get().send(userMsgText);
+    await (get().chats[id]?.crewIds?.length ? get().answerGroup(userMsgId) : get().send(userMsgText));
   },
 
   flagBadResponse: (messageId: string) => {
@@ -2311,7 +2462,7 @@ export const useApp = create<AppState>((set, get) => ({
       },
     }));
 
-    await get().send(trimmed, files.length ? { attachments: files } : undefined);
+    await (get().chats[id]?.crewIds?.length ? get().sendGroup(trimmed) : get().send(trimmed, files.length ? { attachments: files } : undefined));
   },
 
   forkFromMessage: async (messageId, before) => {
@@ -2537,20 +2688,7 @@ export const useApp = create<AppState>((set, get) => ({
           // Any event means the stream is alive — push the silence watchdog
           // out so long multi-step tasks aren't aborted on a wall-clock cap.
           armWatchdog();
-          if (evt.type === "speaker") {
-            // A group chat: this crew member answers the message. Their avatar shows from the first moment.
-            const speaker = evt.crew_id as string;
-            set((st) => {
-              const c = st.chats[localId];
-              if (!c) return st;
-              return {
-                chats: {
-                  ...st.chats,
-                  [localId]: { ...c, crewId: speaker, messages: c.messages.map((m) => (m.id === asstId ? { ...m, speaker } : m)) },
-                },
-              };
-            });
-          } else if (evt.type === "chat") {
+          if (evt.type === "chat") {
             // Server assigned an id — reconcile if we were provisional.
             const prevId = localId;
             if (prevId !== evt.id) {

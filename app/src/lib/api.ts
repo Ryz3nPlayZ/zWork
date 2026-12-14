@@ -115,6 +115,10 @@ export interface ApiChat {
   messages: ApiMessage[];
   /** True while a run is still writing this chat's reply. */
   running?: boolean;
+  /** Group chat: crew ids of the members replying right now. */
+  replying?: string[];
+  /** Group chat: true while answers are being written or waiting their turn. */
+  group_busy?: boolean;
   /** With `running`: the live stream position the saved reply is up to date with (-1: before the first event). */
   live_after?: number;
 }
@@ -1531,6 +1535,24 @@ export const api = {
       body: JSON.stringify({ crew_ids: crewIds }),
     }).then((r) => j<ApiChat>(r)),
 
+  /** Sends a message in a group chat: saved at once, answered in turn. */
+  groupSend: (id: string, body: { message: string; answer_row?: string; model?: string; effort?: string; plan_mode?: boolean; auto_approve_destructive?: boolean; web_search_enabled?: boolean }) =>
+    localFetch(`/api/chats/${id}/group/send`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => j<{ message?: ApiMessage; error?: string }>(r)),
+
+  addGroupMember: (id: string, crewId: string) =>
+    localFetch(`/api/chats/${id}/members`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ crew_id: crewId }),
+    }).then((r) => j<ApiChat & { error?: string }>(r)),
+
+  removeGroupMember: (id: string, crewId: string) =>
+    localFetch(`/api/chats/${id}/members/${crewId}`, { method: "DELETE" }).then((r) => j<ApiChat & { error?: string }>(r)),
+
   setChatCrew: (id: string, crewId: string) =>
     localFetch(`/api/chats/${id}`, {
       method: "PATCH",
@@ -1931,7 +1953,6 @@ export interface QueuedItem {
 
 export type StreamEvent =
   | { type: "chat"; id: string; title: string }
-  | { type: "speaker"; crew_id: string }
   | { type: "status"; text: string }
   | { type: "delta"; text: string }
   | { type: "thinking_delta"; text: string }

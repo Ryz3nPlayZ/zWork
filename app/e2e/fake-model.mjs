@@ -126,6 +126,15 @@ function plan(req) {
   const done = toolResultsSinceLastUser(messages) > 0;
   const hasTools = Array.isArray(req.tools) && req.tools.length > 0;
   // Group chat: answer with the name of the crew member who was asked.
+  // A relay: each member answers and @mentions the next one, so a hand-off chain can be tested.
+  if (text.includes("[e2e:chain]") || (text.includes("mentioned you in the group chat") && text.includes("baton"))) {
+    const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
+    const me = all.length ? all[all.length - 1][1] : "Nobody";
+    const next = { "Maxine Ops": "Orla", "Orla Notes": "Pip", "Pip Quick": "Maxine" }[me] || "Maxine";
+    return { text: `${me} here. @${next} baton` };
+  }
+  // A slow reply that starts by naming the next member, to check Stop hands nothing over.
+  if (text.includes("[e2e:slowpass]")) return { text: `@Orla baton ${SLOW}`, everyMs: 200 };
   if (text.includes("[e2e:who]")) {
     const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
     return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };

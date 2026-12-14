@@ -31,6 +31,7 @@ import { CAPTION_CLEARANCE } from "./TitleBar";
 import { downloadChatJson, downloadChatMarkdown } from "../lib/chatExport";
 import { cn } from "../lib/cn";
 import { CrewAvatar } from "./crew/CrewAvatar";
+import { GroupMembersSheet } from "./crew/GroupMembersSheet";
 
 /** `embedded`: shown as a side panel (the Finance page), so no window-drag header or sidebar gutters. */
 export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
@@ -98,6 +99,7 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
       ? "permission"
       : "default";
 
+  const [membersOpen, setMembersOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
@@ -239,13 +241,19 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
               </span>
             )}
             {isGroup && !embedded && (
-              <span data-no-drag className="flex shrink-0 -space-x-2" aria-label={`Members: ${groupMembers.map((m) => m.name).join(", ") || "none left"}`}>
+              <button
+                type="button"
+                data-no-drag
+                onClick={() => setMembersOpen(true)}
+                className="press ring-focus flex shrink-0 -space-x-2 rounded-full"
+                aria-label={`Group members: ${groupMembers.map((m) => m.name).join(", ") || "none left"}`}
+              >
                 {groupMembers.map((member) => (
                   <span key={member.id} title={member.name} className="rounded-full ring-2 ring-paper">
                     <CrewAvatar member={member} size={26} />
                   </span>
                 ))}
-              </span>
+              </button>
             )}
             {crewMember && !embedded && (
               <span data-no-drag title={`Crew member: ${crewMember.name}`} className="inline-flex shrink-0">
@@ -528,6 +536,7 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </div>
       </div>
+      {membersOpen && chat && isGroup && <GroupMembersSheet chatId={chat.id} onClose={() => setMembersOpen(false)} />}
     </div>
   );
 }

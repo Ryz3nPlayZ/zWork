@@ -177,8 +177,17 @@ pub fn list_all() -> Vec<Value> {
                             .and_then(|a| preview_for_summary(a))
                             .unwrap_or_default();
 
+                        // A group chat's row shows whoever spoke last: (speaker crew id or "" for the user, snippet).
+                        let (last_speaker, last_preview) = if crew_ids.as_array().is_some_and(|a| !a.is_empty()) {
+                            last_say(messages.map(|a| a.as_slice()).unwrap_or(&[]))
+                        } else {
+                            (String::new(), String::new())
+                        };
+
                         out.push(serde_json::json!({
                             "id": id,
+                            "last_speaker": last_speaker,
+                            "last_preview": last_preview,
                             "title": title,
                             "created_at": created_at,
                             "updated_at": updated_at,
@@ -206,6 +215,25 @@ pub fn list_all() -> Vec<Value> {
 /// Build a short (~140 char) plaintext preview for the chat list. Prefers the
 /// most recent user message; falls back to the most recent assistant message.
 /// Used by SearchModal to match against message content, not just titles.
+/// The latest user or assistant message of a group chat as (speaker crew id, or "" for the user; snippet).
+fn last_say(messages: &[Value]) -> (String, String) {
+    for m in messages.iter().rev() {
+        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let text = content_to_text(m.get("content").unwrap_or(&Value::Null));
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let speaker = if role == "assistant" { m.get("speaker").and_then(|v| v.as_str()).unwrap_or("").to_string() } else { String::new() };
+        let cut: String = text.chars().take(140).collect();
+        return (speaker, if text.chars().count() > 140 { format!("{cut}…") } else { cut });
+    }
+    (String::new(), String::new())
+}
+
 fn preview_for_summary(messages: &[Value]) -> Option<String> {
     /// Flatten a message's `content` (which may be a string or an array of
     /// {type:"text", text:...} blocks) into a single trimmed string.
@@ -569,6 +597,17 @@ pub fn record_usage(
     c.updated_at = now_ms();
     save(&c);
     Some(())
+}
+
+/// Replace a group chat's members (the first one is the chat's default member).
+pub fn set_members(chat_id: &str, crew_ids: Vec<String>) -> Option<Chat> {
+    let _lock = chat_lock();
+    let mut c = get(chat_id)?;
+    c.crew_id = crew_ids.first().cloned().unwrap_or_default();
+    c.crew_ids = crew_ids;
+    c.updated_at = now_ms();
+    save(&c);
+    Some(c)
 }
 
 #[allow(dead_code)]
@@ -1162,5 +1201,17 @@ mod tests {
         assert!(append_message(&group.id, "user", serde_json::json!("z")).unwrap().speaker.is_empty());
 
         restore_home(prev, home);
+    }
+
+    #[test]
+    fn a_group_summary_shows_who_spoke_last_and_skips_system_lines() {
+        let rows = vec![
+            serde_json::json!({"role": "user", "content": "hi"}),
+            serde_json::json!({"role": "assistant", "speaker": "max", "content": "hey there"}),
+            serde_json::json!({"role": "system", "content": "Sam joined"}),
+        ];
+        assert_eq!(last_say(&rows), ("max".to_string(), "hey there".to_string()));
+        assert_eq!(last_say(&rows[..1]), (String::new(), "hi".to_string()));
+        assert_eq!(last_say(&[]), (String::new(), String::new()));
     }
 }
