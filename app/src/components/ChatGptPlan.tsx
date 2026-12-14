@@ -54,7 +54,7 @@ export function ChatGptPlan() {
       </div>
 
       <p className="mt-3 border-t border-line-soft pt-3 text-[12px] leading-5 text-ink-faint">
-        Claude Pro and Max plans only work in Anthropic's own apps. To use Claude here, add a Claude API key with “Add model”.
+        Claude Pro and Max plans only work in Anthropic's own apps. To use Claude here, add your Claude key under Advanced, below.
       </p>
     </section>
   );

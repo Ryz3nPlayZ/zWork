@@ -23,7 +23,7 @@ This is the quickest way to understand the shipped desktop app without reading t
 | `components/Sidebar.tsx` | Navigation and chat history |
 | `components/Settings.tsx` | Account, model and general settings |
 | `components/ProjectView.tsx` | A project's chats and files |
-| `components/tasks/TasksPage.tsx`, `components/scheduled/ScheduledTasksPage.tsx` | Tasks and scheduled tasks |
+| `components/scheduled/ScheduledTasksPage.tsx` | Scheduled tasks (`CalendarView.tsx` beside it is unused, kept for a later calendar view) |
 | `components/today/TodayPage.tsx` | The start screen: meetings, Waiting on you, Overnight ([TODAY.md](TODAY.md)) |
 | `components/mail/MailPage.tsx` | Read-only reader over the mail cached on this computer |
 | `components/notes/NotesPage.tsx` | Local Markdown notes, one per meeting |

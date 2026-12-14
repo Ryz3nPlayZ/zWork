@@ -99,7 +99,7 @@ export function NotesPage() {
           body={
             debounced
               ? undefined
-              : "Take notes from a meeting on Today, or start one here. zWork reads them when a person or a topic comes up again."
+              : "Take notes from a meeting on Home, or start one here. zWork reads them when a person or a topic comes up again."
           }
           action={debounced ? undefined : <Button icon={<Plus />} onClick={() => void newNote()}>New note</Button>}
         />
