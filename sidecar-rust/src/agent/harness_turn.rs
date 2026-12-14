@@ -2141,7 +2141,7 @@ async fn record_assistant_end(shared: &TurnShared, message: &AgentMessage, seq: 
     };
     {
         let _guard = shared.db_lock.lock().await;
-        let _ = chatstore::record_usage(&shared.chat_id, &shared.assistant_row(), &total, &am.usage);
+        let _ = chatstore::record_usage(&shared.chat_id, &shared.assistant_row(), &total, &am.usage, &am.provider);
     }
     shared
         .send_seq(seq, json!({
@@ -3866,7 +3866,7 @@ mod tests {
             created_at: 0,
             activities: vec![],
             tool_trace: vec![],
-            usage: None, speaker: String::new(),
+            usage: None, spend: None, speaker: String::new(),
         }
     }
 
@@ -4885,7 +4885,7 @@ mod tests {
             let mut q = chatstore::ChatMessage {
                 id: format!("u{i}"), role: "user".into(), created_at: 0,
                 content: json!(format!("Question {i}: ").repeat(20)),
-                activities: vec![], tool_trace: vec![], usage: None, speaker: String::new(),
+                activities: vec![], tool_trace: vec![], usage: None, spend: None, speaker: String::new(),
             };
             chat.messages.push(q.clone());
             q.id = format!("a{i}");

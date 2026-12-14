@@ -71,6 +71,10 @@ pub struct Settings {
     pub account_tier: String,
     #[serde(default)]
     pub profile: Profile,
+    /// Settings → Usage: stop runs billed to the user's own keys once this
+    /// month's spend reaches this many US dollars. 0 = no limit.
+    #[serde(default)]
+    pub monthly_limit_usd: f64,
     /// Defaults standing in for a settings.json that couldn't be read. save()
     /// refuses these, so they never replace the user's file. Never stored.
     /// Only load() can set it: a Settings deserialized from a request always
@@ -177,6 +181,7 @@ impl Default for Settings {
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
             profile: Profile::default(),
+            monthly_limit_usd: 0.0,
             loaded_unreadable: false,
         }
     }
@@ -286,6 +291,7 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
         telegram_chat_id: s.telegram_chat_id.clone(),
         account_tier: s.account_tier.clone(),
         profile: s.profile.clone(),
+        monthly_limit_usd: s.monthly_limit_usd,
         display_name: crate::server::display_name(),
         memory_enabled: memory::ENABLED,
     }

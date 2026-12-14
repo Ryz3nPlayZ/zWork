@@ -145,7 +145,7 @@ mod tests {
             created_at: at,
             activities: vec![],
             tool_trace: vec![],
-            usage: None,
+            usage: None, spend: None,
             speaker: speaker.into(),
         }
     }

@@ -230,7 +230,7 @@ mod tests {
                 .iter()
                 .map(|(n, ok)| json!({ "name": n, "args": "{\"q\":\"x\"}", "ok": ok, "digest": "page text" }))
                 .collect(),
-            usage: None,
+            usage: None, spend: None,
             speaker: String::new(),
         }
     }

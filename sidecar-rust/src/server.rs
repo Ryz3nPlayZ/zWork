@@ -681,6 +681,8 @@ pub struct SettingsPatch {
     pub account_tier: Option<String>,
     /// Settings → Profile. Replaces the whole profile.
     pub profile: Option<settings::Profile>,
+    /// Settings → Usage. 0 turns the limit off.
+    pub monthly_limit_usd: Option<f64>,
 }
 
 pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse {
@@ -736,6 +738,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(profile) = patch.profile {
         s.profile = profile.clamp();
     }
+    if let Some(limit) = patch.monthly_limit_usd {
+        s.monthly_limit_usd = if limit.is_finite() { limit.clamp(0.0, 1_000_000.0) } else { 0.0 };
+    }
 
     settings::save(&mut s);
     Json(settings::public_view(&s))
@@ -756,6 +761,7 @@ pub struct SettingsPublic {
     pub telegram_chat_id: String,
     pub account_tier: String,
     pub profile: settings::Profile,
+    pub monthly_limit_usd: f64,
     /// The name zWork calls the user right now (profile, onboarding, or OS user).
     pub display_name: String,
     /// `memory::ENABLED`: the UI hides its memory screens when false.
@@ -844,6 +850,16 @@ pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
         }
         None => Json(json!({ "error": "Chat not found" })),
     }
+}
+
+/// Settings → Usage: this month's spend, by day and by chat, with the limit.
+pub async fn usage_month() -> impl IntoResponse {
+    // Replies being written right now carry their latest cost into the files first.
+    crate::agent::harness_turn::save_all_live_replies().await;
+    let s = settings::load();
+    let mut body = json!(crate::spend::this_month(&s));
+    body["limit"] = json!(s.monthly_limit_usd);
+    Json(body)
 }
 
 /// Token/cost usage for one chat: cumulative totals plus a per-message
@@ -1090,6 +1106,26 @@ pub async fn chat_stream_route(
         }
     }
 
+    // The Chrome side panel sends no model: it gets the one picked in Settings.
+    let model_id = req.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| {
+        let saved = crate::settings::load().default_model;
+        if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+    });
+
+    // Settings → Usage: a run billed to the user's own keys stops at their monthly limit,
+    // before a new chat is even made. At 80% it goes ahead with a heads-up.
+    let mut heads: Vec<Value> = Vec::new();
+    match crate::spend::check(&model_id) {
+        crate::spend::Gate::Go => {}
+        crate::spend::Gate::Warn(text) => heads.push(json!({ "type": "spend_warning", "text": text })),
+        crate::spend::Gate::Stop(text) => {
+            let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
+            let events = vec![json!({ "type": "spend_limit", "text": text }), json!({ "type": "end" })];
+            return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
+        }
+    }
+    heads.extend(speaker_head);
+
     let chat_id = req.chat_id.unwrap_or_else(|| {
         let title = req.new_chat_title.as_deref().unwrap_or("New chat");
         let mut chat = chatstore::create(
@@ -1102,11 +1138,6 @@ pub async fn chat_stream_route(
         chat.id
     });
 
-    // The Chrome side panel sends no model: it gets the one picked in Settings.
-    let model_id = req.model.filter(|m| !m.is_empty()).unwrap_or_else(|| {
-        let saved = crate::settings::load().default_model;
-        if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
-    });
     let project_id = req.project_id.unwrap_or_default();
 
     // A press on an action card: record it, and tell this turn's model in the
@@ -1169,8 +1200,8 @@ pub async fn chat_stream_route(
         speaker_id,
     );
 
-    // A group chat tells the app who is answering before anything else arrives.
-    let stream = futures_util::stream::iter(speaker_head.into_iter().map(Ok)).chain(stream);
+    // A group chat tells the app who is answering, and a near-limit heads-up, before anything else.
+    let stream = futures_util::stream::iter(heads.into_iter().map(Ok)).chain(stream);
 
     // Map Value to Event
     let mapped = stream.map(|res| {

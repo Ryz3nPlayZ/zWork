@@ -25,6 +25,10 @@ pub struct ChatMessage {
     /// so the last write equals the run's total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// What this row's own model calls cost (deltas, not the run total), and
+    /// who bills for them. Settings → Usage adds these up per month.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<RowSpend>,
     /// In a crew group chat: the id of the member who wrote this reply.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub speaker: String,
@@ -73,6 +77,21 @@ pub struct Chat {
     /// Ollama turns too, because the sidecar sees every request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_totals: Option<Value>,
+}
+
+/// One assistant row's share of what a run cost (see `ChatMessage::spend`).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct RowSpend {
+    /// US dollars at list price (`pricing.rs`).
+    pub cost: f64,
+    pub tokens: u64,
+    /// Provider of the last call (`zwork_router`, `chatgpt_plan`, `anthropic`…).
+    /// shortcut: a run that switches to a backup on another provider is filed under the last one; split per call if that matters.
+    #[serde(default)]
+    pub provider: String,
+    /// Some call used tokens with no known price, so `cost` is short.
+    #[serde(default)]
+    pub unpriced: bool,
 }
 
 fn default_chat_kind() -> String { "chat".to_string() }
@@ -462,6 +481,7 @@ pub fn append_message_as(chat_id: &str, role: &str, content: Value, speaker: Opt
         activities: Vec::new(),
         tool_trace: Vec::new(),
         usage: None,
+        spend: None,
         speaker: if role == "assistant" && !c.crew_ids.is_empty() { speaker.map_or_else(|| c.crew_id.clone(), str::to_string) } else { String::new() },
     };
     
@@ -519,6 +539,7 @@ pub fn record_usage(
     message_id: &str,
     running_total: &crate::harness::types::Usage,
     delta: &crate::harness::types::Usage,
+    provider: &str,
 ) -> Option<()> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
@@ -526,6 +547,11 @@ pub fn record_usage(
     for msg in &mut c.messages {
         if msg.id == message_id {
             msg.usage = Some(serde_json::to_value(running_total).ok()?);
+            let spend = msg.spend.get_or_insert_with(RowSpend::default);
+            spend.cost += delta.cost.total;
+            spend.tokens += delta.total_tokens;
+            spend.provider = provider.to_string();
+            spend.unpriced |= delta.total_tokens > 0 && delta.cost.total == 0.0;
             found = true;
             break;
         }
@@ -830,8 +856,8 @@ mod tests {
         let msg = append_message(&chat.id, "assistant", serde_json::json!("hi")).unwrap();
 
         // Two MessageEnds in one run: running totals on the row, deltas in chat.
-        record_usage(&chat.id, &msg.id, &usage(100, 10), &usage(100, 10)).unwrap();
-        record_usage(&chat.id, &msg.id, &usage(150, 30), &usage(50, 20)).unwrap();
+        record_usage(&chat.id, &msg.id, &usage(100, 10), &usage(100, 10), "anthropic").unwrap();
+        record_usage(&chat.id, &msg.id, &usage(150, 30), &usage(50, 20), "anthropic").unwrap();
 
         let c = get(&chat.id).unwrap();
         let row_usage: Usage = serde_json::from_value(c.messages[0].usage.clone().unwrap()).unwrap();
@@ -839,6 +865,9 @@ mod tests {
         let totals: Usage = serde_json::from_value(c.usage_totals.clone().unwrap()).unwrap();
         assert_eq!((totals.input, totals.output), (150, 30));
         assert_eq!(totals.cost.total, row_usage.cost.total);
+        // The row's own spend is the sum of deltas, equal here to the run total.
+        let spend = c.messages[0].spend.clone().unwrap();
+        assert_eq!((spend.cost, spend.tokens, spend.provider.as_str(), spend.unpriced), (row_usage.cost.total, 180, "anthropic", false));
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {
