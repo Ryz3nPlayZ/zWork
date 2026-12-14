@@ -1262,12 +1262,16 @@ function GroupMessage({
   onCopied: () => void;
 }) {
   const arrive = slot.arrive ? "animate-bubble-in motion-reduce:animate-none" : "";
+  const startEditMessage = useApp((s) => s.startEditMessage);
+  const beingEdited = useApp((s) => s.editing?.messageId === message.id);
+  const barClass =
+    "absolute top-0 z-10 flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-line bg-paper-raised p-0.5 opacity-0 shadow-xs transition-opacity duration-[140ms] ease-out focus-within:opacity-100 group-hover:opacity-100";
 
   if (message.role === "user") {
     const attachments = message.attachments ?? [];
     const parts = parseMentions(message.content.trim(), slot.members);
     return (
-      <div className={cn("sel-hug flex w-full flex-col items-end", arrive)}>
+      <div className={cn("sel-hug group flex w-full flex-col items-end", arrive)}>
         {attachments.length > 0 && (
           <div className="mb-1 flex max-w-[78%] flex-wrap justify-end gap-2">
             {attachments.map((a, i) => (
@@ -1275,12 +1279,19 @@ function GroupMessage({
             ))}
           </div>
         )}
-        <div className="max-w-[min(78%,520px)] min-w-0">
-          <GroupBubble slot={slot} first={slot.first} last={slot.last} className="whitespace-pre-wrap">
+        <div className={cn("relative max-w-[min(66%,520px)] min-w-0 transition-opacity", beingEdited && "opacity-60")}>
+          <GroupBubble slot={slot} first={slot.first} last={slot.last} className={cn("whitespace-pre-wrap", beingEdited && "outline-dashed outline-1 outline-line-strong")}>
             <span className="sel-text">
               {parts.map((p, i) => ("member" in p ? <MentionChip key={i} member={p.member} text={p.text} slot={slot} /> : <span key={i}>{p.text}</span>))}
             </span>
           </GroupBubble>
+          {/* Beside the bubble, never over it. */}
+          <div className={cn(barClass, "right-full mr-2")}>
+            {!streaming && !beingEdited && (
+              <IconButton icon={<Edit2 className="h-3.5 w-3.5" />} label="Edit message" size="sm" onClick={() => startEditMessage(message.id)} />
+            )}
+            <span className="mx-1 shrink-0 text-[11px] text-ink-faint">{beingEdited ? "Editing below" : formatTime(message.createdAt)}</span>
+          </div>
         </div>
       </div>
     );
@@ -1310,7 +1321,7 @@ function GroupMessage({
             <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-paper-sunken text-[12px] font-semibold text-ink-muted">?</span>
           ))}
       </div>
-      <div className="flex min-w-0 max-w-[min(78%,560px)] flex-col items-start gap-0.5">
+      <div className="relative flex min-w-0 max-w-[min(66%,520px)] flex-col items-start gap-0.5">
         {slot.first && (
           <p className="mb-0.5 truncate text-[12px] font-semibold leading-4" style={{ color: ink }}>
             {name}
@@ -1340,7 +1351,7 @@ function GroupMessage({
           </div>
         )}
         {!streaming && (
-          <div className="absolute right-0 top-0 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-paper-raised p-0.5 opacity-0 shadow-xs transition-opacity duration-[140ms] ease-out focus-within:opacity-100 group-hover:opacity-100">
+          <div className={cn(barClass, "left-full ml-2")}>
             <IconButton
               icon={copied ? <CheckIcon className="h-3.5 w-3.5 text-success" /> : <Copy />}
               label={copied ? "Copied" : "Copy"}
@@ -1360,7 +1371,7 @@ function GroupMessage({
               active={message.feedback === "bad"}
               onClick={() => onBadResponse?.(message.id)}
             />
-            <span className="ml-1 shrink-0 whitespace-nowrap text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>
+            <span className="mx-1 shrink-0 text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>
           </div>
         )}
       </div>

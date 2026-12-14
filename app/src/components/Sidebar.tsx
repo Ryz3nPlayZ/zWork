@@ -46,7 +46,7 @@ import { nativeVibrancySupported, useTranslucencyPref } from "../lib/translucenc
 import { Logo } from "./Logo";
 import { IconButton } from "./IconButton";
 import { CrewAvatar } from "./crew/CrewAvatar";
-import { memberInk } from "./crew/groupThread";
+import { memberInk, plainPreview } from "./crew/groupThread";
 import { useResolvedTheme } from "../lib/theme";
 import { friendlyPath } from "./ProjectView";
 import { useApp, bucketFor, type ChatBucket } from "../lib/store";
@@ -685,13 +685,13 @@ function ProjectPane({ project }: { project: Project }) {
 
 /** A group chat's row: the members' stacked avatars, the title and "Max: the latest words". */
 function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map<string, CrewMember> }) {
-  useResolvedTheme();
+  const theme = useResolvedTheme();
   const members = (chat.crew_ids ?? []).flatMap((id) => crewById.get(id) ?? []);
   const shown = members.slice(0, 3);
   const speaker = chat.last_speaker ? crewById.get(chat.last_speaker) : undefined;
-  const text = (chat.last_preview || chat.preview || "").trim();
+  const text = plainPreview(chat.last_preview || chat.preview || "");
   const who = chat.last_speaker === "" ? "You" : speaker?.name.split(/\s+/)[0];
-  const sidebar = getComputedStyle(document.documentElement).getPropertyValue("--paper-sidebar").trim();
+  const sidebar = useMemo(() => getComputedStyle(document.documentElement).getPropertyValue("--paper-sidebar").trim(), [theme]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <span className="flex shrink-0 -space-x-2" aria-hidden="true">

@@ -312,7 +312,7 @@ export function ChatInput({
   }, [dictateNonce]);
 
   const inGroup = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
-  const mention = useMentionPicker({ value, setValue, areaRef, members: useGroupMembers() });
+  const mention = useMentionPicker({ value, setValue, areaRef, members: useGroupMembers(), composing });
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const sendWhileBusy = useApp((s) => s.sendWhileBusy);

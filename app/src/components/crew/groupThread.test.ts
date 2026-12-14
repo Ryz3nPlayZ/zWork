@@ -1,11 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { dividerLabel, filterMembers, findMention, memberInkContrast, mentionName, needsDivider, parseMentions, splitBubbles } from "./groupThread";
+import { dividerLabel, filterMembers, findMention, memberInkContrast, mentionName, needsDivider, parseMentions, plainPreview, splitBubbles } from "./groupThread";
 
 const members = [
   { id: "a", name: "Maxine Ops" },
   { id: "b", name: "Pip Quick" },
   { id: "c", name: "Pip Slow" },
 ];
+
+describe("splitBubbles keeps blocks whole", () => {
+  it("a list item's indented continuation stays, with its indent", () => {
+    const t = "Steps:\n\n- first\n\n  more about first\n\n- second";
+    expect(splitBubbles(t)).toEqual([t]);
+  });
+  it("indented code stays in one bubble", () => {
+    const t = "Try this\n\n    npm run build\n\n    npm test\n\nDone.";
+    expect(splitBubbles(t)).toEqual(["Try this\n\n    npm run build\n\n    npm test", "Done."]);
+  });
+  it("$$ maths with a blank line inside stays whole", () => {
+    const t = "Then:\n\n$$\na = b\n\n+ c\n$$\n\nSo.";
+    expect(splitBubbles(t)).toEqual(["Then:\n\n$$\na = b\n\n+ c\n$$", "So."]);
+  });
+  it("<details> stays whole", () => {
+    const t = "<details>\n<summary>More</summary>\n\nHidden text.\n\n</details>\n\nAfter.";
+    expect(splitBubbles(t)).toEqual(["<details>\n<summary>More</summary>\n\nHidden text.\n\n</details>", "After."]);
+  });
+  it("a list item after a list joins; one after a paragraph does not start a list with it", () => {
+    expect(splitBubbles("- a\n\n- b")).toEqual(["- a\n\n- b"]);
+  });
+});
 
 describe("splitBubbles", () => {
   it("splits at blank lines", () => {
@@ -71,4 +93,19 @@ describe("member colours read on the page", () => {
   const palette = ["#d97757", "#f5c542", "#9be37f", "#7fd8f5", "#a78bfa", "#ff66cc", "#ffffff", "#000000", "#222222", "#fdf6c3"];
   for (const [theme, paper] of Object.entries(papers))
     for (const c of palette) it(`${c} on ${theme}`, () => expect(memberInkContrast(c, paper)).toBeGreaterThanOrEqual(4.5));
+});
+
+describe("needsDivider across midnight", () => {
+  it("adds a divider when the calendar day changes, even 10 minutes later", () => {
+    const a = new Date(2026, 11, 13, 23, 55).getTime();
+    const b = new Date(2026, 11, 14, 0, 5).getTime();
+    expect(needsDivider(a, b)).toBe(true);
+    expect(needsDivider(a, a + 60_000)).toBe(false);
+  });
+});
+
+describe("plainPreview", () => {
+  it("drops markdown marks", () => {
+    expect(plainPreview("## Plan\n\n- **Do** the [thing](http://x.y)\n- `code` here")).toBe("Plan Do the thing code here");
+  });
 });

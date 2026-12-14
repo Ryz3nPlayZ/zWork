@@ -19,11 +19,14 @@ export function useMentionPicker({
   setValue,
   areaRef,
   members,
+  composing = false,
 }: {
   value: string;
   setValue: (v: string) => void;
   areaRef: RefObject<HTMLTextAreaElement>;
   members: CrewMember[];
+  /** The composer is mid-IME (an input method is choosing characters): keys belong to it. */
+  composing?: boolean;
 }): { menu: ReactNode; open: boolean; onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => boolean } {
   const [caretTick, setCaretTick] = useState(0);
   const [active, setActive] = useState(0);
@@ -66,7 +69,7 @@ export function useMentionPicker({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!open || e.nativeEvent.isComposing) return false;
+    if (!open || composing || e.nativeEvent.isComposing || e.keyCode === 229) return false;
     if (e.key === "ArrowDown") setActive((i) => (i + 1) % matches.length);
     else if (e.key === "ArrowUp") setActive((i) => (i - 1 + matches.length) % matches.length);
     else if (e.key === "Enter" || e.key === "Tab") pick(matches[Math.min(active, matches.length - 1)]);

@@ -210,3 +210,38 @@ test("a group chat's sidebar row shows its avatars and the latest words", async 
   await expect(page.getByTestId("group-row-preview").first()).toContainText("Pip: Pip Quick here.");
   await shot(page, testInfo, "sidebar row");
 });
+
+test("the hover bar sits beside a bubble, never over it, and my messages can be edited (900px)", async ({ page, request }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await openApp(page);
+  await startGroup(page, NAMES);
+  await send(page, "[e2e:who] hello group");
+  await expect(page.getByTestId("group-thread").getByText(/ here\.$/).first()).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await withHistory(page, request);
+  await page.reload();
+  await page.getByRole("button", { name: /Maxine Ops, Orla Notes, Pip Quick|hello group/ }).first().click();
+  const thread = page.getByTestId("group-thread");
+  await expect(thread).toBeVisible();
+
+  // A member's message: the bar appears on hover and does not cross the bubble.
+  const bubble = thread.getByText("First short paragraph.", { exact: true });
+  await bubble.hover();
+  const bar = page.getByRole("button", { name: "Regenerate" }).first().locator("xpath=..");
+  await expect(bar).toBeVisible();
+  const b = (await bubble.locator("xpath=ancestor::div[contains(@style,'border-radius')][1]").boundingBox())!;
+  const r = (await bar.boundingBox())!;
+  expect(r.x, "bar starts right of the bubble").toBeGreaterThanOrEqual(b.x + b.width - 0.5);
+  await expectInsideViewport(page, bar, "hover bar");
+  await shot(page, testInfo, "hover bar member");
+
+  // My message: Edit message is there, to the left of the bubble.
+  const mine = thread.getByText("thanks both", { exact: true });
+  await mine.hover();
+  const edit = page.getByRole("button", { name: "Edit message" }).last();
+  await expect(edit).toBeVisible();
+  const mb = (await mine.locator("xpath=ancestor::div[contains(@style,'border-radius')][1]").boundingBox())!;
+  const eb = (await edit.boundingBox())!;
+  expect(eb.x + eb.width, "edit sits left of the bubble").toBeLessThanOrEqual(mb.x + 0.5);
+  await shot(page, testInfo, "hover bar mine");
+});

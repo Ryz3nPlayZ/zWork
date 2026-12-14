@@ -8,31 +8,49 @@ type Rgb = [number, number, number];
 export const CLUSTER_GAP_MS = 15 * 60 * 1000;
 
 const LIST_ITEM = /^\s*([-*+•]|\d+[.)])\s/;
+const FENCE = /^\s*(```|~~~)/;
+const INDENTED = /^(\t| {2,})\S/;
 
 /**
- * A reply as separate short bubbles, split at blank lines. Fenced code stays in one piece, and a list or
- * table stays with the sentence that introduces it. Render only: the stored message is untouched.
+ * A reply as separate short bubbles, split at blank lines. Whatever markdown holds together stays together:
+ * fenced and indented code, $$ maths, <details>, a list with its indented continuations, a list or table with
+ * the sentence that introduces it. Render only: the stored message is untouched.
  */
 export function splitBubbles(text: string): string[] {
-  const lines = text.replace(/\r\n?/g, "\n").trim().split("\n");
+  const lines = text.replace(/\r\n?/g, "\n").replace(/^\n+/, "").trimEnd().split("\n");
   const chunks: string[] = [];
   let cur: string[] = [];
   let fence = false;
+  let math = false;
+  let details = 0;
   const flush = () => {
-    const t = cur.join("\n").trim();
-    if (t) chunks.push(t);
+    const t = cur.join("\n").replace(/^\n+/, "").trimEnd();
+    if (t.trim()) chunks.push(t);
     cur = [];
   };
-  for (const line of lines) {
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    if (!fence && line.trim() === "" && !/^\s*(```|~~~)/.test(line)) flush();
-    else cur.push(line);
-  }
+  const lastFilled = () => [...cur].reverse().find((l) => l.trim() !== "");
+  lines.forEach((line, i) => {
+    if (FENCE.test(line)) fence = !fence;
+    else if (!fence) {
+      if ((line.match(/\$\$/g) ?? []).length % 2 === 1) math = !math;
+      details += (line.match(/<details[\s>]/gi) ?? []).length - (line.match(/<\/details>/gi) ?? []).length;
+    }
+    if (line.trim() !== "" || fence || math || details > 0) {
+      cur.push(line);
+      return;
+    }
+    // A blank line: a break between bubbles unless the next line carries on the same block.
+    const next = lines.slice(i + 1).find((l) => l.trim() !== "");
+    const prev = lastFilled();
+    const inList = prev !== undefined && (LIST_ITEM.test(prev) || INDENTED.test(prev));
+    if (next !== undefined && (INDENTED.test(next) || (inList && LIST_ITEM.test(next)))) cur.push(line);
+    else flush();
+  });
   flush();
   const out: string[] = [];
   for (const chunk of chunks) {
     const prev = out[out.length - 1];
-    const joins = (LIST_ITEM.test(chunk) || chunk.startsWith("|") || chunk.startsWith(">") || /^\s*(```|~~~)/.test(chunk)) && prev !== undefined;
+    const joins = (LIST_ITEM.test(chunk) || chunk.startsWith("|") || chunk.startsWith(">") || chunk.startsWith("$$") || FENCE.test(chunk)) && prev !== undefined;
     const prevIsList = prev !== undefined && (LIST_ITEM.test(prev.split("\n").slice(-1)[0]) || prev.trimEnd().endsWith(":") || prev.startsWith("|") || prev.startsWith(">"));
     if (joins && prevIsList) out[out.length - 1] = `${prev}\n\n${chunk}`;
     // A heading belongs to what follows it.
@@ -56,9 +74,9 @@ export function dividerLabel(ts: number, now: number = Date.now()): string {
   return `${d.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}, ${time(d)}`;
 }
 
-/** Whether a time divider goes above a message: the first one, or a long quiet gap before it. */
+/** Whether a time divider goes above a message: the first one, a long quiet gap before it, or a new calendar day. */
 export function needsDivider(prevTs: number | null, ts: number): boolean {
-  return prevTs === null || ts - prevTs >= CLUSTER_GAP_MS;
+  return prevTs === null || ts - prevTs >= CLUSTER_GAP_MS || startOfDay(new Date(prevTs)) !== startOfDay(new Date(ts));
 }
 
 const channels = (v: string): Rgb => {
@@ -158,4 +176,15 @@ export interface GroupSlot {
   /** The page and ink colours as "r g b", so names and chips can be made to read. */
   paper: string;
   ink: string;
+}
+
+/** A message as one quiet line of plain words: markdown marks removed. For the sidebar preview. */
+export function plainPreview(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+•]|\d+[.)])\s+/gm, "")
+    .replace(/(\*\*|__|~~|[*_`])/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }

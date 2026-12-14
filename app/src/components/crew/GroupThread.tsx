@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CrewMember } from "../../lib/api";
 import type { Chat, Message } from "../../lib/store";
 import { useResolvedTheme } from "../../lib/theme";
@@ -14,6 +14,16 @@ function replyingIds(chat: Chat): string[] {
 }
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/** Today's date, kept current while the thread stays open, so "Today" never goes stale past midnight. */
+function useToday(): string {
+  const [day, setDay] = useState(() => new Date().toDateString());
+  useEffect(() => {
+    const t = setInterval(() => setDay(new Date().toDateString()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  return day;
+}
 
 /** "Max is replying", "Max and Pip are replying", "Max, Pip and Dara are replying". */
 function ReplyingLine({ names }: { names: { id: string; name: string; ink: string }[] }) {
@@ -48,9 +58,10 @@ export function GroupThread({
   members: CrewMember[];
   renderMessage: (m: Message, index: number, slot: GroupSlot) => ReactNode;
 }) {
-  useResolvedTheme(); // re-reads the colours when the theme changes
-  const paper = css("--paper");
-  const ink = css("--ink");
+  const theme = useResolvedTheme();
+  // Read the page colours when the theme changes, not on every render.
+  const { paper, ink } = useMemo(() => ({ paper: css("--paper"), ink: css("--ink") }), [theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  const today = useToday();
   // What was already here when the chat opened doesn't animate; only what arrives after.
   const initial = useRef<Set<string> | null>(null);
   if (!initial.current) initial.current = new Set(chat.messages.map((m) => m.id));
@@ -64,12 +75,12 @@ export function GroupThread({
     chat.messages.forEach((m, idx) => {
       if (m.role === "assistant" && m.parts.length === 0) return; // nothing to show yet
       const kind = (m.role as string) === "system" ? "system" : m.role === "user" ? "me" : "them";
-      const divider = kind !== "system" && needsDivider(prevTs, m.createdAt) ? dividerLabel(m.createdAt) : null;
+      const divider = kind !== "system" && needsDivider(prevTs, m.createdAt) ? dividerLabel(m.createdAt, Date.now()) : null;
       out.push({ m, idx, kind, who: kind === "them" ? m.speaker ?? "?" : kind, divider });
       if (m.createdAt) prevTs = m.createdAt;
     });
     return out;
-  }, [chat.messages]);
+  }, [chat.messages, today]);
 
   const replying = replyingIds(chat).flatMap((id) => byId.get(id) ?? []);
 
@@ -94,7 +105,8 @@ export function GroupThread({
             ink,
           };
           const old = cache.current.get(row.m.id);
-          // The same slot object when nothing about it changed, so earlier messages don't re-render on every streamed word.
+          // The same slot object when nothing about it changed. With the store reusing unchanged message objects, the memoised
+          // Message then skips earlier messages while a reply streams in.
           slot =
             old && old.side === next.side && old.member === next.member && old.members === next.members && old.first === next.first && old.last === next.last && old.arrive === next.arrive && old.paper === next.paper && old.ink === next.ink
               ? old
