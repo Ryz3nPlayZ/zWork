@@ -1,7 +1,7 @@
 /* Hallmark · genre: modern-minimal · macrostructure: Workbench · design-system: design.md · designed-as-app */
 
 import { memo, useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense } from "react";
-import { parseChartSpec } from "./finance/chartSpec";
+import { Visual, isVisualLang, splitVisuals } from "./Visuals";
 import { THINKING_WORDS, shuffled } from "../lib/thinkingWords";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -56,7 +56,6 @@ function localPath(href: string): string | null {
 
 // recharts is heavy; load it only when a reply actually contains a chart.
 const FinanceShow = lazy(() => import("./finance/FinanceShow").then((m) => ({ default: m.FinanceShow })));
-const ChartBlock = lazy(() => import("./finance/ChartBlock").then((m) => ({ default: m.ChartBlock })));
 
 function formatTime(ts: number): string {
   if (!ts) return "";
@@ -85,9 +84,9 @@ function CodeBlock({
   code: string;
 }) {
   const [copied, setCopied] = useState(false);
-  // Diagrams and pages open on their rendered view; people read the result, not the source.
+  // Pages open on their rendered view; people read the result, not the source.
   const [activeTab, setActiveTab] = useState<"code" | "preview">(() =>
-    ["mermaid", "html", "svg"].includes((language || "").toLowerCase()) ? "preview" : "code",
+    ["html", "svg"].includes((language || "").toLowerCase()) ? "preview" : "code",
   );
   const [runOutput, setRunOutput] = useState<{ stdout: string; stderr: string } | null>(null);
   const [running, setRunning] = useState(false);
@@ -103,8 +102,7 @@ function CodeBlock({
   }, [code]);
 
   const langLower = (language || "").toLowerCase();
-  const isMermaid = langLower === "mermaid";
-  const isPreviewable = ["html", "svg", "mermaid"].includes(langLower);
+  const isPreviewable = ["html", "svg"].includes(langLower);
   const isExecutable = ["javascript", "js", "python", "py"].includes(langLower);
   const hasPreviewTab = isPreviewable || isExecutable;
 
@@ -160,7 +158,7 @@ function CodeBlock({
                 className={cn(
                   "px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer",
                   activeTab === "code"
-                    ? "bg-accent/10 text-accent"
+                    ? "bg-ink/5 text-ink"
                     : "text-ink-muted hover:bg-paper hover:text-ink"
                 )}
               >
@@ -177,11 +175,11 @@ function CodeBlock({
                 className={cn(
                   "px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors cursor-pointer",
                   activeTab === "preview"
-                    ? "bg-accent/10 text-accent"
+                    ? "bg-ink/5 text-ink"
                     : "text-ink-muted hover:bg-paper hover:text-ink"
                 )}
               >
-                {isMermaid ? "Diagram" : isPreviewable ? "Preview" : "Run Output"}
+                {isPreviewable ? "Preview" : "Run Output"}
               </button>
             </div>
           )}
@@ -215,9 +213,7 @@ function CodeBlock({
         </SyntaxHighlighter>
       ) : (
         <div className="bg-paper p-4 overflow-auto min-h-[150px] max-h-[400px]">
-          {isMermaid ? (
-            <MermaidDiagram code={code} dark={resolvedTheme === "dark"} />
-          ) : isPreviewable ? (
+          {isPreviewable ? (
             <iframe
               srcDoc={
                 langLower === "svg"
@@ -273,41 +269,16 @@ function CodeBlock({
   );
 }
 
-let mermaidSeq = 0;
-
-/** Renders a ```mermaid block as SVG. Mermaid (~1 MB) loads on the first diagram only. */
-function MermaidDiagram({ code, dark }: { code: string; dark: boolean }) {
-  const [svg, setSvg] = useState("");
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    // Debounced: while a reply streams, the source changes every token and is invalid mid-way.
-    const t = setTimeout(async () => {
-      const { default: mermaid } = await import("mermaid");
-      mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "neutral", securityLevel: "strict" });
-      try {
-        if (!(await mermaid.parse(code, { suppressErrors: true }))) throw new Error("invalid");
-        const out = await mermaid.render(`zw-mermaid-${++mermaidSeq}`, code);
-        if (live) { setSvg(out.svg); setFailed(false); }
-      } catch {
-        if (live) setFailed(true);
-      }
-    }, 300);
-    return () => { live = false; clearTimeout(t); };
-  }, [code, dark]);
-
-  if (failed) return <p className="text-[12.5px] text-ink-muted">This diagram couldn't be drawn. The Code tab shows its source.</p>;
-  if (!svg) return <p className="text-[12.5px] text-ink-faint">Drawing the diagram…</p>;
-  // securityLevel "strict" runs mermaid's DOMPurify pass, so the SVG is safe to inject.
-  return <div className="flex justify-center [&_svg]:h-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: svg }} />;
-}
-
 // ---- Markdown renderer with KaTeX and code blocks ----
 export function AssistantMarkdown({
   content,
+  streaming,
 }: {
   content: string;
+  /** The reply is still arriving: a chart or diagram whose closing fence hasn't come yet shows a placeholder. */
+  streaming?: boolean;
 }) {
+  const openFenceAt = useMemo(() => (streaming ? openFenceStart(content) : -1), [content, streaming]);
   // Inline `path/to/file.xlsx` spans that exist on disk render as file chips.
   const candidates = useMemo(
     () => Array.from(new Set(Array.from(content.matchAll(/`([^`\n]+)`/g), (m) => m[1].trim()).filter(looksLikeFile))),
@@ -322,14 +293,14 @@ export function AssistantMarkdown({
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
       components={{
-        code({ className, children, ...props }) {
+        code({ className, children, node, ...props }) {
           const match = /language-([\w-]+)/.exec(className || "");
           const language = match ? match[1] : "";
           const codeStr = String(children).replace(/\n$/, "");
           // Detect block code (children will be multi-line or language is set)
-          if (language === "chart") {
-            const spec = parseChartSpec(codeStr);
-            if (spec) return <Suspense fallback={null}><ChartBlock spec={spec} /></Suspense>;
+          if (isVisualLang(language)) {
+            const at = node?.position?.start.offset ?? -1;
+            return <Visual lang={language} code={codeStr} open={openFenceAt >= 0 && at >= openFenceAt} />;
           }
           if (language === "finance-show") return <Suspense fallback={null}><FinanceShow code={codeStr} /></Suspense>;
           if (language || codeStr.includes("\n")) {
@@ -711,7 +682,7 @@ function NarrationBlock({ text, active }: { text: string; active?: boolean }) {
  *    characters at a steady pace, accelerating with the backlog so it never
  *    lags far behind the stream, and snapping to the full text once idle.
  */
-function TypewriterText({ text, active }: { text: string; active: boolean }) {
+function TypewriterText({ text, active, visuals }: { text: string; active: boolean; visuals?: boolean }) {
   const [shown, setShown] = useState(active ? 0 : text.length);
   const textRef = useRef(text);
   const shownRef = useRef(shown);
@@ -769,7 +740,30 @@ function TypewriterText({ text, active }: { text: string; active: boolean }) {
     };
   }, [active]);
 
-  return <span className="whitespace-pre-wrap">{text.slice(0, shown)}</span>;
+  if (!visuals) return <span className="whitespace-pre-wrap">{text.slice(0, shown)}</span>;
+  // A reply's charts and diagrams never show as raw JSON or mermaid source while it streams.
+  return (
+    <>
+      {splitVisuals(text.slice(0, shown)).map((seg, i) =>
+        seg.kind === "text" ? (
+          <span key={i} className="whitespace-pre-wrap">{seg.text}</span>
+        ) : (
+          <Visual key={i} lang={seg.lang} code={seg.code} open={seg.open} />
+        ),
+      )}
+    </>
+  );
+}
+
+/** Where a still-open ``` fence starts in streamed markdown, or -1 when every fence is closed. */
+function openFenceStart(md: string): number {
+  let open = -1;
+  let at = 0;
+  for (const line of md.split("\n")) {
+    if (/^ {0,3}```/.test(line)) open = open < 0 ? at : -1;
+    at += line.length + 1;
+  }
+  return open;
 }
 
 // ---- Main Message component ----
@@ -887,13 +881,13 @@ function MessageView({
             if (isStreamingPart && textEntries.length === 1) {
               return (
                 <div key={`text-${i}`} className={cn(idx > 0 && "mt-2")}>
-                  <TypewriterText text={trimmed} active />
+                  <TypewriterText text={trimmed} active visuals />
                 </div>
               );
             }
             return (
               <div key={`text-${i}`} className={cn(idx > 0 && "mt-2")}>
-                <AssistantMarkdown content={trimmed} />
+                <AssistantMarkdown content={trimmed} streaming={isStreamingPart} />
               </div>
             );
           })}

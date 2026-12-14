@@ -32,6 +32,7 @@ Light mode:
 - `--error-fg` 255 255 255
 - `--info` 59 130 246
 - `--info-fg` 255 255 255
+- `--chart-1..5` 58 109 176 · 200 96 42 · 35 151 124 · 168 125 12 · 138 92 192
 
 Dark mode:
 - `--paper`   22 22 24
@@ -57,12 +58,19 @@ Dark mode:
 - `--error-fg` 0 0 0
 - `--info` 96 165 250
 - `--info-fg` 0 0 0
+- `--chart-1..5` 91 147 221 · 224 118 60 · 47 179 147 · 186 140 42 · 168 133 224
 
 Note: the light-mode surface hierarchy deliberately inverts the usual order
 (OpenCode mirror rule in `app/src/index.css`): `paper-raised` is DARKER than
 `paper`, stepping toward the foreground instead of lighter, and `paper-sunken`
 is the lightest surface. The dark palette is a soft warm-neutral set, not pure
 black. `app/src/index.css` is the source of truth; the values above mirror it.
+
+Chart series (charts drawn in replies) use `--chart-1` to `--chart-5` in that
+fixed order: blue, terracotta, teal, ochre, violet. They were checked with a
+palette validator for colorblind separation of neighbours and 3:1 against
+`--paper` in both modes. They are not status colors, and status colors are
+never used as series. Every color scheme shares them.
 
 ### Color schemes
 Parchment remains the default and locked system palette. The Settings color-scheme

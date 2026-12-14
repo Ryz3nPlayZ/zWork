@@ -63,6 +63,15 @@
   --info: 59 130 246;
   --info-fg: 255 255 255;
 
+  /* Chart series, in this fixed order (blue, terracotta, teal, ochre, violet).
+     Checked with the dataviz palette validator against --paper: lightness band,
+     chroma, colorblind separation of neighbours, and 3:1 against the surface. */
+  --chart-1: 58 109 176;
+  --chart-2: 200 96 42;
+  --chart-3: 35 151 124;
+  --chart-4: 168 125 12;
+  --chart-5: 138 92 192;
+
   /* Alpha-overlay border color (OpenCode pattern). Light mode → black overlay;
      the border adapts to whatever surface it sits on instead of being a fixed
      harsh line. Alpha is applied at the utility layer (.border-edge etc.). */
@@ -101,6 +110,13 @@
   --error-fg: 0 0 0;
   --info: 96 165 250;
   --info-fg: 0 0 0;
+
+  /* Chart series: the same five hues, stepped for the dark surface. */
+  --chart-1: 91 147 221;
+  --chart-2: 224 118 60;
+  --chart-3: 47 179 147;
+  --chart-4: 186 140 42;
+  --chart-5: 168 133 224;
 
   /* Dark mode → white-overlay borders. */
   --border-overlay: 255 255 255;
