@@ -58,8 +58,9 @@ describe("mentions", () => {
     expect(findMention("hi @pip and", 11)).toBeNull();
   });
   it("filters and names members", () => {
-    expect(filterMembers(members, "ax").map((m) => m.id)).toEqual(["a"]);
-    expect(filterMembers(members, "p").map((m) => m.id)).toEqual(["b", "c", "a"]);
+    expect(filterMembers(members, "ma").map((m) => m.id)).toEqual(["a"]);
+    expect(filterMembers(members, "p").map((m) => m.id)).toEqual(["b", "c"])
+    expect(filterMembers(members, "ops").map((m) => m.id)).toEqual(["a"]);
     expect(mentionName(members[0], members)).toBe("Maxine");
     expect(mentionName(members[1], members)).toBe("Pip Quick");
   });

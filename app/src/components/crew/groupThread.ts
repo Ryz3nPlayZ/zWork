@@ -132,29 +132,12 @@ export function findMention(value: string, caret: number): { start: number; quer
   return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
 }
 
-/** Members that fit what was typed after "@": names starting with it first, then names containing it. */
+/** Members that fit what was typed after "@": a name (or any word of it) starting with it; the first name first. */
 export function filterMembers<T extends Mentionable>(members: T[], query: string): T[] {
   const q = query.toLowerCase();
   if (!q) return members;
-  const starts = members.filter((m) => m.name.toLowerCase().startsWith(q) || firstWord(m.name).toLowerCase().startsWith(q));
-  const rest = members.filter((m) => !starts.includes(m) && m.name.toLowerCase().includes(q));
-  return [...starts, ...rest];
-}
-
-/** Where a message sits in the thread, so its bubbles know their neighbours. */
-export interface GroupSlot {
-  /** "me" bubbles sit on the right; members on the left. */
-  side: "me" | "them";
-  /** The speaker, for a member's message (undefined when they have since left the crew). */
-  member?: CrewMember;
-  /** The group's members, for @mention chips. */
-  members: CrewMember[];
-  /** First and last message of a cluster of the same speaker. */
-  first: boolean;
-  last: boolean;
-  /** Arrived while the thread was open: it settles in once. */
-  arrive: boolean;
-  /** The page and ink colours as "r g b", so names and chips can be made to read. */
-  paper: string;
-  ink: string;
+  const words = (m: T) => m.name.toLowerCase().split(/\s+/);
+  const first = members.filter((m) => words(m)[0].startsWith(q));
+  const rest = members.filter((m) => !first.includes(m) && words(m).some((w) => w.startsWith(q)));
+  return [...first, ...rest];
 }
