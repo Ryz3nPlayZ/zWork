@@ -69,7 +69,7 @@ for (const dark of [false, true]) {
       go: async (page) => {
         await startA11yGroup(page);
         await send(page, "@A11y Helper [e2e:paras] hi");
-        await expect(page.getByText("Third and last one.")).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByTestId("group-thread").getByText("Third and last one.")).toBeVisible({ timeout: 30_000 });
         await waitForTurnEnd(page);
       },
     },
