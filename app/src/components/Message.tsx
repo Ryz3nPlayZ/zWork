@@ -25,7 +25,6 @@ import {
   GitFork,
   BookmarkPlus,
   ArrowRightLeft,
-  User,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { protectCurrency } from "../lib/markdown";
@@ -44,6 +43,7 @@ import { cardsIn, isCardPart } from "../lib/cards";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { AttachmentChip } from "./AttachmentChip";
 import { Lightbox } from "./Lightbox";
+import { memberInk, parseMentions, splitBubbles, type GroupSlot } from "./crew/groupThread";
 
 const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 // A Windows drive path as markdown hands it over: C:/… or C:\… (the backslash arrives as %5C).
@@ -779,6 +779,7 @@ function MessageView({
   streaming,
   activities,
   status,
+  group,
 }: {
   message: Msg;
   onRetry?: (messageId: string) => void;
@@ -790,6 +791,8 @@ function MessageView({
   streaming?: boolean;
   activities?: Activity[];
   status?: string;
+  /** Set only in a crew group chat: this message is drawn as chat bubbles instead. */
+  group?: GroupSlot;
 }) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
@@ -797,9 +800,6 @@ function MessageView({
   // against the right chat's gate endpoint.
   const chatId = useApp((s) => s.activeChatId) ?? undefined;
   const showWorkingPlaceholder = !isUser && !!streaming && message.parts.length === 0;
-  // A group chat shows who wrote each reply; a member who was removed from the crew still reads as "A former member".
-  const group = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
-  const speakerMember = useApp((s) => (message.speaker ? s.crew.find((m) => m.id === message.speaker) : undefined));
 
   // All hooks must run before any early return, or React throws error #300
   // ("Rendered fewer hooks than expected"). The textEntries useMemo below is
@@ -824,6 +824,26 @@ function MessageView({
     return null;
   }
 
+  if (group) {
+    return (
+      <GroupMessage
+        message={message}
+        slot={group}
+        streaming={!!streaming}
+        chatId={chatId}
+        onRetry={onRetry}
+        onBadResponse={onBadResponse}
+        onFork={onFork}
+        onSaveSkill={onSaveSkill}
+        copied={copied}
+        onCopied={() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1800);
+        }}
+      />
+    );
+  }
+
   if (isUser) {
     const attachments = message.attachments ?? [];
     return <UserBubble message={message} attachments={attachments} streaming={!!streaming} />;
@@ -845,7 +865,7 @@ function MessageView({
 
   return (
     <div className="group flex w-full gap-3 justify-start">
-      <AssistantMark orbState={streaming ? orbStateForParts(parts) : null} speaker={message.speaker} />
+      <AssistantMark orbState={streaming ? orbStateForParts(parts) : null} />
       <div className="min-w-0 flex-1 max-w-[min(92%,660px)]">
         {message.backupNote && (
           <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
@@ -853,16 +873,7 @@ function MessageView({
             <span className="min-w-0">{message.backupNote}</span>
           </p>
         )}
-        {group && (
-          <p className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-ink-soft">
-            <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full border border-line-strong bg-paper-sunken" style={speakerMember?.color ? { backgroundColor: speakerMember.color } : undefined} />
-            <span className="truncate">{speakerMember ? speakerMember.name : "A former member"}</span>
-          </p>
-        )}
-        <div className={cn(
-          "font-[family-name:var(--message-font)] text-[length:var(--message-size,15px)] leading-[1.7333] text-ink",
-          group && "w-fit max-w-full rounded-2xl rounded-tl-md border border-line bg-paper-raised px-3.5 py-2",
-        )}>
+        <div className="font-[family-name:var(--message-font)] text-[length:var(--message-size,15px)] leading-[1.7333] text-ink">
           {hasProcess && (
             <ProcessPanel
               parts={parts}
@@ -1086,20 +1097,16 @@ function hashLabel(s: string): number {
 /** The assistant's avatar slot: the thinking orb while a reply is in
  *  progress, the bare zWork logo once it is done. One fixed 28px slot so
  *  nothing shifts when the orb hands over to the logo. */
-function AssistantMark({ orbState, speaker }: { orbState: OrbState | null; speaker?: string }) {
+function AssistantMark({ orbState }: { orbState: OrbState | null }) {
   // A crew chat answers as that member: their avatar (it animates while working) stands in for orb and logo.
-  // In a group chat each reply carries its own speaker; one whose member was removed gets a plain placeholder.
   const member = useApp((s) => {
-    const id = speaker || (s.activeChatId ? s.chats[s.activeChatId]?.crewId : s.newChatCrewId);
+    const id = s.activeChatId ? s.chats[s.activeChatId]?.crewId : s.newChatCrewId;
     return id ? s.crew.find((m) => m.id === id) : undefined;
   });
-  const group = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
   return (
     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center" aria-hidden="true">
       {member ? (
         <CrewAvatar member={member} size={28} />
-      ) : group ? (
-        <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-paper-sunken text-ink-muted"><User className="h-3.5 w-3.5" /></span>
       ) : orbState ? (
         // The package's small presets draw sub-pixel dots that vanish at
         // inline scale; the denser 64px design shown at 32px stays legible.
@@ -1172,6 +1179,182 @@ function PermissionRecoveryCard({ message }: { message: string }) {
         >
           Set up desktop control
         </button>
+      </div>
+    </div>
+  );
+}
+
+
+// ---- Crew group chat: bubbles ----
+// Everything below draws a group chat's messages. Normal chats never reach it.
+
+/** Corner radius of a bubble in a stack: 18px, tighter (6px) on the side where it touches its neighbours. */
+function bubbleRadius(side: "me" | "them", pos: { first: boolean; last: boolean }): string {
+  const top = pos.first ? "18px" : "6px";
+  const bottom = pos.last ? "18px" : "6px";
+  return side === "them" ? `${top} 18px 18px ${bottom}` : `18px ${top} ${bottom} 18px`;
+}
+
+function GroupBubble({ slot, first, last, children, className }: { slot: GroupSlot; first: boolean; last: boolean; children: React.ReactNode; className?: string }) {
+  const color = slot.member?.color;
+  const style: React.CSSProperties = { borderRadius: bubbleRadius(slot.side, { first, last }) };
+  if (slot.side === "them") {
+    // The member's colour, kept quiet: a tint of the paper and a hairline, so the text on it stays ink.
+    style.backgroundColor = color ? `color-mix(in srgb, ${color} 13%, rgb(var(--paper-raised)))` : undefined;
+    style.borderColor = color ? `color-mix(in srgb, ${color} 30%, rgb(var(--line)))` : undefined;
+  }
+  return (
+    <div
+      style={style}
+      className={cn(
+        "w-fit min-w-0 max-w-full break-words px-3.5 py-2 text-[length:var(--message-size,15px)] leading-[1.55]",
+        // Code blocks inside a bubble: outer 18px minus the 8px gap.
+        "[&_pre]:rounded-[10px]",
+        slot.side === "me" ? "bg-ink text-paper" : "border border-line bg-paper-raised text-ink font-[family-name:var(--message-font)]",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** A member's mention in a sent message: their colour as a chip. */
+function MentionChip({ member, text, slot }: { member: { color: string }; text: string; slot: GroupSlot }) {
+  // Sent bubbles are ink, so the chip's text is made to read on ink.
+  const fg = memberInk(member.color, slot.ink);
+  return (
+    <span className="rounded-full px-1.5 py-px font-medium" style={{ color: fg, backgroundColor: `color-mix(in srgb, ${member.color} 28%, transparent)` }}>
+      {text}
+    </span>
+  );
+}
+
+function GroupMessage({
+  message,
+  slot,
+  streaming,
+  chatId,
+  onRetry,
+  onBadResponse,
+  onFork,
+  onSaveSkill,
+  copied,
+  onCopied,
+}: {
+  message: Msg;
+  slot: GroupSlot;
+  streaming: boolean;
+  chatId?: string;
+  onRetry?: (id: string) => void;
+  onBadResponse?: (id: string) => void;
+  onFork?: (id: string) => void;
+  onSaveSkill?: () => void;
+  copied: boolean;
+  onCopied: () => void;
+}) {
+  const arrive = slot.arrive ? "animate-bubble-in motion-reduce:animate-none" : "";
+
+  if (message.role === "user") {
+    const attachments = message.attachments ?? [];
+    const parts = parseMentions(message.content.trim(), slot.members);
+    return (
+      <div className={cn("sel-hug flex w-full flex-col items-end", arrive)}>
+        {attachments.length > 0 && (
+          <div className="mb-1 flex max-w-[78%] flex-wrap justify-end gap-2">
+            {attachments.map((a, i) => (
+              <AttachmentChip key={`${message.id}-att-${i}`} name={a.name} kind={a.kind} size={a.size} src={a.previewUrl ?? a.dataUrl} large />
+            ))}
+          </div>
+        )}
+        <div className="max-w-[min(78%,520px)] min-w-0">
+          <GroupBubble slot={slot} first={slot.first} last={slot.last} className="whitespace-pre-wrap">
+            <span className="sel-text">
+              {parts.map((p, i) => ("member" in p ? <MentionChip key={i} member={p.member} text={p.text} slot={slot} /> : <span key={i}>{p.text}</span>))}
+            </span>
+          </GroupBubble>
+        </div>
+      </div>
+    );
+  }
+
+  const parts = message.parts;
+  const lastPartIdx = parts.length - 1;
+  const hasProcess = parts.some((p) => p.kind === "thinking" || p.kind === "narration" || (p.kind === "tool" && !isCardPart(p)));
+  // Each text part becomes short bubbles, split at paragraph breaks.
+  const bubbles: { key: string; text: string; live: boolean }[] = [];
+  parts.forEach((part, i) => {
+    if (part.kind !== "text" || !part.text.trim()) return;
+    const chunks = splitBubbles(part.text);
+    chunks.forEach((text, k) => bubbles.push({ key: `${i}-${k}`, text, live: streaming && i === lastPartIdx && k === chunks.length - 1 }));
+  });
+  const extras = parts.some((p) => (p.kind === "tool" && p.tool === "generate_image") || p.kind === "permission_recovery") || (chatId && cardsIn(parts).length > 0);
+  const name = slot.member?.name ?? "A former member";
+  const ink = memberInk(slot.member?.color, slot.paper);
+
+  return (
+    <div className={cn("group relative flex w-full items-start gap-2.5", arrive)}>
+      <div className="mt-0.5 w-7 shrink-0" aria-hidden={!slot.first}>
+        {slot.first &&
+          (slot.member ? (
+            <CrewAvatar member={slot.member} size={28} />
+          ) : (
+            <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-paper-sunken text-[12px] font-semibold text-ink-muted">?</span>
+          ))}
+      </div>
+      <div className="flex min-w-0 max-w-[min(78%,560px)] flex-col items-start gap-0.5">
+        {slot.first && (
+          <p className="mb-0.5 truncate text-[12px] font-semibold leading-4" style={{ color: ink }}>
+            {name}
+          </p>
+        )}
+        {message.backupNote && (
+          <p className="mb-1 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
+            <ArrowRightLeft className="mt-[3px] h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0">{message.backupNote}</span>
+          </p>
+        )}
+        {hasProcess && (
+          <div className="mb-1 w-full text-[length:var(--message-size,15px)]">
+            <ProcessPanel parts={parts} streaming={streaming} lastPartIdx={lastPartIdx} chatId={chatId} messageId={message.id} />
+          </div>
+        )}
+        {bubbles.map((b, i) => (
+          <GroupBubble key={b.key} slot={slot} first={slot.first && i === 0} last={slot.last && i === bubbles.length - 1 && !extras}>
+            {b.live ? <TypewriterText text={b.text} active /> : <AssistantMarkdown content={b.text} />}
+          </GroupBubble>
+        ))}
+        {extras && (
+          <div className="mt-1 w-full">
+            {parts.map((p) => (p.kind === "tool" && p.tool === "generate_image" ? <ImageCard key={`img-${p.id}`} part={p} /> : null))}
+            {chatId && cardsIn(parts).map((p) => <ActionCard key={`card-${p.card.id}`} card={p.card} chatId={chatId} />)}
+            {parts.filter((p): p is Extract<MessagePart, { kind: "permission_recovery" }> => p.kind === "permission_recovery").map((r) => <PermissionRecoveryCard key={r.id} message={r.message} />)}
+          </div>
+        )}
+        {!streaming && (
+          <div className="absolute right-0 top-0 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-paper-raised p-0.5 opacity-0 shadow-xs transition-opacity duration-[140ms] ease-out focus-within:opacity-100 group-hover:opacity-100">
+            <IconButton
+              icon={copied ? <CheckIcon className="h-3.5 w-3.5 text-success" /> : <Copy />}
+              label={copied ? "Copied" : "Copy"}
+              size="sm"
+              onClick={() => {
+                navigator.clipboard.writeText(message.content).catch(() => {});
+                onCopied();
+              }}
+            />
+            <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry?.(message.id)} />
+            <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
+            {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
+            <IconButton
+              icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
+              label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
+              size="sm"
+              active={message.feedback === "bad"}
+              onClick={() => onBadResponse?.(message.id)}
+            />
+            <span className="ml-1 shrink-0 whitespace-nowrap text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,0 +1,160 @@
+// Pure helpers for the group chat thread: bubbles, dividers, member colours, @mentions.
+import type { CrewMember } from "../../lib/api";
+import { contrast, hexToRgb, isHex, readableText } from "../../lib/themes/custom";
+
+type Rgb = [number, number, number];
+
+/** Messages further apart than this start a new cluster, under a time divider. */
+export const CLUSTER_GAP_MS = 15 * 60 * 1000;
+
+const LIST_ITEM = /^\s*([-*+•]|\d+[.)])\s/;
+
+/**
+ * A reply as separate short bubbles, split at blank lines. Fenced code stays in one piece, and a list or
+ * table stays with the sentence that introduces it. Render only: the stored message is untouched.
+ */
+export function splitBubbles(text: string): string[] {
+  const lines = text.replace(/\r\n?/g, "\n").trim().split("\n");
+  const chunks: string[] = [];
+  let cur: string[] = [];
+  let fence = false;
+  const flush = () => {
+    const t = cur.join("\n").trim();
+    if (t) chunks.push(t);
+    cur = [];
+  };
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    if (!fence && line.trim() === "" && !/^\s*(```|~~~)/.test(line)) flush();
+    else cur.push(line);
+  }
+  flush();
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    const prev = out[out.length - 1];
+    const joins = (LIST_ITEM.test(chunk) || chunk.startsWith("|") || chunk.startsWith(">") || /^\s*(```|~~~)/.test(chunk)) && prev !== undefined;
+    const prevIsList = prev !== undefined && (LIST_ITEM.test(prev.split("\n").slice(-1)[0]) || prev.trimEnd().endsWith(":") || prev.startsWith("|") || prev.startsWith(">"));
+    if (joins && prevIsList) out[out.length - 1] = `${prev}\n\n${chunk}`;
+    // A heading belongs to what follows it.
+    else if (prev !== undefined && /^#{1,6}\s/.test(prev) && !prev.includes("\n")) out[out.length - 1] = `${prev}\n\n${chunk}`;
+    else out.push(chunk);
+  }
+  return out.length ? out : [""];
+}
+
+const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+/** "Today 3:42 PM", "Yesterday 9:10 AM", "Mon 3:42 PM", "Dec 3, 3:42 PM". */
+export function dividerLabel(ts: number, now: number = Date.now()): string {
+  const d = new Date(ts);
+  const days = Math.round((startOfDay(new Date(now)) - startOfDay(d)) / 86_400_000);
+  if (days <= 0) return `Today ${time(d)}`;
+  if (days === 1) return `Yesterday ${time(d)}`;
+  if (days < 7) return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time(d)}`;
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return `${d.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}, ${time(d)}`;
+}
+
+/** Whether a time divider goes above a message: the first one, or a long quiet gap before it. */
+export function needsDivider(prevTs: number | null, ts: number): boolean {
+  return prevTs === null || ts - prevTs >= CLUSTER_GAP_MS;
+}
+
+const channels = (v: string): Rgb => {
+  const [r = 0, g = 0, b = 0] = v.trim().split(/\s+/).map(Number);
+  return [r, g, b];
+};
+
+/**
+ * A member's colour as text on the page: their own hue, nudged toward the ink until it reads at 4.5:1.
+ * `paper` is the page colour as "r g b" (the `--paper` token).
+ */
+export function memberInk(color: string | undefined, paper: string): string {
+  const base = color && isHex(color) ? hexToRgb(color) : ([110, 106, 96] as Rgb);
+  const [r, g, b] = readableText(channels(paper), base);
+  return `rgb(${r} ${g} ${b})`;
+}
+
+/** The contrast the name colour reaches on the page, for tests. */
+export function memberInkContrast(color: string, paper: string): number {
+  const [r, g, b] = readableText(channels(paper), hexToRgb(color));
+  return contrast(channels(paper), [r, g, b]);
+}
+
+export interface Mentionable { id: string; name: string }
+export type MentionPart<T extends Mentionable = Mentionable> = { text: string } | { member: T; text: string };
+
+const firstWord = (name: string) => name.trim().split(/\s+/)[0] ?? "";
+const isWordChar = (c: string | undefined) => !!c && /[\p{L}\p{N}_-]/u.test(c);
+
+/** What to type after "@" for this member: their first name, or the full name when two share it. */
+export function mentionName(member: Mentionable, all: Mentionable[]): string {
+  const first = firstWord(member.name);
+  return all.some((m) => m.id !== member.id && firstWord(m.name).toLowerCase() === first.toLowerCase()) ? member.name.trim() : first;
+}
+
+/** Which member an "@name" at the start of `rest` means: the full name, else the first word, as the backend reads it. */
+function memberAt<T extends Mentionable>(rest: string, members: T[]): { member: T; len: number } | null {
+  const lower = rest.toLowerCase();
+  for (const m of members) {
+    const full = m.name.trim();
+    if (full.includes(" ") && lower.startsWith(full.toLowerCase()) && !isWordChar(rest[full.length])) return { member: m, len: full.length };
+  }
+  let n = 0;
+  while (isWordChar(rest[n])) n++;
+  if (!n) return null;
+  const word = lower.slice(0, n);
+  const m = members.find((x) => firstWord(x.name).toLowerCase() === word);
+  return m ? { member: m, len: n } : null;
+}
+
+/** A sent message as text and mention chips: "@Pip what do you think?" starts with Pip's chip. */
+export function parseMentions<T extends Mentionable>(text: string, members: T[]): MentionPart<T>[] {
+  const parts: MentionPart<T>[] = [];
+  let last = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "@" || (i > 0 && isWordChar(text[i - 1]))) continue;
+    const hit = memberAt(text.slice(i + 1), members);
+    if (!hit) continue;
+    if (i > last) parts.push({ text: text.slice(last, i) });
+    parts.push({ member: hit.member, text: text.slice(i, i + 1 + hit.len) });
+    last = i + 1 + hit.len;
+    i = last - 1;
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}
+
+/** The "@partial" right before the caret, if the caret is in one: where it starts and what was typed after "@". */
+export function findMention(value: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([\p{L}\p{N}_-]*)$/u.exec(value.slice(0, caret));
+  return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
+}
+
+/** Members that fit what was typed after "@": names starting with it first, then names containing it. */
+export function filterMembers<T extends Mentionable>(members: T[], query: string): T[] {
+  const q = query.toLowerCase();
+  if (!q) return members;
+  const starts = members.filter((m) => m.name.toLowerCase().startsWith(q) || firstWord(m.name).toLowerCase().startsWith(q));
+  const rest = members.filter((m) => !starts.includes(m) && m.name.toLowerCase().includes(q));
+  return [...starts, ...rest];
+}
+
+/** Where a message sits in the thread, so its bubbles know their neighbours. */
+export interface GroupSlot {
+  /** "me" bubbles sit on the right; members on the left. */
+  side: "me" | "them";
+  /** The speaker, for a member's message (undefined when they have since left the crew). */
+  member?: CrewMember;
+  /** The group's members, for @mention chips. */
+  members: CrewMember[];
+  /** First and last message of a cluster of the same speaker. */
+  first: boolean;
+  last: boolean;
+  /** Arrived while the thread was open: it settles in once. */
+  arrive: boolean;
+  /** The page and ink colours as "r g b", so names and chips can be made to read. */
+  paper: string;
+  ink: string;
+}

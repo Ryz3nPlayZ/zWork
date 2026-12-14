@@ -40,12 +40,14 @@ import {
 import { cn } from "../lib/cn";
 import { GlideGroup } from "./Glide";
 import { hasTrafficLights, modShortcut } from "../lib/platform";
-import { api, IS_WEB, type ApiChatSummary, type Project } from "../lib/api";
+import { api, IS_WEB, type ApiChatSummary, type CrewMember, type Project } from "../lib/api";
 import { fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
 import { nativeVibrancySupported, useTranslucencyPref } from "../lib/translucency";
 import { Logo } from "./Logo";
 import { IconButton } from "./IconButton";
 import { CrewAvatar } from "./crew/CrewAvatar";
+import { memberInk } from "./crew/groupThread";
+import { useResolvedTheme } from "../lib/theme";
 import { friendlyPath } from "./ProjectView";
 import { useApp, bucketFor, type ChatBucket } from "../lib/store";
 
@@ -681,6 +683,37 @@ function ProjectPane({ project }: { project: Project }) {
 
 // ---- Chat rows ----
 
+/** A group chat's row: the members' stacked avatars, the title and "Max: the latest words". */
+function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map<string, CrewMember> }) {
+  useResolvedTheme();
+  const members = (chat.crew_ids ?? []).flatMap((id) => crewById.get(id) ?? []);
+  const shown = members.slice(0, 3);
+  const speaker = chat.last_speaker ? crewById.get(chat.last_speaker) : undefined;
+  const text = (chat.last_preview ?? chat.preview ?? "").trim();
+  const who = chat.last_speaker === "" ? "You" : speaker?.name.split(/\s+/)[0];
+  const sidebar = getComputedStyle(document.documentElement).getPropertyValue("--paper-sidebar").trim();
+  return (
+    <>
+      <span className="flex shrink-0 -space-x-2" aria-hidden="true">
+        {shown.map((m) => (
+          <span key={m.id} className="rounded-full ring-2 ring-paper-sidebar">
+            <CrewAvatar member={m} size={20} />
+          </span>
+        ))}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{chat.title}</span>
+        {text && (
+          <span data-testid="group-row-preview" className="block truncate text-[11.5px] font-normal text-ink-muted">
+            {who && <span className="font-medium" style={{ color: speaker ? memberInk(speaker.color, sidebar) : undefined }}>{who}: </span>}
+            {text}
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
 function ChatList({ chats, showProjectTag = false }: { chats: ApiChatSummary[]; showProjectTag?: boolean }) {
   const crew = useApp((s) => s.crew);
   const crewById = useMemo(() => new Map(crew.map((m) => [m.id, m])), [crew]);
@@ -724,8 +757,14 @@ function ChatList({ chats, showProjectTag = false }: { chats: ApiChatSummary[]; 
                 isActive && "font-semibold text-ink",
               )}
             >
-              {member && <CrewAvatar member={member} size={18} className="shrink-0" />}
-              <span className="truncate">{c.title}</span>
+              {c.crew_ids?.length ? (
+                <GroupRowLabel chat={c} crewById={crewById} />
+              ) : (
+                <>
+                  {member && <CrewAvatar member={member} size={18} className="shrink-0" />}
+                  <span className="truncate">{c.title}</span>
+                </>
+              )}
             </button>
             {showProjectTag && proj && (
               <button
