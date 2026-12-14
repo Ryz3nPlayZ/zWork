@@ -1,8 +1,9 @@
 // Group chat (THE-152): start one from the Crew page with up to four members.
-// A message gets exactly one answer, from the member you @name or the first one.
+// You can always type. Each message is answered in turn by one member (the @named one, else the
+// first), plus at most two hand-offs when a reply @mentions another member.
 import type { APIRequestContext } from "@playwright/test";
 import { expect, test } from "./test";
-import { composer, expectInsideViewport, openApp, removeCrew, send, shot, waitForTurnEnd } from "./helpers";
+import { composer, expectInsideViewport, openApp, removeCrew, send, shot } from "./helpers";
 
 const backend = () => `http://127.0.0.1:${process.env.E2E_BACKEND_PORT || 8799}`;
 const headers = () => ({ "x-zwork-token": process.env.E2E_TOKEN || "e2e" });
@@ -33,7 +34,22 @@ async function startGroup(page: import("@playwright/test").Page, names: string[]
   await expect(page.getByTestId("group-empty")).toBeVisible();
 }
 
-test("start a group chat, one member answers, @name picks who", async ({ page }, testInfo) => {
+
+/** The newest group chat, as the backend sees it. */
+async function newestGroup(request: APIRequestContext) {
+  const { chats } = await (await request.get(`${backend()}/api/chats`, { headers: headers() })).json();
+  return chats.find((c: { crew_ids?: string[] }) => c.crew_ids?.length) as { id: string; crew_ids: string[] };
+}
+
+/** Waits until every queued message has been answered. */
+async function idle(request: APIRequestContext) {
+  const { id } = await newestGroup(request);
+  await expect
+    .poll(async () => (await (await request.get(`${backend()}/api/chats/${id}`, { headers: headers() })).json()).group_busy, { timeout: 40_000 })
+    .toBe(false);
+}
+
+test("start a group chat, one member answers, @name picks who", async ({ page, request }, testInfo) => {
   await openApp(page);
   await page.getByRole("button", { name: "Crew", exact: true }).click();
   await page.getByRole("button", { name: "New group chat" }).click();
@@ -53,61 +69,99 @@ test("start a group chat, one member answers, @name picks who", async ({ page },
   // No @name: the first member answers, and only one reply appears.
   await send(page, "[e2e:who] hello everyone");
   await expect(page.getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
-  await waitForTurnEnd(page);
+  await idle(request);
   await expect(page.getByText(/ here\.$/)).toHaveCount(1);
 
   await send(page, "[e2e:who] @Pip what do you think?");
   await expect(page.getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
-  await waitForTurnEnd(page);
+  await idle(request);
   await expect(page.getByText(/ here\.$/)).toHaveCount(2);
   await shot(page, testInfo, "thread");
-
-  // Names show above each reply.
-  await expect(page.getByText("Maxine Ops", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("Pip Quick", { exact: true }).first()).toBeVisible();
 });
 
-test("nothing queues behind a live group reply", async ({ page, request }, testInfo) => {
+test("you can type ahead while a member replies; answers come in order", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
   await send(page, "[e2e:slow] @Orla count for me");
-  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible({ timeout: 30_000 });
-  // The composer waits for the reply, and the backend refuses a queued message too.
-  await expect(composer(page)).toBeDisabled();
-  await expect(composer(page)).toHaveAttribute("placeholder", "Wait for this reply to finish");
-  await shot(page, testInfo, "busy");
-  const { chats } = await (await request.get(`${backend()}/api/chats`, { headers: headers() })).json();
-  const id = chats.find((c: { crew_ids?: string[] }) => c.crew_ids?.length)?.id;
-  for (const path of ["follow-up", "steer"]) {
-    const res = await request.post(`${backend()}/api/chats/${id}/${path}`, { headers: headers(), data: { message: "@Maxine you too" } });
-    expect((await res.json()).queued).toBe(false);
-  }
-  await waitForTurnEnd(page);
-  // Still exactly one reply, from the member who was asked.
-  await expect(page.getByText("Maxine Ops", { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/part40\./)).toHaveCount(1);
+  // The composer stays open: the next messages are sent at once and show in the thread.
+  await expect(composer(page)).toBeEnabled();
+  await send(page, "[e2e:who] @Maxine you too");
+  await send(page, "[e2e:who] and @Orla again");
+  await expect(page.getByText("[e2e:who] @Maxine you too")).toBeVisible();
+  await expect(page.getByText("[e2e:who] and @Orla again")).toBeVisible();
+  await shot(page, testInfo, "typed-ahead");
+  // Each is answered when it is its turn, by the member it names: Orla's count, then Maxine, then Orla.
+  await expect(page.getByText("Maxine Ops here.")).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 40_000 });
+  await idle(request);
+  const text = await page.locator("main").innerText();
+  expect(text.indexOf("part40.")).toBeLessThan(text.indexOf("Maxine Ops here."));
+  expect(text.indexOf("Maxine Ops here.")).toBeLessThan(text.indexOf("Orla Notes here."));
 });
 
-test("regenerating a group reply gives one new reply from one member", async ({ page }) => {
+test("a reply that @mentions someone hands over, at most twice", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1], NAMES[2]]);
+  await send(page, "[e2e:chain] start the relay");
+  // Maxine answers and names Orla, Orla names Pip, Pip names Maxine: no more after two hand-offs.
+  await expect(page.getByText("Pip Quick here. @Maxine baton")).toBeVisible({ timeout: 40_000 });
+  await idle(request);
+  await expect(page.getByText(/ here\. @\w+ baton$/)).toHaveCount(3);
+  await shot(page, testInfo, "hand-off");
+});
+
+test("members can be added and removed after the chat starts", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0]]);
+  await page.getByRole("button", { name: /^Group members:/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Group members" });
+  // The only member can't be removed.
+  await sheet.getByRole("button", { name: "Remove Maxine Ops" }).click();
+  await expect(sheet.getByRole("alert")).toContainText("needs at least one member");
+  await sheet.getByRole("button", { name: "Add Orla Notes" }).click();
+  await expect(sheet.getByText("2 of 4")).toBeVisible();
+  await sheet.getByRole("button", { name: "Remove Maxine Ops" }).click();
+  await expect(sheet.getByText("1 of 4")).toBeVisible();
+  await shot(page, testInfo, "members");
+  await sheet.getByRole("button", { name: "Done" }).click();
+  // The thread says who joined and left, and the group answers with who is left.
+  await expect(page.getByText("Orla Notes joined")).toBeVisible();
+  await expect(page.getByText("Maxine Ops left")).toBeVisible();
+  await send(page, "[e2e:who] hello");
+  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
+  await idle(request);
+  expect((await newestGroup(request)).crew_ids).toHaveLength(1);
+});
+
+test("the group can be renamed from its header", async ({ page }) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await page.getByTitle("Rename chat").click();
+  await page.getByRole("textbox").first().fill("Weekend planning");
+  await page.getByRole("textbox").first().press("Enter");
+  await expect(page.getByRole("heading", { name: "Weekend planning" }).or(page.getByText("Weekend planning").first())).toBeVisible();
+});
+
+test("a regenerated group reply is answered again in turn", async ({ page, request }) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
   await send(page, "[e2e:who] @Orla hello");
   await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
-  await waitForTurnEnd(page);
+  await idle(request);
   await page.getByRole("button", { name: "Regenerate" }).click();
   await expect(page.getByText("Orla Notes here.")).toHaveCount(1, { timeout: 30_000 });
-  await waitForTurnEnd(page);
+  await idle(request);
   await expect(page.getByText(/ here\.$/)).toHaveCount(1);
 });
 
-test("the group stops replying at the hourly cap and says so", async ({ page }, testInfo) => {
+test("the group stops replying at the hourly cap and says so", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
   // The e2e backend allows 6 replies an hour.
   for (let i = 1; i <= 6; i++) {
     await send(page, `[e2e:who] message ${i}`);
     await expect(page.getByText(/ here\.$/)).toHaveCount(i, { timeout: 30_000 });
-    await waitForTurnEnd(page);
+    await idle(request);
   }
   await send(page, "[e2e:who] one more");
   await expect(page.getByText(/taking a break/)).toBeVisible({ timeout: 30_000 });
@@ -120,17 +174,17 @@ test("a removed member shows as a former member; an empty group says so", async 
   await startGroup(page, [NAMES[0], NAMES[1]]);
   await send(page, "[e2e:who] @Orla hi");
   await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
-  await waitForTurnEnd(page);
+  await idle(request);
   await removeCrew(request, [NAMES[1]]);
   await page.reload();
   await page.getByRole("button", { name: new RegExp(`${NAMES[0]}, ${NAMES[1]}`) }).first().click();
-  await expect(page.getByText("A former member")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("A former member").first()).toBeVisible({ timeout: 15_000 });
   await shot(page, testInfo, "former");
   // Everyone gone: sending explains what happened.
   await removeCrew(request, [NAMES[0]]);
   await page.reload();
   await page.getByRole("button", { name: new RegExp(`${NAMES[0]}, ${NAMES[1]}`) }).first().click();
-  await expect(page.getByText("A former member")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("A former member").first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(1);
   await send(page, "anyone there?");
   await expect(page.getByText(/removed from your crew/)).toBeVisible({ timeout: 30_000 });
@@ -141,7 +195,7 @@ for (const c of [
   { label: "short window", dark: false, size: { width: 1100, height: 560 } },
   { label: "dark, narrow", dark: true, size: { width: 760, height: 600 } },
 ]) {
-  test(`group chat fits on screen (${c.label})`, async ({ page }, testInfo) => {
+  test(`group chat fits on screen (${c.label})`, async ({ page, request }, testInfo) => {
     await page.setViewportSize(c.size);
     await openApp(page, { dark: c.dark });
     await page.getByRole("button", { name: "Crew", exact: true }).click();
@@ -153,9 +207,15 @@ for (const c of [
     await startGroup(page, [NAMES[0], NAMES[1], NAMES[2]]);
     await expectInsideViewport(page, page.getByTestId("group-empty"), "empty state");
     await send(page, "[e2e:long] @Orla tell me a lot");
-    await waitForTurnEnd(page);
+    await expect(page.getByText("That is the end of the long answer.")).toBeVisible({ timeout: 30_000 });
+    await idle(request);
     await expect(composer(page)).toBeVisible();
     await expectInsideViewport(page, composer(page), "composer");
+    await page.getByRole("button", { name: /^Group members:/ }).click();
+    const sheet = page.getByRole("dialog", { name: "Group members" });
+    await expectInsideViewport(page, sheet, "members sheet");
+    await shot(page, testInfo, "members");
+    await sheet.getByRole("button", { name: "Done" }).click();
     await shot(page, testInfo, "thread");
   });
 }

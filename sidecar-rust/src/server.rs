@@ -835,6 +835,9 @@ pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
+            // Group chat: which members are replying now (the app shows it and keeps asking).
+            body["replying"] = json!(crate::crewgroup::replying(&chat_id));
+            body["group_busy"] = json!(crate::crewgroup::busy(&chat_id));
             // Where in the live stream the saved text ends (-1: before the first
             // event): the app follows the run after that, so no piece is lost or shown twice.
             if let Some(live) = &live {
@@ -956,29 +959,19 @@ fn queue_outcome_json<T: serde::Serialize>(outcome: crate::agent::run_state::Que
     }
 }
 
-/// A group chat's messages each need their own speaker and cap check, so none may join a live reply.
-fn group_no_queue(chat_id: &str) -> Option<Json<Value>> {
-    chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty()).map(|_| {
-        Json(json!({ "queued": false, "reason": "error", "error": "Someone in this group is still replying. Wait for them to finish, then send your message again." }))
-    })
-}
-
 /// Steer the live run (message joins the current operation at its next
 /// checkpoint).
 pub async fn steer_chat(Path(chat_id): Path<String>, Json(req): Json<QueueMessageRequest>) -> impl IntoResponse {
-    if let Some(no) = group_no_queue(&chat_id) { return no; }
     queue_outcome_json(crate::agent::run_state::steer(&chat_id, &req.message).await)
 }
 
 /// Queue a follow-up message for when the live run finishes.
 pub async fn follow_up_chat(Path(chat_id): Path<String>, Json(req): Json<QueueMessageRequest>) -> impl IntoResponse {
-    if let Some(no) = group_no_queue(&chat_id) { return no; }
     queue_outcome_json(crate::agent::run_state::queue_follow_up(&chat_id, &req.message).await)
 }
 
 /// Queue a whole next run.
 pub async fn next_run_chat(Path(chat_id): Path<String>, Json(req): Json<QueueMessageRequest>) -> impl IntoResponse {
-    if let Some(no) = group_no_queue(&chat_id) { return no; }
     queue_outcome_json(crate::agent::run_state::queue_next_run(&chat_id, &req.message).await)
 }
 
@@ -1029,47 +1022,71 @@ pub async fn chat_run_live(
     Sse::new(mapped).keep_alive(axum::response::sse::KeepAlive::default())
 }
 
+/// The settings a group chat's queued turns run with, from the latest send.
+fn group_ctx(req: &ChatStreamRequest) -> crate::crewgroup::SendCtx {
+    crate::crewgroup::SendCtx {
+        model_id: req.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| {
+            let saved = crate::settings::load().default_model;
+            if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+        }),
+        project_id: req.project_id.clone().unwrap_or_default(),
+        plan_mode: req.plan_mode,
+        auto_approve: req.auto_approve_destructive,
+        artifact_mode: req.artifact_mode,
+        web_search: req.web_search_enabled,
+        effort: req.effort.clone().filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
+    }
+}
+
+/// Send a message in a group chat. Never waits: the row is saved and an answer is queued.
+pub async fn group_send(Path(chat_id): Path<String>, Json(req): Json<ChatStreamRequest>) -> impl IntoResponse {
+    if chatstore::get(&chat_id).filter(|c| !c.crew_ids.is_empty()).is_none() {
+        return Json(json!({ "error": "This isn't a group chat." }));
+    }
+    match crate::crewgroup::send(&chat_id, &req.message, group_ctx(&req)) {
+        Some(row) => Json(json!({ "message": row })),
+        None => Json(json!({ "error": "Chat not found" })),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AddMemberRequest {
+    pub crew_id: String,
+}
+
+/// Add a crew member to a group chat.
+pub async fn add_group_member(Path(chat_id): Path<String>, Json(req): Json<AddMemberRequest>) -> impl IntoResponse {
+    match crate::crewgroup::add_member(&chat_id, &req.crew_id) {
+        Ok(chat) => Json(json!(chat)),
+        Err(error) => Json(json!({ "error": error })),
+    }
+}
+
+/// Take a member out of a group chat.
+pub async fn remove_group_member(Path((chat_id, crew_id)): Path<(String, String)>) -> impl IntoResponse {
+    match crate::crewgroup::remove_member(&chat_id, &crew_id) {
+        Ok(chat) => Json(json!(chat)),
+        Err(error) => Json(json!({ "error": error })),
+    }
+}
+
 // SSE Chat Stream Endpoint
 pub async fn chat_stream_route(
     Json(req): Json<ChatStreamRequest>,
 ) -> axum::response::Response {
-    // A crew group chat: one member answers, chosen here; the hourly cap stops the rest.
-    let is_group = req.chat_id.as_deref().and_then(chatstore::get).is_some_and(|c| !c.crew_ids.is_empty());
-    let mut group_note: Option<String> = None;
-    let mut speaker_head: Option<Value> = None;
-    let mut speaker_id: Option<String> = None;
+    // A group chat: the message is a row at once and an answer is queued (see crewgroup).
     if let Some(chat) = req.chat_id.as_deref().and_then(chatstore::get).filter(|c| !c.crew_ids.is_empty()) {
         let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
-        let stop = |text: String| {
-            let events = vec![json!({ "type": "error", "text": text }), json!({ "type": "end" })];
-            Sse::new(futures_util::stream::iter(events).map(wire)).into_response()
-        };
-        // Members taken out of the crew since the chat began no longer answer.
-        let members: Vec<crate::crewstore::CrewMember> =
-            chat.crew_ids.iter().filter_map(|id| crate::crewstore::get(id)).collect();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        if members.is_empty() {
-            return stop("Everyone in this group chat has been removed from your crew. Start a new group chat from the Crew page.".into());
-        }
-        if let Some(minutes) = crate::crewgroup::minutes_until_next_reply(&chat.messages, now, crate::crewgroup::replies_per_hour()) {
-            return stop(crate::crewgroup::cap_message(minutes));
-        }
-        // A group message needs its own speaker and its own cap check, so it can't join a run
-        // that's still going (the queue below would hand it to whoever is talking now).
-        if crate::agent::run_state::live_run(&chat.id).is_some() {
-            return stop("Someone in this group is still replying. Wait for them to finish, then send your message again.".into());
-        }
-        let speaker = &members[crate::crewgroup::pick_speaker(&members, &req.message).unwrap_or(0)];
-        speaker_id = Some(speaker.id.clone());
-        group_note = Some(crate::crewgroup::style_note(speaker, &members));
-        speaker_head = Some(json!({ "type": "speaker", "crew_id": speaker.id }));
+        crate::crewgroup::send(&chat.id, &req.message, group_ctx(&req));
+        let events = vec![json!({ "type": "chat", "id": chat.id, "title": chat.title }), json!({ "type": "end" })];
+        return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
     }
 
     // One run per chat: a message for a chat whose run is still going (a second
     // window, a send racing a reload) joins that run's queue instead of starting
     // a parallel run on the same history. The client then keeps watching the run.
     // shortcut: attachments still start a new run (the queue carries text only); queue them too if that bites.
-    if let (Some(existing), true, false) = (req.chat_id.as_deref(), req.attachments.is_empty(), is_group) {
+    if let (Some(existing), true) = (req.chat_id.as_deref(), req.attachments.is_empty()) {
         let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
         match crate::agent::run_state::queue_follow_up(existing, &req.message).await {
             crate::agent::run_state::QueueOutcome::NotBusy => {}
@@ -1137,11 +1154,6 @@ pub async fn chat_stream_route(
         }
     }
 
-    let extra = match group_note {
-        Some(note) if extra.is_empty() => note,
-        Some(note) => format!("{extra}\n\n{note}"),
-        None => extra,
-    };
     let mut context = (!extra.is_empty()).then_some(extra);
     if let Some(scope) = &req.browser_scope {
         crate::browser_scope::set(&chat_id, scope);
@@ -1166,11 +1178,8 @@ pub async fn chat_stream_route(
         context,
         None,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
-        speaker_id,
+        None,
     );
-
-    // A group chat tells the app who is answering before anything else arrives.
-    let stream = futures_util::stream::iter(speaker_head.into_iter().map(Ok)).chain(stream);
 
     // Map Value to Event
     let mapped = stream.map(|res| {

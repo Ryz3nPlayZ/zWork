@@ -314,6 +314,7 @@ export function ChatInput({
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const sendWhileBusy = useApp((s) => s.sendWhileBusy);
+  const sendGroup = useApp((s) => s.sendGroup);
   const cancelQueued = useApp((s) => s.cancelQueued);
   const draftInject = useApp((s) => s.draftInject);
   const clearDraftInject = useApp((s) => s.clearDraftInject);
@@ -486,8 +487,7 @@ export function ChatInput({
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !working && !uploading;
   // Queue-while-busy needs the sidecar's live-run endpoints — web demo and
   // hosted-web paths have no sidecar run to queue against.
-  // A group message needs its own speaker and cap check, so nothing queues behind a live reply.
-  const queueSupported = !IS_WEB && !isDemoMode() && !inGroup;
+  const queueSupported = !IS_WEB && !isDemoMode();
   const canQueue =
     working && queueSupported && value.trim().length > 0 && attachments.length === 0;
 
@@ -836,6 +836,22 @@ export function ChatInput({
     const readyAttachments = attachments.filter(
       (a): a is ComposerAttachment & { uploadedPath: string } => !!a.uploadedPath,
     );
+    if (inGroup) {
+      // A group chat is always open for typing: the message is sent at once and answered in turn.
+      if (readyAttachments.length > 0) {
+        useApp.setState((s) => {
+          const id = s.activeChatId;
+          const c = id ? s.chats[id] : undefined;
+          return id && c ? { chats: { ...s.chats, [id]: { ...c, error: "Files can't be shared in a group chat yet. Remove the file to send your message." } } } : s;
+        });
+        return;
+      }
+      setValue("");
+      setSlashState(null);
+      onSend?.(text);
+      void sendGroup(text);
+      return;
+    }
     setValue("");
     // The sent message keeps showing these previews, so their URLs stay alive.
     setAttachments([]);
@@ -1232,7 +1248,7 @@ export function ChatInput({
             ref={areaRef}
             rows={1}
             value={value}
-            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : working && inGroup ? "Wait for this reply to finish" : placeholder}
+            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : placeholder}
             disabled={working && !queueSupported}
             onChange={(e) => {
               const next = e.target.value;
@@ -1288,7 +1304,7 @@ export function ChatInput({
             ref={areaRef}
             rows={1}
             value={value}
-            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : working && inGroup ? "Wait for this reply to finish" : placeholder}
+            placeholder={voice.listening ? "Listening…" : working && queueSupported ? "Queue a message while zWork works…" : placeholder}
             disabled={working && !queueSupported}
             onChange={(e) => {
               const next = e.target.value;

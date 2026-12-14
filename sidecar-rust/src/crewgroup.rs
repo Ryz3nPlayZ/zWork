@@ -1,11 +1,22 @@
-//! Crew group chat: a chat with 1 to 4 crew members where each message from
-//! the user is answered by exactly one of them. The choice and the limits live
-//! here, in code, not in a prompt: a message never wakes everyone.
+//! Crew group chat: a chat with 1 to 4 crew members. Each message from the user
+//! is answered by one member (the @named one, else the best fit, else the first),
+//! plus at most two visible hand-offs: when a reply @mentions another member, that
+//! member answers next. The choice and the limits live here, in code, not in a
+//! prompt: a message never wakes everyone.
+//!
+//! Sending never waits. Every message is a row in the chat at once and joins a
+//! per-chat queue; a background pump answers them in order, choosing the speaker and
+//! checking the hourly cap when it is that message's turn, not when it was sent.
 
 use crate::chatstore::ChatMessage;
 use crate::crewstore::CrewMember;
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
 
 pub const MAX_MEMBERS: usize = 4;
+/// Hand-offs after one user message: a reply that @mentions someone starts their turn, this many times at most.
+pub const MAX_HANDOFFS: u8 = 2;
 const HOUR_MS: u64 = 3_600_000;
 
 /// Replies one group chat may get in an hour. `ZWORK_GROUP_REPLIES_PER_HOUR`
@@ -107,12 +118,321 @@ pub fn style_note(speaker: &CrewMember, others: &[CrewMember]) -> String {
     let names: Vec<&str> = others.iter().filter(|m| m.id != speaker.id).map(|m| m.name.as_str()).collect();
     let with = if names.is_empty() { String::new() } else { format!(" The others in the chat are {}.", names.join(", ")) };
     format!(
-        "## Group chat\nYou are {} in a group chat with the user.{with} Only you answer this message; never speak for anyone else. \
+        "## Group chat\nYou are {} in a group chat with the user.{with} Only you answer; never speak for anyone else. If someone else in the chat should take over, @mention them by name in your message, and only then. \
 Text like a person: one or two short messages, usually under 15 words each, lowercase is fine, no markdown, lists or headers. \
 Do not start your message with your name. If you need to do real work first, do it, then say the result in a line or two. \
 Earlier messages from other members are labelled with their name.",
         speaker.name
     )
+}
+
+// ── The queue and the pump ────────────────────────────────────────────────
+
+/// What a group turn needs besides the chat: who answers, and which user row it answers
+/// (None for a hand-off, which answers the latest messages).
+#[derive(Clone, Debug)]
+pub struct GroupTurn {
+    pub speaker: String,
+    pub history_before: Option<String>,
+}
+
+/// The settings of the latest send, used for the turns that follow it.
+#[derive(Clone, Default)]
+pub struct SendCtx {
+    pub model_id: String,
+    pub project_id: String,
+    pub plan_mode: bool,
+    pub auto_approve: bool,
+    pub artifact_mode: bool,
+    pub web_search: bool,
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    /// The user row this answers (the row that started the chain, for a hand-off).
+    pub row_id: String,
+    pub text: String,
+    /// 0 for a user message, 1 and 2 for hand-offs.
+    pub depth: u8,
+    /// A hand-off names who answers; None means choose by the rules.
+    pub target: Option<String>,
+    /// For a hand-off: the member whose reply mentioned the target.
+    pub from: String,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub queue: VecDeque<Job>,
+    running: bool,
+    replying: Vec<String>,
+    ctx: Option<SendCtx>,
+}
+
+impl State {
+    /// A user message waits behind everything already queued.
+    pub fn push_user(&mut self, job: Job) {
+        self.queue.push_back(job);
+    }
+    /// A hand-off is the next thing said, ahead of messages typed since.
+    pub fn push_handoff(&mut self, job: Job) {
+        self.queue.push_front(job);
+    }
+}
+
+fn states() -> &'static Mutex<HashMap<String, State>> {
+    static S: OnceLock<Mutex<HashMap<String, State>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn lock() -> std::sync::MutexGuard<'static, HashMap<String, State>> {
+    states().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Crew ids of the members replying right now in this chat.
+pub fn replying(chat_id: &str) -> Vec<String> {
+    lock().get(chat_id).map(|s| s.replying.clone()).unwrap_or_default()
+}
+
+/// True while answers are being written or a message waits its turn.
+pub fn busy(chat_id: &str) -> bool {
+    lock().get(chat_id).is_some_and(|s| s.running || !s.queue.is_empty())
+}
+
+/// Clears a member's "replying" mark however the turn ends (done, stopped, crashed).
+struct ReplyingMark(String, String);
+impl ReplyingMark {
+    fn new(chat_id: &str, member: &str) -> Self {
+        lock().entry(chat_id.to_string()).or_default().replying.push(member.to_string());
+        Self(chat_id.to_string(), member.to_string())
+    }
+}
+impl Drop for ReplyingMark {
+    fn drop(&mut self) {
+        if let Some(st) = lock().get_mut(&self.0) {
+            if let Some(i) = st.replying.iter().position(|m| *m == self.1) {
+                st.replying.remove(i);
+            }
+        }
+    }
+}
+
+/// If the pump dies mid-chain, the chat must not stay stuck "running".
+struct PumpGuard(String);
+impl Drop for PumpGuard {
+    fn drop(&mut self) {
+        if let Some(st) = lock().get_mut(&self.0) {
+            st.running = false;
+            st.replying.clear();
+        }
+    }
+}
+
+/// What to do with the next job.
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    /// Everyone left the crew.
+    NoMembers,
+    /// The hourly cap is reached; minutes until a reply frees up.
+    Capped(u64),
+    /// Index into the members that answers.
+    Speak(usize),
+}
+
+/// Decide, at the job's turn, who answers or why nobody does. The cap counts replies
+/// in the chat, so hand-offs count like any other reply.
+pub fn plan_job(messages: &[ChatMessage], members: &[CrewMember], job: &Job, now_ms: u64, cap: usize) -> Plan {
+    if members.is_empty() {
+        return Plan::NoMembers;
+    }
+    if let Some(min) = minutes_until_next_reply(messages, now_ms, cap) {
+        return Plan::Capped(min);
+    }
+    let named = job.target.as_ref().and_then(|t| members.iter().position(|m| &m.id == t));
+    Plan::Speak(named.or_else(|| pick_speaker(members, &job.text)).unwrap_or(0))
+}
+
+/// The member a reply hands over to: the earliest @mention of someone other than the speaker,
+/// while hand-offs remain.
+pub fn next_handoff(members: &[CrewMember], speaker_id: &str, reply: &str, depth: u8) -> Option<usize> {
+    if depth >= MAX_HANDOFFS {
+        return None;
+    }
+    let others: Vec<CrewMember> = members.iter().filter(|m| m.id != speaker_id).cloned().collect();
+    let at = mentioned(&others, reply)?;
+    members.iter().position(|m| m.id == others[at].id)
+}
+
+/// The members after adding `crew_id`, or what to tell the user.
+pub fn added(ids: &[String], crew_id: &str) -> Result<Vec<String>, String> {
+    if ids.iter().any(|i| i == crew_id) {
+        return Err("That member is already in this group.".into());
+    }
+    if ids.len() >= MAX_MEMBERS {
+        return Err(format!("A group chat can have up to {MAX_MEMBERS} members. Remove someone first."));
+    }
+    Ok(ids.iter().cloned().chain(std::iter::once(crew_id.to_string())).collect())
+}
+
+/// The members after removing `crew_id`, or what to tell the user.
+pub fn removed(ids: &[String], crew_id: &str) -> Result<Vec<String>, String> {
+    if !ids.iter().any(|i| i == crew_id) {
+        return Err("That member isn't in this group.".into());
+    }
+    if ids.len() == 1 {
+        return Err("A group chat needs at least one member. Add someone else first, or delete the chat.".into());
+    }
+    Ok(ids.iter().filter(|i| *i != crew_id).cloned().collect())
+}
+
+fn name_of(crew_id: &str) -> String {
+    crate::crewstore::get(crew_id).map_or_else(|| "A member".to_string(), |m| m.name)
+}
+
+/// Add a member and note it in the thread ("Sam joined").
+pub fn add_member(chat_id: &str, crew_id: &str) -> Result<crate::chatstore::Chat, String> {
+    let chat = crate::chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty()).ok_or("This isn't a group chat.")?;
+    if crate::crewstore::get(crew_id).is_none() {
+        return Err("That crew member no longer exists.".into());
+    }
+    let ids = added(&chat.crew_ids, crew_id)?;
+    let chat = crate::chatstore::set_members(chat_id, ids).ok_or("Chat not found")?;
+    crate::chatstore::append_message(chat_id, "system", json!(format!("{} joined", name_of(crew_id))));
+    Ok(crate::chatstore::get(chat_id).unwrap_or(chat))
+}
+
+/// Remove a member and note it in the thread ("Max left").
+pub fn remove_member(chat_id: &str, crew_id: &str) -> Result<crate::chatstore::Chat, String> {
+    let chat = crate::chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty()).ok_or("This isn't a group chat.")?;
+    let ids = removed(&chat.crew_ids, crew_id)?;
+    let name = name_of(crew_id);
+    let chat = crate::chatstore::set_members(chat_id, ids).ok_or("Chat not found")?;
+    crate::chatstore::append_message(chat_id, "system", json!(format!("{name} left")));
+    Ok(crate::chatstore::get(chat_id).unwrap_or(chat))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn members_of(chat_id: &str) -> Vec<CrewMember> {
+    crate::chatstore::get(chat_id)
+        .map(|c| c.crew_ids.iter().filter_map(|id| crate::crewstore::get(id)).collect())
+        .unwrap_or_default()
+}
+
+/// Put a user message in the chat and queue it for an answer. Returns the stored row.
+pub fn send(chat_id: &str, text: &str, ctx: SendCtx) -> Option<ChatMessage> {
+    let row = crate::chatstore::append_message(chat_id, "user", json!(text))?;
+    let start = {
+        let mut all = lock();
+        let st = all.entry(chat_id.to_string()).or_default();
+        st.ctx = Some(ctx);
+        st.push_user(Job { row_id: row.id.clone(), text: text.to_string(), depth: 0, target: None, from: String::new() });
+        !std::mem::replace(&mut st.running, true)
+    };
+    if start {
+        let id = chat_id.to_string();
+        tokio::spawn(pump(id));
+    }
+    Some(row)
+}
+
+async fn pump(chat_id: String) {
+    let _guard = PumpGuard(chat_id.clone());
+    loop {
+        let next = {
+            let mut all = lock();
+            let st = all.entry(chat_id.clone()).or_default();
+            match st.queue.pop_front() {
+                Some(job) => Some((job, st.ctx.clone().unwrap_or_default())),
+                None => {
+                    st.running = false;
+                    None
+                }
+            }
+        };
+        let Some((job, ctx)) = next else { return };
+        run_job(&chat_id, job, ctx).await;
+    }
+}
+
+fn say(chat_id: &str, text: String) {
+    // One notice in a row is enough.
+    let same_last = crate::chatstore::get(chat_id)
+        .and_then(|c| c.messages.last().map(|m| m.role == "system" && crate::chatstore::content_to_text(&m.content) == text))
+        .unwrap_or(false);
+    if !same_last {
+        crate::chatstore::append_message(chat_id, "system", json!(text));
+    }
+}
+
+async fn run_job(chat_id: &str, job: Job, ctx: SendCtx) {
+    use futures_util::StreamExt;
+    let Some(chat) = crate::chatstore::get(chat_id) else { return };
+    let members: Vec<CrewMember> = chat.crew_ids.iter().filter_map(|id| crate::crewstore::get(id)).collect();
+    let speaker = match plan_job(&chat.messages, &members, &job, now_ms(), replies_per_hour()) {
+        Plan::NoMembers => {
+            lock().entry(chat_id.to_string()).or_default().queue.clear();
+            say(chat_id, "Everyone in this group chat has been removed from your crew. Start a new group chat from the Crew page.".into());
+            return;
+        }
+        Plan::Capped(min) => {
+            // Messages typed meanwhile stay unanswered; one notice is enough.
+            lock().entry(chat_id.to_string()).or_default().queue.clear();
+            say(chat_id, cap_message(min));
+            return;
+        }
+        Plan::Speak(i) => members[i].clone(),
+    };
+    let _mark = ReplyingMark::new(chat_id, &speaker.id);
+    let prompt = if job.depth == 0 {
+        job.text.clone()
+    } else {
+        format!("{} mentioned you in the group chat: \"{}\"\n\nAnswer them, in the group.", job.from, job.text)
+    };
+    let turn = GroupTurn { speaker: speaker.id.clone(), history_before: (job.depth == 0).then(|| job.row_id.clone()) };
+    let stream = crate::agent::run_agent_turn(
+        chat_id.to_string(),
+        String::new(),
+        ctx.model_id,
+        prompt,
+        Vec::new(),
+        ctx.project_id,
+        ctx.plan_mode,
+        ctx.auto_approve,
+        ctx.artifact_mode,
+        ctx.web_search,
+        Some(style_note(&speaker, &members)),
+        None,
+        ctx.effort,
+        Some(turn),
+    );
+    futures_util::pin_mut!(stream);
+    while stream.next().await.is_some() {}
+    drop(_mark);
+
+    // A reply that @mentions another member hands the turn to them.
+    let Some(after) = crate::chatstore::get(chat_id) else { return };
+    let reply = after
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && m.speaker == speaker.id)
+        .map(|m| crate::chatstore::content_to_text(&m.content))
+        .unwrap_or_default();
+    // Use the members as they are now: someone may have joined or left during the reply.
+    let members = members_of(chat_id);
+    if let Some(i) = next_handoff(&members, &speaker.id, &reply, job.depth) {
+        let mut all = lock();
+        all.entry(chat_id.to_string()).or_default().push_handoff(Job {
+            row_id: job.row_id,
+            text: reply,
+            depth: job.depth + 1,
+            target: Some(members[i].id.clone()),
+            from: speaker.name.clone(),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -188,5 +508,74 @@ mod tests {
         let crew = crew();
         let note = style_note(&crew[1], &crew);
         assert!(note.contains("You are Max") && note.contains("Penny Lane, Maxine") && !note.contains("Max,"));
+    }
+
+    fn job(row: &str, text: &str, depth: u8) -> Job {
+        Job { row_id: row.into(), text: text.into(), depth, target: None, from: String::new() }
+    }
+
+    #[test]
+    fn messages_wait_in_order_and_a_hand_off_goes_next() {
+        let mut st = State::default();
+        st.push_user(job("u1", "first", 0));
+        st.push_user(job("u2", "second", 0));
+        st.push_user(job("u3", "third", 0));
+        // u1 is answered first. Its reply hands over, and that answer comes before u2 and u3, which were typed meanwhile.
+        assert_eq!(st.queue.pop_front().unwrap().row_id, "u1");
+        st.push_handoff(job("u1", "over to you", 1));
+        let order: Vec<_> = st.queue.iter().map(|j| (j.row_id.as_str(), j.depth)).collect();
+        assert_eq!(order, vec![("u1", 1), ("u2", 0), ("u3", 0)]);
+    }
+
+    #[test]
+    fn a_job_is_routed_at_its_turn_and_a_hand_off_names_its_speaker() {
+        let crew = crew();
+        let now = 10 * HOUR_MS;
+        let mut j = job("u1", "@maxine hello", 0);
+        assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Speak(2));
+        // A hand-off's target wins over what the text says; a target who left falls back to the rules.
+        j.target = Some("a".into());
+        assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Speak(0));
+        j.target = Some("gone".into());
+        assert_eq!(plan_job(&[], &crew, &j, now, 20), Plan::Speak(2));
+        assert_eq!(plan_job(&[], &[], &j, now, 20), Plan::NoMembers);
+    }
+
+    #[test]
+    fn hand_offs_stop_after_two_and_never_go_back_to_the_speaker() {
+        let crew = crew();
+        // Max mentions Penny: Penny is next. Mentioning yourself, or nobody, hands off to nobody.
+        assert_eq!(next_handoff(&crew, "b", "ok, @penny can you check?", 0), Some(0));
+        assert_eq!(next_handoff(&crew, "b", "i'll do it, says @max", 0), None);
+        assert_eq!(next_handoff(&crew, "b", "all done", 0), None);
+        // The third reply in a chain (depth 2) hands off to no one.
+        assert_eq!(next_handoff(&crew, "b", "@penny again", 1), Some(0));
+        assert_eq!(next_handoff(&crew, "b", "@penny again", 2), None);
+    }
+
+    #[test]
+    fn the_cap_holds_across_hand_offs() {
+        let crew = crew();
+        let now = 10 * HOUR_MS;
+        // Two replies already in the last hour and a cap of 3: the next hand-off still speaks...
+        let mut rows = vec![reply(now - 60_000, "a"), reply(now - 30_000, "b")];
+        let handoff = Job { target: Some("c".into()), ..job("u1", "hi", 1) };
+        assert_eq!(plan_job(&rows, &crew, &handoff, now, 3), Plan::Speak(2));
+        // ...and once that one is in, the next hand-off is held back by the same cap.
+        rows.push(reply(now, "c"));
+        assert!(matches!(plan_job(&rows, &crew, &handoff, now, 3), Plan::Capped(_)));
+    }
+
+    #[test]
+    fn members_can_be_added_and_removed_within_one_to_four() {
+        let ids: Vec<String> = vec!["a".into(), "b".into()];
+        assert_eq!(added(&ids, "c").unwrap(), vec!["a", "b", "c"]);
+        assert!(added(&ids, "a").unwrap_err().contains("already"));
+        let full: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        assert!(added(&full, "e").unwrap_err().contains("up to 4"));
+        assert_eq!(removed(&ids, "a").unwrap(), vec!["b"]);
+        assert!(removed(&ids, "z").is_err());
+        let one: Vec<String> = vec!["a".into()];
+        assert!(removed(&one, "a").unwrap_err().contains("at least one member"));
     }
 }
