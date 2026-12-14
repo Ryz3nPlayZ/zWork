@@ -1517,7 +1517,7 @@ export const api = {
     }).then((r) => j<ApiChat>(r)),
 
   /** Sends a message in a group chat: saved at once, answered in turn. */
-  groupSend: (id: string, body: { message: string; model?: string; effort?: string; plan_mode?: boolean; auto_approve_destructive?: boolean; web_search_enabled?: boolean }) =>
+  groupSend: (id: string, body: { message: string; answer_row?: string; model?: string; effort?: string; plan_mode?: boolean; auto_approve_destructive?: boolean; web_search_enabled?: boolean }) =>
     localFetch(`/api/chats/${id}/group/send`, {
       method: "POST",
       headers: { "content-type": "application/json" },

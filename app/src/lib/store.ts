@@ -979,6 +979,7 @@ interface AppState {
   /** Start a group chat with these crew members and open it. */
   startGroupChat: (crewIds: string[]) => Promise<void>;
   sendGroup: (text: string) => Promise<void>;
+  answerGroup: (rowId: string) => Promise<void>;
   addGroupMember: (crewId: string) => Promise<string | null>;
   removeGroupMember: (crewId: string) => Promise<string | null>;
 
@@ -1574,6 +1575,22 @@ export const useApp = create<AppState>((set, get) => ({
             },
           },
         };
+      });
+    }
+  },
+
+  answerGroup: async (rowId) => {
+    // Regenerate: the message is already in the chat, so it is answered again, not added again.
+    const id = get().activeChatId;
+    if (!id || !get().chats[id]?.crewIds?.length) return;
+    try {
+      const res = await api.groupSend(id, { message: "", answer_row: rowId, model: get().model, effort: get().effort });
+      if (res.error) throw new Error(res.error);
+      startGroupPoll(id);
+    } catch {
+      set((s) => {
+        const c = s.chats[id];
+        return c ? { chats: { ...s.chats, [id]: { ...c, error: "Couldn't ask for another answer. Check that zWork is running, then try again." } } } : s;
       });
     }
   },
@@ -2274,6 +2291,12 @@ export const useApp = create<AppState>((set, get) => ({
     if (!c) return;
     const last = c.lastUserMessage;
     if (!last) return;
+    // A group chat answers the message already in the chat again; it never adds it a second time.
+    if (c.crewIds?.length) {
+      const row = [...c.messages].reverse().find((m) => m.role === "user" && !m.id.startsWith("tmp_"));
+      if (row) await get().answerGroup(row.id);
+      return;
+    }
 
     // Remove the last assistant message (the setup error) and the prior user
     // message — `send` will re-append both cleanly.
@@ -2301,7 +2324,7 @@ export const useApp = create<AppState>((set, get) => ({
     const p = get().providers;
     const fallback = pickAvailableModel(p, get().model);
     if (fallback !== get().model) set({ model: fallback });
-    await (get().chats[id]?.crewIds?.length ? get().sendGroup(last) : get().send(last));
+    await get().send(last);
   },
 
   regenerateMessage: async (messageId: string) => {
@@ -2351,7 +2374,7 @@ export const useApp = create<AppState>((set, get) => ({
     const p = get().providers;
     const fallback = pickAvailableModel(p, get().model);
     if (fallback !== get().model) set({ model: fallback });
-    await (get().chats[id]?.crewIds?.length ? get().sendGroup(userMsgText) : get().send(userMsgText));
+    await (get().chats[id]?.crewIds?.length ? get().answerGroup(userMsgId) : get().send(userMsgText));
   },
 
   flagBadResponse: (messageId: string) => {

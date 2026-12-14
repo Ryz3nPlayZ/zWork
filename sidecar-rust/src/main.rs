@@ -409,6 +409,8 @@ async fn run() {
     // schedules (every N min, or daily at HH:MM) and posts findings to the
     // inbox. See scheduler::scheduler_loop.
     tokio::spawn(scheduler::scheduler_loop());
+    // Group chats whose last message lost its answer to a restart get a note.
+    tokio::spawn(async { tokio::task::spawn_blocking(crewgroup::note_unanswered_all).await.ok(); });
     // After an app update, the Chrome extension folder zWork hands out is brought up to date.
     tokio::task::spawn_blocking(|| { extension_pair::refresh_extension_copy(); });
     tokio::spawn(stall_watch());

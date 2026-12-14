@@ -1062,6 +1062,22 @@ export function ChatInput({
     </button>
   );
 
+  // A group reply can be stopped on its own: it ends the reply being written, and messages waiting their turn stay.
+  const groupReplying = useApp((st) => !!(st.activeChatId && st.chats[st.activeChatId]?.replying?.length));
+  const groupStopButton = inGroup && groupReplying && (
+    <IconButton
+      icon={<Square className="h-3 w-3 fill-ink" />}
+      label="Stop reply"
+      tooltipSide="top"
+      variant="ghost"
+      size="md"
+      onClick={() => {
+        const id = useApp.getState().activeChatId;
+        if (id) void api.stopChat(id).catch(() => {});
+      }}
+    />
+  );
+
   // Queue-while-busy: two labelled choices instead of icons. Queue (Enter)
   // waits for the run to finish; Steer joins the run at its next step.
   const queueButtons = canQueue && (
@@ -1354,7 +1370,10 @@ export function ChatInput({
               {stopButton}
             </>
           ) : (
-            sendButton
+            <>
+              {groupStopButton}
+              {sendButton}
+            </>
           )}
         </div>
       ) : (
@@ -1387,7 +1406,10 @@ export function ChatInput({
                   {stopButton}
                 </>
               ) : (
-                sendButton
+                <>
+                  {groupStopButton}
+                  {sendButton}
+                </>
               )}
             </div>
           </div>

@@ -12,7 +12,6 @@
 //   [e2e:styled-page]  saves e2e-style.css, then e2e-styled.html that links it
 //                as ./e2e-style.css (relative assets in the web page preview)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
-//   [e2e:paras] three short paragraphs (a group chat shows them as three bubbles)
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
@@ -134,6 +133,8 @@ function plan(req) {
     const next = { "Maxine Ops": "Orla", "Orla Notes": "Pip", "Pip Quick": "Maxine" }[me] || "Maxine";
     return { text: `${me} here. @${next} baton` };
   }
+  // A slow reply that starts by naming the next member, to check Stop hands nothing over.
+  if (text.includes("[e2e:slowpass]")) return { text: `@Orla baton ${SLOW}`, everyMs: 200 };
   // Group chat look: a reply of three short paragraphs, which the thread shows as three bubbles.
   if (text.includes("[e2e:paras]")) return { text: "First short paragraph.\n\nSecond short paragraph.\n\nThird and last one." };
   if (text.includes("[e2e:who]")) {

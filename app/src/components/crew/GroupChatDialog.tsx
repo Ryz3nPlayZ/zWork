@@ -74,7 +74,7 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
                 <CrewAvatar member={member} size={36} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13.5px] font-medium text-ink">{member.name}</span>
-                  <span className="block truncate text-[12px] text-ink-muted">{member.instructions}</span>
+                  <span className="block truncate text-[12px] text-ink-soft">{member.instructions}</span>
                 </span>
                 <span
                   aria-hidden="true"
