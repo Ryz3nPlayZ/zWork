@@ -121,7 +121,7 @@ pub fn refresh_extension_copy() -> Option<PathBuf> {
     refresh_into(bundled_dir(), &crate::paths::home_dir().join("chrome-extension"))
 }
 
-async fn refreshed() -> Option<PathBuf> {
+pub(crate) async fn refreshed() -> Option<PathBuf> {
     tokio::task::spawn_blocking(refresh_extension_copy).await.ok().flatten()
 }
 

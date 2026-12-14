@@ -60,11 +60,23 @@ export function useDesktopControl() {
   return { status, ready, refresh, setStatus };
 }
 
+// macOS asks only once per permission, so remember that we asked: from then on
+// the button goes straight to the right System Settings pane.
+const ASKED_KEY = "zwork:desktop-control-asked";
+function readAsked(): Partial<Record<Step, boolean>> {
+  try {
+    return JSON.parse(localStorage.getItem(ASKED_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
 /**
- * The two steps that turn on desktop control on a Mac, in order. The first
- * click on a step asks macOS (one system prompt); if the permission is still
- * off after that, the button opens the right System Settings page instead,
- * since macOS doesn't ask twice.
+ * The two permissions that turn on desktop control on a Mac, in order, each
+ * with one state: On, Off, or Waiting (asked, not switched on yet). The first
+ * click on a step asks macOS (one system prompt); after that the button opens
+ * the right System Settings pane, since macOS doesn't ask twice. A step that
+ * needs the one before it says so instead of showing a faded button.
  */
 export function DesktopControlSteps({
   status,
@@ -73,7 +85,7 @@ export function DesktopControlSteps({
   status: DesktopStatus | null;
   onStatus: (st: DesktopStatus) => void;
 }) {
-  const [asked, setAsked] = useState<Partial<Record<Step, boolean>>>({});
+  const [asked, setAsked] = useState(readAsked);
   const [busy, setBusy] = useState<Step | null>(null);
 
   if (status && !status.driver_ok) {
@@ -99,7 +111,13 @@ export function DesktopControlSteps({
     } catch {
       // The poll picks up whatever happened.
     } finally {
-      setAsked((a) => ({ ...a, [step]: true }));
+      const all = { ...readAsked(), ...asked, [step]: true };
+      try {
+        localStorage.setItem(ASKED_KEY, JSON.stringify(all));
+      } catch {
+        /* private mode: it just asks again next time */
+      }
+      setAsked(all);
       setBusy(null);
     }
   };
@@ -109,13 +127,14 @@ export function DesktopControlSteps({
       {STEPS.map((s, i) => {
         const done = on(s.id);
         const current = next === s.id;
+        const waiting = !done && current && !!asked[s.id];
         return (
           <li key={s.id} className="flex items-center gap-3 py-3.5" data-step={s.id}>
             <span
               aria-hidden
               className={cn(
                 "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
-                done ? "bg-success/15 text-ink" : current ? "bg-ink text-paper" : "bg-paper-sunken text-ink-muted",
+                done ? "bg-success/15 text-ink" : "bg-paper-sunken text-ink-muted",
               )}
             >
               {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
@@ -123,18 +142,21 @@ export function DesktopControlSteps({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
                 <span>{s.label}</span>
-                {status && done && <Badge tone="success">On</Badge>}
+                {status && (
+                  <Badge tone={done ? "success" : "neutral"}>{done ? "On" : waiting ? "Waiting for you" : "Off"}</Badge>
+                )}
               </div>
               <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-                {current && asked[s.id]
-                  ? `In System Settings, switch on ${HELPER_NAME}. zWork notices by itself.`
-                  : s.hint}
+                {waiting ? `In System Settings, switch on ${HELPER_NAME}. zWork notices by itself.` : s.hint}
               </div>
             </div>
-            {status && !done && (
+            {status && !done && !current && (
+              <span className="shrink-0 text-[12px] text-ink-muted">After step {i}</span>
+            )}
+            {status && !done && current && (
               <Button
-                variant={current ? "primary" : "secondary"}
-                disabled={!current || busy !== null}
+                variant="primary"
+                disabled={busy !== null}
                 onClick={() => void turnOn(s.id)}
                 aria-label={asked[s.id] ? `Open System Settings for ${s.label.toLowerCase()}` : `Turn on: ${s.label}`}
               >
