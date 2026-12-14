@@ -746,6 +746,9 @@ interface AppState {
   /** Pending settings section to focus when SettingsPage mounts. */
   settingsSection: SettingsSection | null;
   openSettings: (section?: SettingsSection) => void;
+  /** Set by "Add custom model": Models opens with the add form showing. */
+  addModelRequested: boolean;
+  openAddModel: () => void;
   consumeSettingsSection: () => SettingsSection | null;
 
   // Auth
@@ -1157,6 +1160,8 @@ export const useApp = create<AppState>((set, get) => ({
   settingsSection: null,
   openSettings: (section) =>
     set({ view: "settings", settingsSection: section ?? null }),
+  addModelRequested: false,
+  openAddModel: () => set({ view: "settings", settingsSection: "models", addModelRequested: true }),
   consumeSettingsSection: () => {
     const pending = get().settingsSection;
     if (pending) set({ settingsSection: null });
