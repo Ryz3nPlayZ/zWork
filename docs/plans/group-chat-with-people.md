@@ -11,7 +11,7 @@ chat.
 
 - Any group chat has a **Share** action. It creates a **room** in the zWork
   cloud for that chat and gives back an **invite link**
-  (`https://tryzwork.app/join/<code>`, the code is 32 random bytes).
+  (`https://tryzwork.app/join/<code>`, the code is a long random string, about 244 random bits).
 - The other person opens the link or pastes it into zWork ("Join a group").
   Their app calls the cloud, they become a member, and a group chat with the
   same room appears in their sidebar.

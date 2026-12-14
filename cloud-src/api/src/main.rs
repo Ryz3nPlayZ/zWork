@@ -29,6 +29,7 @@ mod client_ip;
 mod http_body;
 mod log_reports;
 mod error_reports;
+mod rooms;
 
 #[derive(Clone)]
 struct AppState {
@@ -2231,6 +2232,7 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
 
     log_reports::ensure_table(db).await?;
     error_reports::ensure_table(db).await?;
+    rooms::ensure_tables(db).await?;
 
     Ok(())
 }
@@ -9185,6 +9187,14 @@ async fn main() {
             "/api/web/chats/:id/messages",
             post(web_chats_add_message),
         )
+        // Shared group chats (docs/plans/group-chat-with-people.md)
+        .route("/api/rooms", get(rooms::http_list).post(rooms::http_create))
+        .route("/api/rooms/join", post(rooms::http_join))
+        .route("/api/rooms/:id", get(rooms::http_get))
+        .route("/api/rooms/:id/invites", post(rooms::http_invite))
+        .route("/api/rooms/:id/invites/:code", delete(rooms::http_revoke_invite))
+        .route("/api/rooms/:id/members/:user_id", delete(rooms::http_remove_member))
+        .route("/api/rooms/:id/messages", get(rooms::http_messages).post(rooms::http_post))
         .merge(auth_routes)
         .merge(demo_routes)
         .merge(log_report_routes)
