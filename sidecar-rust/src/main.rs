@@ -122,6 +122,7 @@ mod agent;
 mod harness;
 mod taskstore;
 mod schedulestore;
+mod crewgroup;
 mod crewstore;
 mod finance;
 mod inboxstore;

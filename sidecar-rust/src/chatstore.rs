@@ -25,6 +25,9 @@ pub struct ChatMessage {
     /// so the last write equals the run's total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// In a crew group chat: the id of the member who wrote this reply.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub speaker: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -41,6 +44,10 @@ pub struct Chat {
     pub project_id: String,
     #[serde(default)]
     pub crew_id: String,
+    /// A crew group chat: the members (1 to 4). `crew_id` then holds whoever
+    /// answered last. Empty for every other chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crew_ids: Vec<String>,
     #[serde(default)]
     pub compacted_summary: String,
     #[serde(default)]
@@ -114,6 +121,7 @@ pub fn create_kind(title: &str, model: &str, project_id: &str, kind: &str) -> Ch
         model: model.to_string(),
         project_id: project_id.to_string(),
         crew_id: String::new(),
+        crew_ids: Vec::new(),
         compacted_summary: String::new(),
         compaction_cursor: 0,
         kind: kind.to_string(),
@@ -144,6 +152,7 @@ pub fn list_all() -> Vec<Value> {
                         let model = d.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let project_id = d.get("project_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let crew_id = d.get("crew_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let crew_ids = d.get("crew_ids").cloned().unwrap_or(serde_json::json!([]));
                         let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("chat").to_string();
                         let preview = messages
                             .and_then(|a| preview_for_summary(a))
@@ -158,6 +167,7 @@ pub fn list_all() -> Vec<Value> {
                             "model": model,
                             "project_id": project_id,
                             "crew_id": crew_id,
+                            "crew_ids": crew_ids,
                             "kind": kind,
                             "preview": preview
                         }));
@@ -446,6 +456,7 @@ pub fn append_message(chat_id: &str, role: &str, content: Value) -> Option<ChatM
         activities: Vec::new(),
         tool_trace: Vec::new(),
         usage: None,
+        speaker: if role == "assistant" && !c.crew_ids.is_empty() { c.crew_id.clone() } else { String::new() },
     };
     
     c.messages.push(msg.clone());
@@ -526,6 +537,15 @@ pub fn record_usage(
     c.updated_at = now_ms();
     save(&c);
     Some(())
+}
+
+/// Record which member answers the next message in a group chat.
+pub fn set_speaker(chat_id: &str, crew_id: &str) -> Option<Chat> {
+    let _lock = chat_lock();
+    let mut c = get(chat_id)?;
+    c.crew_id = crew_id.to_string();
+    save(&c);
+    Some(c)
 }
 
 #[allow(dead_code)]
@@ -713,6 +733,7 @@ pub fn fork_chat(chat_id: &str, at_message_id: Option<&str>, before: bool) -> Op
         model: source.model.clone(),
         project_id: source.project_id.clone(),
         crew_id: source.crew_id.clone(),
+        crew_ids: source.crew_ids.clone(),
         compacted_summary: source.compacted_summary.clone(),
         compaction_cursor: source.compaction_cursor,
         kind: "chat".to_string(),

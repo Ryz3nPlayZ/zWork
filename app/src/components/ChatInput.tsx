@@ -310,6 +310,7 @@ export function ChatInput({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new nonce starts dictation
   }, [dictateNonce]);
 
+  const inGroup = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const sendWhileBusy = useApp((s) => s.sendWhileBusy);
@@ -1350,7 +1351,7 @@ export function ChatInput({
             {!IS_WEB && !compact && (
               <>
                 <SecurityPresetPicker value={securityPreset} onChange={setSecurityPreset} />
-                <CrewPicker disabled={working} />
+                {!inGroup && <CrewPicker disabled={working} />}
               </>
             )}
           </div>

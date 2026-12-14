@@ -330,6 +330,8 @@ export interface Message {
   backupNote?: string;
   /** Token/cost usage for this assistant run (live event or reloaded row). */
   usage?: MessageUsage;
+  /** In a group chat: the id of the crew member who wrote this reply. */
+  speaker?: string;
   /** @deprecated use parts[] — kept only for legacy migration / API shape. */
   activities?: Activity[];
   /** Files the user attached when sending this message. */
@@ -595,6 +597,8 @@ export interface Chat {
   } | null;
   projectId?: string | null;
   crewId?: string | null;
+  /** A crew group chat: its members' ids (`crewId` is whoever answered last). */
+  crewIds?: string[];
   /** Messages queued against the live run (steer / follow-up / next-run),
    *  rendered as chips in the composer. Authoritative copy comes from
    *  `queue` events on the stream. */
@@ -969,6 +973,8 @@ interface AppState {
   updateCrew: (id: string, body: CrewMemberInput) => Promise<CrewMember>;
   deleteCrew: (id: string) => Promise<void>;
   setChatCrew: (crewId: string) => Promise<void>;
+  /** Start a group chat with these crew members and open it. */
+  startGroupChat: (crewIds: string[]) => Promise<void>;
 
   // Scheduled Tasks + Inbox
   scheduledTasks: ScheduledTask[];
@@ -1428,6 +1434,28 @@ export const useApp = create<AppState>((set, get) => ({
     }));
   },
 
+  startGroupChat: async (crewIds) => {
+    const full = await api.createGroupChat(crewIds);
+    set((s) => ({
+      chats: {
+        ...s.chats,
+        [full.id]: {
+          id: full.id,
+          title: full.title,
+          updatedAt: full.updated_at,
+          messages: [],
+          activities: [],
+          crewId: full.crew_id || null,
+          crewIds: full.crew_ids ?? crewIds,
+        },
+      },
+      activeChatId: full.id,
+      view: "chat",
+      activeProjectId: null,
+    }));
+    void get().refreshChats();
+  },
+
   setChatCrew: async (crewId) => {
     const id = get().activeChatId;
     if (!id || id.startsWith("tmp_")) {
@@ -1841,6 +1869,7 @@ export const useApp = create<AppState>((set, get) => ({
               createdAt: m.created_at,
               activities,
               usage: usageFromRow((m as { usage?: unknown }).usage),
+              speaker: m.speaker || undefined,
             } as Message;
           });
         const latestActivities = [...messages].reverse().find((m) => m.role === "assistant" && (m.activities || []).length > 0)?.activities || [];
@@ -1868,6 +1897,7 @@ export const useApp = create<AppState>((set, get) => ({
               activities: latestActivities,
               projectId: fetchedProjectId,
               crewId: full.crew_id || null,
+              crewIds: full.crew_ids?.length ? full.crew_ids : undefined,
               error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
             },
           },
@@ -2501,7 +2531,20 @@ export const useApp = create<AppState>((set, get) => ({
           // Any event means the stream is alive — push the silence watchdog
           // out so long multi-step tasks aren't aborted on a wall-clock cap.
           armWatchdog();
-          if (evt.type === "chat") {
+          if (evt.type === "speaker") {
+            // A group chat: this crew member answers the message. Their avatar shows from the first moment.
+            const speaker = evt.crew_id as string;
+            set((st) => {
+              const c = st.chats[localId];
+              if (!c) return st;
+              return {
+                chats: {
+                  ...st.chats,
+                  [localId]: { ...c, crewId: speaker, messages: c.messages.map((m) => (m.id === asstId ? { ...m, speaker } : m)) },
+                },
+              };
+            });
+          } else if (evt.type === "chat") {
             // Server assigned an id — reconcile if we were provisional.
             const prevId = localId;
             if (prevId !== evt.id) {

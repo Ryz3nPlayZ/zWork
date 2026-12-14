@@ -77,6 +77,8 @@ const backend = spawn(bin, [], {
     ZWORK_DISABLE_MODELS_FETCH: "1",
     // Skip the first-launch download of Python and Node (hundreds of MB).
     ZWORK_NO_RUNTIME: "1",
+    // Small hourly cap on group chat replies so the cap message is testable.
+    ZWORK_GROUP_REPLIES_PER_HOUR: "6",
     ZWORK_CLOUD_API_BASE: `http://127.0.0.1:${cloudPort}/api/composio`,
   },
 });

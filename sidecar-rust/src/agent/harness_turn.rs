@@ -2516,6 +2516,13 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model) -> Vec<Ag
                 if text.trim().is_empty() {
                     continue;
                 }
+                // In a group chat the model reads who said what.
+                let text = if row.speaker.is_empty() {
+                    text
+                } else {
+                    let name = crate::crewstore::get(&row.speaker).map_or_else(|| "A former member".to_string(), |m| m.name);
+                    format!("{name}: {text}")
+                };
                 if let Some(AgentMessage::Llm(Message::Assistant(prev))) = out.last_mut() {
                     prev.content.push(AssistantContent::Text(TextContent { text: format!("\n\n{text}"), text_signature: None }));
                     continue;
@@ -2625,7 +2632,7 @@ pub fn run_agent_turn(
                 chat = refreshed;
             }
         }
-        let _ = tx.send(json!({ "type": "chat", "id": chat.id, "title": chat.title })).await;
+        let _ = tx.send(json!({ "type": "chat", "id": chat.id, "title": chat.title, "crew_id": chat.crew_id })).await;
         let first_message = !is_dup && chat.messages.iter().filter(|m| m.role == "user").count() == 1;
         // Only chats the user types in learn from the run before this message
         // and get hints from earlier ones (lessons.rs).
@@ -3854,7 +3861,7 @@ mod tests {
             created_at: 0,
             activities: vec![],
             tool_trace: vec![],
-            usage: None,
+            usage: None, speaker: String::new(),
         }
     }
 
@@ -4857,7 +4864,7 @@ mod tests {
             let mut q = chatstore::ChatMessage {
                 id: format!("u{i}"), role: "user".into(), created_at: 0,
                 content: json!(format!("Question {i}: ").repeat(20)),
-                activities: vec![], tool_trace: vec![], usage: None,
+                activities: vec![], tool_trace: vec![], usage: None, speaker: String::new(),
             };
             chat.messages.push(q.clone());
             q.id = format!("a{i}");
