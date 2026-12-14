@@ -42,6 +42,28 @@ for (const dark of [false, true]) {
       },
     },
     {
+      name: `group-members/${theme}`,
+      dark,
+      scope: '[role="dialog"]',
+      go: async (page) => {
+        const port = process.env.E2E_BACKEND_PORT || 8799;
+        for (const name of ["A11y Helper", "A11y Second"]) {
+          const res = await page.request.post(`http://127.0.0.1:${port}/api/crew`, {
+            headers: { "x-zwork-token": process.env.E2E_TOKEN || "e2e" },
+            data: { name, instructions: "Checks the group members sheet." },
+          });
+          expect(res.ok()).toBe(true);
+        }
+        await page.getByRole("button", { name: "Crew", exact: true }).click();
+        await page.getByRole("button", { name: "New group chat" }).click();
+        await page.getByRole("dialog", { name: "New group chat" }).getByRole("checkbox", { name: "A11y Helper" }).check({ force: true });
+        await page.getByRole("dialog", { name: "New group chat" }).getByRole("button", { name: "Start chat" }).click();
+        await page.getByRole("button", { name: /^Group members:/ }).click();
+        await expect(page.getByRole("dialog", { name: "Group members" })).toBeVisible();
+        await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
+      },
+    },
+    {
       name: `group-dialog/${theme}`,
       dark,
       // The page behind a dialog is dimmed and inert; scan the dialog itself.
@@ -64,7 +86,7 @@ for (const dark of [false, true]) {
   );
 }
 
-test.afterEach(({ request }) => removeCrew(request, ["A11y Helper"]));
+test.afterEach(({ request }) => removeCrew(request, ["A11y Helper", "A11y Second"]));
 
 for (const screen of screens) {
   test(`a11y: ${screen.name}`, async ({ page }, testInfo) => {

@@ -99,6 +99,20 @@ test("you can type ahead while a member replies; answers come in order", async (
   expect(text.indexOf("Maxine Ops here.")).toBeLessThan(text.indexOf("Orla Notes here."));
 });
 
+test("Stop ends the reply being written and the message waiting still gets its answer", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await send(page, "[e2e:slow] @Orla count for me");
+  await send(page, "[e2e:who] @Maxine you too");
+  await page.getByRole("button", { name: "Stop reply" }).click();
+  await shot(page, testInfo, "stopped");
+  // Maxine's message was waiting: it is answered, and Orla's count never reaches the end.
+  await expect(page.getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
+  await idle(request);
+  await expect(page.getByText(/part40\./)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0);
+});
+
 test("a reply that @mentions someone hands over, at most twice", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1], NAMES[2]]);

@@ -237,7 +237,7 @@ async fn run() {
             "/api/chats/:chat_id/branches/:branch_id",
             axum::routing::delete(server::delete_branch).post(server::restore_branch),
         )
-        .route("/api/chats/:chat_id/stop", post(server::stop_chat))
+        .route("/api/chats/:chat_id/stop", post(server::stop_chat_route))
         .route("/api/live-replies/save", post(server::save_live_replies))
         .route("/api/chats/:chat_id/run/live", get(server::chat_run_live))
         .route("/api/chats/:chat_id/gates", get(server::list_chat_gates))

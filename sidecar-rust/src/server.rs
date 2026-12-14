@@ -821,6 +821,8 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::
 }
 
 pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
+    // A group chat's message left unanswered by a restart gets a note, not a silent hang.
+    crate::crewgroup::note_unanswered(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -910,6 +912,17 @@ pub async fn patch_message(
 pub async fn save_live_replies() -> impl IntoResponse {
     crate::agent::harness_turn::save_all_live_replies().await;
     Json(json!({ "success": true }))
+}
+
+/// Stop route. In a group chat Stop ends the current reply; messages waiting their turn stay unless asked to go (`?clear_queue=1`).
+pub async fn stop_chat_route(
+    Path(chat_id): Path<String>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    if params.get("clear_queue").is_some_and(|v| v == "1") {
+        crate::crewgroup::clear_queue(&chat_id);
+    }
+    stop_chat(Path(chat_id)).await
 }
 
 pub async fn stop_chat(Path(chat_id): Path<String>) -> impl IntoResponse {

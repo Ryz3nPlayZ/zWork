@@ -323,19 +323,42 @@ fn members_of(chat_id: &str) -> Vec<CrewMember> {
 
 /// Put a user message in the chat and queue it for an answer. Returns the stored row.
 pub fn send(chat_id: &str, text: &str, ctx: SendCtx) -> Option<ChatMessage> {
-    let row = crate::chatstore::append_message(chat_id, "user", json!(text))?;
-    let start = {
+    // The row and the queue entry go in under one lock, so nothing reads the chat in between
+    // and takes a message that is about to be answered for one that never will be.
+    let (row, start) = {
         let mut all = lock();
+        let row = crate::chatstore::append_message(chat_id, "user", json!(text))?;
         let st = all.entry(chat_id.to_string()).or_default();
         st.ctx = Some(ctx);
         st.push_user(Job { row_id: row.id.clone(), text: text.to_string(), depth: 0, target: None, from: String::new() });
-        !std::mem::replace(&mut st.running, true)
+        (row, !std::mem::replace(&mut st.running, true))
     };
     if start {
         let id = chat_id.to_string();
         tokio::spawn(pump(id));
     }
     Some(row)
+}
+
+/// True when the chat ends on a user message nobody answered or said anything about.
+pub fn is_unanswered(messages: &[ChatMessage]) -> bool {
+    messages.last().is_some_and(|m| m.role == "user")
+}
+
+/// After a restart the queue is gone: a message left without an answer would hang silently, so say so once.
+pub fn note_unanswered(chat_id: &str) {
+    let all = lock();
+    if all.get(chat_id).is_some_and(|s| s.running || !s.queue.is_empty()) {
+        return;
+    }
+    if crate::chatstore::get(chat_id).is_some_and(|c| !c.crew_ids.is_empty() && is_unanswered(&c.messages)) {
+        crate::chatstore::append_message(chat_id, "system", json!("This message didn't get an answer. Send it again."));
+    }
+}
+
+/// Drop the messages still waiting their turn (the current reply is not touched).
+pub fn clear_queue(chat_id: &str) {
+    lock().entry(chat_id.to_string()).or_default().queue.clear();
 }
 
 async fn pump(chat_id: String) {
@@ -577,5 +600,16 @@ mod tests {
         assert!(removed(&ids, "z").is_err());
         let one: Vec<String> = vec!["a".into()];
         assert!(removed(&one, "a").unwrap_err().contains("at least one member"));
+    }
+
+    #[test]
+    fn a_chat_ending_on_a_user_message_is_unanswered() {
+        let user = ChatMessage { role: "user".into(), speaker: String::new(), ..reply(1, "") };
+        let system = ChatMessage { role: "system".into(), speaker: String::new(), ..reply(2, "") };
+        assert!(is_unanswered(&[reply(0, "a"), user.clone()]));
+        // An answer, or any note after it (a cap notice, "Sam joined"), means it was dealt with.
+        assert!(!is_unanswered(&[user.clone(), reply(3, "a")]));
+        assert!(!is_unanswered(&[user, system]));
+        assert!(!is_unanswered(&[]));
     }
 }
