@@ -13,7 +13,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
-import { openApp, openSettings, removeCrew, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
+import { composer, openApp, openSettings, removeCrew, seedHistory, send, shot, waitForTurnEnd } from "./helpers";
 
 type Counts = Record<string, number>;
 const baselinePath = fileURLToPath(new URL("./a11y-baseline.json", import.meta.url));
@@ -61,10 +61,52 @@ for (const dark of [false, true]) {
         await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
       },
     },
+    {
+      name: `group-thread/${theme}`,
+      dark,
+      go: async (page) => {
+        await startA11yGroup(page);
+        await send(page, "@A11y Helper [e2e:paras] hi");
+        await expect(page.getByText("Third and last one.")).toBeVisible({ timeout: 30_000 });
+        await waitForTurnEnd(page);
+      },
+    },
+    {
+      name: `group-picker/${theme}`,
+      dark,
+      scope: '[role="listbox"][aria-label="Members"]',
+      go: async (page) => {
+        await startA11yGroup(page);
+        await composer(page).fill("@");
+        await expect(page.getByRole("listbox", { name: "Members" })).toBeVisible();
+        await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
+      },
+    },
   );
 }
 
-test.afterEach(({ request }) => removeCrew(request, ["A11y Helper"]));
+/** Two members and a group chat with them, made the way a person does. */
+async function startA11yGroup(page: Page) {
+  const port = process.env.E2E_BACKEND_PORT || 8799;
+  for (const name of ["A11y Helper", "A11y Orla"]) {
+    const res = await page.request.post(`http://127.0.0.1:${port}/api/crew`, {
+      headers: { "x-zwork-token": process.env.E2E_TOKEN || "e2e" },
+      data: { name, instructions: "Checks the group chat." },
+    });
+    expect(res.ok()).toBe(true);
+  }
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "New group chat" }).click();
+  const dialog = page.getByRole("dialog", { name: "New group chat" });
+  for (const n of ["A11y Helper", "A11y Orla"]) {
+    await dialog.getByRole("checkbox", { name: n }).check({ force: true });
+    await expect(dialog.getByRole("checkbox", { name: n })).toBeChecked();
+  }
+  await dialog.getByRole("button", { name: "Start chat" }).click();
+  await expect(page.getByTestId("group-empty")).toBeVisible();
+}
+
+test.afterEach(({ request }) => removeCrew(request, ["A11y Helper", "A11y Orla"]));
 
 for (const screen of screens) {
   test(`a11y: ${screen.name}`, async ({ page }, testInfo) => {
