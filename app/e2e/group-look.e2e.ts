@@ -81,7 +81,7 @@ for (const dark of [false, true]) {
     await openApp(page, { dark });
     await startGroup(page, NAMES);
     await send(page, "[e2e:who] hello group");
-    await expect(page.getByText("Maxine Ops here.").or(page.getByText(/ here\.$/)).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("group-thread").getByText("Maxine Ops here.").or(page.getByTestId("group-thread").getByText(/ here\.$/)).first()).toBeVisible({ timeout: 30_000 });
     await waitForTurnEnd(page);
     await withHistory(page, request);
     await page.reload();
@@ -171,7 +171,7 @@ for (const c of [
     // The sent @name is a coloured chip in your bubble, and the member answers in short bubbles.
     const who = c.label === "keyboard" ? "Orla" : "Pip";
     await expect(page.getByTestId("group-thread").getByText(`@${who}`, { exact: true })).toBeVisible();
-    await expect(page.getByText("Third and last one.")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("group-thread").getByText("Third and last one.")).toBeVisible({ timeout: 30_000 });
     await waitForTurnEnd(page);
     await expect(page.getByTestId("group-thread").getByText("First short paragraph.", { exact: true })).toBeVisible();
     await shot(page, testInfo, `sent ${c.label}`);
@@ -184,7 +184,7 @@ test("a hand-typed @name still works without the menu", async ({ page }) => {
   await composer(page).fill("[e2e:who] @Pip no menu please");
   await expect(page.getByRole("listbox", { name: "Members" })).toHaveCount(0); // "@Pip" mid-text, not at the caret's "@"
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
   await waitForTurnEnd(page);
 });
 
@@ -202,10 +202,11 @@ test("a group chat's sidebar row shows its avatars and the latest words", async 
   await openApp(page);
   await startGroup(page, NAMES);
   await send(page, "[e2e:who] @Pip are you there");
-  await expect(page.getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
   await waitForTurnEnd(page);
   await expect(page.getByTestId("group-row-preview").first()).toBeVisible({ timeout: 15_000 });
   const li = page.getByTestId("group-row-preview").first().locator("xpath=ancestor::li[1]");
   await expect(li.locator('[role="img"]')).toHaveCount(3);
+  await expect(page.getByTestId("group-row-preview").first()).toContainText("Pip: Pip Quick here.");
   await shot(page, testInfo, "sidebar row");
 });

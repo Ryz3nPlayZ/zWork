@@ -1123,7 +1123,11 @@ function startGroupPoll(id: string) {
             },
           };
         });
-        if (!full.group_busy && keep.length === 0) break;
+        if (!full.group_busy && keep.length === 0) {
+          // The sidebar row shows the latest words, so it asks again once the answers are in.
+          void useApp.getState().refreshChats();
+          break;
+        }
         await new Promise((r) => setTimeout(r, 600));
       }
     } catch {

@@ -64,6 +64,8 @@ for (const dark of [false, true]) {
     {
       name: `group-thread/${theme}`,
       dark,
+      // The thread itself; the sidebar around it is scanned on the other screens.
+      scope: '[data-testid="group-thread"]',
       go: async (page) => {
         await startA11yGroup(page);
         await send(page, "@A11y Helper [e2e:paras] hi");

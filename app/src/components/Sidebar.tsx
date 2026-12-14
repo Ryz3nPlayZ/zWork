@@ -689,7 +689,7 @@ function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map
   const members = (chat.crew_ids ?? []).flatMap((id) => crewById.get(id) ?? []);
   const shown = members.slice(0, 3);
   const speaker = chat.last_speaker ? crewById.get(chat.last_speaker) : undefined;
-  const text = (chat.last_preview ?? chat.preview ?? "").trim();
+  const text = (chat.last_preview || chat.preview || "").trim();
   const who = chat.last_speaker === "" ? "You" : speaker?.name.split(/\s+/)[0];
   const sidebar = getComputedStyle(document.documentElement).getPropertyValue("--paper-sidebar").trim();
   return (
