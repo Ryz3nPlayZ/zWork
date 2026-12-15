@@ -4,7 +4,7 @@ import { useApp } from "../../lib/store";
 import { cn } from "../../lib/cn";
 import { menuPlacement } from "../../lib/menu";
 import { CrewAvatar } from "./CrewAvatar";
-import { filterMembers, findMention, mentionName } from "./groupThread";
+import { filterMembers, findMention, mentionName } from "./groupChat";
 
 /**
  * "@" in the composer of a group chat: a small menu of the members. Arrow keys and Enter (or Tab) pick,

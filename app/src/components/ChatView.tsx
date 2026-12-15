@@ -31,7 +31,7 @@ import { CAPTION_CLEARANCE } from "./TitleBar";
 import { downloadChatJson, downloadChatMarkdown } from "../lib/chatExport";
 import { cn } from "../lib/cn";
 import { GroupThread } from "./crew/GroupThread";
-import type { GroupSlot } from "./crew/groupThread";
+import type { GroupSlot } from "./crew/groupChat";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { GroupHeaderStrip } from "./crew/GroupHeaderStrip";
 import { GroupMembersSheet } from "./crew/GroupMembersSheet";

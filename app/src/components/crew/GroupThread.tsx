@@ -3,7 +3,7 @@ import type { CrewMember } from "../../lib/api";
 import type { Chat, Message } from "../../lib/store";
 import { useResolvedTheme } from "../../lib/theme";
 import { CrewAvatar } from "./CrewAvatar";
-import { dividerLabel, needsDivider, type GroupSlot } from "./groupThread";
+import { dividerLabel, needsDivider, type GroupSlot } from "./groupChat";
 
 /** Who is replying right now: the store's list when it has one, else the member who is answering. */
 function replyingIds(chat: Chat): string[] {

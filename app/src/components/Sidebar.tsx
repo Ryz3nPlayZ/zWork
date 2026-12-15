@@ -46,7 +46,7 @@ import { nativeVibrancySupported, useTranslucencyPref } from "../lib/translucenc
 import { Logo } from "./Logo";
 import { IconButton } from "./IconButton";
 import { CrewAvatar } from "./crew/CrewAvatar";
-import { memberInk, plainPreview } from "./crew/groupThread";
+import { memberInk, plainPreview } from "./crew/groupChat";
 import { useResolvedTheme } from "../lib/theme";
 import { friendlyPath } from "./ProjectView";
 import { useApp, bucketFor, type ChatBucket } from "../lib/store";

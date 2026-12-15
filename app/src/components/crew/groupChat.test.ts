@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dividerLabel, filterMembers, findMention, memberInkContrast, mentionName, needsDivider, parseMentions, plainPreview, splitBubbles } from "./groupThread";
+import { dividerLabel, filterMembers, findMention, memberInkContrast, mentionName, needsDivider, parseMentions, plainPreview, splitBubbles } from "./groupChat";
 
 const members = [
   { id: "a", name: "Maxine Ops" },
