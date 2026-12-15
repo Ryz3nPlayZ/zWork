@@ -188,3 +188,46 @@ export function plainPreview(text: string): string {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/** Speakers from a shared chat start with this: "room:Kim", or "room:Bo (Kim's crew)" for someone else's crew. */
+export const ROOM_PREFIX = "room:";
+
+/** Someone else in a shared chat, shaped like a crew member so the thread draws them the same way. */
+export interface RoomMember extends CrewMember {
+  /** A person (initials) rather than a crew member (a bot avatar). */
+  person: boolean;
+}
+
+/** The member for a "room:…" speaker: the label as the name and a steady colour from the crew palette. */
+export function roomMember(speaker: string): RoomMember {
+  const name = speaker.slice(ROOM_PREFIX.length).trim() || "Someone";
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return {
+    id: speaker,
+    name,
+    person: !/'s crew\)$/.test(name),
+    avatar: "",
+    color: ROOM_COLORS[h % ROOM_COLORS.length],
+    instructions: "",
+    apps: [],
+    created_at: 0,
+    updated_at: 0,
+  };
+}
+
+/** The crew palette (CrewEditor's CREW_COLORS); repeated so this file stays free of components. */
+const ROOM_COLORS = ["#d97757", "#52796f", "#6d597a", "#3a6ea5", "#b5651d", "#a44a3f", "#2a9d8f", "#c9a227"];
+
+/** Everyone from other computers who has written in this chat, in order of first message. */
+export function roomMembers(messages: { speaker?: string }[]): RoomMember[] {
+  const seen = new Map<string, RoomMember>();
+  for (const m of messages) if (m.speaker?.startsWith(ROOM_PREFIX) && !seen.has(m.speaker)) seen.set(m.speaker, roomMember(m.speaker));
+  return [...seen.values()];
+}
+
+/** "Kim Lee" → "KL", "Bo (Kim's crew)" → "B". */
+export function initials(name: string): string {
+  const words = name.replace(/\(.*\)/, "").trim().split(/\s+/).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[words.length - 1][0] : words[0]?.[0] ?? "?").toUpperCase();
+}

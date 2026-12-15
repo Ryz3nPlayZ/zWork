@@ -19,6 +19,7 @@ import {
   type InboxItem,
   type QueuedItem,
   type ApiMessage,
+  type RoomLink,
   type ExtensionUpdate,
 } from "./api";
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
@@ -992,6 +993,16 @@ interface AppState {
   answerGroup: (rowId: string) => Promise<void>;
   addGroupMember: (crewId: string) => Promise<string | null>;
   removeGroupMember: (crewId: string) => Promise<string | null>;
+  /** Shared group chats (with other zWork users), by local chat id. */
+  rooms: Record<string, RoomLink>;
+  loadRooms: () => Promise<void>;
+  /** Shares a chat and gives a fresh invite link, or the reason it couldn't. */
+  shareChat: (chatId: string) => Promise<{ link?: string; error?: string }>;
+  /** Joins from a pasted invite link and opens the chat. Returns an error in plain words, or null. */
+  joinRoom: (code: string) => Promise<string | null>;
+  leaveRoom: (chatId: string) => Promise<string | null>;
+  /** Keeps an open shared chat current: other people's messages arrive without a send. */
+  followGroup: (chatId: string) => void;
 
   // Scheduled Tasks + Inbox
   scheduledTasks: ScheduledTask[];
@@ -1100,6 +1111,11 @@ function rowsToMessages(rows: ApiMessage[], group: boolean): Message[] {
   return messages;
 }
 
+/** A group chat: crew members in it, or shared with other people. */
+export function isGroupChat(s: { chats: Record<string, { crewIds?: string[] } | undefined>; rooms: Record<string, unknown> }, id: string | null | undefined): boolean {
+  return !!id && (!!s.chats[id]?.crewIds?.length || !!s.rooms[id]);
+}
+
 /** Group chats being followed right now (one loop per chat). */
 const groupPolls = new Set<string>();
 
@@ -1140,12 +1156,15 @@ function startGroupPoll(id: string) {
             },
           };
         });
-        if (!full.group_busy && keep.length === 0) {
+        const st = useApp.getState();
+        // A shared chat stays followed while it's open: other people write without us sending.
+        const following = !!st.rooms[id] && st.activeChatId === id;
+        if (!full.group_busy && keep.length === 0 && !following) {
           // The sidebar row shows the latest words, so it asks again once the answers are in.
-          void useApp.getState().refreshChats();
+          void st.refreshChats();
           break;
         }
-        await new Promise((r) => setTimeout(r, 600));
+        await new Promise((r) => setTimeout(r, full.group_busy || keep.length ? 600 : 2000));
       }
     } catch {
       /* offline or the chat is gone: the next open or send asks again */
@@ -1563,7 +1582,7 @@ export const useApp = create<AppState>((set, get) => ({
   sendGroup: async (text) => {
     const trimmed = text.trim();
     const id = get().activeChatId;
-    if (!trimmed || !id || !get().chats[id]?.crewIds?.length) return;
+    if (!trimmed || !id || !isGroupChat(get(), id)) return;
     // The message shows as sent at once; answers follow in turn.
     const local: Message = { id: `tmp_${uid()}`, role: "user", content: trimmed, parts: [{ kind: "text", text: trimmed }], createdAt: Date.now() };
     set((s) => {
@@ -1571,7 +1590,7 @@ export const useApp = create<AppState>((set, get) => ({
       return c ? { chats: { ...s.chats, [id]: { ...c, messages: [...c.messages, local], error: undefined, updatedAt: Date.now() } } } : s;
     });
     try {
-      const res = await api.groupSend(id, {
+      const res = get().rooms[id] ? await api.roomSend(id, trimmed) : await api.groupSend(id, {
         message: trimmed,
         model: get().model,
         effort: get().effort,
@@ -1581,7 +1600,8 @@ export const useApp = create<AppState>((set, get) => ({
       });
       if (res.error || !res.message) throw new Error(res.error || "not saved");
       startGroupPoll(id);
-    } catch {
+    } catch (e) {
+      const why = get().rooms[id] && e instanceof Error && e.message !== "not saved" ? e.message : null;
       set((s) => {
         const c = s.chats[id];
         if (!c) return s;
@@ -1591,7 +1611,7 @@ export const useApp = create<AppState>((set, get) => ({
             [id]: {
               ...c,
               messages: c.messages.filter((m) => m.id !== local.id),
-              error: "Couldn't send your message. Check that zWork is running, then try again.",
+              error: why ?? "Couldn't send your message. Check that zWork is running, then try again.",
             },
           },
         };
@@ -1642,6 +1662,38 @@ export const useApp = create<AppState>((set, get) => ({
       return "Couldn't change the group. Check that zWork is running, then try again.";
     }
   },
+
+  rooms: {},
+  loadRooms: async () => {
+    const res = await api.listRooms();
+    if (res.rooms) set({ rooms: Object.fromEntries(res.rooms.map((r) => [r.chat_id, r])) });
+  },
+  shareChat: async (chatId) => {
+    const res = await api.shareChat(chatId);
+    if (!res.error) {
+      await get().loadRooms();
+      startGroupPoll(chatId);
+    }
+    return res;
+  },
+  joinRoom: async (code) => {
+    const res = await api.joinRoom(code);
+    if (res.error || !res.chat_id) return res.error || "zWork couldn't do that. Try again.";
+    await Promise.all([get().loadRooms(), get().refreshChats()]);
+    await get().openChat(res.chat_id);
+    return null;
+  },
+  leaveRoom: async (chatId) => {
+    const res = await api.leaveRoom(chatId);
+    if (res.error) return res.error;
+    set((s) => {
+      const rooms = { ...s.rooms };
+      delete rooms[chatId];
+      return { rooms };
+    });
+    return null;
+  },
+  followGroup: (chatId) => startGroupPoll(chatId),
 
   setChatCrew: async (crewId) => {
     const id = get().activeChatId;
@@ -1869,6 +1921,7 @@ export const useApp = create<AppState>((set, get) => ({
       get().refreshMe(),
       get().refreshProjects(),
       get().fetchCrew(),
+      get().loadRooms(),
       // Inbox + Scheduled are polled by their own pages, but we also seed them
       // at bootstrap so the Inbox unread badge and the Scheduled sidebar state
       // are correct from first paint instead of going stale until opened.

@@ -61,7 +61,13 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
   // A group chat: its members who are still in the crew, and how many were removed since.
   const groupIds = chat?.crewIds ?? [];
   const groupMembers = groupIds.flatMap((id) => crew.find((member) => member.id === id) ?? []);
-  const isGroup = groupIds.length > 0;
+  const shared = useApp((s) => !!(chat && s.rooms[chat.id]));
+  const isGroup = groupIds.length > 0 || shared;
+  const followGroup = useApp((s) => s.followGroup);
+  // A shared chat: other people's messages arrive while it's open.
+  useEffect(() => {
+    if (shared && chat?.id) followGroup(chat.id);
+  }, [shared, chat?.id, followGroup]);
   const crewMember = !isGroup && chat?.crewId ? crew.find((member) => member.id === chat.crewId) : undefined;
   const endRef = useRef<HTMLDivElement>(null);
   // The composer floats over the messages; pad them by its live height so the
@@ -415,12 +421,14 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                   ))}
                 </div>
                 <h2 className="mt-4 text-[15px] font-semibold text-ink">
-                  {groupMembers.length ? `Say hi to ${groupMembers.map((m) => m.name).join(", ")}` : "Everyone here has left your crew"}
+                  {groupMembers.length ? `Say hi to ${groupMembers.map((m) => m.name).join(", ")}` : shared ? "You're in the group" : "Everyone here has left your crew"}
                 </h2>
                 <p className="mt-1 text-[13px] text-ink-muted text-balance">
                   {groupMembers.length
                     ? "One of them answers each message. Put @ and a name first to pick who."
-                    : "Start a new group chat from the Crew page."}
+                    : shared
+                      ? "Messages from everyone in the group show up here."
+                      : "Start a new group chat from the Crew page."}
                 </p>
               </div>
             )}

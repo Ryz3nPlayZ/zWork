@@ -362,6 +362,32 @@ export interface UsageMonth {
   limit: number;
 }
 
+/** A shared group chat: a local chat linked to a room other zWork users are in. */
+export interface RoomLink {
+  chat_id: string;
+  room_id: string;
+  /** Your user id in the room. */
+  me: string;
+  /** The room as the cloud has it; null while offline. */
+  room: { id: string; title: string; members: { user_id: string; name: string; is_owner: boolean }[] } | null;
+}
+
+/** Calls a rooms route; a refusal comes back as `{ error }` in plain words, never a throw. */
+async function roomCall<T>(path: string, body?: unknown): Promise<T & { error?: string }> {
+  try {
+    const r = await localFetch(`/api/rooms${path}`, body === undefined ? undefined : {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const v = await r.json().catch(() => ({}));
+    if (!r.ok) return { ...v, error: v.error || "zWork couldn't do that. Try again." };
+    return v;
+  } catch {
+    return { error: "Couldn't reach zWork. Check that it's running, then try again." } as T & { error?: string };
+  }
+}
+
 async function j<T>(r: Response): Promise<T> {
   if (!r.ok) {
     const text = await r.text();
@@ -1560,6 +1586,16 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     }).then((r) => j<{ message?: ApiMessage; error?: string }>(r)),
+
+  /** Shared group chats on this computer. */
+  listRooms: () => roomCall<{ rooms?: RoomLink[] }>(""),
+  /** Shares a chat (once) and makes a new invite link. */
+  shareChat: (chatId: string) => roomCall<{ link?: string; expires_at?: string }>("/share", { chat_id: chatId }),
+  /** Joins with a pasted invite link (or its code); the chat is made here. */
+  joinRoom: (code: string) => roomCall<{ chat_id?: string }>("/join", { code }),
+  leaveRoom: (chatId: string) => roomCall<{ ok?: boolean }>(`/${chatId}/leave`, {}),
+  /** Says something in a shared chat; your crew answers as in any group chat. */
+  roomSend: (chatId: string, text: string) => roomCall<{ message?: ApiMessage }>(`/${chatId}/send`, { text }),
 
   addGroupMember: (id: string, crewId: string) =>
     localFetch(`/api/chats/${id}/members`, {

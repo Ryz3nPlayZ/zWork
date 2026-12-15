@@ -80,6 +80,8 @@ const backend = spawn(bin, [], {
     // Small hourly cap on group chat replies so the cap message is testable.
     ZWORK_GROUP_REPLIES_PER_HOUR: "6",
     ZWORK_CLOUD_API_BASE: `http://127.0.0.1:${cloudPort}/api/composio`,
+    // Group chats with people go to the fake relay (fake-rooms.mjs) unless a run points them elsewhere.
+    ZWORK_ROOMS_API_BASE: process.env.ZWORK_ROOMS_API_BASE || `http://127.0.0.1:${cloudPort}/api`,
   },
 });
 console.log(`e2e engine: backend on ${port}, fake model at ${modelUrl}, home ${home}`);

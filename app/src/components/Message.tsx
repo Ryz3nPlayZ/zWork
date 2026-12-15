@@ -44,7 +44,7 @@ import { cardsIn, isCardPart } from "../lib/cards";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { AttachmentChip } from "./AttachmentChip";
 import { Lightbox } from "./Lightbox";
-import { memberInk, parseMentions, splitBubbles, type GroupSlot } from "./crew/groupChat";
+import { memberInk, parseMentions, ROOM_PREFIX, splitBubbles, type GroupSlot } from "./crew/groupChat";
 
 const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 // A Windows drive path as markdown hands it over: C:/… or C:\… (the backslash arrives as %5C).
@@ -1268,7 +1268,7 @@ function GroupMessage({
   const barClass =
     "absolute top-0 z-10 flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-line bg-paper-raised p-0.5 opacity-0 shadow-xs transition-opacity duration-[140ms] ease-out focus-within:opacity-100 group-hover:opacity-100";
 
-  if (message.role === "user") {
+  if (slot.side === "me") {
     const attachments = message.attachments ?? [];
     const parts = parseMentions(message.content.trim(), slot.members);
     return (
@@ -1311,6 +1311,8 @@ function GroupMessage({
   const extras = parts.some((p) => (p.kind === "tool" && p.tool === "generate_image") || p.kind === "permission_recovery") || (chatId && cardsIn(parts).length > 0);
   const name = slot.member?.name ?? "A former member";
   const ink = memberInk(slot.member?.color, slot.paper);
+  // Someone on another computer, or their crew: what they wrote is theirs, so no regenerate, fork or feedback here.
+  const remote = !!message.speaker?.startsWith(ROOM_PREFIX);
 
   return (
     <div className={cn("group relative flex w-full items-start gap-2.5", arrive)}>
@@ -1362,16 +1364,20 @@ function GroupMessage({
                 onCopied();
               }}
             />
-            <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry?.(message.id)} />
-            <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
-            {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
-            <IconButton
-              icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
-              label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
-              size="sm"
-              active={message.feedback === "bad"}
-              onClick={() => onBadResponse?.(message.id)}
-            />
+            {!remote && (
+              <>
+                <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry?.(message.id)} />
+                <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
+                {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
+                <IconButton
+                  icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
+                  label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
+                  size="sm"
+                  active={message.feedback === "bad"}
+                  onClick={() => onBadResponse?.(message.id)}
+                />
+              </>
+            )}
             <span className="mx-1 shrink-0 text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>
           </div>
         )}
