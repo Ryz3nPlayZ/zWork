@@ -230,7 +230,8 @@ fn last_say(messages: &[Value]) -> (String, String) {
         if text.is_empty() {
             continue;
         }
-        let speaker = if role == "assistant" { m.get("speaker").and_then(|v| v.as_str()).unwrap_or("").to_string() } else { String::new() };
+        // "" means you wrote it; a reply with no known speaker is "?" so the row never says "You".
+        let speaker = if role == "assistant" { m.get("speaker").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("?").to_string() } else { String::new() };
         let cut: String = text.chars().take(140).collect();
         return (speaker, if text.chars().count() > 140 { format!("{cut}…") } else { cut });
     }

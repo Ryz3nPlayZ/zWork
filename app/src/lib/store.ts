@@ -1118,7 +1118,12 @@ function startGroupPoll(id: string) {
         useApp.setState((s) => {
           const c = s.chats[id];
           if (!c) return s;
-          const rows = rowsToMessages(full.messages, true);
+          // Messages that haven't changed keep their object, so their bubbles don't draw again every poll.
+          const before = new Map(c.messages.map((m) => [m.id, m]));
+          const rows = rowsToMessages(full.messages, true).map((r) => {
+            const old = before.get(r.id);
+            return old && JSON.stringify(old) === JSON.stringify(r) ? old : r;
+          });
           // A message still being saved stays at the end until the server has its row.
           const pending = keep.filter((k) => !rows.some((r) => r.role === "user" && r.content === k.content));
           return {
@@ -1135,7 +1140,11 @@ function startGroupPoll(id: string) {
             },
           };
         });
-        if (!full.group_busy && keep.length === 0) break;
+        if (!full.group_busy && keep.length === 0) {
+          // The sidebar row shows the latest words, so it asks again once the answers are in.
+          void useApp.getState().refreshChats();
+          break;
+        }
         await new Promise((r) => setTimeout(r, 600));
       }
     } catch {

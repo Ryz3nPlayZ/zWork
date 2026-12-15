@@ -17,6 +17,7 @@
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
+//   [e2e:pause]  waits 2.5 s before its first word, then a one-line answer
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
 //                zWork note says the user connected it, answers cardConnected
@@ -142,6 +143,8 @@ function plan(req) {
   }
   // A slow reply that starts by naming the next member, to check Stop hands nothing over.
   if (text.includes("[e2e:slowpass]")) return { text: `@Orla baton ${SLOW}`, everyMs: 200 };
+  // Group chat look: a reply of three short paragraphs, which the thread shows as three bubbles.
+  if (text.includes("[e2e:paras]")) return { text: "First short paragraph.\n\nSecond short paragraph.\n\nThird and last one." };
   if (text.includes("[e2e:who]")) {
     const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
     return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };
@@ -230,6 +233,7 @@ function plan(req) {
   // A reply big enough to cost real money on a priced model (spend.e2e.ts).
   if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
+  if (text.includes("[e2e:pause]")) return { text: "Thought it over: yes.", firstMs: 2500 };
   return { text: REPLIES.hello };
 }
 
@@ -242,6 +246,7 @@ async function stream(res, p) {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "close" });
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   send(chunk({ role: "assistant", content: "" }));
+  if (p.firstMs) await new Promise((r) => setTimeout(r, p.firstMs));
   // A few words at a time, like a real model (one word at a time when slow).
   const words = p.text.split(/(\s+)/);
   const step = p.everyMs ? 2 : 4;

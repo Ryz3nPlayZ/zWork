@@ -18,14 +18,18 @@ export function CrewAvatar({
   size = 32,
   shading = "smooth",
   className,
+  working,
 }: {
   member: CrewMember;
   size?: number | string;
   /** "smooth" in lists, "fabric" on the member's own page. */
   shading?: BotAvatarShading;
   className?: string;
+  /** Overrides the avatar's own idea of "working" (a group chat knows who is replying). */
+  working?: boolean;
 }) {
-  const state = useCrewState(member.id);
+  const own = useCrewState(member.id);
+  const state: BotAvatarState = working === undefined ? own : working ? "working" : own === "working" ? "default" : own;
   const theme = useResolvedTheme();
   const type = botAvatarTypes.includes(member.avatar as BotAvatarType)
     ? (member.avatar as BotAvatarType)
