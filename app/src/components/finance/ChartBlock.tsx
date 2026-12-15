@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -17,10 +17,13 @@ import {
 } from "recharts";
 import { ChartColumn, Table2 } from "lucide-react";
 import { IconButton } from "../IconButton";
+import { ChartTooltip, INK, Stage, axisProps as monoAxis, barCursor, gridProps, useChartMotion } from "../charts/mono";
 import { formatValue, type ChartSpec } from "./chartSpec";
 
 // The five series colours from index.css, in their fixed order (never cycled; the spec caps series at five).
 const COLORS = [1, 2, 3, 4, 5].map((i) => `rgb(var(--chart-${i}))`);
+// One series is drawn in ink, like the charts on the Usage page; colour only starts when there is something to tell apart.
+const seriesColors = (n: number) => (n === 1 ? [INK] : COLORS);
 
 export const tooltipStyle = {
   backgroundColor: "rgb(var(--paper-raised))",
@@ -72,13 +75,13 @@ type TipRow = { name?: string | number; value?: unknown; color?: string; payload
 function Tip({ active, payload, label, fmt, total }: { active?: boolean; payload?: TipRow[]; label?: string | number; fmt: (v: number) => string; total?: number }) {
   if (!active || !payload?.length) return null;
   return (
-    <div role="tooltip" className="rounded-lg border border-line bg-paper px-2.5 py-1.5 text-[12px] shadow-pop">
-      {label !== undefined && label !== "" && <div className="mb-0.5 text-ink-muted">{label}</div>}
+    <div role="tooltip" className="pointer-events-none min-w-[120px] rounded-xl border border-line bg-paper px-3 py-2 text-[12px] shadow-md">
+      {label !== undefined && label !== "" && <div className="mb-1.5 border-b border-line pb-1 font-medium text-ink">{label}</div>}
       {payload.map((p) => (
         <div key={String(p.name)} className="flex items-center gap-2 text-ink">
-          <span aria-hidden className="h-2 w-2 shrink-0 rounded-[2px]" style={{ background: p.color ?? (p.payload?.fill as string) }} />
+          <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: p.color ?? (p.payload?.fill as string) }} />
           <span className="text-ink-muted">{p.name}</span>
-          <span className="ml-auto pl-3 font-medium tabular-nums">
+          <span className="ml-auto pl-3 font-semibold tabular-nums">
             {fmt(Number(p.value))}
             {total ? <span className="ml-1.5 font-normal text-ink-muted">{Math.round((Number(p.value) / total) * 100)}%</span> : null}
           </span>
@@ -88,8 +91,8 @@ function Tip({ active, payload, label, fmt, total }: { active?: boolean; payload
   );
 }
 
-function Swatch({ i }: { i: number }) {
-  return <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ background: COLORS[i] }} />;
+function Swatch({ color }: { color: string }) {
+  return <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />;
 }
 
 /** A ```chart block, drawn in the reply with the theme's chart colours. A table of the same numbers is one click away. */
@@ -100,8 +103,9 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
   const pre = spec.unit && /^[$€£¥]/.test(spec.unit) ? spec.unit[0] : "";
   const tick = (v: number) => `${v < 0 ? "−" : ""}${pre}${compact(Math.abs(Number(v)))}${(spec.unit ?? "").slice(pre.length)}`;
   const names = spec.series.map(seriesLabel);
-  const animate = typeof window !== "undefined" && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  const motion = { isAnimationActive: animate, animationDuration: 420, animationEasing: "ease-out" as const };
+  const motion = useChartMotion();
+  const gradient = `chart-${useId().replace(/:/g, "")}`;
+  const colors = seriesColors(spec.type === "donut" ? spec.data.length : spec.series.length);
   const summary = `${spec.title ? `${spec.title}. ` : ""}${KIND[spec.type]} of ${names.join(", ")} by ${seriesLabel(spec.x).toLowerCase()}, ${spec.data.length} ${spec.data.length === 1 ? "point" : "points"}.`;
 
   const values = spec.data.flatMap((r) => spec.series.map((k) => r[k])).filter((v): v is number => typeof v === "number");
@@ -118,8 +122,8 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
           <div aria-hidden className="h-full w-full">
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
-              <Pie data={spec.data} dataKey={k} nameKey={spec.x} innerRadius="62%" outerRadius="100%" stroke="rgb(var(--paper))" strokeWidth={2} startAngle={90} endAngle={-270} {...motion}>
-                {spec.data.map((_, i) => <Cell key={i} fill={COLORS[i]} />)}
+              <Pie data={spec.data} dataKey={k} nameKey={spec.x} innerRadius="62%" outerRadius="100%" stroke="rgb(var(--paper))" strokeWidth={2} cornerRadius={4} paddingAngle={spec.data.length > 1 ? 1 : 0} startAngle={90} endAngle={-270} {...motion}>
+                {spec.data.map((_, i) => <Cell key={i} fill={colors[i]} />)}
               </Pie>
               <Tooltip content={<Tip fmt={full} total={total} />} wrapperStyle={{ zIndex: 10 }} />
             </PieChart>
@@ -133,7 +137,7 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
         <ul className="min-w-0 flex-1 space-y-1.5 text-[12.5px]">
           {spec.data.map((r, i) => (
             <li key={i} className="flex items-center gap-2">
-              <Swatch i={i} />
+              <Swatch color={colors[i]} />
               <span className="min-w-0 truncate text-ink" title={String(r[spec.x])}>{r[spec.x]}</span>
               <span className="ml-auto pl-3 tabular-nums text-ink">{full(r[k] as number)}</span>
               <span className="w-9 text-right tabular-nums text-ink-muted">{Math.round(((r[k] as number) / total) * 100)}%</span>
@@ -146,11 +150,10 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
     const common = { data: spec.data, margin: { top: 6, right: 6, bottom: 0, left: 0 } };
     const axes = (
       <>
-        <CartesianGrid stroke="rgb(var(--line-soft))" vertical={false} />
-        <XAxis dataKey={spec.x} {...axisProps} minTickGap={12} tickMargin={6} />
+        <CartesianGrid {...gridProps} />
+        <XAxis dataKey={spec.x} {...monoAxis} minTickGap={12} tickMargin={6} />
         <YAxis
-          {...axisProps}
-          axisLine={false}
+          {...monoAxis}
           width={48}
           tickFormatter={tick}
           // Bars and areas start at zero or their sizes lie; lines can zoom to their range.
@@ -159,9 +162,10 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
           interval={0}
         />
         <Tooltip
-          content={<Tip fmt={full} />}
-          cursor={spec.type === "bar" ? { fill: "rgb(var(--ink) / 0.05)" } : { stroke: "rgb(var(--line-strong))" }}
+          content={<ChartTooltip valueFormatter={(v) => full(v)} />}
+          cursor={spec.type === "bar" ? barCursor : { stroke: "rgb(var(--ink) / 0.25)", strokeDasharray: "2 2" }}
           wrapperStyle={{ zIndex: 10 }}
+          isAnimationActive={false}
         />
       </>
     );
@@ -170,23 +174,31 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
         <BarChart {...common} barGap={2}>
           {axes}
           {spec.series.map((k, i) => (
-            <Bar key={k} dataKey={k} name={names[i]} fill={COLORS[i]} radius={[4, 4, 0, 0]} maxBarSize={40} {...motion} />
+            <Bar key={k} dataKey={k} name={names[i]} fill={colors[i]} radius={[4, 4, 0, 0]} maxBarSize={32} {...motion} />
           ))}
         </BarChart>
       ) : spec.type === "area" ? (
         <AreaChart {...common}>
+          <defs>
+            {spec.series.map((k, i) => (
+              <linearGradient key={k} id={`${gradient}-${i}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={colors[i]} stopOpacity={spec.series.length === 1 ? 0.22 : 0.16} />
+                <stop offset="100%" stopColor={colors[i]} stopOpacity={0} />
+              </linearGradient>
+            ))}
+          </defs>
           {axes}
           {spec.series.map((k, i) => (
-            <Area key={k} dataKey={k} name={names[i]} stroke={COLORS[i]} fill={COLORS[i]} fillOpacity={0.12} strokeWidth={2} type="monotone" connectNulls
-              activeDot={{ r: 4, stroke: "rgb(var(--paper))", strokeWidth: 2 }} {...motion} />
+            <Area key={k} dataKey={k} name={names[i]} stroke={colors[i]} fill={`url(#${gradient}-${i})`} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" type="monotone" connectNulls
+              activeDot={{ r: 4, fill: colors[i], stroke: "rgb(var(--paper-sunken))", strokeWidth: 2 }} {...motion} />
           ))}
         </AreaChart>
       ) : (
         <LineChart {...common}>
           {axes}
           {spec.series.map((k, i) => (
-            <Line key={k} dataKey={k} name={names[i]} stroke={COLORS[i]} strokeWidth={2} dot={false} type="monotone" connectNulls
-              activeDot={{ r: 4, stroke: "rgb(var(--paper))", strokeWidth: 2 }} {...motion} />
+            <Line key={k} dataKey={k} name={names[i]} stroke={colors[i]} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dot={false} type="monotone" connectNulls
+              activeDot={{ r: 4, fill: colors[i], stroke: "rgb(var(--paper-sunken))", strokeWidth: 2 }} {...motion} />
           ))}
         </LineChart>
       );
@@ -195,21 +207,23 @@ export function ChartBlock({ spec }: { spec: ChartSpec }) {
         {spec.series.length > 1 && (
           <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-muted">
             {names.map((n, i) => (
-              <li key={n} className="flex items-center gap-1.5"><Swatch i={i} />{n}</li>
+              <li key={n} className="flex items-center gap-1.5"><Swatch color={colors[i]} />{n}</li>
             ))}
           </ul>
         )}
-        <div role="img" aria-label={summary} className="h-[220px]">
-          <div aria-hidden className="h-full w-full">
-            <ResponsiveContainer width="100%" height="100%">{chart}</ResponsiveContainer>
+        <Stage>
+          <div role="img" aria-label={summary} className="h-[220px]">
+            <div aria-hidden className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">{chart}</ResponsiveContainer>
+            </div>
           </div>
-        </div>
+        </Stage>
       </>
     );
   }
 
   return (
-    <figure data-kind="chart" className="my-3 rounded-xl border border-line px-4 pb-3 pt-2.5">
+    <figure data-kind="chart" className="my-3 rounded-2xl border border-line px-4 pb-4 pt-2.5">
       <div className="mb-2 flex min-h-7 items-center gap-2">
         <figcaption className="min-w-0 flex-1 text-balance text-[13px] font-medium leading-snug text-ink">{spec.title}</figcaption>
         <IconButton
