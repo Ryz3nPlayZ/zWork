@@ -23,18 +23,32 @@ let socket = null;
 let port = null; // private control channel to the background SW
 let wsBackoffMs = 1000;
 
+// v lets zWork tell the user when this copy is older than the app. Chrome gives
+// offscreen documents no chrome.runtime.getManifest (only getURL and messaging),
+// so read the version from the packaged manifest. Before this, every copy sent
+// an empty version and zWork called even an up-to-date extension out of date.
+let VERSION = null;
+const versionRead = fetch(chrome.runtime.getURL("manifest.json"))
+  .then((r) => r.json())
+  .then((m) => String(m.version || ""))
+  .catch(() => "")
+  .then((v) => {
+    VERSION = v;
+  });
+
 // ─── Backend WebSocket ────────────────────────────────────────
 function connectWs() {
+  if (VERSION === null) {
+    void versionRead.then(connectWs);
+    return;
+  }
   if (socket && socket.readyState <= WebSocket.OPEN) return;
   // The key comes from pairing in the side panel; until then there's nothing
   // to connect with (the storage listener below starts us once it lands).
   const key = localStorage.getItem(KEY);
   if (!key) return;
   try {
-    // v lets zWork tell the user when this copy is older than the app. Offscreen
-    // documents may lack getManifest; a missing version must not block connecting.
-    const v = chrome.runtime.getManifest?.()?.version ?? "";
-    socket = new WebSocket(`ws://${HOST}:${PORT}/ws?key=${encodeURIComponent(key)}&v=${encodeURIComponent(v)}`);
+    socket = new WebSocket(`ws://${HOST}:${PORT}/ws?key=${encodeURIComponent(key)}&v=${encodeURIComponent(VERSION)}`);
   } catch (e) {
     console.warn("[zbctl/offscreen] WebSocket ctor failed:", e && e.message);
     scheduleWs();

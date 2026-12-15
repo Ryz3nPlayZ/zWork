@@ -492,6 +492,13 @@ function ProjectDetailBody({ project }: { project: Project }) {
     try {
       const res = await api.getProjectFiles(project.id);
       setFiles(res.files || []);
+      // The project list skips this check so startup touches no folders.
+      const missing = !!res.folder_missing;
+      useApp.setState((s) => ({
+        projects: s.projects.map((p) =>
+          p.id === project.id && !!p.folder_missing !== missing ? { ...p, folder_missing: missing } : p,
+        ),
+      }));
     } catch {
       setFiles([]);
     }

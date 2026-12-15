@@ -10,7 +10,11 @@
 #
 # The folder keeps the name CuaDriver.app on purpose: the driver only shows
 # the macOS permission prompts when it runs from a path containing
-# /CuaDriver.app/Contents/MacOS/. The name people see comes from Info.plist.
+# /CuaDriver.app/Contents/MacOS/. macOS shows a bundle's folder name in
+# Finder, System Settings and the permission prompts unless the bundle has a
+# localized display name, so the name people see comes from
+# Resources/en.lproj/InfoPlist.strings (with LSHasLocalizedDisplayName), and
+# Info.plist's CFBundleDisplayName matches the folder name as Apple requires.
 #
 # Usage:  scripts/build-desktop-helper.sh [output-dir]
 #   output-dir defaults to app/src-tauri/helpers (gitignored).
@@ -99,7 +103,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>${DISPLAY_NAME}</string>
+	<string>CuaDriver</string>
 	<key>CFBundleExecutable</key>
 	<string>cua-driver</string>
 	<key>CFBundleIconFile</key>
@@ -116,6 +120,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<string>${VERSION}</string>
 	<key>CFBundleVersion</key>
 	<string>${VERSION}</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
@@ -129,6 +135,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+mkdir -p "$APP/Contents/Resources/en.lproj"
+printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' "$DISPLAY_NAME" "$DISPLAY_NAME" \
+  > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 
 ENT="$WORK/helper.entitlements"
 cat > "$ENT" <<'EOF'

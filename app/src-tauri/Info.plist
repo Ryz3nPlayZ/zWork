@@ -5,6 +5,13 @@
     <!-- Light, dark and tinted icon from icons/Assets.car (compiled from icons/AppIcon.icon by scripts/build-app-icon.sh); macOS before 26 uses icon.icns. -->
     <key>CFBundleIconName</key>
     <string>AppIcon</string>
+    <!-- Shown when you open, attach or save a file in these folders. Without them macOS asks with no reason given. -->
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>zWork opens and saves files on your Desktop when you ask it to.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>zWork keeps your projects in Documents and opens files there when you ask it to.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>zWork opens and saves files in Downloads when you ask it to.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>zWork listens while you dictate a message.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

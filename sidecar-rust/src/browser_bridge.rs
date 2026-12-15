@@ -30,7 +30,26 @@ struct BridgeState {
     conn_counter: u64,
     /// Version the live extension reported (`?v=`). None for builds before 0.8.1.
     ext_version: Option<String>,
+    /// Where updating an out-of-date extension stands (see `auto_update`).
+    update: Option<Update>,
+    /// The outdated version we last told to reload, and whether it agreed.
+    /// One try per version, so a copy that reloads into the same old files doesn't loop.
+    tried: Option<(Option<String>, bool)>,
 }
+
+/// What happened when zWork told an out-of-date extension to update itself.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Update {
+    /// Told to reload; waiting for it to come back (since this moment).
+    Updating(std::time::Instant),
+    /// It can't update itself (a copy from before self-update): one reload by hand.
+    Manual,
+    /// It reloaded but came back just as old: Chrome loads it from another folder.
+    OtherCopy,
+}
+
+/// How long an extension gets to reload and reconnect before we stop saying "updating".
+const UPDATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn bridge() -> &'static Mutex<BridgeState> {
     static BRIDGE: OnceLock<Mutex<BridgeState>> = OnceLock::new();
@@ -42,6 +61,8 @@ fn bridge() -> &'static Mutex<BridgeState> {
             counter: 0,
             conn_counter: 0,
             ext_version: None,
+            update: None,
+            tried: None,
         })
     })
 }
@@ -58,6 +79,53 @@ pub async fn extension_connected() -> bool {
 pub async fn extension_version() -> Option<Option<String>> {
     let state = bridge().lock().await;
     state.ws_tx.as_ref().map(|_| state.ext_version.clone())
+}
+
+/// Where updating an out-of-date extension stands, for Settings:
+/// "updating", "manual" (one reload by hand), "other_copy" (Chrome loads
+/// another folder), or None when there's nothing to say.
+pub async fn update_state() -> Option<&'static str> {
+    let state = bridge().lock().await;
+    let connected = state.ws_tx.is_some();
+    match state.update? {
+        Update::Updating(at) if at.elapsed() < UPDATE_WINDOW => Some("updating"),
+        // It agreed to reload but never came back changed: treat as by hand.
+        Update::Updating(_) => connected.then_some("manual"),
+        Update::Manual => connected.then_some("manual"),
+        Update::OtherCopy => connected.then_some("other_copy"),
+    }
+}
+
+/// What to do about an extension that just connected with `version`, given
+/// what was tried before. Some(update) is settled; None means ask it to reload.
+fn on_connect(version: &Option<String>, tried: &Option<(Option<String>, bool)>) -> Result<Option<Update>, ()> {
+    if !extension_outdated(version.as_deref()) {
+        return Ok(None);
+    }
+    match tried {
+        // Back just as old after a reload (ours, or one by hand after ours failed;
+        // a Chrome restart also reloads from disk): Chrome loads another folder.
+        Some((v, _)) if v == version => Ok(Some(Update::OtherCopy)),
+        _ => Err(()),
+    }
+}
+
+/// Tells an out-of-date extension to reload, after making sure the folder
+/// zWork keeps for Chrome holds the new files. A copy that knows the command
+/// restarts and reconnects with the new version; an older one says it doesn't
+/// know it, and Settings asks for one reload by hand.
+async fn auto_update(conn_id: u64, version: Option<String>) {
+    crate::extension_pair::refreshed().await;
+    if bridge().lock().await.ws_conn_id != conn_id {
+        return; // a newer connection took over
+    }
+    let ok = send_command("reload", Value::Object(Default::default())).await.is_ok();
+    tracing::info!("[browser-bridge] asked extension {:?} to update: ok={}", version, ok);
+    let mut state = bridge().lock().await;
+    state.tried = Some((version, ok));
+    if state.ws_conn_id == conn_id {
+        state.update = Some(if ok { Update::Updating(std::time::Instant::now()) } else { Update::Manual });
+    }
 }
 
 /// A connected extension is out of date when it is older than the app. One
@@ -154,7 +222,19 @@ async fn handle_ws_connection(socket: WebSocket, version: Option<String>) {
         state.conn_counter += 1;
         state.ws_conn_id = state.conn_counter;
         state.ws_tx = Some(ws_tx);
-        state.ext_version = version;
+        state.ext_version = version.clone();
+        match on_connect(&version, &state.tried) {
+            Ok(update) => {
+                state.update = update;
+                if update.is_none() {
+                    state.tried = None;
+                }
+            }
+            Err(()) => {
+                state.update = Some(Update::Updating(std::time::Instant::now()));
+                tokio::spawn(auto_update(state.conn_counter, version));
+            }
+        }
         state.ws_conn_id
     };
 
@@ -231,7 +311,23 @@ async fn handle_ws_connection(socket: WebSocket, version: Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::extension_outdated;
+    use super::{extension_outdated, on_connect, Update};
+
+    #[test]
+    fn an_old_extension_is_told_to_reload_once_per_version() {
+        let old = Some("0.4.0".to_string());
+        let current = Some(env!("CARGO_PKG_VERSION").to_string());
+        // First sight of an old copy: ask it to reload.
+        assert_eq!(on_connect(&old, &None), Err(()));
+        // It reloaded and came back just as old: Chrome loads another folder.
+        assert_eq!(on_connect(&old, &Some((old.clone(), true))), Ok(Some(Update::OtherCopy)));
+        // It couldn't reload itself, then came back just as old after a reload by hand.
+        assert_eq!(on_connect(&old, &Some((old.clone(), false))), Ok(Some(Update::OtherCopy)));
+        // Another old version (say, reloaded by hand into a newer old copy) gets its own try.
+        assert_eq!(on_connect(&Some("0.5.0".into()), &Some((old.clone(), true))), Err(()));
+        // Up to date: nothing to say.
+        assert_eq!(on_connect(&current, &Some((old, true))), Ok(None));
+    }
 
     #[test]
     fn extension_is_outdated_only_when_older_than_the_app() {

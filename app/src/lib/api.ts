@@ -691,6 +691,11 @@ export interface OnboardingStatus {
  * Control (the helper inside zWork.app). Reading this never prompts.
  * `driver_ok` is false when this copy of zWork has no helper.
  */
+/** zWork told an old Chrome extension to update itself and is waiting
+ *  ("updating"); it can't update itself and needs one reload by hand
+ *  ("manual"); or Chrome loads it from another folder ("other_copy"). */
+export type ExtensionUpdate = "updating" | "manual" | "other_copy";
+
 export interface DesktopStatus {
   driver_ok: boolean;
   accessibility: boolean;
@@ -1682,7 +1687,14 @@ export const api = {
 
   browserBridgeStatus: () =>
     localFetch("/api/browser-bridge/status").then((r) =>
-      j<{ connected: boolean; version?: string | null; outdated?: boolean; app_version?: string }>(r),
+      j<{
+        connected: boolean;
+        version?: string | null;
+        outdated?: boolean;
+        app_version?: string;
+        /** Where updating an out-of-date extension stands (see browser_bridge.rs). */
+        update?: ExtensionUpdate | null;
+      }>(r),
     ),
   /** A 6-digit code the Chrome extension trades for its key, and the folder Chrome loads it from. */
   extensionPairCode: () =>
@@ -1927,7 +1939,10 @@ export const api = {
 
   getProjectFiles: (projectId: string) =>
     localFetch(`/api/projects/${projectId}/files`).then((r) =>
-      j<{ files: Array<{ name: string; display_name?: string; size: number; path: string }> }>(r),
+      j<{
+        files: Array<{ name: string; display_name?: string; size: number; path: string }>;
+        folder_missing?: boolean;
+      }>(r),
     ),
 
   uploadProjectFiles: (projectId: string, body: { files: Array<{ name: string; mime: string; kind: string; data_url: string }> }) =>

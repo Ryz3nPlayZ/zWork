@@ -81,6 +81,12 @@ async function handleAction(id, action, params) {
       const newTab = await chrome.tabs.create(params.url ? { url: params.url } : {});
       return { result: await groupTab(newTab) };
     }
+
+    // zWork saw an older copy: load the newer files it put in this folder.
+    // The short wait lets the answer reach zWork before this copy restarts.
+    case "reload":
+      setTimeout(() => chrome.runtime.reload(), 200);
+      return { result: { reloading: true } };
   }
 
   // Page-level actions. `eval` runs in the page's MAIN world through

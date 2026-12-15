@@ -1824,14 +1824,29 @@ function HelpSection() {
 function ComputerPanel() {
   const extensionConnected = useApp((s) => s.extensionConnected);
   const extensionOutdated = useApp((s) => s.extensionOutdated);
-  const extensionVersion = useApp((s) => s.extensionVersion);
-  const wantedVersion = useApp((s) => s.extensionWantedVersion);
+  const extensionUpdate = useApp((s) => s.extensionUpdate);
   const checkBrowserBridge = useApp((s) => s.checkBrowserBridge);
   const autoApproveDestructive = useApp((s) => s.autoApproveDestructive);
   const setAutoApproveDestructive = useApp((s) => s.setAutoApproveDestructive);
   const [pairing, setPairing] = useState<{ code: string; extension_dir: string | null } | null>(null);
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState("");
+  // zWork updates an old extension by itself; only a failed update asks the person for a step.
+  const extensionUpdating = extensionUpdate === "updating";
+  const extensionCurrent = !!extensionConnected && !extensionOutdated;
+  const extensionNeedsHand = !!extensionConnected && extensionOutdated && !extensionUpdating;
+  const browserBadge =
+    extensionConnected === null && !extensionUpdating ? null : (
+      <Badge tone={extensionCurrent ? "success" : "neutral"}>
+        {extensionCurrent
+          ? "Connected"
+          : extensionUpdating
+            ? "Updating"
+            : extensionNeedsHand
+              ? "Needs an update"
+              : "Not connected"}
+      </Badge>
+    );
   const showExtensionFolder = () =>
     api.extensionFolder().then((r) => (r.extension_dir ? api.openFile(r.extension_dir, true) : null)).catch(() => {});
   const showPairCode = async () => {
@@ -1873,37 +1888,44 @@ function ComputerPanel() {
       <Group title="Your browser">
         <Row
           label="Chrome extension"
-          badge={
-            extensionConnected !== null && (
-              <Badge tone={extensionConnected && !extensionOutdated ? "success" : "neutral"}>
-                {extensionConnected ? (extensionOutdated ? "Out of date" : "Connected") : "Not connected"}
-              </Badge>
-            )
+          badge={browserBadge}
+          hint={
+            extensionCurrent
+              ? "zWork can work in your Chrome, where you're already signed in."
+              : extensionUpdating
+                ? "zWork is updating its Chrome extension. This takes a few seconds."
+                : extensionNeedsHand
+                  ? extensionUpdate === "other_copy"
+                    ? "Chrome loads zWork from a different folder than the one zWork keeps up to date, so it can't update itself."
+                    : "This copy of the extension is too old to update itself, so it needs one update by hand."
+                  : "Optional. Lets zWork work in your own Chrome, where you're already signed in, and puts a zWork chat next to any page. Without it, zWork uses its own browser."
           }
-          hint="Optional. Lets zWork work in your own Chrome, where you're already signed in, and puts a zWork chat next to any page. Without it, zWork uses its own browser."
         >
-          {!extensionConnected && !pairing && (
+          {extensionConnected === false && !extensionUpdating && !pairing && (
             <Button onClick={showPairCode} disabled={pairBusy}>
               Connect Chrome
             </Button>
           )}
-          {extensionConnected && extensionVersion && (
-            <span className="text-[12px] tabular-nums text-ink-muted">Version {extensionVersion}</span>
-          )}
+          {extensionUpdating && <RefreshCw aria-hidden className="h-4 w-4 animate-spin text-ink-muted motion-reduce:animate-none" />}
         </Row>
-        {extensionConnected && extensionOutdated && (
-          // Warning-colored text misses AA on light themes, so the box carries the color and the text stays ink.
-          <div className="py-3">
-            <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] leading-5 text-ink-soft">
-              The zWork extension in Chrome is older than this app
-              {extensionVersion && wantedVersion && ` (it's ${extensionVersion}, zWork is ${wantedVersion})`}, so some
-              things may not work. At chrome://extensions, click the reload arrow on zWork. If this still says out of
-              date a few seconds later, Chrome is using an older copy of the extension. Click Remove on zWork there,
-              then drag zWork's extension folder onto that page and connect again here. After that, an update only needs the reload arrow.
-            </p>
-            <Button className="mt-2" onClick={showExtensionFolder}>
-              Show the folder
-            </Button>
+        {extensionNeedsHand && (
+          <div className="py-3.5" data-testid="extension-update-step">
+            {extensionUpdate === "other_copy" ? (
+              <>
+                <p className="text-[12px] leading-5 text-ink-soft">
+                  In Chrome, go to <span className="font-medium text-ink">chrome://extensions</span> and click Remove on
+                  zWork. Then drag this folder onto that page and connect again here. Updates are automatic after that.
+                </p>
+                <Button className="mt-2.5" onClick={showExtensionFolder}>
+                  Show the folder
+                </Button>
+              </>
+            ) : (
+              <p className="text-[12px] leading-5 text-ink-soft">
+                In Chrome, go to <span className="font-medium text-ink">chrome://extensions</span> and click the reload
+                arrow on zWork. This page notices by itself, and later updates are automatic.
+              </p>
+            )}
           </div>
         )}
         {pairError && <p className="py-3 text-[11.5px] text-error">{pairError}</p>}
@@ -1949,14 +1971,32 @@ function ComputerPanel() {
 }
 
 function DesktopControlGroup() {
-  const { status, setStatus } = useDesktopControl();
+  const { status, ready, setStatus } = useDesktopControl();
   return (
     <Group
       title="Desktop control"
-      hint={`To work in your other apps, zWork needs your OK in macOS once. System Settings lists it as ${HELPER_NAME}.`}
+      hint={
+        ready
+          ? undefined
+          : `To work in your other apps, zWork needs your OK in macOS once. System Settings lists it as ${HELPER_NAME}.`
+      }
     >
       <div data-testid="desktop-control">
-        <DesktopControlSteps status={status} onStatus={setStatus} />
+        {ready ? (
+          <Row
+            label="Desktop control is on"
+            badge={<Badge tone="success">On</Badge>}
+            hint="zWork can use your apps and see your screen when a task needs it."
+          />
+        ) : (
+          <DesktopControlSteps status={status} onStatus={setStatus} />
+        )}
+        {status?.driver_ok && (
+          <p className="pb-3.5 text-[11.5px] leading-relaxed text-ink-muted" data-testid="old-cuadriver-note">
+            If System Settings also lists "CuaDriver", it's left over from an earlier zWork and does nothing now.
+            Select it and click the minus button to remove it.
+          </p>
+        )}
       </div>
     </Group>
   );

@@ -91,9 +91,8 @@ export function Landing({
   const me = useApp((s) => s.me);
   // The name the user chose in Settings > Profile wins over the account's.
   const profileName = useApp((s) => s.settings?.profile?.name?.trim());
-  const extensionOld = useApp((s) => !!s.extensionConnected && s.extensionOutdated);
-  const extensionVersion = useApp((s) => s.extensionVersion);
-  const wantedVersion = useApp((s) => s.extensionWantedVersion);
+  // zWork updates an old extension by itself; Home only speaks up when that failed.
+  const extensionOld = useApp((s) => !!s.extensionConnected && s.extensionOutdated && s.extensionUpdate !== "updating");
   const openSettings = useApp((s) => s.openSettings);
   const firstName = (profileName || me?.name?.split(/\s+/)[0] || "friend").trim();
   const [sending, setSending] = useState(false);
@@ -192,12 +191,8 @@ export function Landing({
             >
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[12.5px] font-medium text-ink">Your Chrome extension is out of date</div>
-                  <div className="text-[11.5px] text-ink-muted">
-                    {extensionVersion && wantedVersion
-                      ? `It's ${extensionVersion}, zWork is ${wantedVersion}. Reloading it may not be enough. Tap Show me how for the steps.`
-                      : "It's older than this zWork. Reloading it may not be enough. Tap Show me how for the steps."}
-                  </div>
+                  <div className="text-[12.5px] font-medium text-ink">Your Chrome extension needs an update</div>
+                  <div className="text-[11.5px] text-ink-muted">zWork couldn't update it by itself. It takes one step.</div>
                 </div>
                 <button
                   type="button"

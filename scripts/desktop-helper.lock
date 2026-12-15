@@ -5,4 +5,6 @@
 version=0.73.4
 sha256=b15a353e704687f7c424c4d7cbf1adcedad83e6a298a424c396300a30ce8d0c3
 # cdhash is what the release runner (GitHub macos-15) signs; see the script.
-cdhash=c453ebe3f466bd9f848e83e6b9b390aa06a577de
+# Empty = not checked. Cleared when the helper got its localized name (0.8.4);
+# record the release runner's value with ZWORK_HELPER_UPDATE_LOCK=1.
+cdhash=
