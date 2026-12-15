@@ -922,6 +922,9 @@ impl GatedTool {
         if !shared.permission_gate(&name, self.risk(&params), tc_id, &params).await {
             return Err(shared.denied(&name, tc_id).await);
         }
+        if let Some(why) = crate::tools::home_scan::refuse(&name, &params) {
+            return Err(why.to_string());
+        }
 
         let activity_id = format!("tool_{}_{}", name, uuid::Uuid::new_v4().simple());
         let (label, finished) = self.step_labels(&params);
@@ -1950,6 +1953,13 @@ async fn drive_durable_attempts(
         // The user sees plain words; keep the provider's own detail for debugging.
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
+        // A reply that failed before any text was saved as an empty message:
+        // after a reload the chat showed nothing at all. Keep the reason.
+        let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
+        if empty {
+            *shared.accumulated_text.lock_unpoisoned() = friendly.clone();
+            shared.persist().await;
+        }
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }
@@ -2407,9 +2417,11 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
     tokio::spawn(async move {
         let prompt: String = first_message.chars().take(2000).collect();
         // Bounded: this task holds the turn's event stream open until it ends.
-        // Generous token cap: reasoning models spend some before answering.
-        let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, 400);
-        let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(20), call).await else { return };
+        // Thinking models (your own GPT-5, DeepSeek, Kimi...) spend hidden
+        // reasoning tokens before the title: 400 left them with nothing to say,
+        // so their chats kept the cut-off first line. The title itself is short.
+        let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, TITLE_MAX_TOKENS);
+        let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(TITLE_TIMEOUT_SECS), call).await else { return };
         let Some(title) = clean_title(&raw) else { return };
         // The user may have renamed it while we waited: only an untouched title is replaced.
         if chatstore::rename_if_title(&chat_id, &chatstore::auto_title(&first_message), &title).is_some() {
@@ -2417,6 +2429,9 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
         }
     });
 }
+
+const TITLE_MAX_TOKENS: u64 = 4000;
+const TITLE_TIMEOUT_SECS: u64 = 40;
 
 const TITLE_PROMPT: &str = "Write a short title (2 to 6 words) for a conversation that starts with the user's message below. \
 Plain words, sentence case, no quotes, no trailing punctuation, no emoji. Reply with the title only.";
@@ -2619,8 +2634,8 @@ pub fn run_agent_turn(
     extra_system_prompt: Option<String>,
     extra_data: Option<String>,
     effort: Option<String>,
-    // Group chat: the member answering this turn, carried with the turn so two sends can't swap them.
-    speaker: Option<String>,
+    // Group chat: who answers this turn and which row it answers, carried with the turn so queued sends can't swap them.
+    group: Option<crate::crewgroup::GroupTurn>,
 ) -> impl futures_util::Stream<Item = Result<Value, Infallible>> {
     let (tx, rx) = mpsc::channel(100);
 
@@ -2650,18 +2665,20 @@ pub fn run_agent_turn(
         // resolved/created (a caller may pass an unknown id; the wire
         // `chat` event tells it the real one) — not the id it asked for.
         let chat_id = chat.id.clone();
-        let is_dup = chat
-            .messages
-            .last()
-            .map_or(false, |m| m.role == "user" && chatstore::content_to_text(&m.content) == user_message);
+        // A group turn answers a row that is already in the chat (or a hand-off): it never adds a user row.
+        let is_dup = group.is_some()
+            || chat
+                .messages
+                .last()
+                .map_or(false, |m| m.role == "user" && chatstore::content_to_text(&m.content) == user_message);
         if !is_dup && (!user_message.is_empty() || !attachments.is_empty()) {
             chatstore::append_message(&chat.id, "user", json!(user_message));
             if let Some(refreshed) = chatstore::get(&chat.id) {
                 chat = refreshed;
             }
         }
-        if let Some(sp) = &speaker {
-            chat.crew_id = sp.clone();
+        if let Some(g) = &group {
+            chat.crew_id = g.speaker.clone();
         }
         let _ = tx.send(json!({ "type": "chat", "id": chat.id, "title": chat.title, "crew_id": chat.crew_id })).await;
         let first_message = !is_dup && chat.messages.iter().filter(|m| m.role == "user").count() == 1;
@@ -2805,7 +2822,12 @@ pub fn run_agent_turn(
         let prefix = prefix.join("\n\n");
 
         // History = everything before the message we're about to send.
+        let group_cut = group
+            .as_ref()
+            .and_then(|g| g.history_before.as_deref())
+            .and_then(|id| chat.messages.iter().position(|m| m.id == id));
         let history_rows: &[chatstore::ChatMessage] = match chat.messages.last() {
+            _ if group.is_some() => &chat.messages[..group_cut.unwrap_or(chat.messages.len())],
             Some(last) if last.role == "user" && chatstore::content_to_text(&last.content) == user_message => {
                 &chat.messages[..chat.messages.len() - 1]
             }
@@ -2833,10 +2855,13 @@ pub fn run_agent_turn(
         };
 
         // ── Assistant row + shared state ────────────────────────────────
-        let assistant_msg_id = chatstore::append_message_as(&chat.id, "assistant", json!(""), speaker.as_deref()).map(|m| m.id).unwrap_or_default();
+        let assistant_msg_id = chatstore::append_message_as(&chat.id, "assistant", json!(""), group.as_ref().map(|g| g.speaker.as_str())).map(|m| m.id).unwrap_or_default();
         // Stored ids for this turn's rows, so the app can address them later
         // (edit / regenerate) without reloading the chat.
-        let user_msg_id = chat.messages.last().filter(|m| m.role == "user").map(|m| m.id.clone());
+        let user_msg_id = match group.as_ref().and_then(|g| g.history_before.clone()) {
+            Some(id) => Some(id),
+            None => chat.messages.last().filter(|m| m.role == "user").map(|m| m.id.clone()),
+        };
         let _ = tx
             .send(json!({ "type": "message_ids", "user": user_msg_id, "assistant": assistant_msg_id }))
             .await;
