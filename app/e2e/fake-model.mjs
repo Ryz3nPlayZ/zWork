@@ -21,6 +21,8 @@
 //                tools start off, calls find_tools, then the tool it switched on
 //   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
 //                test can check the user sees plain words instead
+//   [e2e:router-model-gone]  answers like zWork's cloud router when every
+//                provider says the model is gone (a 502 wrapping 404s)
 //   [e2e:out-of-credit]  says 402 (out of credit) to every model but
 //                e2e-spare-model, which answers SPARE_REPLY: the backup model flow
 //   "Save what you just did as a skill" (what the Save as a skill button sends):
@@ -281,6 +283,12 @@ export function startFakeModel(port = 0) {
       if (lastUserText(parsed.messages || []).includes("[e2e:bad-request]")) {
         return json(400, { error: { message: "messages.4: `tool_use` ids were found without `tool_result` blocks",
           type: "invalid_request_error" } });
+      }
+      if (lastUserText(parsed.messages || []).includes("[e2e:router-model-gone]")) {
+        res.writeHead(502, { "content-type": "text/plain" });
+        return void res.end("router_upstreams_failed: OpenRouter:z-ai/glm-5.3-flash:floor 404 Not Found "
+          + '{"error":{"message":"No endpoints found that support tool use.","code":404}}'
+          + " | OpenRouter:deepseek/deepseek-v4-flash 404 Not Found {\"error\":{\"code\":404}}");
       }
       if (lastUserText(parsed.messages || []).includes("[e2e:out-of-credit]")) {
         if (parsed.model !== "e2e-spare-model") {
