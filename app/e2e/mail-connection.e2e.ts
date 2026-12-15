@@ -130,8 +130,10 @@ test("Mail is not in the app, even with Gmail connected", async ({ page, request
     await expect(page.getByRole("button", { name: "Mail", exact: true })).toHaveCount(0);
     await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true }).click();
     // The meeting is there; the mail around it is not.
-    await expect(page.getByText("Standup with Acme")).toBeVisible();
-    await page.getByText("Standup with Acme").click();
+    // It also shows in the header line and the week; open it from Today's meetings.
+    const meeting = page.locator('section[data-block="meetings"]').getByRole("button", { name: /^Standup with Acme/ });
+    await expect(meeting).toBeVisible();
+    await meeting.click();
     await expect(page.getByText("No earlier notes about this one.")).toBeVisible();
     await expect(page.getByText("Budget thread")).toHaveCount(0);
     await expect(page.getByText("Recent mail")).toHaveCount(0);

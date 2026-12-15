@@ -1421,10 +1421,13 @@ fn stream_error(msg: &str) -> String {
 }
 
 /// Message of an in-stream error object (`{"error":{"message":..}}` or
-/// `{"error":"..."}`) on a frame that carries no completion choices.
+/// `{"error":"..."}`) on a frame that carries no completion choices, or whose
+/// choice ended with `finish_reason: "error"` (OpenRouter's mid-stream error).
 fn stream_error_message(v: &Value) -> Option<String> {
-    if v.get("choices").and_then(|c| c.as_array()).map_or(false, |c| !c.is_empty()) {
-        return None;
+    if let Some(choices) = v.get("choices").and_then(|c| c.as_array()).filter(|c| !c.is_empty()) {
+        if !choices.iter().any(|c| c.get("finish_reason").and_then(Value::as_str) == Some("error")) {
+            return None;
+        }
     }
     let err = v.get("error").filter(|e| !e.is_null())?;
     let msg = match err {
@@ -1470,6 +1473,9 @@ mod tests {
         assert_eq!(stream_error_message(&serde_json::json!({"error":"overloaded"})).as_deref(), Some("overloaded"));
         assert!(stream_error_message(&serde_json::json!({"error":null,"choices":[]})).is_none());
         assert!(stream_error_message(&serde_json::json!({"choices":[{"delta":{}}],"error":"x"})).is_none());
+        let openrouter = serde_json::json!({"error":{"code":502,"message":"Provider disconnected"},
+            "choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]});
+        assert_eq!(stream_error_message(&openrouter).as_deref(), Some("Provider disconnected"));
         assert_eq!(stream_error("boom"), "Stream ended without finish_reason (provider error: boom)");
     }
 

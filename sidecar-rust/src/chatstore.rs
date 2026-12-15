@@ -534,6 +534,28 @@ pub fn append_message_as(chat_id: &str, role: &str, content: Value, speaker: Opt
     Some(msg)
 }
 
+/// Save a compaction summary of rows `..cursor`, so the next turn starts from it
+/// instead of summarizing the same rows again (THE-101).
+pub fn set_compaction(chat_id: &str, summary: &str, cursor: usize) {
+    let _lock = chat_lock();
+    let Some(mut c) = get(chat_id) else { return };
+    if cursor > c.messages.len() {
+        return;
+    }
+    c.compacted_summary = summary.to_string();
+    c.compaction_cursor = cursor as u64;
+    save(&c);
+}
+
+/// The saved summary covers rows `..compaction_cursor`; a change at or before
+/// row `changed` makes it stale.
+fn forget_compaction_from(c: &mut Chat, changed: usize) {
+    if (changed as u64) < c.compaction_cursor {
+        c.compacted_summary.clear();
+        c.compaction_cursor = 0;
+    }
+}
+
 pub fn update_message(
     chat_id: &str,
     message_id: &str,
@@ -542,11 +564,13 @@ pub fn update_message(
 ) -> Option<ChatMessage> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
+    let mut changed = usize::MAX;
     let mut updated = None;
-    for msg in &mut c.messages {
+    for (i, msg) in c.messages.iter_mut().enumerate() {
         if msg.id == message_id {
             if let Some(ref val) = content {
                 msg.content = val.clone();
+                changed = i;
             }
             if let Some(ref acts) = activities {
                 msg.activities = acts.clone();
@@ -555,6 +579,7 @@ pub fn update_message(
             break;
         }
     }
+    forget_compaction_from(&mut c, changed);
     if updated.is_some() {
         c.updated_at = now_ms();
         save(&c);
@@ -734,6 +759,7 @@ pub fn truncate_at_message(chat_id: &str, message_id: &str, content: Option<Valu
     if let Some(ref val) = content {
         c.messages[pos].content = val.clone();
     }
+    forget_compaction_from(&mut c, if content.is_some() { pos } else { pos + 1 });
     let tail: Vec<ChatMessage> = c.messages.split_off(pos + 1);
     if !tail.is_empty() {
         c.branches.push(BranchRecord {
@@ -771,10 +797,7 @@ pub fn rewind_before_message(chat_id: &str, message_id: &str, fallback: Option<(
     let from_message_id = if pos == 0 { String::new() } else { c.messages[pos - 1].id.clone() };
     let tail: Vec<ChatMessage> = c.messages.split_off(pos);
     c.branches.push(BranchRecord { id: uid(), created_at: now_ms(), from_message_id, messages: tail });
-    if c.compaction_cursor > pos as u64 {
-        c.compacted_summary.clear();
-        c.compaction_cursor = 0;
-    }
+    forget_compaction_from(&mut c, pos);
     c.updated_at = now_ms();
     save(&c);
     Some(c)
@@ -801,8 +824,9 @@ pub fn fork_chat(chat_id: &str, at_message_id: Option<&str>, before: bool) -> Op
         project_id: source.project_id.clone(),
         crew_id: source.crew_id.clone(),
         crew_ids: source.crew_ids.clone(),
-        compacted_summary: source.compacted_summary.clone(),
-        compaction_cursor: source.compaction_cursor,
+        // The summary only carries over when the fork keeps every row it covers.
+        compacted_summary: if source.compaction_cursor <= cut as u64 { source.compacted_summary.clone() } else { String::new() },
+        compaction_cursor: if source.compaction_cursor <= cut as u64 { source.compaction_cursor } else { 0 },
         kind: "chat".to_string(),
         parent_chat_id: Some(source.id.clone()),
         forked_at_message_id: at_message_id.map(String::from),
@@ -827,6 +851,7 @@ pub fn restore_branch(chat_id: &str, branch_id: &str) -> Option<Chat> {
     } else {
         c.messages.iter().position(|m| m.id == branch.from_message_id)? + 1
     };
+    forget_compaction_from(&mut c, cut);
     let tail: Vec<ChatMessage> = c.messages.split_off(cut);
     if !tail.is_empty() {
         c.branches.push(BranchRecord {
@@ -1012,6 +1037,44 @@ mod tests {
         let c = restore_branch(&chat.id, &first_branch).unwrap();
         assert_eq!(c.messages.len(), 4);
         assert_eq!(content_to_text(&c.messages[2].content), "new question");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Env-mutating test — must stay single and self-cleaning.
+    #[test]
+    fn saved_compaction_survives_until_a_covered_row_changes() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-chatstore-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let chat = create("t", "m", "");
+        let ids: Vec<String> = ["a", "b", "c", "d", "e", "f"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| append_message(&chat.id, if i % 2 == 0 { "user" } else { "assistant" }, json!(t)).unwrap().id)
+            .collect();
+        set_compaction(&chat.id, "sum", 99);
+        assert!(get(&chat.id).unwrap().compacted_summary.is_empty(), "a cursor past the rows is refused");
+        set_compaction(&chat.id, "sum", 4);
+        let saved = |id: &str| { let c = get(id).unwrap(); (c.compacted_summary, c.compaction_cursor) };
+        assert_eq!(saved(&chat.id), ("sum".into(), 4));
+
+        // Rows after the cursor can change freely.
+        update_message(&chat.id, &ids[5], Some(json!("F")), None);
+        truncate_at_message(&chat.id, &ids[4], None);
+        assert_eq!(saved(&chat.id), ("sum".into(), 4));
+        // A fork that keeps every covered row keeps the summary; one that doesn't drops it.
+        assert_eq!(fork_chat(&chat.id, Some(&ids[3]), false).unwrap().compaction_cursor, 4);
+        assert!(fork_chat(&chat.id, Some(&ids[2]), false).unwrap().compacted_summary.is_empty());
+        // Editing a covered row makes the summary stale.
+        update_message(&chat.id, &ids[1], Some(json!("B")), None);
+        assert_eq!(saved(&chat.id), (String::new(), 0));
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {

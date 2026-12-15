@@ -488,7 +488,7 @@ export interface InboxItem {
   id: string;
   task_id: string | null;
   chat_id: string | null;
-  kind: "summary" | "flag" | "question" | "error" | "approval";
+  kind: "summary" | "flag" | "question" | "error" | "approval" | "finance";
   title: string;
   body: string;
   created_at: number;
@@ -1267,6 +1267,13 @@ export const api = {
     localFetch(`/api/inbox/${id}`, { method: "DELETE" }).then((r) =>
       j<{ success: boolean }>(r),
     ),
+
+  deleteInboxItems: (ids: string[]) =>
+    localFetch("/api/inbox/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }).then((r) => j<{ success: boolean; removed: number }>(r)),
 
   // --- Mail cache (on-device Gmail) ---
   mailStatus: () => localFetch("/api/mail/status").then((r) => j<MailStatus>(r)),

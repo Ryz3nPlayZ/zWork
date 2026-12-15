@@ -32,6 +32,7 @@ import {
 } from "../page/Page";
 import { ScheduleModal, type ScheduleDraft } from "./ScheduleModal";
 import { describeSchedule, formatAgo, formatNext } from "./describe";
+import { WeekView } from "./WeekView";
 import { CrewAvatar } from "../crew/CrewAvatar";
 
 /** Starting points for the empty page: recurring office chores, editable before saving. */
@@ -82,11 +83,15 @@ export function ScheduledTasksPage() {
   const updateSchedule = useApp((s) => s.updateSchedule);
   const runScheduleNow = useApp((s) => s.runScheduleNow);
   const openChat = useApp((s) => s.openChat);
+  const openLanding = useApp((s) => s.openLanding);
+  const events = useApp((s) => s.events);
+  const fetchEvents = useApp((s) => s.fetchEvents);
 
   const [editor, setEditor] = useState<{ task: ScheduledTask | null; initial?: ScheduleDraft } | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [started, setStarted] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<"all" | "active" | "paused">("all");
+  const [view, setView] = useState<"list" | "week">("list");
   const [confirmDialog, confirm] = useConfirm();
   const [openAtLogin, setOpenAtLogin] = useState(false);
   const [draft, setDraft] = useState("");
@@ -96,6 +101,7 @@ export function ScheduledTasksPage() {
 
   useEffect(() => {
     void fetchSchedules();
+    void fetchEvents();
     if (IS_TAURI) void api.getLaunchAtLogin().then(setOpenAtLogin).catch(() => {});
     // Keep "next run" and "last ran" current while the page is open.
     const id = window.setInterval(() => void fetchSchedules(), 60_000);
@@ -104,7 +110,7 @@ export function ScheduledTasksPage() {
       window.clearInterval(id);
       for (const h of t.values()) window.clearTimeout(h);
     };
-  }, [fetchSchedules]);
+  }, [fetchSchedules, fetchEvents]);
 
   const toggleOpenAtLogin = () => {
     const next = !openAtLogin;
@@ -167,18 +173,29 @@ export function ScheduledTasksPage() {
             : `${activeCount} running on a schedule. What they find lands in your Inbox.`
       }
       toolbar={
-        showFilter ? (
+        <>
           <Segmented
-            label="Show"
-            value={filter}
-            onChange={setFilter}
+            label="View"
+            value={view}
+            onChange={setView}
             options={[
-              { value: "all", label: "All", count: scheduledTasks.length },
-              { value: "active", label: "On", count: activeCount },
-              { value: "paused", label: "Paused", count: pausedCount },
+              { value: "list", label: "List" },
+              { value: "week", label: "Week" },
             ]}
           />
-        ) : undefined
+          {showFilter && view === "list" && (
+            <Segmented
+              label="Show"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: "all", label: "All", count: scheduledTasks.length },
+                { value: "active", label: "On", count: activeCount },
+                { value: "paused", label: "Paused", count: pausedCount },
+              ]}
+            />
+          )}
+        </>
       }
     >
       {/* Same shell as the main chat composer (ChatInput), so a prompt box looks the same everywhere. */}
@@ -235,7 +252,13 @@ export function ScheduledTasksPage() {
         </div>
       )}
 
-      {scheduledTasks.length > 0 && (
+      {view === "week" && (
+        <div className="mt-8">
+          <WeekView tasks={scheduledTasks} events={events} onOpenTask={(t) => setEditor({ task: t })} onStartChat={openLanding} />
+        </div>
+      )}
+
+      {view === "list" && scheduledTasks.length > 0 && (
         <>
           <SectionHeading title="Your tasks" count={scheduledTasks.length} />
           <ListGroup>
@@ -308,7 +331,7 @@ export function ScheduledTasksPage() {
         </>
       )}
 
-      {ideas.length > 0 && (
+      {view === "list" && ideas.length > 0 && (
         <>
           <SectionHeading title="Suggested" description="Each one opens ready to edit, so you can change the wording or time first." />
           <ListGroup>

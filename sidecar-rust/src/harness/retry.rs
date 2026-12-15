@@ -164,7 +164,7 @@ fn is_retryable(err: &ProviderError) -> bool {
         Some("false") => return false,
         _ => {}
     }
-    if err.body.as_deref().is_some_and(is_provider_limit_error) {
+    if err.body.as_deref().is_some_and(|b| is_provider_limit_error(b) || router_refused_for_good(b)) {
         return false;
     }
     match err.status {
@@ -407,6 +407,30 @@ pub fn is_provider_limit_error(text: &str) -> bool {
     NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.is_match(text)
 }
 
+/// The per-provider statuses inside the cloud router's
+/// `router_upstreams_failed: Prov:model 404 ... | Prov:model unreachable: ...`
+/// envelope, in order; `None` for a provider it couldn't reach. `None` overall
+/// when `text` holds no such envelope.
+pub fn router_failures(text: &str) -> Option<Vec<Option<u16>>> {
+    const MARK: &str = "router_upstreams_failed:";
+    let at = text.to_ascii_lowercase().find(MARK)?;
+    let rest = text[at + MARK.len()..].trim();
+    if rest.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(rest.split(" | ").map(|seg| seg.split_whitespace().nth(1).and_then(|t| t.parse().ok())).collect())
+}
+
+/// True when every provider behind the router refused the request with a 4xx
+/// that waiting won't fix (model gone, out of credit, bad key, bad request).
+/// The envelope itself is a 502, which otherwise reads as worth retrying.
+pub fn router_refused_for_good(text: &str) -> bool {
+    router_failures(text).is_some_and(|all| {
+        !all.is_empty()
+            && all.iter().all(|s| matches!(s, Some(c) if (400..500).contains(c) && !matches!(c, 408 | 409 | 429)))
+    })
+}
+
 /// Transient provider load, transport, and premature-stream failures.
 static RETRYABLE_PROVIDER_ERROR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -449,7 +473,7 @@ pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
     let Some(error_message) = &message.error_message else {
         return false;
     };
-    if NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.is_match(error_message) {
+    if NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.is_match(error_message) || router_refused_for_good(error_message) {
         return false;
     }
     RETRYABLE_PROVIDER_ERROR_PATTERN.is_match(error_message)
@@ -556,5 +580,31 @@ mod assistant_error_tests {
         assert!(!is_retryable_assistant_error(&errored(&err.format())));
         let throttle = ProviderError { body: Some(r#"{"error":{"message":"Rate limit reached"}}"#.into()), ..err };
         assert!(is_retryable(&throttle));
+    }
+}
+
+#[cfg(test)]
+mod router_tests {
+    use super::*;
+
+    #[test]
+    fn router_envelope_statuses_are_read_per_provider() {
+        let text = "502 Bad Gateway: router_upstreams_failed: OpenRouter:z-ai/glm-5.3-flash:floor 404 Not Found {\"error\":{}} | OpenRouter:b unreachable: dns error";
+        assert_eq!(router_failures(text), Some(vec![Some(404), None]));
+        assert_eq!(router_failures("502 Bad Gateway"), None);
+        assert!(router_refused_for_good("router_upstreams_failed: A:a 404 Not Found {} | B:b 402 Payment Required {}"));
+        assert!(!router_refused_for_good("router_upstreams_failed: A:a 404 Not Found {} | B:b 429 Too Many Requests {}"));
+        assert!(!router_refused_for_good("router_upstreams_failed: A:a unreachable: timeout"));
+        assert!(!router_refused_for_good("router_upstreams_failed: "));
+    }
+
+    #[test]
+    fn router_refusals_are_not_retried() {
+        let mut err = ProviderError::new(Some(502), "Bad Gateway");
+        err.body = Some("router_upstreams_failed: A:a 404 Not Found {}".into());
+        assert!(!is_retryable(&err));
+        let mut err = ProviderError::new(Some(502), "Bad Gateway");
+        err.body = Some("router_upstreams_failed: A:a unreachable: timeout".into());
+        assert!(is_retryable(&err));
     }
 }
