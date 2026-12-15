@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronLeft, AlertCircle, Plus, Lock } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, AlertCircle, Plus, Lock } from "lucide-react";
 import { cn } from "../lib/cn";
 import { MENU_PANEL, MENU_TRIGGER, menuPlacement, type MenuPlacement } from "../lib/menu";
 import { GlideGroup } from "./Glide";
@@ -87,22 +87,8 @@ export function ModelPicker() {
   };
 
   const [open, setOpen] = useState(false);
-  // The side menu with the user's own models.
+  // The menu shows the user's own models in place of zWork's while this is on.
   const [moreOpen, setMoreOpen] = useState(false);
-  // Where the side menu sits: level with the "Your models" row, growing away from the screen edge.
-  const [side, setSide] = useState<{ top?: number; bottom?: number; maxHeight: number }>({ maxHeight: 480 });
-  const openMore = (row: HTMLElement) => {
-    const root = ref.current?.getBoundingClientRect();
-    const r = row.getBoundingClientRect();
-    if (root) {
-      setSide(
-        place.dropDown
-          ? { top: r.top - root.top - 5, maxHeight: Math.min(480, window.innerHeight - r.top - 8) }
-          : { bottom: root.bottom - r.bottom - 5, maxHeight: Math.min(480, r.bottom - 8) },
-      );
-    }
-    setMoreOpen(true);
-  };
   const [place, setPlace] = useState<MenuPlacement>({ dropDown: false, maxHeight: 480 });
   const [freeEscalationsLeft, setFreeEscalationsLeft] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -113,7 +99,14 @@ export function ModelPicker() {
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    // Escape steps back out of "Your models" first.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMoreOpen((more) => {
+        if (!more) setOpen(false);
+        return false;
+      });
+    };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => {
@@ -137,7 +130,7 @@ export function ModelPicker() {
   const thinksOnOnly = current?.credential === "zai" || /api\.z\.ai|open\.bigmodel\.cn/.test(current?.base_url_override ?? "");
   const displayName = current?.name ?? (models.length === 0 ? "No models" : "Choose model");
   const effortLabel = EFFORTS.find((e) => e.id === effort)?.label ?? "Medium";
-  // zWork's own models stay in the menu; the user's own models open to the side
+  // zWork's own models stay in the menu; the user's own models sit one step in,
   // so a long list doesn't push Effort off screen. The one in use stays visible.
   const own = models.filter((m) => !HOSTED_TIERS[m.id] && !isTeam(m.id));
   const main = models.filter((m) => HOSTED_TIERS[m.id] || isTeam(m.id) || m.id === model);
@@ -221,10 +214,7 @@ export function ModelPicker() {
       {open && (
         <GlideGroup
           role="listbox"
-          onPointerOver={(e) => {
-            const t = e.target as Element;
-            if (t.closest("[data-glide]") && !t.closest("[aria-haspopup]")) setMoreOpen(false);
-          }}
+          aria-label={moreOpen ? "Your models" : undefined}
           style={{ maxHeight: Math.min(480, place.maxHeight) }}
           className={cn(
             MENU_PANEL,
@@ -232,7 +222,23 @@ export function ModelPicker() {
             place.dropDown ? "top-[calc(100%+8px)] origin-top-right" : "bottom-[calc(100%+8px)] origin-bottom-right",
           )}
         >
-
+          {moreOpen ? (
+            <>
+              <button
+                type="button"
+                data-glide=""
+                onClick={() => setMoreOpen(false)}
+                autoFocus
+                className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-ink focus-visible:outline-none"
+              >
+                <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
+                Your models
+              </button>
+              <div className="my-1 border-t border-line" />
+              {own.map(row)}
+            </>
+          ) : (
+          <>
           {models.length === 0 && (
             <div className="px-3 py-4 text-center text-[12px] text-ink-soft">
               No models configured.{" "}
@@ -252,20 +258,12 @@ export function ModelPicker() {
             <button
               type="button"
               data-glide=""
-              data-active={moreOpen || undefined}
-              aria-haspopup="listbox"
-              aria-expanded={moreOpen}
-              onPointerEnter={(e) => openMore(e.currentTarget)}
-              onClick={(e) => (moreOpen ? setMoreOpen(false) : openMore(e.currentTarget))}
-              className={cn(
-                "press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none",
-                // Same as a selected row: keeps its fill on hover; a stronger one would break AA.
-                moreOpen && "bg-ink/5",
-              )}
+              onClick={() => setMoreOpen(true)}
+              className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none"
             >
-              <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
               <span className="flex-1">Your models</span>
               <span className="text-[11px] tabular-nums text-ink-soft">{own.length}</span>
+              <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />
             </button>
           )}
 
@@ -311,19 +309,11 @@ export function ModelPicker() {
               </button>
             )}
           </div>
+          </>
+          )}
         </GlideGroup>
       )}
 
-      {open && moreOpen && own.length > 0 && (
-        <GlideGroup
-          role="listbox"
-          aria-label="Your models"
-          style={side}
-          className={cn(MENU_PANEL, "right-[326px] w-[280px]", place.dropDown ? "origin-top-right" : "origin-bottom-right")}
-        >
-          {own.map(row)}
-        </GlideGroup>
-      )}
       {/* The composer sits in a transformed box, which would trap a fixed overlay inside it. */}
       {confirmDialog && createPortal(confirmDialog, document.body)}
     </div>
