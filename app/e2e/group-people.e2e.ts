@@ -4,6 +4,10 @@
 // reaches her; joining someone else's group by pasting their link; a dead link; leaving; and the relay not being
 // switched on yet (the cloud as it is today), which must say so plainly. Messages come down one open stream (push,
 // not polling); none is open without a shared group, and a dropped connection catches up when it's back.
+// Messages are end-to-end encrypted: the relay only ever gets sealed text, and the key (in the link's #k= part)
+// never reaches it. Kim seals and opens hers here with the same cipher the app uses.
+import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { randomBytes } from "node:crypto";
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
 import { openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
@@ -22,7 +26,7 @@ const NAME = "Maxine Ops";
 const as = (who: string) => ({ authorization: `Bearer e2e-${who}` });
 const signIn = (request: APIRequestContext, token: string) => request.put(`${backend}/api/settings`, { headers, data: { api_keys: { zwork_router: token } } });
 const relayOn = (request: APIRequestContext, on: boolean) => request.post(`${relay}/__e2e/rooms`, { data: { on, reset: true } });
-type Stats = { open: number; opened: number; refused: number; fetches: Record<string, number> };
+type Stats = { open: number; opened: number; refused: number; fetches: Record<string, number>; received: string[] };
 const stats = async (request: APIRequestContext) => (await (await request.get(`${relay}/__e2e/rooms`)).json()) as Stats;
 
 async function kim<T>(request: APIRequestContext, method: "get" | "post", path: string, data?: object): Promise<T> {
@@ -31,8 +35,34 @@ async function kim<T>(request: APIRequestContext, method: "get" | "post", path: 
   return (await res.json()) as T;
 }
 type Msg = { author_id: string; body: string };
-const kimSays = (request: APIRequestContext, roomId: string, body: string) =>
-  kim(request, "post", `/${roomId}/messages`, { client_id: `kim-${Date.now()}`, body });
+
+// The app's sealed format: {"v":1,"n":<24-byte nonce>,"c":<ciphertext of {"body","crew"}>}, base64url.
+const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64url");
+const newKey = () => b64(randomBytes(32));
+const keyOf = (link: string) => link.split("#k=")[1] ?? "";
+function seal(key: string, body: string) {
+  const n = randomBytes(24);
+  const c = xchacha20poly1305(Buffer.from(key, "base64url"), n).encrypt(Buffer.from(JSON.stringify({ body, crew: null })));
+  return JSON.stringify({ v: 1, n: b64(n), c: b64(c) });
+}
+function open(key: string, sealed: string): string | null {
+  try {
+    const { n, c } = JSON.parse(sealed);
+    return JSON.parse(Buffer.from(xchacha20poly1305(Buffer.from(key, "base64url"), Buffer.from(n, "base64url")).decrypt(Buffer.from(c, "base64url"))).toString()).body;
+  } catch {
+    return null;
+  }
+}
+const kimSays = (request: APIRequestContext, roomId: string, key: string, body: string) =>
+  kim(request, "post", `/${roomId}/messages`, { client_id: `kim-${Date.now()}`, body: seal(key, body) });
+const kimReads = async (request: APIRequestContext, roomId: string, key: string) =>
+  (await kim<{ messages: Msg[] }>(request, "get", `/${roomId}/messages`)).messages.map((m) => ({ ...m, text: open(key, m.body) }));
+/** Nothing that reached the relay holds the key or any of these words in the clear. */
+async function relaySawNoneOf(request: APIRequestContext, secrets: string[]) {
+  const { received } = await stats(request);
+  expect(received.length).toBeGreaterThan(0);
+  for (const s of secrets) expect(received.filter((r) => r.includes(s)), s).toEqual([]);
+}
 
 async function removeGroupChats(request: APIRequestContext) {
   const { chats } = (await (await request.get(`${backend}/api/chats`, { headers })).json()) as { chats: { id: string }[] };
@@ -80,15 +110,17 @@ for (const dark of [false, true]) {
     await expect(sheet.getByRole("heading", { name: "People" })).toBeVisible();
     await sheet.getByRole("button", { name: "Invite people" }).click();
     const link = await sheet.getByRole("textbox", { name: "Invite link" }).inputValue();
-    expect(link).toMatch(/^https:\/\/tryzwork\.app\/join\/\w+$/);
+    expect(link).toMatch(/^https:\/\/tryzwork\.app\/join\/\w+#k=[\w-]{43}$/);
+    const key = keyOf(link);
     await expect(sheet.getByText(/Anyone with this link can join for 7 days/)).toBeVisible();
-    await expect(sheet.getByText(/aren't end-to-end encrypted/)).toBeVisible();
+    await expect(sheet.getByText(/end-to-end encrypted, so zWork can't read them\. Anyone with the invite link can/)).toBeVisible();
     await shot(page, testInfo, `invite ${dark ? "dark" : "light"}`);
     await sheet.getByRole("button", { name: "Done" }).click();
 
     // Kim joins with the link and writes. It arrives without a reload, under her name, with her initials.
-    const { room } = await kim<{ room: { id: string } }>(request, "post", "/join", { code: link });
-    await kimSays(request, room.id, "Hi Sam, Kim here. Shall we plan the trip?");
+    // Like the app, Kim sends the relay only the part before the #.
+    const { room } = await kim<{ room: { id: string } }>(request, "post", "/join", { code: link.split("#")[0] });
+    await kimSays(request, room.id, key, "Hi Sam, Kim here. Shall we plan the trip?");
     const thread = page.getByTestId("group-thread");
     await expect(thread.getByText("Hi Sam, Kim here. Shall we plan the trip?")).toBeVisible({ timeout: 20_000 });
     await expect(thread.getByText("Kim", { exact: true })).toBeVisible();
@@ -101,13 +133,15 @@ for (const dark of [false, true]) {
     // The header shows Kim beside the crew.
     await expect(page.getByRole("button", { name: /^Group members: Kim, Maxine Ops$/ })).toBeVisible();
 
-    // You answer; it reaches Kim once.
+    // You answer; it reaches Kim once, and only she can open it.
     await send(page, "Yes! Friday works for me.");
     await expect
-      .poll(async () => (await kim<{ messages: Msg[] }>(request, "get", `/${room.id}/messages`)).messages.filter((m) => m.body === "Yes! Friday works for me.").length, { timeout: 20_000 })
+      .poll(async () => (await kimReads(request, room.id, key)).filter((m) => m.text === "Yes! Friday works for me.").length, { timeout: 20_000 })
       .toBe(1);
-    const mine = (await kim<{ messages: Msg[] }>(request, "get", `/${room.id}/messages`)).messages.find((m) => m.body.startsWith("Yes!"));
+    const mine = (await kimReads(request, room.id, key)).find((m) => m.text?.startsWith("Yes!"));
     expect(mine?.author_id).toBe("u-sam");
+    expect(mine?.body).not.toContain("Friday");
+    await relaySawNoneOf(request, [key, "Friday works", "plan the trip"]);
     await shot(page, testInfo, `thread with kim ${dark ? "dark" : "light"}`);
 
     // The members sheet lists Kim; leaving asks first, then the chat stays here but stops syncing.
@@ -132,11 +166,12 @@ test("a dropped connection catches up when it's back, without polling", async ({
   // Kim starts a group; Sam joins it by link.
   const { room } = await kim<{ room: { id: string } }>(request, "post", "", { title: "Book club" });
   const { invite } = await kim<{ invite: { code: string } }>(request, "post", `/${room.id}/invites`);
+  const key = newKey();
   await openApp(page);
   await page.getByRole("button", { name: "Crew", exact: true }).click();
   await page.getByRole("button", { name: "Join a group" }).click();
   const dialog = page.getByRole("dialog", { name: "Join a group chat" });
-  await dialog.getByRole("textbox", { name: /Paste the invite link/ }).fill(`https://tryzwork.app/join/${invite.code}`);
+  await dialog.getByRole("textbox", { name: /Paste the invite link/ }).fill(`https://tryzwork.app/join/${invite.code}#k=${key}`);
   await dialog.getByRole("button", { name: "Join", exact: true }).click();
   await expect.poll(async () => (await stats(request)).open, { timeout: 20_000 }).toBe(1);
 
@@ -147,20 +182,21 @@ test("a dropped connection catches up when it's back, without polling", async ({
   const fetched = (await stats(request)).fetches["u-sam"];
 
   // Kim writes while Sam is cut off; when the connection is back, the missed message is replayed down it.
-  await kimSays(request, room.id, "Chapter three by Sunday?");
+  await kimSays(request, room.id, key, "Chapter three by Sunday?");
   await request.post(`${relay}/__e2e/rooms`, { data: { streams: true } });
   await expect(page.getByTestId("group-thread").getByText("Chapter three by Sunday?")).toBeVisible({ timeout: 45_000 });
   expect((await stats(request)).fetches["u-sam"]).toBe(fetched);
   expect((await stats(request)).open).toBe(1);
 });
 
-test("join a group by pasting a link, in a short dark window; a dead link says so", async ({ page, request }, testInfo) => {
+test("join a group by pasting a link, in a short dark window; a dead link, a link without its key and a message that won't open say so", async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1000, height: 560 });
   // Kim starts a group and sends Sam a link.
   const { room } = await kim<{ room: { id: string } }>(request, "post", "", { title: "Weekend trip" });
   const { invite } = await kim<{ invite: { code: string } }>(request, "post", `/${room.id}/invites`);
-  await kimSays(request, room.id, "Welcome! Bring snacks.");
+  const key = newKey();
+  await kimSays(request, room.id, key, "Welcome! Bring snacks.");
 
   await openApp(page, { dark: true });
   await page.getByRole("button", { name: "Crew", exact: true }).click();
@@ -168,12 +204,19 @@ test("join a group by pasting a link, in a short dark window; a dead link says s
   const dialog = page.getByRole("dialog", { name: "Join a group chat" });
   const box = dialog.getByRole("textbox", { name: /Paste the invite link/ });
 
-  await box.fill("https://tryzwork.app/join/nope");
+  await box.fill(`https://tryzwork.app/join/nope#k=${key}`);
   await dialog.getByRole("button", { name: "Join", exact: true }).click();
   await expect(dialog.getByTestId("join-group-error")).toHaveText("That invite link has expired or was turned off. Ask for a new one.");
   await shot(page, testInfo, "join dead link short dark");
 
+  // Cut off before the #: the app says what's missing and doesn't even ask the relay.
   await box.fill(`https://tryzwork.app/join/${invite.code}`);
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  await expect(dialog.getByTestId("join-group-error")).toHaveText(/missing its last part/);
+  expect((await stats(request)).received.filter((r) => r.includes(invite.code))).toEqual([]);
+  await shot(page, testInfo, "join link without key short dark");
+
+  await box.fill(`https://tryzwork.app/join/${invite.code}#k=${key}`);
   await box.press("Enter");
   await expect(dialog).toHaveCount(0);
   const thread = page.getByTestId("group-thread");
@@ -182,8 +225,15 @@ test("join a group by pasting a link, in a short dark window; a dead link says s
   await expect(page.getByRole("button", { name: /Weekend trip/ }).first()).toBeVisible();
   await send(page, "Thanks Kim!");
   await expect
-    .poll(async () => (await kim<{ messages: Msg[] }>(request, "get", `/${room.id}/messages`)).messages.some((m) => m.body === "Thanks Kim!"), { timeout: 20_000 })
+    .poll(async () => (await kimReads(request, room.id, key)).some((m) => m.text === "Thanks Kim!"), { timeout: 20_000 })
     .toBe(true);
+
+  // A message sealed with another key says so in its place, and the thread carries on.
+  await kimSays(request, room.id, newKey(), "not for you");
+  await kimSays(request, room.id, key, "Did you get that?");
+  await expect(thread.getByText("This message couldn't be opened.")).toBeVisible({ timeout: 20_000 });
+  await expect(thread.getByText("Did you get that?")).toBeVisible();
+  await relaySawNoneOf(request, [key, "Thanks Kim", "Bring snacks"]);
   await shot(page, testInfo, "joined short dark");
 });
 
@@ -206,7 +256,7 @@ test("before the relay is switched on, inviting and joining say so plainly", asy
   await page.getByRole("button", { name: "Crew", exact: true }).click();
   await page.getByRole("button", { name: "Join a group" }).click();
   const dialog = page.getByRole("dialog", { name: "Join a group chat" });
-  await dialog.getByRole("textbox").fill("https://tryzwork.app/join/abc");
+  await dialog.getByRole("textbox").fill(`https://tryzwork.app/join/abc#k=${newKey()}`);
   await dialog.getByRole("button", { name: "Join", exact: true }).click();
   await expect(dialog.getByTestId("join-group-error")).toHaveText(/aren't switched on yet/);
 

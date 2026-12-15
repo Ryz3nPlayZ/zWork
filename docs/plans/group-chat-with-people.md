@@ -25,10 +25,12 @@ chat.
 
 - **Cloud relay** in `cloud-src/api` (Postgres, same server as accounts):
   `chat_rooms`, `chat_room_members`, `chat_room_invites`,
-  `chat_room_messages`. The cloud only stores and relays; it never runs a model
-  for a room.
+  `chat_room_messages`. The cloud only stores and relays sealed text (see §4);
+  it never runs a model for a room and never sees a room's key.
 - **Order**: the cloud gives each message an increasing id (`BIGSERIAL`). That id
-  is the order everyone sees. Each app keeps "last id seen" per room and asks for
+  is the order everyone sees. Posts take a Postgres advisory lock, so ids commit
+  in order and a stream that has sent id 11 can't later miss an id 10 that was
+  still being written. Each app keeps "last id seen" per room and asks for
   `messages?after=<id>`.
 - **Sending is idempotent**: each message carries the sender's local message id
   as `client_id`; `(room, author, client_id)` is unique, so a retry after a
@@ -72,8 +74,27 @@ chat.
   invites. Anyone else gets 404 (not 403), so room ids don't confirm a room
   exists.
 - Leaving or being removed ends access at once, including to old messages.
+- **End-to-end encryption**: the sidecar that shares a chat makes a random
+  32-byte key for the room and keeps it with the room link (`rooms.json`). The
+  invite link carries it after the hash, `https://tryzwork.app/join/<code>#k=<key>`;
+  the part after `#` is never sent to a server, and the app sends the relay only
+  the part before it. A link without the key is refused with a plain message.
+  Each message's text, and the crew member's name for a crew reply, is sealed
+  as one JSON blob with XChaCha20-Poly1305 (the `chacha20poly1305` crate) and a
+  random 24-byte nonce: `{"v":1,"n":…,"c":…}`; `v` leaves room for a new key
+  later. Room id, message id, sender user id, `client_id` and time stay readable
+  because the relay routes by them. A message that doesn't open (wrong key,
+  changed on the way) shows "This message couldn't be opened." in its place.
+- **What encryption doesn't cover in v1**: anyone with the invite link can read
+  the group, so the People section says to send it only to people you trust.
+  Removing someone or leaving does **not** change the key: someone who kept the
+  link or key could read new messages if they got the sealed text some other
+  way (the relay itself stops sending it to them). A person's display name comes
+  from their zWork account, which the relay has anyway. Chats shared by an older
+  app have no key; the new app stops sharing them and says to invite people
+  again.
 - The cloud stores: room title, member user ids and join times, invite codes,
-  and message text with author and time. Not files, tool calls, tool results or
+  and sealed message text with author and time. Not files, tool calls, tool results or
   crew instructions: only the text a crew member says in the room leaves the
   owner's computer.
 - Members see each other's display names, not emails.
@@ -130,6 +151,6 @@ These are the picks this PR ships; any of them can change later.
 | D5 | Free-plan access | Free users can create and join rooms; crew replies spend the crew owner's normal allowance |
 | D6 | Message retention | Kept while the room exists; deleted with the room. No server-side expiry in v1 |
 | D7 | Sync transport | Push: one SSE stream per signed-in app for all its rooms, replay from the last id on reconnect, fallback fetch at most once a minute (replaced the first version's 3 s polling) |
-| D8 | Link | `https://tryzwork.app/join/<code>`, valid 7 days. v1 joins by pasting the link into Crew → Join a group; the web page that opens the app is not built yet |
+| D8 | Link | `https://tryzwork.app/join/<code>#k=<key>`, valid 7 days. v1 joins by pasting the link into Crew → Join a group; the web page that opens the app is not built yet |
 | D9 | Cloud deploy | Needs the owner's yes; the tables are created on startup by `rooms::ensure_tables` |
-| D10 | End-to-end encryption | Not in v1 (the server can read room text, like most chat apps). The People section says so |
+| D10 | End-to-end encryption | Yes: one random key per room, passed in the invite link's `#k=` part, XChaCha20-Poly1305 per message (§4). No key rotation when people leave or are removed in v1. The People section says messages are end-to-end encrypted and anyone with the invite link can read the group |
