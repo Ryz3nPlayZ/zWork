@@ -14,6 +14,7 @@
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
+//   [e2e:pause]  waits 2.5 s before its first word, then a one-line answer
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
 //                zWork note says the user connected it, answers cardConnected
@@ -219,6 +220,7 @@ function plan(req) {
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
+  if (text.includes("[e2e:pause]")) return { text: "Thought it over: yes.", firstMs: 2500 };
   return { text: REPLIES.hello };
 }
 
@@ -231,6 +233,7 @@ async function stream(res, p) {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "close" });
   const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
   send(chunk({ role: "assistant", content: "" }));
+  if (p.firstMs) await new Promise((r) => setTimeout(r, p.firstMs));
   // A few words at a time, like a real model (one word at a time when slow).
   const words = p.text.split(/(\s+)/);
   const step = p.everyMs ? 2 : 4;

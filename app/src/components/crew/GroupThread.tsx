@@ -2,7 +2,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import type { CrewMember } from "../../lib/api";
 import type { Chat, Message } from "../../lib/store";
 import { useResolvedTheme } from "../../lib/theme";
-import { dividerLabel, memberInk, needsDivider, type GroupSlot } from "./groupThread";
+import { CrewAvatar } from "./CrewAvatar";
+import { dividerLabel, needsDivider, type GroupSlot } from "./groupThread";
 
 /** Who is replying right now: the store's list when it has one, else the member who is answering. */
 function replyingIds(chat: Chat): string[] {
@@ -25,22 +26,31 @@ function useToday(): string {
   return day;
 }
 
-/** "Max is replying", "Max and Pip are replying", "Max, Pip and Dara are replying". */
-function ReplyingLine({ names }: { names: { id: string; name: string; ink: string }[] }) {
+const joinNames = (names: string[]) =>
+  names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** A member who is replying and has no words on screen yet: their avatar and a bubble of three soft dots. */
+function TypingBubble({ member }: { member: CrewMember }) {
   return (
-    <p role="status" aria-live="polite" data-testid="group-replying" className="min-h-5 pl-[38px] text-[12px] leading-5 text-ink-muted">
-      {names.length > 0 && (
-        <span className="animate-fade-in motion-reduce:animate-none">
-          {names.map((n, i) => (
-            <Fragment key={n.id}>
-              {i > 0 && (i === names.length - 1 ? " and " : ", ")}
-              <span className="font-medium" style={{ color: n.ink }}>{n.name}</span>
-            </Fragment>
-          ))}
-          {names.length === 1 ? " is replying" : " are replying"}
-        </span>
-      )}
-    </p>
+    <div data-testid="group-typing" className="mt-0.5 flex items-end gap-2.5 animate-bubble-in motion-reduce:animate-none" title={`${member.name} is replying`}>
+      <CrewAvatar member={member} size={28} working />
+      <div
+        aria-hidden
+        className="flex h-[34px] items-center gap-1 rounded-[18px] border px-3.5"
+        style={{
+          backgroundColor: `color-mix(in srgb, ${member.color} 13%, rgb(var(--paper-raised)))`,
+          borderColor: `color-mix(in srgb, ${member.color} 30%, rgb(var(--line)))`,
+        }}
+      >
+        {[0, 1, 2].map((i) => (
+          <span
+            key={i}
+            className="h-1.5 w-1.5 rounded-full bg-ink-muted animate-typing motion-reduce:animate-none motion-reduce:opacity-60"
+            style={{ animationDelay: `${i * 160}ms` }}
+          />
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -83,6 +93,19 @@ export function GroupThread({
   }, [chat.messages, today]);
 
   const replying = replyingIds(chat).flatMap((id) => byId.get(id) ?? []);
+  // Dots only until their words show; a streaming reply is its own sign.
+  const last = chat.messages[chat.messages.length - 1];
+  const hasWords = (id: string) =>
+    !!last && last.role === "assistant" && last.speaker === id && last.parts.some((p) => p.kind === "text" && p.text.trim() !== "");
+  const typing = replying.filter((m) => !hasWords(m.id));
+  // "Seen by": who has answered (or is answering) since your last message.
+  const lastMine = rows.map((r) => r.kind).lastIndexOf("me");
+  const seenBy =
+    lastMine < 0
+      ? []
+      : members.filter(
+          (m) => rows.slice(lastMine + 1).some((r) => r.kind === "them" && r.who === m.id) || replying.includes(m),
+        );
 
   return (
     <div className="flex flex-col" data-testid="group-thread">
@@ -125,12 +148,24 @@ export function GroupThread({
             ) : (
               <div className={gap}>{renderMessage(row.m, row.idx, slot!)}</div>
             )}
+            {i === lastMine && seenBy.length > 0 && (
+              <p data-testid="group-seen" className="mt-1 text-right text-[11.5px] leading-4 text-ink-muted">
+                Seen by {joinNames(seenBy.map((m) => m.name.trim().split(/\s+/)[0]))}
+              </p>
+            )}
           </Fragment>
         );
       })}
-      <div className="mt-3">
-        <ReplyingLine names={replying.map((m) => ({ id: m.id, name: m.name, ink: memberInk(m.color, paper) }))} />
-      </div>
+      {typing.length > 0 && (
+        <div className="mt-3 flex flex-col gap-1.5">
+          {typing.map((m) => (
+            <TypingBubble key={m.id} member={m} />
+          ))}
+        </div>
+      )}
+      <p role="status" aria-live="polite" data-testid="group-replying" className="sr-only">
+        {replying.length > 0 && `${joinNames(replying.map((m) => m.name))} ${replying.length === 1 ? "is" : "are"} replying`}
+      </p>
     </div>
   );
 }

@@ -2,9 +2,15 @@
 // the left with their avatar and name in their own colour; messages from one speaker cluster; a quiet time
 // divider sits between clusters; a reply of several paragraphs is several short bubbles. "@" in the message box
 // opens a menu of the members. A group chat's sidebar row shows its avatars and the latest words.
-import type { APIRequestContext, Locator, Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
-import { composer, expectInsideViewport, openApp, removeCrew, send, shot, waitForTurnEnd } from "./helpers";
+import { composer, expectInsideViewport, openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
+
+// Also keep the screenshots as files for the owner's look (QA_SHOTS=<folder>).
+async function shot(page: Page, testInfo: TestInfo, name: string) {
+  await saveShot(page, testInfo, name);
+  if (process.env.QA_SHOTS) await page.screenshot({ path: `${process.env.QA_SHOTS}/${name.replace(/[^\w-]+/g, "-")}.png` });
+}
 
 const backend = () => `http://127.0.0.1:${process.env.E2E_BACKEND_PORT || 8799}`;
 const headers = () => ({ "x-zwork-token": process.env.E2E_TOKEN || "e2e" });
@@ -188,15 +194,23 @@ test("a hand-typed @name still works without the menu", async ({ page }) => {
   await waitForTurnEnd(page);
 });
 
-test("a quiet line says who is replying, and goes when they are done", async ({ page }, testInfo) => {
-  await openApp(page);
-  await startGroup(page, NAMES);
-  await send(page, "[e2e:slow] @Orla count for me");
-  await expect(page.getByTestId("group-replying")).toContainText("Orla Notes is replying", { timeout: 30_000 });
-  await shot(page, testInfo, "replying");
-  await waitForTurnEnd(page);
-  await expect(page.getByTestId("group-replying")).not.toContainText("is replying");
-});
+for (const dark of [false, true]) {
+  test(`a typing bubble shows who is replying, then "Seen by" under your message (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
+    await openApp(page, { dark });
+    await startGroup(page, NAMES);
+    await send(page, "[e2e:pause] @Orla think it over");
+    await expect(page.getByTestId("group-replying")).toContainText("Orla Notes is replying", { timeout: 30_000 });
+    const typing = page.getByTestId("group-typing");
+    await expect(typing).toHaveCount(1);
+    await expect(typing).toHaveAttribute("title", "Orla Notes is replying");
+    await shot(page, testInfo, `typing ${dark ? "dark" : "light"}`);
+    await waitForTurnEnd(page);
+    await expect(page.getByTestId("group-replying")).not.toContainText("is replying");
+    await expect(typing).toHaveCount(0);
+    await expect(page.getByTestId("group-seen")).toHaveText("Seen by Orla");
+    await shot(page, testInfo, `seen ${dark ? "dark" : "light"}`);
+  });
+}
 
 test("a group chat's sidebar row shows its avatars and the latest words", async ({ page }, testInfo) => {
   await openApp(page);
