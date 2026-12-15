@@ -1120,12 +1120,12 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "post_to_inbox",
-            "description": "Post a message to the user's inbox. The inbox is how the agent talks to the user UNPROMPTED — the user sees these messages without initiating a chat. Use during a scheduled task to surface a finding, flag, or question (e.g. 'Found an invoice over $1000', 'Your 9am meeting was moved'). Also usable in interactive chat to leave a note the user will see later. Be concise: a clear title and a short body. Never include passwords, verification codes or other secrets; say one arrived instead.",
+            "description": "Post a message to the user's inbox. The inbox is how the agent talks to the user UNPROMPTED — the user sees these messages without initiating a chat. Use during a scheduled task to surface a finding, flag, or question (e.g. 'Found an invoice over $1000', 'Your 9am meeting was moved'). Also usable in interactive chat to leave a note the user will see later. Write it like a short message, not a log: a title that states the finding, then a few short bullets, anything the user must act on first. Post once per finding; never post the same thing twice. Never include passwords, verification codes or other secrets; say one arrived instead.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "Short headline the user sees in the inbox list (e.g. 'Invoice anomaly: Acme $4,200')." },
-                    "body": { "type": "string", "description": "1-3 sentences of detail. Include what was found and any recommended action." },
+                    "title": { "type": "string", "description": "One-line headline, under 80 characters, that states the finding itself (e.g. 'Acme invoice is $4,200, double last month'), not 'Update' or 'Task finished'." },
+                    "body": { "type": "string", "description": "Markdown. At most 5 bullets ('- ' each, one line each), or 1-3 sentences. Put what the user must do first and **bold** its key fact. No greeting, no recap of the steps you took." },
                     "kind": { "type": "string", "enum": ["summary", "flag", "question"], "description": "summary = routine result; flag = something looks off / needs attention; question = you need a decision from the user." },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths of the finished files this message is about. The user gets an Open button for each." }
                 },

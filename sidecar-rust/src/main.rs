@@ -331,6 +331,7 @@ async fn run() {
         .route("/api/schedules/:task_id/run", post(server::run_schedule_now))
         .route("/api/inbox", get(server::list_inbox))
         .route("/api/inbox/all-read", post(server::mark_all_inbox_read))
+        .route("/api/inbox/delete", post(server::delete_inbox_items))
         .route(
             "/api/inbox/:item_id",
             patch(server::mark_inbox_read).delete(server::delete_inbox_item),

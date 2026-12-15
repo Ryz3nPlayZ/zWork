@@ -234,6 +234,20 @@ pub fn delete(item_id: &str) -> bool {
     }
 }
 
+/// Delete these items in one save (clearing the inbox, or a run of repeats).
+/// Only the ids the user saw go, so a message that just arrived stays.
+pub fn delete_many(ids: &[String]) -> usize {
+    let _guard = write_lock();
+    let mut data = load_data();
+    let before = data.items.len();
+    data.items.retain(|i| !ids.contains(&i.id));
+    let removed = before - data.items.len();
+    if removed > 0 {
+        save_data(&data);
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -412,7 +412,7 @@ impl TurnShared {
         let (kind, title) = if connector {
             ("approval", reason.lines().next().unwrap_or(tool).to_string())
         } else {
-            ("flag", "A scheduled task needs your OK".to_string())
+            ("flag", skipped_title(&reason))
         };
         let body = if connector {
             reason.lines().skip(1).collect::<Vec<_>>().join("\n")
@@ -425,7 +425,7 @@ impl TurnShared {
             } else {
                 String::new()
             };
-            format!("{from}It skipped this step because nobody was there to approve it:\n{reason}\n\nOpen the conversation and ask zWork to do it.")
+            format!("{from}A scheduled job skipped this step because nobody was there to approve it:\n\n**{reason}**\n\nOpen the conversation and ask zWork to do it.")
         };
         crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: crate::schedulestore::task_for_chat(&self.chat_id),
@@ -1183,6 +1183,15 @@ fn mcp_prompt_block(mcp: &crate::connectors::mcp::Toolset) -> String {
 /// reading these don't know what `bash` or `update_todos` means, so each
 /// says what happened in their terms: "Read expenses.csv", "Ran Python
 /// script clean.py", "Updated the plan".
+/// The inbox headline for a step a scheduled job skipped: the step itself,
+/// without the "(why)" the gate appends, short enough for one line.
+fn skipped_title(reason: &str) -> String {
+    let first = reason.lines().next().unwrap_or("").trim();
+    let step = first.rsplit_once(" (").map_or(first, |(s, _)| s).trim().replace('`', "");
+    let step: String = if step.chars().count() > 70 { format!("{}…", step.chars().take(69).collect::<String>()) } else { step };
+    if step.is_empty() { "A scheduled job needs your OK".to_string() } else { format!("Needs your OK: {step}") }
+}
+
 pub(crate) fn step_labels(name: &str, params: &Value) -> (String, String) {
     let name = name.strip_prefix(crate::connectors::composio::TOOL_PREFIX).unwrap_or(name);
     let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -4225,8 +4234,9 @@ mod tests {
         crate::agent::clear_approved_commands("chat-gate");
         let queued = crate::inboxstore::get_all(true);
         assert_eq!(queued.len(), held.len(), "each one leaves a note");
-        assert!(queued.iter().all(|i| i.kind == "flag" && i.title == "A scheduled task needs your OK" && i.chat_id.as_deref() == Some("chat-gate")));
+        assert!(queued.iter().all(|i| i.kind == "flag" && i.title.starts_with("Needs your OK: ") && i.chat_id.as_deref() == Some("chat-gate")));
         assert!(queued.iter().any(|i| i.body.contains("a timed job can't reach the internet")), "the note says why");
+        assert!(queued.iter().any(|i| i.title.contains("curl -d")), "the headline names the step: {:?}", queued.iter().map(|i| &i.title).collect::<Vec<_>>());
 
         let local = [
             ("bash", json!({ "command": "ls -la" })),
