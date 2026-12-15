@@ -89,6 +89,9 @@ export function ModelPicker() {
   const [open, setOpen] = useState(false);
   // The menu shows the user's own models in place of zWork's while this is on.
   const [moreOpen, setMoreOpen] = useState(false);
+  // After stepping back, focus returns to the "Your models" row.
+  const cameBack = useRef(false);
+  const stepBack = () => { cameBack.current = true; setMoreOpen(false); };
   const [place, setPlace] = useState<MenuPlacement>({ dropDown: false, maxHeight: 480 });
   const [freeEscalationsLeft, setFreeEscalationsLeft] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -102,10 +105,8 @@ export function ModelPicker() {
     // Escape steps back out of "Your models" first.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      setMoreOpen((more) => {
-        if (!more) setOpen(false);
-        return false;
-      });
+      if (moreOpen) stepBack();
+      else setOpen(false);
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
@@ -113,7 +114,7 @@ export function ModelPicker() {
       document.removeEventListener("mousedown", close);
       document.removeEventListener("keydown", esc);
     };
-  }, [open]);
+  }, [open, moreOpen]);
 
   // Free users see how many harder tasks the router may still escalate.
   useEffect(() => {
@@ -134,6 +135,7 @@ export function ModelPicker() {
   // so a long list doesn't push Effort off screen. The one in use stays visible.
   const own = models.filter((m) => !HOSTED_TIERS[m.id] && !isTeam(m.id));
   const main = models.filter((m) => HOSTED_TIERS[m.id] || isTeam(m.id) || m.id === model);
+  const showOwn = moreOpen && own.length > 0;
 
   const row = (m: (typeof models)[number]) => {
     const selected = m.id === model;
@@ -202,7 +204,7 @@ export function ModelPicker() {
     <div ref={ref} className="relative flex min-w-0">
       <button
         type="button"
-        onClick={() => { setPlace(menuPlacement(ref.current)); setMoreOpen(false); setOpen((v) => !v); }}
+        onClick={() => { setPlace(menuPlacement(ref.current)); cameBack.current = false; setMoreOpen(false); setOpen((v) => !v); }}
         title={displayName}
         className={cn(MENU_TRIGGER, "min-w-0 shrink", open && "bg-ink/5 text-ink")}
       >
@@ -213,8 +215,10 @@ export function ModelPicker() {
 
       {open && (
         <GlideGroup
+          // A fresh group per view, so the hover highlight and scroll don't carry over.
+          key={showOwn ? "own" : "main"}
           role="listbox"
-          aria-label={moreOpen ? "Your models" : undefined}
+          aria-label={showOwn ? "Your models" : undefined}
           style={{ maxHeight: Math.min(480, place.maxHeight) }}
           className={cn(
             MENU_PANEL,
@@ -222,13 +226,14 @@ export function ModelPicker() {
             place.dropDown ? "top-[calc(100%+8px)] origin-top-right" : "bottom-[calc(100%+8px)] origin-bottom-right",
           )}
         >
-          {moreOpen ? (
+          {showOwn ? (
             <>
               <button
                 type="button"
                 data-glide=""
-                onClick={() => setMoreOpen(false)}
+                onClick={stepBack}
                 autoFocus
+                aria-label="Back from Your models"
                 className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-ink focus-visible:outline-none"
               >
                 <ChevronLeft className="h-3.5 w-3.5 text-ink-muted" />
@@ -259,6 +264,7 @@ export function ModelPicker() {
               type="button"
               data-glide=""
               onClick={() => setMoreOpen(true)}
+              autoFocus={cameBack.current}
               className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink focus-visible:outline-none"
             >
               <span className="flex-1">Your models</span>
