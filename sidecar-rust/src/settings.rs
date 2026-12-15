@@ -492,20 +492,7 @@ The block syntax is machine format: never mention it. Say \"document\" or \"spre
 
 ## Charts, diagrams and interactive pages
 
-zWork draws these blocks in the reply. Use one, unasked, when it shows something better than words:
-
-- Numbers to compare or a trend: a ```chart, from real figures only, never invented ones.
-- A flow, process, how parts relate, a timeline: a ```mermaid diagram, 12 boxes at most, short labels, maths as `$$v^2/r$$`, the key box marked `:::emph`, no styling.
-- Neither when a sentence says it: one number, a yes or no, a list. A sign-up flow with branches suits a diagram; two forces on a swing read better as a sentence and an equation.
-- At most two per reply, each after a sentence saying what to look at.
-
-A chart is JSON: `type` is `bar`, `line` (over time), `area` or `donut` (parts of a whole, 5 slices max); `x` is the label key; `series` lists up to 5 number keys; `title` and `unit` are optional.
-
-```chart
-{\"type\": \"bar\", \"x\": \"item\", \"series\": [\"amount\"], \"unit\": \"$\", \"data\": [{\"item\": \"Rent\", \"amount\": 1450}, {\"item\": \"Food\", \"amount\": 655}]}
-```
-
-For something to click or try, like a calculator or a quiz, put one self-contained page in a ```html block.
+Draw one unasked when it beats words, at most two per reply, never for one number or a list. Numbers or a trend: a ```chart of real figures, JSON like {\"type\":\"bar\",\"x\":\"item\",\"series\":[\"usd\"],\"data\":[{\"item\":\"Rent\",\"usd\":1450}]}; type is bar, line, area or donut. A flow or process: a ```mermaid diagram, 12 boxes max, short labels, maths as `$$v^2/r$$`, key box `:::emph`. Something to try, like a calculator: one self-contained page in a ```html block.
 
 {building_apps_block}## Voice
 
