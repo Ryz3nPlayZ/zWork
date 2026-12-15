@@ -12,11 +12,13 @@ The cloud database (accounts, plans, usage, Better Auth sessions) lives in the
 - A copy is kept only after `pg_restore --list` reads it back.
 - Copies older than `BACKUP_KEEP_DAYS` (default 14) are removed, but only right
   after a newer copy succeeded. A run of failed nights never deletes good copies.
-- A failed run tries again an hour later.
-- With `BACKUP_REMOTE` set, each copy is also sent off the server with rclone,
-  and old copies there follow the same 14-day rule.
+- A failed copy is tried again an hour later.
+- With `BACKUP_REMOTE` set, the copies are also sent off the server with
+  rclone, and old copies there follow the same 14-day rule. If the upload
+  fails (an expired key, a deleted bucket), it's retried every hour without
+  making new copies, and any copies it missed go up once it works again.
 - The container reports `unhealthy` in `docker compose ps` when no copy has
-  succeeded for 26 hours.
+  been made (and, if set up, sent off) for 26 hours.
 
 ## Until there's an off-site bucket
 
@@ -66,13 +68,15 @@ count, and drops the scratch database. The live `zwork_db` is never touched.
    sudo docker compose exec db_backup ls /backups
    sudo docker compose exec db_backup restore.sh /backups/zwork_db-20261215-070000.dump zwork_restore
    ```
-2. Stop the services that write: `sudo docker compose stop axum_api better_auth`.
-3. Swap names in psql (`sudo docker compose exec -T postgres psql -U zwork -d postgres`):
+2. Stop everything that connects to the database:
+   `sudo docker compose stop axum_api better_auth db_backup`.
+3. Swap names in psql (`sudo docker compose exec postgres psql -U zwork -d postgres`).
+   The rename fails while anything is still connected to `zwork_db`.
    ```sql
    ALTER DATABASE zwork_db RENAME TO zwork_db_broken;
    ALTER DATABASE zwork_restore RENAME TO zwork_db;
    ```
-4. Start them again: `sudo docker compose up -d axum_api better_auth`.
+4. Start them again: `sudo docker compose up -d axum_api better_auth db_backup`.
 5. Keep `zwork_db_broken` until you're sure, then drop it.
 
 From an off-site copy, first download it into the volume:

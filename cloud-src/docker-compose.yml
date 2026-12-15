@@ -124,6 +124,7 @@ services:
     build:
       context: ./backup
     restart: unless-stopped
+    init: true
     environment:
       - PGHOST=postgres
       - PGUSER=zwork
@@ -139,6 +140,8 @@ services:
       - RCLONE_CONFIG_OFFSITE_REGION=${RCLONE_CONFIG_OFFSITE_REGION:-}
       - RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID=${RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID:-}
       - RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY=${RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY:-}
+      # A key limited to one bucket can't check or create buckets.
+      - RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET=true
     volumes:
       - pg_backups:/backups
     healthcheck:
