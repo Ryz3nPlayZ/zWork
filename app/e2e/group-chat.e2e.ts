@@ -186,6 +186,21 @@ test("a regenerated group reply is answered again in turn", async ({ page, reque
   expect(saved.messages.filter((m: { role: string }) => m.role === "user")).toHaveLength(1);
 });
 
+test("Regenerate waits while the group is still answering", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await send(page, "[e2e:who] @Orla hello");
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
+  await idle(request);
+  await expect(page.getByRole("button", { name: "Regenerate" })).toHaveCount(1);
+  // A long answer is running: asking again now would land after it, away from its question.
+  await send(page, "[e2e:slow] keep going");
+  await expect(page.getByRole("button", { name: "Regenerate" })).toHaveCount(0, { timeout: 10_000 });
+  await shot(page, testInfo, "busy");
+  await idle(request);
+  await expect(page.getByRole("button", { name: "Regenerate" }).first()).toBeVisible({ timeout: 10_000 });
+});
+
 test("the group stops replying at the hourly cap and says so", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);

@@ -940,7 +940,7 @@ function MessageView({
               setTimeout(() => setCopied(false), 1800);
             }}
           />
-          <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry?.(message.id)} />
+          {onRetry && <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry(message.id)} />}
           <IconButton
             icon={<GitFork className="h-3.5 w-3.5" />}
             label="Fork from here"
@@ -1366,7 +1366,7 @@ function GroupMessage({
             />
             {!remote && (
               <>
-                <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry?.(message.id)} />
+                {onRetry && <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry(message.id)} />}
                 <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
                 {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
                 <IconButton
