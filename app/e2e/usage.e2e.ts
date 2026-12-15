@@ -85,13 +85,23 @@ function month(kind: "heavy" | "empty") {
   };
 }
 
-/** Pretend to be signed in (or not) and serve the given usage, without touching the real account. */
+/**
+ * Pretend to be signed in (or not) and serve the given usage, without touching
+ * the real account. The browser dev build always has a stand-in user, so
+ * "signed out" is the cloud refusing the summary, as it does for a lapsed sign-in.
+ */
 async function fake(page: Page, opts: { signedIn: boolean; kind: "heavy" | "empty" }) {
-  await page.route("https://api.tryzwork.app/api/session", (r) =>
-    opts.signedIn ? r.fulfill({ json: summary(opts.kind).user }) : r.fulfill({ status: 401, json: { error: "signed out" } }),
+  await page.route("https://api.tryzwork.app/api/analytics/summary", (r) =>
+    opts.signedIn ? r.fulfill({ json: summary(opts.kind) }) : r.fulfill({ status: 401, json: { error: "signed out" } }),
   );
-  await page.route("https://api.tryzwork.app/api/analytics/summary", (r) => r.fulfill({ json: summary(opts.kind) }));
   await page.route((u) => u.pathname === "/api/usage/month", (r) => r.fulfill({ json: month(opts.kind) }));
+  // The limit you set lives in settings; the heavy account has one at $200.
+  await page.route((u) => u.pathname === "/api/settings", async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    const res = await r.fetch();
+    const json = await res.json();
+    await r.fulfill({ status: res.status(), json: { ...json, monthly_limit_usd: opts.kind === "heavy" ? 200 : 0 } });
+  });
 }
 
 /** The viewport for the report, and the whole page (tall window) for review. */
@@ -117,7 +127,7 @@ async function openUsage(page: Page) {
 /** Nothing on the page may push it wider than the window (long names truncate instead). */
 async function expectNoSideScroll(page: Page) {
   const wide = await page.evaluate(() =>
-    [...document.querySelectorAll<HTMLElement>("main, main *, [data-e2e-spend], [data-e2e-spend] *")]
+    [...document.querySelectorAll<HTMLElement>("[data-e2e-usage], [data-e2e-usage] *")]
       .filter((el) => el.scrollWidth > el.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(el).overflowX))
       .map((el) => el.className.toString().slice(0, 80)),
   );
@@ -127,7 +137,7 @@ async function expectNoSideScroll(page: Page) {
 
 async function axe(page: Page) {
   const scan = await new AxeBuilder({ page }).include("[data-e2e-usage]").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(scan.violations.map((v) => `${v.id}: ${v.nodes[0]?.target.join(" ")}`)).toEqual([]);
+  expect(scan.violations.map((v) => `${v.id}: ${v.nodes.map((n) => `${n.target.join(" ")} ${n.failureSummary}`).join(" | ")}`)).toEqual([]);
 }
 
 for (const { dark, size } of [
@@ -203,6 +213,7 @@ for (const { dark, size } of [
     await expect(page.getByTestId("spend-total")).toHaveText("$0");
     await expect(page.getByText("Nothing billed to your own keys yet this month.")).toBeVisible();
     await expect(page.getByText("Off", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Past year" })).toHaveCount(0);
 
     await expectNoSideScroll(page);
     await axe(page);

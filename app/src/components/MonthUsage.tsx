@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AlertTriangle, CalendarClock, Loader2, MessageSquare } from "lucide-react";
 import { cn } from "../lib/cn";
 import { api, type UsageMonth } from "../lib/api";
 import { useApp } from "../lib/store";
-import { Badge, Button, SectionHeading, Switch, inputClass } from "./page/Page";
+import { Button, SectionHeading, Switch, inputClass } from "./page/Page";
 import { BarList } from "./charts/BarList";
 import { TrendChart } from "./charts/TrendChart";
 
@@ -57,7 +57,7 @@ export function MonthUsage() {
 
   if (failed) {
     return (
-      <section className="mt-8 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper-raised px-5 py-4 text-[13px] text-ink-muted">
+      <section className="mt-8 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper px-5 py-4 text-[13px] text-ink-muted">
         <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
         <span className="min-w-0 flex-1">This month's replies and spending didn't load.</span>
         <Button onClick={load}>Try again</Button>
@@ -94,12 +94,12 @@ export function MonthUsage() {
         description={total > 0 ? `${replies(total)} since ${monthName} 1, across every model you use.` : undefined}
       />
       {total === 0 ? (
-        <p className="rounded-2xl border border-line bg-paper-raised px-5 py-6 text-center text-[13px] text-ink-muted">
+        <p className="rounded-2xl border border-line bg-paper px-5 py-6 text-center text-[13px] text-ink-muted">
           No replies yet this month. Once you start a chat, you'll see which models and chats you use most.
         </p>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-3">
-          <section aria-labelledby="usage-by-model" className="min-w-0 rounded-2xl border border-line bg-paper-raised p-2">
+          <section aria-labelledby="usage-by-model" className="min-w-0 rounded-2xl border border-line bg-paper p-2">
             <h3 id="usage-by-model" className="px-2 pb-1 pt-2 text-[13px] font-semibold text-ink">
               By model
             </h3>
@@ -114,7 +114,7 @@ export function MonthUsage() {
               }))}
             />
           </section>
-          <section aria-labelledby="usage-by-chat" className="min-w-0 rounded-2xl border border-line bg-paper-raised p-2">
+          <section aria-labelledby="usage-by-chat" className="min-w-0 rounded-2xl border border-line bg-paper p-2">
             <h3 id="usage-by-chat" className="px-2 pb-1 pt-2 text-[13px] font-semibold text-ink">
               Busiest chats and tasks
             </h3>
@@ -145,7 +145,7 @@ export function MonthUsage() {
             : "Nothing here is billed to you: your models run on a plan you already pay for. If you add a model with your own key, what it costs shows up here."
         }
       />
-      <section aria-label="Spending on your own keys" className="rounded-2xl border border-line bg-paper-raised p-4">
+      <section aria-label="Spending on your own keys" className="rounded-2xl border border-line bg-paper p-4">
         <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3 px-1">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -153,7 +153,7 @@ export function MonthUsage() {
                 {money(data.spent)}
               </span>
               <span className="text-[13px] text-ink-muted">{limit > 0 ? `of your ${money(limit)} limit` : "this month"}</span>
-              {status && <Badge tone={status.tone}>{status.text}</Badge>}
+              {status && <StatusTag tone={status.tone}>{status.text}</StatusTag>}
             </div>
             <p className="mt-2 text-[12.5px] text-ink-muted">Starts again from $0 on {resets}.</p>
           </div>
@@ -231,6 +231,19 @@ function Figure({ label, value }: { label: string; value: string }) {
   );
 }
 
+/**
+ * A short status in ink beside a coloured dot. The house Badge tints its text
+ * with the status colour, which is too faint to read in amber on a light page.
+ */
+export function StatusTag({ tone, children }: { tone: "warning" | "error"; children: ReactNode }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line px-2 py-px text-[11px] font-medium leading-4 text-ink">
+      <span aria-hidden className={tone === "error" ? "h-1.5 w-1.5 rounded-full bg-error" : "h-1.5 w-1.5 rounded-full bg-warning"} />
+      {children}
+    </span>
+  );
+}
+
 /** The monthly limit: off by default; on, it asks for an amount in dollars. */
 function LimitControl({ limit, ownKeys, onSave }: { limit: number; ownKeys: boolean; onSave: (v: number) => Promise<void> }) {
   const inputId = useId();
@@ -279,7 +292,7 @@ function LimitControl({ limit, ownKeys, onSave }: { limit: number; ownKeys: bool
             : "Applies to models you add with your own key. Your plan has its own limits."
         }
       />
-      <div className="rounded-2xl border border-line bg-paper-raised px-4 py-3">
+      <div className="rounded-2xl border border-line bg-paper px-4 py-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[13px] font-semibold text-ink">Stop at a monthly limit</div>

@@ -10,10 +10,10 @@ import {
   type AnalyticsDay,
   type AnalyticsSummary,
 } from "../lib/cloud";
-import { Badge, Button, PageShell, Segmented } from "./page/Page";
+import { Button, PageShell, Segmented } from "./page/Page";
 import { GaugeArc } from "./charts/GaugeArc";
 import { TrendChart } from "./charts/TrendChart";
-import { MonthUsage } from "./MonthUsage";
+import { MonthUsage, StatusTag } from "./MonthUsage";
 
 const DAY_MS = 86_400_000;
 const number = new Intl.NumberFormat();
@@ -98,7 +98,7 @@ export function AnalyticsPage() {
     <PageShell title="Usage" subtitle="How much of your plan you've used, what you use it for, and what your own keys cost.">
       <div data-e2e-usage>
       {load.state === "loading" ? (
-        <div className="flex items-center justify-center rounded-2xl border border-line bg-paper-raised py-12 text-[13px] text-ink-muted">
+        <div className="flex items-center justify-center rounded-2xl border border-line bg-paper py-12 text-[13px] text-ink-muted">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
           Loading your plan…
         </div>
@@ -110,13 +110,14 @@ export function AnalyticsPage() {
         <Overview summary={load.summary} />
       )}
 
-      <MonthUsage />
-
-      {load.state === "ready" && load.summary.past_year && (
-        <section className="mt-8 rounded-2xl border border-line bg-paper-raised px-5 pb-4 pt-4">
+      {/* The year of activity sits with the plan it comes from; a new account has nothing to show yet. */}
+      {load.state === "ready" && load.summary.past_year?.some((r) => r.roots > 0) && (
+        <section className="mt-3 rounded-2xl border border-line bg-paper p-4">
           <YearHeatmap rows={load.summary.past_year} />
         </section>
       )}
+
+      <MonthUsage />
       </div>
     </PageShell>
   );
@@ -124,7 +125,7 @@ export function AnalyticsPage() {
 
 function Notice({ icon, text, action }: { icon: ReactNode; text: ReactNode; action: ReactNode }) {
   return (
-    <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper-raised px-5 py-4 text-[13px] text-ink-muted">
+    <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper px-5 py-4 text-[13px] text-ink-muted">
       <span className="shrink-0 [&>svg]:h-4 [&>svg]:w-4" aria-hidden>
         {icon}
       </span>
@@ -199,7 +200,7 @@ function Overview({ summary }: { summary: AnalyticsSummary }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <section aria-labelledby="usage-plan" className="rounded-2xl border border-line bg-paper-raised p-4">
+      <section aria-labelledby="usage-plan" className="rounded-2xl border border-line bg-paper p-4">
         <div className="flex items-start justify-between gap-3 px-1">
           <div className="min-w-0">
             <h2 id="usage-plan" className="text-[13px] font-semibold text-ink">
@@ -222,7 +223,7 @@ function Overview({ summary }: { summary: AnalyticsSummary }) {
         )}
       </section>
 
-      <section aria-labelledby="usage-activity" className="rounded-2xl border border-line bg-paper-raised p-4">
+      <section aria-labelledby="usage-activity" className="rounded-2xl border border-line bg-paper p-4">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-1">
           <div className="min-w-0">
             <h2 id="usage-activity" className="text-[13px] font-semibold text-ink">
@@ -295,7 +296,7 @@ function Gauge({ label, sub, used, limit }: { label: string; sub: string; used: 
         <div className="text-[12px] text-ink-muted">{sub}, used</div>
         {status && (
           <div className="mt-1.5">
-            <Badge tone={status.tone}>{status.text}</Badge>
+            <StatusTag tone={status.tone}>{status.text}</StatusTag>
           </div>
         )}
       </div>

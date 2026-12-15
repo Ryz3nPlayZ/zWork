@@ -331,7 +331,7 @@ export function Segmented<T extends string>({
             "press ring-focus rounded-md px-2.5 py-1 text-[12px] transition-colors",
             value === o.value
               ? "bg-paper font-medium text-ink shadow-sm"
-              : "text-ink-muted hover:text-ink",
+              : "text-ink-soft hover:text-ink",
           )}
         >
           {o.label}

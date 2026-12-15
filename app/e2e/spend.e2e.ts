@@ -49,6 +49,8 @@ for (const { dark, size } of [
       const top = usage.getByRole("list", { name: /by chat/ }).getByRole("listitem").filter({ hasText: "$1.60" });
       await expect(top).toHaveCount(1);
       await expect(usage.getByText("Off", { exact: true })).toBeVisible(); // the limit is off by default
+      // The plan comes first on the page, so own-key spending is a scroll away in a short window.
+      await usage.getByTestId("spend-total").scrollIntoViewIfNeeded();
       await expectInsideViewport(page, usage.getByTestId("spend-total"), "spend total");
       await shot(page, testInfo, `usage-page-${dark ? "dark" : "light"}`);
       const scan = await new AxeBuilder({ page }).include("[data-e2e-spend]").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
