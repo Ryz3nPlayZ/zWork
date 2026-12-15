@@ -1062,6 +1062,14 @@ function ModelsPanel({
               </Field>
             )}
 
+            {form.credential === "zai-coding-plan" && (
+              <p className="text-[12px] leading-5 text-ink-muted">
+                Use a key made under API Keys → Personal Coding Plan (or Team Coding Plan → My Plan) on z.ai. A
+                standard API key bills your z.ai balance instead of the plan, so it stops working once the balance
+                is empty.
+              </p>
+            )}
+
             {provider?.vars.map((v) => (
               <Field key={v} label={v.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}>
                 <input

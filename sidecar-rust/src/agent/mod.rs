@@ -291,6 +291,15 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
             return format!("zWork couldn't reach its AI providers{tries}. Try again in a few minutes, or pick another model in Settings → Models.");
         }
     }
+    // z.ai's 1113 with an active GLM Coding Plan: since October 2026 the plan
+    // only covers keys made on its Coding Plan page, and a standard key bills
+    // the account balance instead (#188).
+    if !via_router && has_status(&all, "1113") && says(&["no resource package"]) {
+        return "z.ai says this key has no GLM Coding Plan quota and no balance to bill. A Coding Plan only covers \
+                keys made under API Keys → Personal Coding Plan (or Team Coding Plan → My Plan) on z.ai. Make one \
+                there and paste it in Settings → Models, or add balance on z.ai."
+            .to_string();
+    }
     // Out of credit. z.ai sends this as a 429, so it must come before "busy".
     if !via_router && crate::harness::retry::is_provider_limit_error(&all) {
         return "Your account with this AI service is out of credit, or this model isn't in your plan. \
@@ -683,7 +692,10 @@ mod tests {
             ("upstream HTTP 400 Bad Request", Some("free_model_no_images"), "can't look at images"),
             ("429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", None, "busy"),
             ("529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", None, "busy"),
-            (r#"429 Too Many Requests: {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#, None, "out of credit"),
+            (r#"429 Too Many Requests: {"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#, None, "Personal Coding Plan"),
+            // z.ai's Anthropic endpoint; a "504" inside the request id is not a timeout.
+            (r#"429 Too Many Requests: {"type":"error","error":{"type":"rate_limit_error","code":"1113","message":"[1113][Insufficient balance or no resource package. Please recharge.][20261130150412aa]"},"request_id":"20261130150412aa"}"#, None, "no GLM Coding Plan quota"),
+            (r#"402 Payment Required: {"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#, None, "out of credit"),
             ("400 Bad Request: {\"error\":{\"message\":\"This model's maximum context length is 128000 tokens\",\"code\":\"context_length_exceeded\"}}", None, "too long for the model"),
             ("upstream HTTP 504 Gateway Timeout", None, "took too long"),
             ("error sending request for url (https://api.example.com/v1/chat/completions)", None, "internet connection"),
