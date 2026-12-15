@@ -75,7 +75,7 @@ for (const { dark, size } of [
 
       // It only asks once, also after a reload.
       await trigger(page, /zWork free/).click();
-      // With a hosted model picked, your own models sit in the side menu.
+      // With a hosted model picked, your own models sit one step in, under "Your models".
       await page.getByRole("button", { name: /Your models/ }).click();
       await page.getByRole("listbox", { name: "Your models" }).getByRole("option", { name: /E2E model/ }).click();
       await page.reload();
