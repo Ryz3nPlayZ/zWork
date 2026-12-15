@@ -79,8 +79,9 @@ fn secret_patterns() -> &'static [Regex] {
 
 fn card_pattern() -> &'static Regex {
     static P: OnceLock<Regex> = OnceLock::new();
-    // A digit run that starts like a card; `is_card` decides.
-    P.get_or_init(|| Regex::new(r"\b[2-6][0-9]{3}(?:[ -]?[0-9]{1,6}){1,5}\b").expect("valid card pattern"))
+    // A run of digit groups split by single spaces or dashes; `find_cards`
+    // looks for a card inside it.
+    P.get_or_init(|| Regex::new(r"\b[0-9]+(?:[ -][0-9]+)*\b").expect("valid card pattern"))
 }
 
 fn ssn_pattern() -> &'static Regex {
@@ -115,7 +116,7 @@ fn card_prefix(d: &str) -> bool {
     d.starts_with('4')
         || (51..=55).contains(&n(2))
         || (2221..=2720).contains(&n(4))
-        || matches!(n(2), 34 | 37 | 35 | 36 | 38 | 65)
+        || matches!(n(2), 34 | 37 | 35 | 36 | 38 | 62 | 65)
         || n(4) == 6011
         || (644..=649).contains(&n(3))
         || (300..=305).contains(&n(3))
@@ -144,16 +145,60 @@ fn is_card(s: &str) -> bool {
     luhn(&digits.bytes().map(|b| b - b'0').collect::<Vec<u8>>())
 }
 
-/// A match that is only part of a longer run of numbers (a table row, a list
-/// of ids) is not a card.
-fn inside_number_run(text: &str, start: usize, end: usize) -> bool {
-    let before = text[..start].trim_end_matches([' ', '-']);
-    let after = text[end..].trim_start_matches([' ', '-']);
-    let near = |a: usize, b: usize| b - a <= 1;
-    (before.len() < start && near(before.len(), start) && before.ends_with(|c: char| c.is_ascii_digit()))
-        || (after.len() < text.len() - end
-            && near(end, text.len() - after.len())
-            && after.starts_with(|c: char| c.is_ascii_digit()))
+/// Every card inside `text`, as byte ranges. Each run of digit groups is
+/// tried window by window, longest first, so a card followed by its expiry or
+/// security code, or two cards side by side, are each found. Four groups of
+/// four digits with another group of four right beside them read as a row of
+/// a table, not a card, and are left alone.
+fn find_cards(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for run in card_pattern().find_iter(text) {
+        let base = run.start();
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut seps: Vec<u8> = Vec::new();
+        let mut at = None;
+        for (i, b) in run.as_str().bytes().enumerate() {
+            match (b.is_ascii_digit(), at) {
+                (true, None) => at = Some(i),
+                (false, Some(s)) => {
+                    groups.push((base + s, base + i));
+                    seps.push(b);
+                    at = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(s) = at {
+            groups.push((base + s, run.end()));
+        }
+        let len = |g: usize| groups[g].1 - groups[g].0;
+        let mut i = 0;
+        while i < groups.len() {
+            let mut took = 0;
+            for k in (1..=5.min(groups.len() - i)).rev() {
+                let inner = &seps[i..i + k - 1];
+                if inner.iter().any(|c| *c != inner[0]) {
+                    continue;
+                }
+                if !is_card(&text[groups[i].0..groups[i + k - 1].1]) {
+                    continue;
+                }
+                if k == 4 && (i..i + 4).all(|g| len(g) == 4) {
+                    let sep = inner[0];
+                    let before = i > 0 && len(i - 1) == 4 && seps[i - 1] == sep;
+                    let after = i + 4 < groups.len() && len(i + 4) == 4 && seps[i + 3] == sep;
+                    if before || after {
+                        continue;
+                    }
+                }
+                found.push((groups[i].0, groups[i + k - 1].1));
+                took = k;
+                break;
+            }
+            i += took.max(1);
+        }
+    }
+    found
 }
 
 /// Signed thinking has to go back to the provider byte for byte, so it is
@@ -223,10 +268,8 @@ impl Mask {
                 found.push((m.start(), m.end(), Kind::Secret));
             }
         }
-        for m in card_pattern().find_iter(text) {
-            if is_card(m.as_str()) && !inside_number_run(text, m.start(), m.end()) {
-                found.push((m.start(), m.end(), Kind::Card));
-            }
+        for (start, end) in find_cards(text) {
+            found.push((start, end, Kind::Card));
         }
         for c in ssn_pattern().captures_iter(text) {
             if is_ssn(&c[1], &c[2], &c[3]) {
@@ -673,6 +716,16 @@ mod tests {
         // A row of a table: same digits as a card, but part of a longer run.
         let row = "1200 4111 1111 1111 1111 3400";
         assert_eq!(m.mask_text(row), row);
+        // A card with its expiry or security code beside it, and two cards.
+        let v = card();
+        let mut m = Mask::new(None);
+        assert_eq!(m.mask_text(&format!("card {v} 12/27")), "card [[card-1]] 12/27");
+        assert_eq!(m.mask_text("Visa 4111111111111111 05/28 123"), "Visa [[card-2]] 05/28 123");
+        assert_eq!(m.mask_text(&format!("card {v} 123")), "card [[card-1]] 123");
+        assert_eq!(m.mask_text(&format!("exp 12/27 {v}")), "exp 12/27 [[card-1]]");
+        assert_eq!(m.mask_text("2 4111111111111111"), "2 [[card-2]]");
+        let two = format!("{} {}{}", "4111111111111111", "4242", "424242424242");
+        assert_eq!(m.mask_text(&two), "[[card-2]] [[card-3]]");
         // Groups that aren't how cards are printed.
         assert_eq!(m.mask_text("41 1111 1111 1111 11"), "41 1111 1111 1111 11");
     }
