@@ -92,6 +92,9 @@ pub struct RowSpend {
     /// Some call used tokens with no known price, so `cost` is short.
     #[serde(default)]
     pub unpriced: bool,
+    /// Model of the last call, as the provider names it. Empty on rows saved before it existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 fn default_chat_kind() -> String { "chat".to_string() }
@@ -568,6 +571,7 @@ pub fn record_usage(
     running_total: &crate::harness::types::Usage,
     delta: &crate::harness::types::Usage,
     provider: &str,
+    model: &str,
 ) -> Option<()> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
@@ -579,6 +583,7 @@ pub fn record_usage(
             spend.cost += delta.cost.total;
             spend.tokens += delta.total_tokens;
             spend.provider = provider.to_string();
+            spend.model = model.to_string();
             spend.unpriced |= delta.total_tokens > 0 && delta.cost.total == 0.0;
             found = true;
             break;
@@ -895,8 +900,8 @@ mod tests {
         let msg = append_message(&chat.id, "assistant", serde_json::json!("hi")).unwrap();
 
         // Two MessageEnds in one run: running totals on the row, deltas in chat.
-        record_usage(&chat.id, &msg.id, &usage(100, 10), &usage(100, 10), "anthropic").unwrap();
-        record_usage(&chat.id, &msg.id, &usage(150, 30), &usage(50, 20), "anthropic").unwrap();
+        record_usage(&chat.id, &msg.id, &usage(100, 10), &usage(100, 10), "anthropic", "claude").unwrap();
+        record_usage(&chat.id, &msg.id, &usage(150, 30), &usage(50, 20), "anthropic", "claude").unwrap();
 
         let c = get(&chat.id).unwrap();
         let row_usage: Usage = serde_json::from_value(c.messages[0].usage.clone().unwrap()).unwrap();

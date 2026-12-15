@@ -2151,7 +2151,7 @@ async fn record_assistant_end(shared: &TurnShared, message: &AgentMessage, seq: 
     };
     {
         let _guard = shared.db_lock.lock().await;
-        let _ = chatstore::record_usage(&shared.chat_id, &shared.assistant_row(), &total, &am.usage, &am.provider);
+        let _ = chatstore::record_usage(&shared.chat_id, &shared.assistant_row(), &total, &am.usage, &am.provider, &am.model);
     }
     shared
         .send_seq(seq, json!({

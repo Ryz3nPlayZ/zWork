@@ -351,7 +351,10 @@ export interface UsageMonth {
   /** Replies whose model has no known price. */
   unpriced: number;
   days: { day: string; spent: number }[];
-  top_chats: { id: string; title: string; kind: string; spent: number }[];
+  /** Chats and scheduled tasks (`kind: "automation"`) with replies this month, most spent first, then most replies. */
+  top_chats: { id: string; title: string; kind: string; spent: number; replies: number }[];
+  /** Replies per model this month, most first. `cost` is the list price, `spent` the part billed to the user's keys. */
+  by_model: { model: string; replies: number; cost: number; spent: number }[];
   /** 0 = no limit. */
   limit: number;
 }

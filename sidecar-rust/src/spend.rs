@@ -32,6 +32,20 @@ pub struct TopChat {
     pub title: String,
     pub kind: String,
     pub spent: f64,
+    /// Replies this month, whoever paid for them.
+    pub replies: u32,
+}
+
+/// This month's replies from one model, whoever paid for them.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ModelUse {
+    /// As the provider names it (`claude-sonnet-4-5`, `deepseek-v4-flash`…).
+    pub model: String,
+    pub replies: u32,
+    /// List-price value of those replies, billed or not.
+    pub cost: f64,
+    /// The part of `cost` billed to the user's own keys.
+    pub spent: f64,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -46,22 +60,24 @@ pub struct Month {
     pub unpriced: u32,
     /// Day 1 to today.
     pub days: Vec<Day>,
-    /// Up to five chats that cost the most this month, most first.
+    /// Up to five chats that cost the most this month (then the busiest), most first.
     pub top_chats: Vec<TopChat>,
+    /// Every model that replied this month, most replies first.
+    pub by_model: Vec<ModelUse>,
 }
 
-/// One reply's cost, whether it's billed to you, and whether its price is known.
-fn reply_cost(m: &ChatMessage, chat_billed: bool) -> Option<(f64, bool, bool)> {
+/// One reply's cost, whether it's billed to you, whether its price is known, and its model if recorded.
+fn reply_cost(m: &ChatMessage, chat_billed: bool) -> Option<(f64, bool, bool, &str)> {
     if let Some(s) = &m.spend {
         let billed = if s.provider.is_empty() { chat_billed } else { !plan_pays(&s.provider) };
-        return Some((s.cost, billed, s.unpriced));
+        return Some((s.cost, billed, s.unpriced, &s.model));
     }
     // Replies saved before `spend` existed: the row holds the run total.
     // shortcut: a run split over several rows counts twice here; only older chats have these.
     let u = m.usage.as_ref()?;
     let cost = u.pointer("/cost/total").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let tokens = u.get("totalTokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    Some((cost, chat_billed, tokens > 0 && cost == 0.0))
+    Some((cost, chat_billed, tokens > 0 && cost == 0.0, ""))
 }
 
 /// Add up this month (in `now`'s time zone) across `chats`.
@@ -75,19 +91,36 @@ pub fn summarize<Tz: TimeZone>(chats: &[Chat], now: &DateTime<Tz>, custom_ids: &
         ..Default::default()
     };
     let mut top = Vec::new();
+    let mut models: Vec<ModelUse> = Vec::new();
     for chat in chats {
         let chat_billed = billed_to_you(&chat.model, custom_ids);
         let mut chat_spent = 0.0;
+        let mut chat_replies = 0;
         // Rewound replies were still paid for.
         let rows = chat.messages.iter().chain(chat.branches.iter().flat_map(|b| b.messages.iter()));
         for m in rows.filter(|m| m.role == "assistant") {
-            let Some((cost, billed, unpriced)) = reply_cost(m, chat_billed) else { continue };
+            let Some((cost, billed, unpriced, model)) = reply_cost(m, chat_billed) else { continue };
             let Some(at) = tz.timestamp_millis_opt(m.created_at as i64).single() else { continue };
             if at.year() != now.year() || at.month() != now.month() || at.day() > now.day() {
                 continue;
             }
             if unpriced {
                 month.unpriced += 1;
+            }
+            chat_replies += 1;
+            // Rows saved before the model was recorded count under the chat's model.
+            let model = if model.is_empty() { chat.model.as_str() } else { model };
+            let i = match models.iter().position(|u| u.model == model) {
+                Some(i) => i,
+                None => {
+                    models.push(ModelUse { model: model.to_string(), replies: 0, cost: 0.0, spent: 0.0 });
+                    models.len() - 1
+                }
+            };
+            models[i].replies += 1;
+            models[i].cost += cost;
+            if billed {
+                models[i].spent += cost;
             }
             if !billed {
                 month.plan_covered += cost;
@@ -97,13 +130,15 @@ pub fn summarize<Tz: TimeZone>(chats: &[Chat], now: &DateTime<Tz>, custom_ids: &
             month.days[at.day() as usize - 1].spent += cost;
             chat_spent += cost;
         }
-        if chat_spent > 0.0 {
-            top.push(TopChat { id: chat.id.clone(), title: chat.title.clone(), kind: chat.kind.clone(), spent: chat_spent });
+        if chat_replies > 0 {
+            top.push(TopChat { id: chat.id.clone(), title: chat.title.clone(), kind: chat.kind.clone(), spent: chat_spent, replies: chat_replies });
         }
     }
-    top.sort_by(|a, b| b.spent.total_cmp(&a.spent));
+    top.sort_by(|a, b| b.spent.total_cmp(&a.spent).then(b.replies.cmp(&a.replies)));
     top.truncate(5);
     month.top_chats = top;
+    models.sort_by(|a, b| b.replies.cmp(&a.replies).then(b.cost.total_cmp(&a.cost)));
+    month.by_model = models;
     month
 }
 
@@ -183,7 +218,7 @@ mod tests {
             "id": "m", "role": "assistant", "content": "", "created_at": at.timestamp_millis(),
         }))
         .map(|mut m: ChatMessage| {
-            m.spend = Some(RowSpend { cost, tokens: 100, provider: provider.into(), unpriced: cost == 0.0 });
+            m.spend = Some(RowSpend { cost, tokens: 100, provider: provider.into(), unpriced: cost == 0.0, model: format!("{provider}-model") });
             m
         })
         .unwrap()
@@ -222,7 +257,10 @@ mod tests {
         assert_eq!(m.days.len(), 14);
         assert_eq!(m.days[0].spent, 1.25);
         assert_eq!(m.days[13], Day { day: "2026-12-14".into(), spent: 3.5 });
-        assert_eq!(m.top_chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["d", "a"]);
+        // Chats that cost you money first, then the busiest; last month's reply doesn't count.
+        assert_eq!(m.top_chats.iter().map(|c| (c.id.as_str(), c.replies)).collect::<Vec<_>>(), [("d", 1), ("a", 2), ("b", 1), ("c", 1)]);
+        let by_model: Vec<_> = m.by_model.iter().map(|u| (u.model.as_str(), u.replies, u.cost, u.spent)).collect();
+        assert_eq!(by_model, [("anthropic-model", 3, 4.75, 4.75), ("zwork_router-model", 1, 2.0, 0.0), ("ollama-model", 1, 0.0, 0.0)]);
     }
 
     #[test]
@@ -234,6 +272,7 @@ mod tests {
         old.usage = Some(serde_json::json!({ "totalTokens": 10, "cost": { "total": 0.4 } }));
         let m = summarize(&[chat("a", "__claude_code__", vec![old.clone()])], &now, &[]);
         assert_eq!(m.spent, 0.4);
+        assert_eq!(m.by_model[0].model, "__claude_code__");
         let m = summarize(&[chat("a", "deepseek-flash", vec![old])], &now, &[]);
         assert_eq!((m.spent, m.plan_covered), (0.0, 0.4));
     }
