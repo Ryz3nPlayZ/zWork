@@ -350,7 +350,8 @@ pub fn answer(chat_id: &str, row_id: &str, ctx: SendCtx) -> Option<ChatMessage> 
     let start;
     let row = {
         let mut all = lock();
-        let row = crate::chatstore::get(chat_id)?.messages.into_iter().find(|m| m.id == row_id && m.role == "user")?;
+        let chat = crate::chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty())?;
+        let row = chat.messages.into_iter().find(|m| m.id == row_id && m.role == "user")?;
         start = enqueue(&mut all, chat_id, &row, ctx);
         row
     };
@@ -403,10 +404,19 @@ pub fn note_unanswered_all() {
         if summary.get("crew_ids").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()) {
             continue;
         }
-        if crate::chatstore::get(id).is_some_and(|c| is_unanswered(&c.messages)) {
-            crate::chatstore::append_message(id, "system", json!("This message didn't get an answer. Send it again."));
-        }
+        note_if_unanswered(&mut lock(), id);
     }
+}
+
+/// The startup notice for one chat. Under the queue lock, so a message sent while the app starts
+/// (queued, so the chat is busy) is never marked as unanswered.
+fn note_if_unanswered(all: &mut HashMap<String, State>, chat_id: &str) -> bool {
+    let busy = all.get(chat_id).is_some_and(|s| s.running || !s.queue.is_empty());
+    if busy || !crate::chatstore::get(chat_id).is_some_and(|c| is_unanswered(&c.messages)) {
+        return false;
+    }
+    crate::chatstore::append_message(chat_id, "system", json!("This message didn't get an answer. Send it again."));
+    true
 }
 
 async fn pump(chat_id: String) {
@@ -675,6 +685,40 @@ mod tests {
         assert!(!is_unanswered(&[user.clone(), reply(3, "a")]));
         assert!(!is_unanswered(&[user, system]));
         assert!(!is_unanswered(&[]));
+    }
+
+    /// Env-mutating test: holds the home lock and cleans up after itself.
+    #[test]
+    fn startup_note_skips_busy_chats_and_answer_needs_a_group() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-crewgroup-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let chat = crate::chatstore::create("g", "m", "");
+        crate::chatstore::set_members(&chat.id, vec!["a".into()]);
+        crate::chatstore::append_message(&chat.id, "user", json!("hi"));
+        let mut all: HashMap<String, State> = HashMap::new();
+        // A message sent while the app starts is queued: no "didn't get an answer" under it.
+        all.entry(chat.id.clone()).or_default().running = true;
+        assert!(!note_if_unanswered(&mut all, &chat.id));
+        assert_eq!(crate::chatstore::get(&chat.id).unwrap().messages.len(), 1);
+        // Nothing queued after a restart: the note goes in once.
+        all.clear();
+        assert!(note_if_unanswered(&mut all, &chat.id));
+        assert!(!note_if_unanswered(&mut all, &chat.id));
+
+        // Regenerate only answers in a group chat.
+        let plain = crate::chatstore::create("p", "m", "");
+        let row = crate::chatstore::append_message(&plain.id, "user", json!("hi")).unwrap();
+        assert!(answer(&plain.id, &row.id, SendCtx::default()).is_none());
+        assert!(lock().get(&plain.id).is_none());
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

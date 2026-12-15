@@ -609,6 +609,8 @@ export interface Chat {
   crewIds?: string[];
   /** Group chat: crew ids of the members replying right now. */
   replying?: string[];
+  /** Group chat: a member is replying or a message waits its turn. */
+  groupBusy?: boolean;
   /** Messages queued against the live run (steer / follow-up / next-run),
    *  rendered as chips in the composer. Authoritative copy comes from
    *  `queue` events on the stream. */
@@ -1152,6 +1154,7 @@ function startGroupPoll(id: string) {
                 messages: [...rows, ...pending],
                 crewIds: full.crew_ids?.length ? full.crew_ids : c.crewIds,
                 replying: full.replying?.length ? full.replying : undefined,
+                groupBusy: !!full.group_busy,
               },
             },
           };
@@ -2128,6 +2131,7 @@ export const useApp = create<AppState>((set, get) => ({
               crewId: full.crew_id || null,
               crewIds: full.crew_ids?.length ? full.crew_ids : undefined,
               replying: full.replying?.length ? full.replying : undefined,
+              groupBusy: !!full.group_busy,
               error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
             },
           },
@@ -2375,6 +2379,10 @@ export const useApp = create<AppState>((set, get) => ({
     if (!c) return;
     const last = c.lastUserMessage;
     if (!last) return;
+    // Refresh providers so a newly added key is picked up, then send.
+    await get().refreshProviders();
+    const fallback = pickAvailableModel(get().providers, get().model);
+    if (fallback !== get().model) set({ model: fallback });
     // A group chat answers the message already in the chat again; it never adds it a second time.
     if (c.crewIds?.length) {
       const row = [...c.messages].reverse().find((m) => m.role === "user" && !m.id.startsWith("tmp_"));
@@ -2403,11 +2411,6 @@ export const useApp = create<AppState>((set, get) => ({
       };
     });
 
-    // Refresh providers so a newly added key is picked up, then send.
-    await get().refreshProviders();
-    const p = get().providers;
-    const fallback = pickAvailableModel(p, get().model);
-    if (fallback !== get().model) set({ model: fallback });
     await get().send(last);
   },
 

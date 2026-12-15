@@ -447,7 +447,9 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                     activities={activities}
                     status={isStreaming ? chat.status : undefined}
                     group={group}
-                    onRetry={regenerateMessage}
+                    // While a group is busy, an answer asked for again would land after the queued ones,
+                    // away from its question, so Regenerate waits until the group is done.
+                    onRetry={chat.crewIds?.length && chat.groupBusy ? undefined : regenerateMessage}
                     onBadResponse={flagBadResponse}
                     onFork={forkFromMessage}
                     // A finished task (it used tools) can be saved as a skill. Not
