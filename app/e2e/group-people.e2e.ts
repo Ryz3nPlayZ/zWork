@@ -1,0 +1,177 @@
+// Group chat with other zWork users (THE-211). The backend talks to the fake relay in fake-rooms.mjs, the way
+// it talks to zWork Cloud. You are Sam (token "e2e-sam"); the test plays Kim by calling the relay with "e2e-kim".
+// Covered: invite people from a crew group, Kim joins and writes, it shows with her name and initials, your reply
+// reaches her; joining someone else's group by pasting their link; a dead link; leaving; and the relay not being
+// switched on yet (the cloud as it is today), which must say so plainly.
+import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
+import { expect, test } from "./test";
+import { openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
+
+async function shot(page: Page, testInfo: TestInfo, name: string) {
+  await saveShot(page, testInfo, name);
+  if (process.env.QA_SHOTS) await page.screenshot({ path: `${process.env.QA_SHOTS}/${name.replace(/[^\w-]+/g, "-")}.png` });
+}
+
+const port = Number(process.env.E2E_BACKEND_PORT || 8799);
+const backend = `http://127.0.0.1:${port}`;
+const relay = `http://127.0.0.1:${Number(process.env.E2E_CLOUD_PORT || port + 2)}`;
+const headers = { "x-zwork-token": process.env.E2E_TOKEN || "e2e" };
+const NAME = "Maxine Ops";
+
+const as = (who: string) => ({ authorization: `Bearer e2e-${who}` });
+const signIn = (request: APIRequestContext, token: string) => request.put(`${backend}/api/settings`, { headers, data: { api_keys: { zwork_router: token } } });
+const relayOn = (request: APIRequestContext, on: boolean) => request.post(`${relay}/__e2e/rooms`, { data: { on, reset: true } });
+
+async function kim<T>(request: APIRequestContext, method: "get" | "post", path: string, data?: object): Promise<T> {
+  const res = await request[method](`${relay}/api/rooms${path}`, { headers: as("kim"), data });
+  expect(res.ok(), `Kim: ${method} ${path}`).toBe(true);
+  return (await res.json()) as T;
+}
+type Msg = { author_id: string; body: string };
+const kimSays = (request: APIRequestContext, roomId: string, body: string) =>
+  kim(request, "post", `/${roomId}/messages`, { client_id: `kim-${Date.now()}`, body });
+
+async function removeGroupChats(request: APIRequestContext) {
+  const { chats } = (await (await request.get(`${backend}/api/chats`, { headers })).json()) as { chats: { id: string }[] };
+  for (const c of chats) await request.delete(`${backend}/api/chats/${c.id}`, { headers });
+}
+
+test.beforeEach(async ({ request }) => {
+  await removeGroupChats(request);
+  await removeCrew(request, [NAME]);
+  await request.post(`${backend}/api/crew`, { headers, data: { name: NAME, color: "#d97757", instructions: "Maxine helps with ops." } });
+  await relayOn(request, true);
+  await signIn(request, "e2e-sam");
+});
+test.afterEach(async ({ request }) => {
+  await removeGroupChats(request);
+  await removeCrew(request, [NAME]);
+  await relayOn(request, true);
+  await signIn(request, "");
+});
+
+async function startGroup(page: Page) {
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "New group chat" }).click();
+  const dialog = page.getByRole("dialog", { name: "New group chat" });
+  await dialog.getByRole("checkbox", { name: NAME }).check({ force: true });
+  await dialog.getByRole("button", { name: "Start chat" }).click();
+  await expect(page.getByTestId("group-empty")).toBeVisible();
+}
+
+const openMembers = async (page: Page) => {
+  await page.getByRole("button", { name: /^Group members:/ }).click();
+  return page.getByRole("dialog", { name: "Group members" });
+};
+
+for (const dark of [false, true]) {
+  test(`invite people: Kim joins by link, her messages show with her name, yours reach her (${dark ? "dark" : "light"})`, async ({ page, request }, testInfo) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1100, height: 760 });
+    await openApp(page, { dark });
+    await startGroup(page);
+
+    let sheet = await openMembers(page);
+    await expect(sheet.getByRole("heading", { name: "People" })).toBeVisible();
+    await sheet.getByRole("button", { name: "Invite people" }).click();
+    const link = await sheet.getByRole("textbox", { name: "Invite link" }).inputValue();
+    expect(link).toMatch(/^https:\/\/tryzwork\.app\/join\/\w+$/);
+    await expect(sheet.getByText(/Anyone with this link can join for 7 days/)).toBeVisible();
+    await expect(sheet.getByText(/aren't end-to-end encrypted/)).toBeVisible();
+    await shot(page, testInfo, `invite ${dark ? "dark" : "light"}`);
+    await sheet.getByRole("button", { name: "Done" }).click();
+
+    // Kim joins with the link and writes. It arrives without a reload, under her name, with her initials.
+    const { room } = await kim<{ room: { id: string } }>(request, "post", "/join", { code: link });
+    await kimSays(request, room.id, "Hi Sam, Kim here. Shall we plan the trip?");
+    const thread = page.getByTestId("group-thread");
+    await expect(thread.getByText("Hi Sam, Kim here. Shall we plan the trip?")).toBeVisible({ timeout: 20_000 });
+    await expect(thread.getByText("Kim", { exact: true })).toBeVisible();
+    await expect(thread.getByTestId("person-avatar").first()).toHaveText("K");
+    // Kim's message didn't @name Maxine, so Maxine stays quiet.
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    // The header shows Kim beside the crew.
+    await expect(page.getByRole("button", { name: /^Group members: Kim, Maxine Ops$/ })).toBeVisible();
+
+    // You answer; it reaches Kim once.
+    await send(page, "Yes! Friday works for me.");
+    await expect
+      .poll(async () => (await kim<{ messages: Msg[] }>(request, "get", `/${room.id}/messages`)).messages.filter((m) => m.body === "Yes! Friday works for me.").length, { timeout: 20_000 })
+      .toBe(1);
+    const mine = (await kim<{ messages: Msg[] }>(request, "get", `/${room.id}/messages`)).messages.find((m) => m.body.startsWith("Yes!"));
+    expect(mine?.author_id).toBe("u-sam");
+    await shot(page, testInfo, `thread with kim ${dark ? "dark" : "light"}`);
+
+    // The members sheet lists Kim; leaving asks first, then the chat stays here but stops syncing.
+    sheet = await openMembers(page);
+    const people = sheet.getByRole("list", { name: "People in this group" });
+    await expect(people.getByText("Kim")).toBeVisible();
+    await expect(people.getByText(/\(you\)/)).toBeVisible();
+    await shot(page, testInfo, `members with kim ${dark ? "dark" : "light"}`);
+    await sheet.getByRole("button", { name: "Leave group" }).click();
+    await page.getByRole("alertdialog", { name: "Leave this group?" }).or(page.getByRole("dialog", { name: "Leave this group?" })).getByRole("button", { name: "Leave group" }).click();
+    await expect(sheet.getByRole("button", { name: "Invite people" })).toBeVisible();
+    await expect
+      .poll(async () => (await kim<{ room: { members: { user_id: string }[] } }>(request, "get", `/${room.id}`)).room.members.map((m) => m.user_id))
+      .toEqual(["u-kim"]);
+  });
+}
+
+test("join a group by pasting a link, in a short dark window; a dead link says so", async ({ page, request }, testInfo) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1000, height: 560 });
+  // Kim starts a group and sends Sam a link.
+  const { room } = await kim<{ room: { id: string } }>(request, "post", "", { title: "Weekend trip" });
+  const { invite } = await kim<{ invite: { code: string } }>(request, "post", `/${room.id}/invites`);
+  await kimSays(request, room.id, "Welcome! Bring snacks.");
+
+  await openApp(page, { dark: true });
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "Join a group" }).click();
+  const dialog = page.getByRole("dialog", { name: "Join a group chat" });
+  const box = dialog.getByRole("textbox", { name: /Paste the invite link/ });
+
+  await box.fill("https://tryzwork.app/join/nope");
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  await expect(dialog.getByTestId("join-group-error")).toHaveText("That invite link has expired or was turned off. Ask for a new one.");
+  await shot(page, testInfo, "join dead link short dark");
+
+  await box.fill(`https://tryzwork.app/join/${invite.code}`);
+  await box.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  const thread = page.getByTestId("group-thread");
+  await expect(thread.getByText("Welcome! Bring snacks.")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: /^Group members: Kim$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Weekend trip/ }).first()).toBeVisible();
+  await send(page, "Thanks Kim!");
+  await expect
+    .poll(async () => (await kim<{ messages: Msg[] }>(request, "get", `/${room.id}/messages`)).messages.some((m) => m.body === "Thanks Kim!"), { timeout: 20_000 })
+    .toBe(true);
+  await shot(page, testInfo, "joined short dark");
+});
+
+test("before the relay is switched on, inviting and joining say so plainly", async ({ page, request }, testInfo) => {
+  await relayOn(request, false);
+  await openApp(page);
+  await startGroup(page);
+  const sheet = await openMembers(page);
+  await sheet.getByRole("button", { name: "Invite people" }).click();
+  await expect(sheet.getByTestId("group-people-error")).toHaveText(
+    "Group chats with other people aren't switched on yet. Your crew group chats work as usual.",
+  );
+  await shot(page, testInfo, "invite not switched on");
+  await sheet.getByRole("button", { name: "Done" }).click();
+  // The crew group still works.
+  await send(page, "[e2e:who] @Maxine are you there");
+  await expect(page.getByTestId("group-thread").getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "Join a group" }).click();
+  const dialog = page.getByRole("dialog", { name: "Join a group chat" });
+  await dialog.getByRole("textbox").fill("https://tryzwork.app/join/abc");
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  await expect(dialog.getByTestId("join-group-error")).toHaveText(/aren't switched on yet/);
+
+  await shot(page, testInfo, "join not switched on");
+});

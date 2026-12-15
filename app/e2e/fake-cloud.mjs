@@ -5,6 +5,7 @@
 // Connected, it answers GMAIL_GET_PROFILE and GMAIL_FETCH_EMAILS with two
 // made-up messages from today.
 import http from "node:http";
+import { roomsFake } from "./fake-rooms.mjs";
 
 export const CLOUD_MAIL = {
   email: "e2e-person@example.com",
@@ -13,6 +14,7 @@ export const CLOUD_MAIL = {
 
 export function startFakeCloud(port) {
   let gmail = false;
+  const rooms = roomsFake();
   const send = (res, code, body) => {
     res.writeHead(code, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -32,6 +34,7 @@ export function startFakeCloud(port) {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
+      if (rooms(req, res, body, send)) return;
       const url = new URL(req.url, "http://x");
       const path = url.pathname.replace(/^\/api\/composio/, "");
       if (req.method === "POST" && path === "/__e2e/gmail") {

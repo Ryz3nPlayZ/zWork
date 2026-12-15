@@ -3,7 +3,7 @@ import type { CrewMember } from "../../lib/api";
 import type { Chat, Message } from "../../lib/store";
 import { useResolvedTheme } from "../../lib/theme";
 import { CrewAvatar } from "./CrewAvatar";
-import { dividerLabel, needsDivider, type GroupSlot } from "./groupChat";
+import { dividerLabel, needsDivider, ROOM_PREFIX, roomMembers, type GroupSlot } from "./groupChat";
 
 /** Who is replying right now: the store's list when it has one, else the member who is answering. */
 function replyingIds(chat: Chat): string[] {
@@ -75,7 +75,11 @@ export function GroupThread({
   // What was already here when the chat opened doesn't animate; only what arrives after.
   const initial = useRef<Set<string> | null>(null);
   if (!initial.current) initial.current = new Set(chat.messages.map((m) => m.id));
-  const byId = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
+  // In a shared chat, people on other computers and their crew sit alongside yours.
+  const others = useMemo(() => roomMembers(chat.messages), [chat.messages]);
+  const othersKey = others.map((m) => m.id).join("\n");
+  const everyone = useMemo(() => (others.length ? [...members, ...others] : members), [members, othersKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const byId = useMemo(() => new Map(everyone.map((m) => [m.id, m])), [everyone]);
   const cache = useRef(new Map<string, GroupSlot>());
 
   const rows = useMemo(() => {
@@ -84,7 +88,8 @@ export function GroupThread({
     let prevTs: number | null = null;
     chat.messages.forEach((m, idx) => {
       if (m.role === "assistant" && m.parts.length === 0) return; // nothing to show yet
-      const kind = (m.role as string) === "system" ? "system" : m.role === "user" ? "me" : "them";
+      const remote = !!m.speaker?.startsWith(ROOM_PREFIX);
+      const kind = (m.role as string) === "system" ? "system" : m.role === "user" && !remote ? "me" : "them";
       const divider = kind !== "system" && needsDivider(prevTs, m.createdAt) ? dividerLabel(m.createdAt, Date.now()) : null;
       out.push({ m, idx, kind, who: kind === "them" ? m.speaker ?? "?" : kind, divider });
       if (m.createdAt) prevTs = m.createdAt;
@@ -103,7 +108,7 @@ export function GroupThread({
   const seenBy =
     lastMine < 0
       ? []
-      : members.filter(
+      : everyone.filter(
           (m) => rows.slice(lastMine + 1).some((r) => r.kind === "them" && r.who === m.id) || replying.includes(m),
         );
 
@@ -120,7 +125,7 @@ export function GroupThread({
           const next: GroupSlot = {
             side: row.kind === "me" ? "me" : "them",
             member: row.kind === "them" ? byId.get(row.who) : undefined,
-            members,
+            members: everyone,
             first: !joinsPrev,
             last: !joinsNext,
             arrive: !initial.current!.has(row.m.id),

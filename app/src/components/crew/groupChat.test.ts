@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dividerLabel, filterMembers, findMention, memberInkContrast, mentionName, needsDivider, parseMentions, plainPreview, splitBubbles } from "./groupChat";
+import { dividerLabel, filterMembers, findMention, initials, memberInkContrast, mentionName, needsDivider, parseMentions, plainPreview, roomMember, roomMembers, splitBubbles } from "./groupChat";
 
 const members = [
   { id: "a", name: "Maxine Ops" },
@@ -107,5 +107,24 @@ describe("needsDivider across midnight", () => {
 describe("plainPreview", () => {
   it("drops markdown marks", () => {
     expect(plainPreview("## Plan\n\n- **Do** the [thing](http://x.y)\n- `code` here")).toBe("Plan Do the thing code here");
+  });
+});
+
+describe("people and their crew from a shared chat", () => {
+  it("a person, someone's crew, and a steady colour", () => {
+    const kim = roomMember("room:Kim Lee");
+    expect(kim).toMatchObject({ id: "room:Kim Lee", name: "Kim Lee", person: true });
+    expect(roomMember("room:Bo (Kim's crew)")).toMatchObject({ name: "Bo (Kim's crew)", person: false });
+    expect(roomMember("room:Kim Lee").color).toBe(kim.color);
+    expect(roomMember("room: ").name).toBe("Someone");
+  });
+  it("lists each speaker once, in order", () => {
+    const list = roomMembers([{ speaker: "room:Kim" }, { speaker: "c1" }, {}, { speaker: "room:Bo (Kim's crew)" }, { speaker: "room:Kim" }]);
+    expect(list.map((m) => m.name)).toEqual(["Kim", "Bo (Kim's crew)"]);
+  });
+  it("initials", () => {
+    expect(initials("Kim Lee")).toBe("KL");
+    expect(initials("Bo (Kim's crew)")).toBe("B");
+    expect(initials("sam")).toBe("S");
   });
 });

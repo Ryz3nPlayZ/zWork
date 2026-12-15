@@ -34,7 +34,7 @@ import { useResolvedTheme } from "../lib/theme";
 import { cn } from "../lib/cn";
 import { MENU_PANEL, MENU_TRIGGER, menuPlacement, type MenuPlacement } from "../lib/menu";
 import { isWindows, needsLightweightRendering } from "../lib/platform";
-import { useApp } from "../lib/store";
+import { isGroupChat, useApp } from "../lib/store";
 import type { SecurityPreset } from "../lib/store";
 import { api, IS_WEB, type QueuedItem, type UploadedFile } from "../lib/api";
 import { isDemoMode } from "../lib/preview";
@@ -311,7 +311,7 @@ export function ChatInput({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new nonce starts dictation
   }, [dictateNonce]);
 
-  const inGroup = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
+  const inGroup = useApp((s) => isGroupChat(s, s.activeChatId));
   const mention = useMentionPicker({ value, setValue, areaRef, members: useGroupMembers(), composing });
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);

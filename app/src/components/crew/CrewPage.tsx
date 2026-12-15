@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Bot, Download, FileUp, MessageSquarePlus, Pencil, Plus, Trash2, Users } from "lucide-react";
+import { ArrowLeft, Bot, Download, FileUp, Link2, MessageSquarePlus, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useApp } from "../../lib/store";
 import { api, type CrewMember } from "../../lib/api";
 import {
@@ -16,6 +16,7 @@ import {
 import { CrewAvatar } from "./CrewAvatar";
 import { CrewEditor } from "./CrewEditor";
 import { GroupChatDialog } from "./GroupChatDialog";
+import { JoinGroupDialog } from "./JoinGroupDialog";
 import { CREW_TEMPLATES } from "./crewTemplates";
 import { CREW_FILE_MAX, crewFileName, fromCrewFile, toCrewFile, type CrewDraft } from "./crewFile";
 
@@ -33,6 +34,7 @@ export function CrewPage() {
   const [editor, setEditor] = useState<{ member: CrewMember | null; template?: Omit<CrewDraft, "apps"> & { apps?: string[] } } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [groupOpen, setGroupOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const [confirmDialog, confirm] = useConfirm();
 
   const fetchSchedules = useApp((s) => s.fetchSchedules);
@@ -86,6 +88,11 @@ export function CrewPage() {
       setActionError(e instanceof Error ? e.message : "Couldn't open that file.");
     }
   };
+  const joinGroup = (
+    <Button icon={<Link2 />} onClick={() => setJoinOpen(true)}>
+      Join a group
+    </Button>
+  );
   const fromFile = (
     <>
       <Button icon={<FileUp />} onClick={() => fileInput.current?.click()}>Add from file</Button>
@@ -146,11 +153,15 @@ export function CrewPage() {
         ) : crew.length > 0 ? (
           <>
             {fromFile}
+            {joinGroup}
             <Button icon={<Users />} onClick={() => setGroupOpen(true)}>New group chat</Button>
             {newMember}
           </>
         ) : (
-          fromFile
+          <>
+            {fromFile}
+            {joinGroup}
+          </>
         )
       }
     >
@@ -237,6 +248,7 @@ export function CrewPage() {
         </>
       )}
 
+      {joinOpen && <JoinGroupDialog onClose={() => setJoinOpen(false)} />}
       {groupOpen && <GroupChatDialog crew={crew} onClose={() => setGroupOpen(false)} />}
       {editor && (
         <CrewEditor

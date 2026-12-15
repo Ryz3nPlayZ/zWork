@@ -110,7 +110,12 @@ impl Cloud {
         if token.is_empty() {
             return Err(CloudError::SignedOut);
         }
-        let base = crate::logs_report::cloud_base(&settings).trim_end_matches('/').to_string();
+        // ZWORK_ROOMS_API_BASE: a test or local relay instead of the signed-in cloud.
+        let base = std::env::var("ZWORK_ROOMS_API_BASE")
+            .ok()
+            .filter(|b| !b.trim().is_empty())
+            .unwrap_or_else(|| crate::logs_report::cloud_base(&settings));
+        let base = base.trim_end_matches('/').to_string();
         Ok(Cloud { base, token })
     }
 

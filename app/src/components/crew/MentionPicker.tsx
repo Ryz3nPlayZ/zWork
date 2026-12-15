@@ -4,7 +4,7 @@ import { useApp } from "../../lib/store";
 import { cn } from "../../lib/cn";
 import { menuPlacement } from "../../lib/menu";
 import { CrewAvatar } from "./CrewAvatar";
-import { filterMembers, findMention, mentionName } from "./groupChat";
+import { filterMembers, findMention, mentionName, roomMembers } from "./groupChat";
 
 /**
  * "@" in the composer of a group chat: a small menu of the members. Arrow keys and Enter (or Tab) pick,
@@ -132,5 +132,12 @@ function MentionMenu({
 export function useGroupMembers(): CrewMember[] {
   const crew = useApp((s) => s.crew);
   const ids = useApp((s) => (s.activeChatId ? s.chats[s.activeChatId]?.crewIds : undefined));
-  return useMemo(() => (ids ?? []).flatMap((id) => crew.find((m) => m.id === id) ?? []), [crew, ids]);
+  const messages = useApp((s) => (s.activeChatId ? s.chats[s.activeChatId]?.messages : undefined));
+  // In a shared chat, the people and crew from other computers can be @named too.
+  const others = useMemo(() => roomMembers(messages ?? []), [messages]);
+  const othersKey = others.map((m) => m.id).join("\n");
+  return useMemo(
+    () => [...(ids ?? []).flatMap((id) => crew.find((m) => m.id === id) ?? []), ...others],
+    [crew, ids, othersKey], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 }
