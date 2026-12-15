@@ -31,7 +31,7 @@ use crate::harness::providers::catalog;
 use crate::harness::overflow as hoverflow;
 use crate::harness::types::{
     AbortSignal, Api, AssistantContent, AssistantMessage, AssistantMessageEvent, InputType, Message, Model,
-    StopReason, TextContent, ImageContent, Usage, UserContent,
+    StopReason, TextContent, ImageContent, ToolCall, ToolResultMessage, Usage, UserContent,
 };
 use crate::sync_util::Unpoison;
 use crate::tools::{evaluate_tool_risk, execute_tool, get_tool_schemas, Risk};
@@ -2564,6 +2564,48 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
                 starts.push(i);
             }
             "assistant" => {
+                // The tool calls this reply made and what came back (THE-87).
+                let calls: Vec<(ToolCall, ToolResultMessage)> = row
+                    .tool_trace
+                    .iter()
+                    .filter(|e| e.get("input").is_some())
+                    .enumerate()
+                    .map(|(k, e)| {
+                        // Nine letters and digits: Mistral takes no other tool-call id, and these
+                        // rows come back as the same model, so no provider rewrites them.
+                        let id = format!("h{:05}{:03}", i % 100_000, k % 1_000);
+                        let name = e.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
+                        let output = e.get("output").and_then(Value::as_str).unwrap_or("");
+                        let call = ToolCall { id: id.clone(), name: name.clone(), arguments: e["input"].clone(), thought_signature: None, namespace: None };
+                        let result = ToolResultMessage {
+                            tool_call_id: id,
+                            tool_name: name,
+                            content: vec![UserContent::text(output)],
+                            details: None,
+                            usage: None,
+                            is_error: e.get("ok").and_then(Value::as_bool) == Some(false),
+                            timestamp: row.created_at as i64,
+                        };
+                        (call, result)
+                    })
+                    .collect();
+                if !calls.is_empty() {
+                    // Calls follow the text before them in the same message.
+                    if !matches!(out.last(), Some(AgentMessage::Llm(Message::Assistant(_)))) {
+                        let mut am = AssistantMessage::pending(model);
+                        am.timestamp = row.created_at as i64;
+                        out.push(AgentMessage::Llm(Message::Assistant(am)));
+                        starts.push(i);
+                    }
+                    if let Some(AgentMessage::Llm(Message::Assistant(prev))) = out.last_mut() {
+                        prev.content.extend(calls.iter().map(|(c, _)| AssistantContent::ToolCall(c.clone())));
+                        prev.stop_reason = StopReason::ToolUse;
+                    }
+                    for (_, result) in calls {
+                        out.push(AgentMessage::Llm(Message::ToolResult(result)));
+                        starts.push(i);
+                    }
+                }
                 if text.trim().is_empty() {
                     continue;
                 }
@@ -2589,7 +2631,7 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
         }
     }
     // The model expects the transcript to start with a user message.
-    while matches!(out.first(), Some(AgentMessage::Llm(Message::Assistant(_)))) {
+    while out.first().is_some_and(|m| !matches!(m, AgentMessage::Llm(Message::User(_)))) {
         out.remove(0);
         starts.remove(0);
     }
@@ -3959,6 +4001,37 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].as_llm().and_then(|m| m.as_user()).unwrap().content.text(), "hi\n\nagain");
         assert_eq!(msgs[1].as_assistant().unwrap().text(), "ok\n\nmore");
+    }
+
+    #[test]
+    fn history_replays_earlier_tool_calls_and_results() {
+        let model = crate::harness::test_support::default_model();
+        let with_tools = |text: &str, calls: &[(&str, bool, &str)]| {
+            let mut r = row("assistant", text);
+            r.tool_trace = calls.iter().map(|(name, ok, out)| chatstore::tool_trace_entry(name, &json!({ "path": "a.txt" }), *ok, out)).collect();
+            r
+        };
+        let rows = vec![
+            with_tools("", &[("read", true, "stray")]), // no user before it: dropped with its result
+            row("user", "find the files"),
+            with_tools("Found two.", &[("grep", true, "a.txt\nb.txt"), ("read", false, "no such file")]),
+            row("user", "fix the second"),
+        ];
+        let (msgs, starts) = history_to_messages(&rows, &model, "");
+        assert_eq!(starts, vec![1, 2, 2, 2, 2, 3]);
+        let call = msgs[1].as_assistant().unwrap();
+        assert_eq!(call.stop_reason, StopReason::ToolUse);
+        let ids: Vec<&str> = call.content.iter().filter_map(|c| match c { AssistantContent::ToolCall(t) => Some(t.id.as_str()), _ => None }).collect();
+        assert_eq!(ids, ["h00002000", "h00002001"]);
+        let result = |m: &AgentMessage| match m { AgentMessage::Llm(Message::ToolResult(r)) => (r.tool_call_id.clone(), r.text(), r.is_error), _ => panic!("{m:?}") };
+        assert_eq!(result(&msgs[2]), ("h00002000".into(), "a.txt\nb.txt".into(), false));
+        assert_eq!(result(&msgs[3]), ("h00002001".into(), "no such file".into(), true));
+        assert_eq!(msgs[4].as_assistant().unwrap().text(), "Found two.");
+        // Entries saved before full calls were kept stay in the digest block only.
+        let mut old = row("assistant", "done");
+        old.tool_trace = vec![json!({ "name": "bash", "args": "{}", "ok": true, "digest": "ok" })];
+        let (msgs, _) = history_to_messages(&[row("user", "hi"), old], &model, "");
+        assert_eq!(msgs.len(), 2);
     }
 
     #[test]
