@@ -216,6 +216,8 @@ function plan(req) {
     return { text: REPLIES.calendarRead };
   }
   if (text.includes("[e2e:long]")) return { text: LONG };
+  // A reply big enough to cost real money on a priced model (spend.e2e.ts).
+  if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
   return { text: REPLIES.hello };
 }
@@ -249,7 +251,9 @@ async function stream(res, p) {
     send(chunk({}, "stop"));
   }
   send({ id: "e2e", object: "chat.completion.chunk", created: 0, model: "e2e-model", choices: [],
-    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
+    usage: p.usage
+      ? { ...p.usage, total_tokens: p.usage.prompt_tokens + p.usage.completion_tokens }
+      : { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
   res.end("data: [DONE]\n\n");
 }
 

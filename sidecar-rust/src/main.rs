@@ -110,6 +110,7 @@ mod crash;
 mod secretstore;
 mod settings;
 mod chatstore;
+mod spend;
 mod sqlite_schema;
 mod cards;
 mod skills;
@@ -248,6 +249,7 @@ async fn run() {
         .route("/api/chats/:chat_id/queue/mode", put(server::put_chat_queue_mode))
         .route("/api/chats/:chat_id/queue/:entry_id/cancel", post(server::cancel_chat_queue))
         .route("/api/chats/:chat_id/usage", get(server::chat_usage))
+        .route("/api/usage/month", get(server::usage_month))
         .route("/api/chats/:chat_id/answer-question", post(server::answer_question))
         .route("/api/chats/:chat_id/cards/:card_id", post(server::answer_card))
         .route("/api/chat/stream", post(server::chat_stream_route))

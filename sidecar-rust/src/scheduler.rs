@@ -386,6 +386,13 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     // tools (`tools::email_run_may_use`), however they were started.
     let kind = if task.trigger_type == "email" { "sched_mail" } else { "sched" };
     let run_id = format!("{kind}_{}_{}", chrono::Local::now().format("%Y%m%d%H%M%S"), &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    // Settings → Usage: at the monthly limit a run on the user's own keys doesn't start;
+    // the inbox says why, like any other failed run.
+    if let crate::spend::Gate::Stop(text) = crate::spend::check(&model) {
+        let events = vec![Ok(serde_json::json!({ "type": "error", "text": text })), Ok(serde_json::json!({ "type": "end" }))];
+        report_run(&task, &chat.id, futures_util::stream::iter(events), started_at, mail_from.as_deref()).await;
+        return;
+    }
     crate::email_triggers::note_sender(&run_id, mail_from.as_deref());
     let stream = crate::agent::run_agent_turn(
         chat.id.clone(),
