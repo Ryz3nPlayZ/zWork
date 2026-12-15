@@ -919,6 +919,9 @@ impl GatedTool {
         if !shared.permission_gate(&name, self.risk(&params), tc_id, &params).await {
             return Err(shared.denied(&name, tc_id).await);
         }
+        if let Some(why) = crate::tools::home_scan::refuse(&name, &params) {
+            return Err(why.to_string());
+        }
 
         let activity_id = format!("tool_{}_{}", name, uuid::Uuid::new_v4().simple());
         let (label, finished) = self.step_labels(&params);
@@ -1947,6 +1950,13 @@ async fn drive_durable_attempts(
         // The user sees plain words; keep the provider's own detail for debugging.
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
+        // A reply that failed before any text was saved as an empty message:
+        // after a reload the chat showed nothing at all. Keep the reason.
+        let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
+        if empty {
+            *shared.accumulated_text.lock_unpoisoned() = friendly.clone();
+            shared.persist().await;
+        }
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }

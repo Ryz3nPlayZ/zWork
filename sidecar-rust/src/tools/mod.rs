@@ -11,6 +11,7 @@ pub mod doc_extract;
 pub mod stock;
 pub mod todos;
 pub mod file_guard;
+pub mod home_scan;
 
 // Risk evaluation for permission checking
 pub enum Risk {
