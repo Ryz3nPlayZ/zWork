@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2, LogIn } from "lucide-react";
 import { cn } from "../lib/cn";
 import { useApp } from "../lib/store";
@@ -10,13 +10,16 @@ import {
   type AnalyticsDay,
   type AnalyticsSummary,
 } from "../lib/cloud";
-import { Badge, Button, EmptyState, PageShell, Segmented } from "./page/Page";
+import { Badge, Button, PageShell, Segmented } from "./page/Page";
+import { GaugeArc } from "./charts/GaugeArc";
+import { TrendChart } from "./charts/TrendChart";
+import { MonthUsage } from "./MonthUsage";
 
 const DAY_MS = 86_400_000;
 const number = new Intl.NumberFormat();
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 
-/** The gateway buckets by UTC day, so every date on this page is a UTC day. */
+/** The gateway buckets by UTC day, so every cloud date on this page is a UTC day. */
 function utcToday(): number {
   const now = new Date();
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -34,12 +37,14 @@ function plural(n: number, one: string, many: string): string {
   return `${number.format(n)} ${n === 1 ? one : many}`;
 }
 
+function formatCount(n: number): string {
+  return n >= 10_000 ? compact.format(n) : number.format(n);
+}
+
 interface Day {
   ms: number;
   /** Messages: each new request, from you or a scheduled task. */
   messages: number;
-  /** Steps zWork took while working on them. */
-  steps: number;
 }
 
 /** One entry per day for the last `days` days, oldest first; missing days are zero. */
@@ -48,8 +53,7 @@ function lastDays(days: number, rows: AnalyticsDay[]): Day[] {
   const today = utcToday();
   return Array.from({ length: days }, (_, i) => {
     const ms = today - (days - 1 - i) * DAY_MS;
-    const row = byDay.get(dayKey(ms));
-    return { ms, messages: row?.roots ?? 0, steps: row?.continuations ?? 0 };
+    return { ms, messages: byDay.get(dayKey(ms))?.roots ?? 0 };
   });
 }
 
@@ -59,17 +63,16 @@ type Load =
   | { state: "failed" }
   | { state: "ready"; summary: AnalyticsSummary };
 
-/** `lead` shows above the plan usage (Settings puts this month's spending there). */
-export function AnalyticsPage({ lead }: { lead?: ReactNode } = {}) {
+/**
+ * Usage: how much of the plan is used and when it frees up, activity over
+ * time, this month by model and by chat, and spending on the person's own keys.
+ */
+export function AnalyticsPage() {
   const userId = useApp((s) => s.user?.id ?? null);
-  const signingIn = useApp((s) => s.isLoadingAuth);
-  const signInWithGoogle = useApp((s) => s.signInWithGoogle);
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [range, setRange] = useState<"7" | "30">("7");
-  const [signInError, setSignInError] = useState(false);
 
   const fetchSummary = useCallback(() => {
-    // Usage lives with the account, so there is nothing to fetch until you sign in.
+    // Plan usage lives with the account, so there is nothing to fetch until you sign in.
     if (!userId) {
       setLoad({ state: "signed-out" });
       return;
@@ -91,67 +94,81 @@ export function AnalyticsPage({ lead }: { lead?: ReactNode } = {}) {
   // Runs again after signing in, when the user changes.
   useEffect(() => fetchSummary(), [fetchSummary]);
 
-  const signIn = () => {
-    setSignInError(false);
-    if (isWebAuthClient()) return startWebGoogleSignIn();
-    signInWithGoogle().catch(() => setSignInError(true));
-  };
-
   return (
-    <PageShell
-      title="Analytics"
-      subtitle="How much of your plan you've used, and when you've worked with zWork."
-    >
-      {lead && <div className="mb-8">{lead}</div>}
+    <PageShell title="Usage" subtitle="How much of your plan you've used, what you use it for, and what your own keys cost.">
+      <div data-e2e-usage>
       {load.state === "loading" ? (
-        <div className="flex flex-1 items-center justify-center py-20 text-[13px] text-ink-muted">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          Loading your usage…
+        <div className="flex items-center justify-center rounded-2xl border border-line bg-paper-raised py-12 text-[13px] text-ink-muted">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
+          Loading your plan…
         </div>
       ) : load.state === "signed-out" ? (
-        <EmptyState
-          icon={<LogIn />}
-          title="Sign in to see your usage"
-          body={
-            signInError ? (
-              <span className="text-error">That didn&rsquo;t work. Try again.</span>
-            ) : (
-              "Your usage is kept with your zWork account."
-            )
-          }
-          action={
-            <Button variant="primary" icon={<LogIn />} disabled={signingIn} onClick={signIn}>
-              {signingIn ? "Signing in…" : "Sign in with Google"}
-            </Button>
-          }
-        />
+        <SignInCard />
       ) : load.state === "failed" ? (
-        <EmptyState
-          icon={<AlertTriangle />}
-          title="Your usage didn't load"
-          body="Check your internet connection and try again."
-          action={<Button onClick={() => fetchSummary()}>Try again</Button>}
-        />
+        <Notice icon={<AlertTriangle />} text="Your plan usage didn't load. Check your internet connection." action={<Button onClick={() => fetchSummary()}>Try again</Button>} />
       ) : (
-        <Overview summary={load.summary} range={range} onRange={setRange} />
+        <Overview summary={load.summary} />
       )}
+
+      <MonthUsage />
+
+      {load.state === "ready" && load.summary.past_year && (
+        <section className="mt-8 rounded-2xl border border-line bg-paper-raised px-5 pb-4 pt-4">
+          <YearHeatmap rows={load.summary.past_year} />
+        </section>
+      )}
+      </div>
     </PageShell>
   );
 }
 
-function Overview({
-  summary,
-  range,
-  onRange,
-}: {
-  summary: AnalyticsSummary;
-  range: "7" | "30";
-  onRange: (r: "7" | "30") => void;
-}) {
+function Notice({ icon, text, action }: { icon: ReactNode; text: ReactNode; action: ReactNode }) {
+  return (
+    <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper-raised px-5 py-4 text-[13px] text-ink-muted">
+      <span className="shrink-0 [&>svg]:h-4 [&>svg]:w-4" aria-hidden>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">{text}</span>
+      {action}
+    </section>
+  );
+}
+
+function SignInCard() {
+  const signingIn = useApp((s) => s.isLoadingAuth);
+  const signInWithGoogle = useApp((s) => s.signInWithGoogle);
+  const [failed, setFailed] = useState(false);
+  const signIn = () => {
+    setFailed(false);
+    if (isWebAuthClient()) return startWebGoogleSignIn();
+    signInWithGoogle().catch(() => setFailed(true));
+  };
+  return (
+    <Notice
+      icon={<LogIn />}
+      text={
+        failed ? (
+          <span className="text-ink">That didn&rsquo;t work. Try again.</span>
+        ) : (
+          "Sign in to see how much of your plan you've used. Your plan usage is kept with your zWork account."
+        )
+      }
+      action={
+        <Button variant="primary" disabled={signingIn} onClick={signIn}>
+          {signingIn ? "Signing in…" : "Sign in with Google"}
+        </Button>
+      }
+    />
+  );
+}
+
+function Overview({ summary }: { summary: AnalyticsSummary }) {
   const setView = useApp((s) => s.setView);
+  const [range, setRange] = useState<"7" | "30">("7");
   const week = useMemo(() => lastDays(7, summary.past_week), [summary.past_week]);
   const month = useMemo(() => lastDays(30, summary.past_month), [summary.past_month]);
   const series = range === "7" ? week : month;
+  const total = series.reduce((n, d) => n + d.messages, 0);
   const weekTotal = week.reduce((n, d) => n + d.messages, 0);
   // The 7 days before this week, from the 30-day series.
   const prevWeekTotal = month.slice(16, 23).reduce((n, d) => n + d.messages, 0);
@@ -164,159 +181,126 @@ function Overview({
 
   const diff = weekTotal - prevWeekTotal;
   const trend =
-    prevWeekTotal === 0 && weekTotal === 0
-      ? "Nothing yet this week."
-      : prevWeekTotal === 0
-        ? "None the week before."
-        : diff === 0
-          ? "Same as the week before."
-          : `${number.format(Math.abs(diff))} ${diff > 0 ? "more" : "fewer"} than the week before.`;
+    range === "30"
+      ? `${plural(summary.root_requests_today, "message", "messages")} today.`
+      : prevWeekTotal === 0 && weekTotal === 0
+        ? "Nothing yet this week."
+        : prevWeekTotal === 0
+          ? "None the week before."
+          : diff === 0
+            ? "Same as the week before."
+            : `${number.format(Math.abs(diff))} ${diff > 0 ? "more" : "fewer"} than the week before.`;
+
+  const refills = summary.refills_at ? new Date(summary.refills_at) : null;
+  const refillText =
+    refills && !Number.isNaN(refills.getTime())
+      ? `You've hit a limit. New tasks can start again ${refills.toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" })}.`
+      : "Limits free up bit by bit as older use drops off, so there's no single reset day. If one runs out, zWork waits until it frees up.";
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Activity: the headline number, then the days behind it. */}
-      <section className="rounded-2xl border border-line bg-paper-raised">
-        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 px-5 pb-4 pt-5">
-          <div>
-            <div className="text-[12.5px] text-ink-muted">Messages in the last 7 days</div>
-            <div className="mt-1 text-[40px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-ink">
-              {formatCount(weekTotal)}
-            </div>
-            <div className="mt-2 text-[12.5px] text-ink-muted">{trend}</div>
-          </div>
-          <dl className="flex gap-8">
-            <Figure label="Today" value={summary.root_requests_today} />
-            <Figure label="All time" value={summary.root_requests_total} />
-          </dl>
-        </div>
-        <div className="border-t border-line px-5 pb-4 pt-3">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <h2 className="text-[13px] font-semibold text-ink">Activity</h2>
-            <Segmented
-              label="Time range"
-              value={range}
-              onChange={onRange}
-              options={[
-                { value: "7", label: "7 days" },
-                { value: "30", label: "30 days" },
-              ]}
-            />
-          </div>
-          <ActivityChart key={range} days={series} />
-        </div>
-      </section>
-
-      {/* Plan: what's left, with the plan it belongs to. */}
-      <section className="rounded-2xl border border-line bg-paper-raised">
-        <div className="flex items-center justify-between gap-3 px-5 pt-4">
+    <div className="flex flex-col gap-3">
+      <section aria-labelledby="usage-plan" className="rounded-2xl border border-line bg-paper-raised p-4">
+        <div className="flex items-start justify-between gap-3 px-1">
           <div className="min-w-0">
-            <h2 className="text-[13px] font-semibold text-ink">
+            <h2 id="usage-plan" className="text-[13px] font-semibold text-ink">
               {tier === "max" ? "Max plan" : tier === "pro" ? "Pro plan" : "Free plan"}
             </h2>
-            <p className="mt-0.5 text-[12px] text-ink-muted">
-              If a limit runs out, zWork waits until it frees up. Each frees up bit by bit as older use drops off.
-            </p>
+            <p className="mt-0.5 max-w-[60ch] text-[12.5px] leading-relaxed text-ink-muted">{refillText}</p>
           </div>
           <Button variant={isFree ? "primary" : "secondary"} onClick={() => setView("plan")}>
             {isFree ? "Upgrade" : "Manage plan"}
           </Button>
         </div>
-        <div className={cn("grid grid-cols-1 gap-x-8 gap-y-5 px-5 pb-5 pt-5", harder ? "md:grid-cols-3" : "md:grid-cols-2")}>
-          <Meter label="Last 5 hours" used={summary.five_hour_used} limit={summary.five_hour_limit} />
-          <Meter label="Last 7 days" used={summary.weekly_used} limit={summary.weekly_limit} />
-          {harder && (
-            <Meter
-              label="Hard tasks, 30 days"
-              hint={`${plural(harder.left, "more goes", "more go")} to the stronger model.`}
-              used={Math.max(0, harder.limit - harder.left)}
-              limit={harder.limit}
-              valueText={`${Math.max(0, harder.limit - harder.left)} of ${harder.limit}`}
+        <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-3">
+          <Gauge label="This week" sub="Last 7 days" used={summary.weekly_used} limit={summary.weekly_limit} />
+          <Gauge label="Right now" sub="Last 5 hours" used={summary.five_hour_used} limit={summary.five_hour_limit} />
+        </div>
+        {harder && (
+          <p className="mt-3 px-1 text-[12.5px] text-ink-muted">
+            Hard tasks: {plural(harder.left, "more goes", "more go")} to the stronger model in the next 30 days, out of {harder.limit}.
+          </p>
+        )}
+      </section>
+
+      <section aria-labelledby="usage-activity" className="rounded-2xl border border-line bg-paper-raised p-4">
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-1">
+          <div className="min-w-0">
+            <h2 id="usage-activity" className="text-[13px] font-semibold text-ink">
+              Messages
+            </h2>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2">
+              <span className="text-[34px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-ink">{formatCount(total)}</span>
+              <span className="text-[13px] text-ink-muted">in the last {range} days</span>
+            </div>
+            <p className="mt-2 text-[12.5px] text-ink-muted">
+              {trend} {formatCount(summary.root_requests_total)} all time.
+            </p>
+          </div>
+          <Segmented
+            label="Time range"
+            value={range}
+            onChange={setRange}
+            options={[
+              { value: "7", label: "7 days" },
+              { value: "30", label: "30 days" },
+            ]}
+          />
+        </div>
+        <div className="mt-4">
+          {total === 0 ? (
+            <p className="rounded-xl bg-paper-sunken px-4 py-10 text-center text-[13px] text-ink-muted">No messages in these {range} days.</p>
+          ) : (
+            <TrendChart
+              key={range}
+              kind="area"
+              integer
+              title={`Messages per day, last ${range} days`}
+              seriesName="Messages"
+              format={formatCount}
+              data={series.map((d) => ({
+                key: dayKey(d.ms),
+                tick: dayLabel(d.ms, range === "7" ? { weekday: "short" } : { month: "short", day: "numeric" }),
+                label: dayLabel(d.ms, { weekday: "short", month: "short", day: "numeric" }),
+                value: d.messages,
+              }))}
             />
           )}
         </div>
       </section>
-
-      {summary.past_year && (
-        <section className="rounded-2xl border border-line bg-paper-raised px-5 pb-4 pt-4">
-          <YearHeatmap rows={summary.past_year} />
-        </section>
-      )}
-    </div>
-  );
-}
-
-function formatCount(n: number): string {
-  return n >= 10_000 ? compact.format(n) : number.format(n);
-}
-
-function Figure({ label, value }: { label: string; value: number }) {
-  return (
-    <div>
-      <dt className="text-[12px] text-ink-muted">{label}</dt>
-      <dd className="mt-0.5 text-[20px] font-semibold tracking-tight tabular-nums text-ink">{formatCount(value)}</dd>
     </div>
   );
 }
 
 /** A plan limit. The numbers are internal cost units, so only the share is shown. */
-function Meter({
-  label,
-  hint,
-  used,
-  limit,
-  valueText,
-}: {
-  label: string;
-  hint?: string;
-  used: number;
-  limit: number;
-  valueText?: string;
-}) {
+function Gauge({ label, sub, used, limit }: { label: string; sub: string; used: number; limit: number }) {
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
   const status: { tone: "warning" | "error"; text: string } | null =
     pct >= 100 ? { tone: "error", text: "Used up" } : pct >= 80 ? { tone: "warning", text: "Almost used up" } : null;
-
   return (
-    <div className="min-w-0">
-      <div className="flex items-center gap-2">
-        <span className="text-[12.5px] text-ink-muted">{label}</span>
-        {status && <Badge tone={status.tone}>{status.text}</Badge>}
+    <div
+      className="flex items-center gap-4 rounded-xl bg-paper-sunken px-4 py-3"
+      role="meter"
+      aria-label={`${label}, ${sub.toLowerCase()}`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      aria-valuetext={`${pct}% used`}
+    >
+      <div className="relative shrink-0">
+        <GaugeArc pct={pct} tone={status?.tone ?? "ink"} size={96} />
+        <span className="absolute inset-x-0 top-[38%] text-center text-[19px] font-semibold tracking-tight tabular-nums text-ink">{pct}%</span>
       </div>
-      <div className="mt-1 flex items-baseline gap-1">
-        <span className="text-[22px] font-semibold tracking-tight tabular-nums text-ink">
-          {valueText ?? `${pct}%`}
-        </span>
-        <span className="text-[12px] text-ink-faint">used</span>
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium text-ink">{label}</div>
+        <div className="text-[12px] text-ink-muted">{sub}, used</div>
+        {status && (
+          <div className="mt-1.5">
+            <Badge tone={status.tone}>{status.text}</Badge>
+          </div>
+        )}
       </div>
-      <div
-        className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink/[0.08]"
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct}
-        aria-valuetext={`${valueText ?? `${pct}%`} used`}
-      >
-        <div
-          className={cn(
-            "h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none",
-            status?.tone === "error" ? "bg-error" : status?.tone === "warning" ? "bg-warning" : "bg-ink/70",
-          )}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      {hint && <p className="mt-1.5 text-[12px] text-ink-faint">{hint}</p>}
     </div>
   );
-}
-
-/** Clean axis steps: the smallest 1/2/5 × 10ⁿ step that fits the data in 4 ticks. */
-function niceTicks(max: number): number[] {
-  if (max <= 4) return [0, 1, 2, 3, 4].slice(0, Math.max(2, max + 1));
-  const raw = max / 4;
-  const pow = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= raw) ?? raw;
-  return Array.from({ length: Math.ceil(max / step) + 1 }, (_, i) => i * step);
 }
 
 function Tip({ children, style }: { children: ReactNode; style: React.CSSProperties }) {
@@ -327,145 +311,6 @@ function Tip({ children, style }: { children: ReactNode; style: React.CSSPropert
       style={style}
     >
       {children}
-    </div>
-  );
-}
-
-const CHART_H = 180;
-
-function ActivityChart({ days }: { days: Day[] }) {
-  const [active, setActive] = useState<number | null>(null);
-  const max = Math.max(0, ...days.map((d) => d.messages));
-  const ticks = niceTicks(max);
-  const top = ticks[ticks.length - 1] || 1;
-  const short = days.length <= 7;
-
-  if (max === 0) {
-    return (
-      <div className="flex items-center justify-center text-[13px] text-ink-muted" style={{ height: CHART_H + 28 }}>
-        No messages in these {days.length} days.
-      </div>
-    );
-  }
-
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const from = active ?? days.length;
-    setActive(Math.min(days.length - 1, Math.max(0, from + (e.key === "ArrowLeft" ? -1 : 1))));
-  };
-
-  // Label every day for a week; for a month, every 7th day counting back from today.
-  const labelled = (i: number) => short || (days.length - 1 - i) % 7 === 0;
-  const tipDay = active !== null ? days[active] : null;
-
-  return (
-    <div>
-      <div className="flex">
-        {/* Y axis */}
-        <div className="relative w-9 shrink-0 text-[11px] tabular-nums text-ink-faint" style={{ height: CHART_H }}>
-          {ticks.map((t) => (
-            <span key={t} className="absolute right-2 -translate-y-1/2" style={{ top: `${(1 - t / top) * 100}%` }}>
-              {t >= 10_000 ? compact.format(t) : number.format(t)}
-            </span>
-          ))}
-        </div>
-
-        <div
-          className="ring-focus relative min-w-0 flex-1 rounded-sm"
-          style={{ height: CHART_H }}
-          tabIndex={0}
-          role="group"
-          aria-label={`Messages per day. Use the left and right arrow keys to read each day.`}
-          onKeyDown={onKey}
-          onBlur={() => setActive(null)}
-          onMouseLeave={() => setActive(null)}
-        >
-          {/* Gridlines; the 0 line is the baseline. */}
-          {ticks.map((t) => (
-            <div
-              key={t}
-              className={cn("absolute inset-x-0 border-t", t === 0 ? "border-line-strong" : "border-dashed border-line/70")}
-              style={{ top: `${(1 - t / top) * 100}%` }}
-            />
-          ))}
-
-          <div className="absolute inset-0 flex">
-            {days.map((d, i) => {
-              const h = d.messages > 0 ? Math.max(2, (d.messages / top) * CHART_H) : 0;
-              return (
-                // The whole column is the hover target, not just the bar.
-                <div key={d.ms} className="flex flex-1 items-end justify-center px-px" onMouseEnter={() => setActive(i)}>
-                  <div
-                    className={cn(
-                      "w-[72%] max-w-[28px] rounded-[4px] transition-colors",
-                      active === i ? "bg-ink/80" : i === days.length - 1 ? "bg-ink/55" : "bg-ink/20",
-                    )}
-                    style={{ height: h }}
-                  />
-                </div>
-              );
-            })}
-          </div>
-
-          {tipDay && active !== null && (
-            <Tip
-              style={{
-                left: `${((active + 0.5) / days.length) * 100}%`,
-                bottom: Math.min(CHART_H - 46, Math.max(2, (tipDay.messages / top) * CHART_H) + 8),
-                // Keep the tip inside the chart at both ends.
-                transform:
-                  active < days.length * 0.2
-                    ? "translateX(-12px)"
-                    : active > days.length * 0.8
-                      ? "translateX(calc(-100% + 12px))"
-                      : "translateX(-50%)",
-              }}
-            >
-              <div className="font-medium text-ink">
-                {dayLabel(tipDay.ms, { weekday: "short", month: "short", day: "numeric" })}
-              </div>
-              <div className="text-ink-muted">
-                {plural(tipDay.messages, "message", "messages")}
-                {tipDay.steps > 0 && ` · ${plural(tipDay.steps, "step", "steps")}`}
-              </div>
-            </Tip>
-          )}
-        </div>
-      </div>
-
-      {/* X axis */}
-      <div className="ml-9 mt-2 flex h-4 text-[11px] text-ink-faint" aria-hidden>
-        {days.map((d, i) => (
-          <span key={d.ms} className="relative min-w-0 flex-1">
-            {labelled(i) && (
-              <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap">
-                {dayLabel(d.ms, short ? { weekday: "short" } : { month: "short", day: "numeric" })}
-              </span>
-            )}
-          </span>
-        ))}
-      </div>
-
-      <table className="sr-only">
-        <caption>Messages per day</caption>
-        <thead>
-          <tr>
-            <th scope="col">Day</th>
-            <th scope="col">Messages</th>
-            <th scope="col">Steps</th>
-          </tr>
-        </thead>
-        <tbody>
-          {days.map((d) => (
-            <tr key={d.ms}>
-              <td>{dayLabel(d.ms, { weekday: "long", month: "long", day: "numeric" })}</td>
-              <td>{d.messages}</td>
-              <td>{d.steps}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }

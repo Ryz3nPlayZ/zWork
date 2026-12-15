@@ -46,7 +46,7 @@ for (const { dark, size } of [
       await expect(usage.getByTestId("spend-total")).toHaveText("$1.60");
       await expect(usage.getByText(/tokens|API calls/i)).toHaveCount(0);
       await expect(usage.getByRole("group", { name: /Spending per day/ })).toBeVisible();
-      const top = usage.getByRole("listitem").filter({ hasText: "$1.60" });
+      const top = usage.getByRole("list", { name: /by chat/ }).getByRole("listitem").filter({ hasText: "$1.60" });
       await expect(top).toHaveCount(1);
       await expect(usage.getByText("Off", { exact: true })).toBeVisible(); // the limit is off by default
       await expectInsideViewport(page, usage.getByTestId("spend-total"), "spend total");
