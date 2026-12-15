@@ -291,13 +291,14 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
             return format!("zWork couldn't reach its AI providers{tries}. Try again in a few minutes, or pick another model in Settings → Models.");
         }
     }
-    // z.ai's 1113 with an active GLM Coding Plan: since October 2026 the plan
-    // only covers keys made on its Coding Plan page, and a standard key bills
-    // the account balance instead (#188).
+    // z.ai's 1113: no plan quota for this key and model, and no balance.
+    // Since October 2026 a GLM Coding Plan only covers keys made on its
+    // Coding Plan page; a standard key bills the account balance (#188).
     if !via_router && has_status(&all, "1113") && says(&["no resource package"]) {
-        return "z.ai says this key has no GLM Coding Plan quota and no balance to bill. A Coding Plan only covers \
-                keys made under API Keys → Personal Coding Plan (or Team Coding Plan → My Plan) on z.ai. Make one \
-                there and paste it in Settings → Models, or add balance on z.ai."
+        return "z.ai says this key has no GLM Coding Plan quota for this model and no balance to bill. A Coding Plan \
+                only covers keys made under API Keys → Personal Coding Plan (or Team Coding Plan → My Plan) on z.ai, \
+                and only the plan's models. Use such a key in Settings → Models, pick a model in the plan, or add \
+                balance on z.ai."
             .to_string();
     }
     // Out of credit. z.ai sends this as a 429, so it must come before "busy".
