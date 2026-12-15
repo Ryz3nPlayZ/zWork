@@ -91,6 +91,8 @@ fn drop_link(chat_id: &str) {
 pub enum CloudError {
     SignedOut,
     Offline,
+    /// The room service isn't on this server yet (a 404 with no room error code).
+    Unavailable,
     /// The room said no: status and its error code.
     Refused(u16, String),
 }
@@ -130,14 +132,19 @@ impl Cloud {
             return Err(CloudError::SignedOut);
         }
         let code = v.get("error").and_then(Value::as_str).unwrap_or("").to_string();
-        Err(CloudError::Refused(status.as_u16(), code))
+        Err(refusal(status.as_u16(), code))
     }
+}
+
+fn refusal(status: u16, code: String) -> CloudError {
+    if status == 404 && code.is_empty() { CloudError::Unavailable } else { CloudError::Refused(status, code) }
 }
 
 fn plain(e: &CloudError) -> &'static str {
     match e {
         CloudError::SignedOut => "Sign in to zWork to chat with other people.",
         CloudError::Offline => "Couldn't reach zWork. Check your internet connection and try again.",
+        CloudError::Unavailable => "Group chats with other people aren't switched on yet. Your crew group chats work as usual.",
         CloudError::Refused(404, _) => "That group isn't there any more, or you're no longer in it.",
         CloudError::Refused(_, c) if c == "invite_expired" => "That invite link has expired or was turned off. Ask for a new one.",
         CloudError::Refused(_, c) if c == "room_full" => "That group is full.",
@@ -393,6 +400,7 @@ fn cloud_error(e: CloudError) -> Response {
     let status = match e {
         CloudError::SignedOut => StatusCode::UNAUTHORIZED,
         CloudError::Offline => StatusCode::BAD_GATEWAY,
+        CloudError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         CloudError::Refused(s, _) => StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_GATEWAY),
     };
     error(status, plain(&e))
@@ -615,6 +623,13 @@ mod tests {
 
     fn rm(author: &str, name: &str, crew: Option<&str>, client: &str) -> RoomMessage {
         RoomMessage { id: 1, author_id: author.into(), author_name: name.into(), crew_name: crew.map(str::to_string), client_id: client.into(), body: "x".into() }
+    }
+
+    #[test]
+    fn a_missing_room_service_is_not_a_missing_room() {
+        assert_eq!(refusal(404, String::new()), CloudError::Unavailable);
+        assert_eq!(refusal(404, "room_not_found".into()), CloudError::Refused(404, "room_not_found".into()));
+        assert_eq!(refusal(409, "room_full".into()), CloudError::Refused(409, "room_full".into()));
     }
 
     #[test]
