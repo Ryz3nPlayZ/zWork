@@ -38,8 +38,19 @@ Two details that matter:
 
 - **The folder is still called `CuaDriver.app`.** The driver only shows the
   macOS prompts when it runs from a path containing
-  `/CuaDriver.app/Contents/MacOS/`. People never see the folder name; the
-  name in prompts and System Settings comes from the helper's Info.plist.
+  `/CuaDriver.app/Contents/MacOS/`. macOS shows a bundle's *folder* name in
+  Finder, System Settings and its prompts unless the bundle has a localized
+  display name; builds up to 0.8.3 lacked one, so the row read "CuaDriver"
+  with zWork's icon. Since 0.8.4 the helper's Info.plist sets
+  `LSHasLocalizedDisplayName` (with `CFBundleDisplayName` = `CuaDriver`, the
+  folder name, as Apple requires) and `Resources/en.lproj/InfoPlist.strings`
+  supplies **zWork Desktop Control**. That build changes the helper's
+  signature, so people who granted the 0.8.x helper are asked once more.
+- **Why not one "zWork" row?** The grant would then belong to zWork.app. An
+  unsigned zWork changes its ad-hoc hash with every update, so people would be
+  asked again after each update, and the driver needs to run as its own app
+  for the screen capture and input APIs to work reliably. A separate helper
+  with a fixed identity is the smaller cost: one extra, clearly named row.
 - **Screen Recording needs a helper restart.** macOS applies a new Screen
   Recording grant only to a fresh process. When the status route sees the
   grant appear, the backend restarts the helper once
@@ -51,7 +62,9 @@ Two details that matter:
   the helper's exact hash, which the lock file fixes per driver version. A
   zWork update that keeps the same driver version keeps the grant. Bumping
   `version` in the lock asks people for both permissions again. The lock's
-  `cdhash` is what the release runner (GitHub `macos-15`) signs. codesign on
+  `cdhash` is what the release runner (GitHub `macos-15`) signs; empty means
+  not checked (it was cleared when the helper got its localized name: record
+  it from the next release run with `ZWORK_HELPER_UPDATE_LOCK=1`). codesign on
   other macOS versions signs the same bytes to a different hash, so a local
   build only warns, while a mismatch in CI fails the build. If a runner image
   update changes it, copy the new hash from the failed log into the lock:
@@ -118,6 +131,9 @@ codesign -dv --verbose=2 /Applications/zWork.app/Contents/Helpers/CuaDriver.app
 defaults read /Applications/zWork.app/Contents/Helpers/CuaDriver.app/Contents/Info.plist CFBundleIdentifier
 ```
 
-Expect `Identifier=com.zwork.desktop.control` and the display name
-`zWork Desktop Control`. Then follow the clean-machine plan in
+Expect `Identifier=com.zwork.desktop.control`, and
+`Contents/Resources/en.lproj/InfoPlist.strings` naming it
+`zWork Desktop Control`. In Finder (Show Package Contents on zWork.app →
+Contents → Helpers) the helper should read *zWork Desktop Control*, not
+CuaDriver. Then follow the clean-machine plan in
 `docs/MACOS_PERMISSIONS.md`.

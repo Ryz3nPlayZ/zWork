@@ -20,6 +20,7 @@ import {
   type QueuedItem,
   type ApiMessage,
   type RoomLink,
+  type ExtensionUpdate,
 } from "./api";
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
@@ -864,6 +865,7 @@ interface AppState {
   /** The connected extension's version (null when it's too old to say), and the version it should be. */
   extensionVersion: string | null;
   extensionWantedVersion: string | null;
+  extensionUpdate: ExtensionUpdate | null;
   checkBrowserBridge: () => Promise<void>;
   webSearchEnabled: boolean;
   setWebSearchEnabled: (v: boolean) => void;
@@ -1348,6 +1350,7 @@ export const useApp = create<AppState>((set, get) => ({
   extensionOutdated: false,
   extensionVersion: null,
   extensionWantedVersion: null,
+  extensionUpdate: null,
   webSearchEnabled: SECURITY_PRESET_META[INITIAL_PRESET].webSearchEnabled,
   setWebSearchEnabled: (v) => set({ webSearchEnabled: v }),
   effort: loadEffort(),
@@ -1392,13 +1395,14 @@ export const useApp = create<AppState>((set, get) => ({
         extensionOutdated: !!st.outdated,
         extensionVersion: st.version ?? null,
         extensionWantedVersion: st.app_version ?? null,
+        extensionUpdate: st.update ?? null,
       });
       bridgeCheckFailed = false;
     } catch (e) {
       // The check repeats every 30s: log the first failure of an outage, not each one.
       if (!bridgeCheckFailed) console.error("Failed to check browser bridge:", e);
       bridgeCheckFailed = true;
-      set({ extensionConnected: false, extensionOutdated: false });
+      set({ extensionConnected: false, extensionOutdated: false, extensionUpdate: null });
     }
   },
 

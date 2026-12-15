@@ -17,7 +17,7 @@ export function GroupPeople({ chatId }: { chatId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [confirmDialog, confirm] = useConfirm();
+  const [confirmDialog, askConfirm] = useConfirm();
   const loadRooms = useApp((s) => s.loadRooms);
   // Who's in the group can change while you're away; look again when the sheet opens.
   useEffect(() => void loadRooms(), [loadRooms]);
@@ -37,7 +37,7 @@ export function GroupPeople({ chatId }: { chatId: string }) {
     window.setTimeout(() => setCopied(false), 1600);
   };
   const leave = async () => {
-    const ok = await confirm({
+    const ok = await askConfirm({
       title: "Leave this group?",
       body: "You'll stop getting new messages. What's already here stays on this computer.",
       confirmLabel: "Leave group",
