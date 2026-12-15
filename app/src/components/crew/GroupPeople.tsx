@@ -95,7 +95,7 @@ export function GroupPeople({ chatId }: { chatId: string }) {
       )}
       {link && (
         <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
-          Messages in a shared chat go through zWork's servers. They aren't end-to-end encrypted.
+          Messages are end-to-end encrypted, so zWork can't read them. Anyone with the invite link can, so send it only to people you trust.
         </p>
       )}
       {error && (

@@ -1,8 +1,10 @@
 //! Shared group chats ("rooms"): zWork users chatting together, with their crew.
 //!
-//! The cloud only stores and relays text. Crew members run on the computer of the
-//! person who added them; their finished replies are posted here like anyone's,
-//! with `crew_name` set. Plan: docs/plans/group-chat-with-people.md.
+//! The cloud only stores and relays sealed text: the apps encrypt each message end
+//! to end with a key the cloud never sees, so `body` is opaque here (and `crew_name`
+//! comes inside it; the column stays for older apps). Crew members run on the
+//! computer of the person who added them; their finished replies are posted here
+//! like anyone's. Plan: docs/plans/group-chat-with-people.md.
 //!
 //! Every read and write checks membership first. A non-member gets 404, so a
 //! room id never confirms that a room exists.
@@ -27,7 +29,8 @@ use uuid::Uuid;
 use super::{ensure_gateway_access, resolve_app_user, AppState};
 
 pub const MAX_PEOPLE: i64 = 8;
-pub const MAX_MESSAGE_CHARS: usize = 4_000;
+/// A sealed body: 4,000 characters of text from the app, JSON-escaped, encrypted and base64'd, fits.
+pub const MAX_MESSAGE_CHARS: usize = 40_000;
 pub const MAX_TITLE_CHARS: usize = 100;
 pub const MAX_CREW_NAME_CHARS: usize = 60;
 pub const MAX_CLIENT_ID_CHARS: usize = 100;
@@ -454,6 +457,9 @@ async fn find_message(db: &PgPool, room: Uuid, user: &str, client_id: &str) -> R
     Ok(row.as_ref().map(message_from))
 }
 
+/// The advisory lock key that orders posts ("zwrm").
+const POST_LOCK: i64 = 0x7a77_726d;
+
 /// Post a message. Sending the same `client_id` again returns the first copy.
 pub async fn post_message(
     db: &PgPool,
@@ -478,6 +484,10 @@ pub async fn post_message(
     if recent >= MAX_POSTS_PER_MINUTE {
         return Err(RoomError::TooFast);
     }
+    // One post at a time, so ids commit in order: a stream that sent id 11 can never
+    // later miss an id 10 that was still being written. Posts are a few a minute.
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(POST_LOCK).execute(&mut *tx).await?;
     sqlx::query(
         "INSERT INTO chat_room_messages (room_id, author_id, crew_name, client_id, body) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (room_id, author_id, client_id) DO NOTHING",
@@ -487,8 +497,9 @@ pub async fn post_message(
     .bind(crew_name.map(str::trim))
     .bind(client_id)
     .bind(body)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     let _ = posted().send(room);
     find_message(db, room, user, client_id).await?.ok_or(RoomError::Db)
 }
@@ -885,6 +896,38 @@ mod tests {
         post_message(&db, theirs.id, &sam, "d", "still not Kim's", None).await.unwrap();
         let live = post_message(&db, ours.id, &sam, "e", "live", None).await.unwrap();
         assert_eq!(next_event(&mut stream).await, (ours.id, live));
+    }
+
+    #[tokio::test]
+    async fn a_slow_post_never_lets_a_later_id_overtake_it() {
+        let Some(db) = test_db().await else { return eprintln!("skipped: ZWORK_TEST_DATABASE_URL not set") };
+        let sam = person(&db, "Sam").await;
+        let room = create_room(&db, &sam, None).await.unwrap();
+        let first = post_message(&db, room.id, &sam, "a", "first", None).await.unwrap();
+        let mut stream = message_stream(db.clone(), sam.clone(), first.id);
+
+        // A post that has its id but hasn't committed yet...
+        let mut slow = db.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(POST_LOCK).execute(&mut *slow).await.unwrap();
+        let slow_id: i64 = sqlx::query_scalar("INSERT INTO chat_room_messages (room_id, author_id, client_id, body) VALUES ($1, $2, 'b', 'slow') RETURNING id")
+            .bind(room.id)
+            .bind(&sam)
+            .fetch_one(&mut *slow)
+            .await
+            .unwrap();
+        // ...holds back the next one, so it can't be sent first.
+        let next = tokio::spawn({
+            let (db, sam) = (db.clone(), sam.clone());
+            async move { post_message(&db, room.id, &sam, "c", "fast", None).await.unwrap() }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!next.is_finished());
+        slow.commit().await.unwrap();
+        let _ = posted().send(room.id);
+        let next = next.await.unwrap();
+        assert!(next.id > slow_id);
+        assert_eq!(next_event(&mut stream).await.1.id, slow_id);
+        assert_eq!(next_event(&mut stream).await.1.id, next.id);
     }
 
     async fn next_event(s: &mut ReceiverStream<(Uuid, Message)>) -> (Uuid, Message) {

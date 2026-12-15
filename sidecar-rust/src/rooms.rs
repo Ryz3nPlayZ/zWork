@@ -1,7 +1,9 @@
 //! Shared group chats: a local group chat linked to a room in the zWork cloud, so
 //! other zWork users can be in it too. Plan: docs/plans/group-chat-with-people.md.
 //!
-//! The cloud only relays text. This module keeps each linked chat in step with
+//! Messages are end-to-end encrypted: each room has a random key, made here by
+//! whoever shared it and passed on in the invite link's `#k=` part, which never
+//! reaches the server. The cloud relays and stores only sealed text. This module keeps each linked chat in step with
 //! its room. Up: every few seconds it checks, locally, for messages the room
 //! hasn't got (yours, and your crew's finished replies) and posts them. Down: one
 //! open stream from the cloud, for all your rooms, brings everyone else's messages
@@ -55,6 +57,9 @@ pub struct Link {
     // shortcut: grows with the chat; fine for text chats of a few thousand rows. Trim to a watermark if it shows up.
     #[serde(default)]
     pub seen: HashSet<String>,
+    /// The room's key (base64url, 32 bytes). Empty for a room shared before encryption.
+    #[serde(default)]
+    pub key: String,
 }
 
 fn links_path() -> std::path::PathBuf {
@@ -175,6 +180,64 @@ fn plain(e: &CloudError) -> &'static str {
         CloudError::Refused(_, c) if c == "too_many_rooms" => "You've made a lot of shared groups. Leave one first.",
         CloudError::Refused(_, _) => "zWork couldn't do that. Try again.",
     }
+}
+
+// ── End-to-end encryption (pure, tested) ──────────────────────────────────
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use chacha20poly1305::{
+    aead::{Aead, AeadCore, KeyInit, OsRng},
+    XChaCha20Poly1305, XNonce,
+};
+
+/// Shown in place of a message that doesn't open (wrong key, changed on the way, or not sealed).
+pub const UNREADABLE: &str = "This message couldn't be opened.";
+
+pub fn new_key() -> String {
+    B64.encode(XChaCha20Poly1305::generate_key(&mut OsRng))
+}
+
+fn cipher(key: &str) -> Option<XChaCha20Poly1305> {
+    XChaCha20Poly1305::new_from_slice(&B64.decode(key).ok()?).ok()
+}
+
+/// What's sealed: the text and, for a crew's reply, the crew member's name.
+#[derive(Serialize, Deserialize)]
+struct Sealed {
+    body: String,
+    crew: Option<String>,
+}
+
+/// `{"v":1,"n":<24-byte nonce>,"c":<ciphertext>}`, both base64url. `v` lets the key change later.
+pub fn seal(key: &str, body: &str, crew: Option<&str>) -> Option<String> {
+    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let plain = serde_json::to_vec(&Sealed { body: body.into(), crew: crew.map(Into::into) }).ok()?;
+    let sealed = cipher(key)?.encrypt(&nonce, plain.as_slice()).ok()?;
+    Some(json!({ "v": 1, "n": B64.encode(nonce), "c": B64.encode(sealed) }).to_string())
+}
+
+/// The text and crew name in a sealed body, or None if it doesn't open.
+pub fn open(key: &str, sealed: &str) -> Option<(String, Option<String>)> {
+    let env: Value = serde_json::from_str(sealed).ok()?;
+    let nonce = B64.decode(env["n"].as_str()?).ok()?;
+    if env["v"] != 1 || nonce.len() != 24 {
+        return None;
+    }
+    let plain = cipher(key)?.decrypt(XNonce::from_slice(&nonce), B64.decode(env["c"].as_str()?).ok()?.as_slice()).ok()?;
+    let s: Sealed = serde_json::from_slice(&plain).ok()?;
+    Some((s.body, s.crew))
+}
+
+/// A room message as it reads here: opened, or the "couldn't be opened" line.
+fn opened(key: &str, m: &RoomMessage) -> RoomMessage {
+    let (body, crew_name) = open(key, &m.body).unwrap_or_else(|| (UNREADABLE.into(), None));
+    RoomMessage { body, crew_name, ..m.clone() }
+}
+
+/// `(code, key)` from an invite link: the key is in the `#k=` part.
+pub fn split_invite(link: &str) -> (&str, Option<&str>) {
+    let (code, frag) = link.trim().split_once('#').unwrap_or((link.trim(), ""));
+    (code, frag.split('&').find_map(|p| p.strip_prefix("k=")).filter(|k| cipher(k).is_some()))
 }
 
 // ── What to send and what to add (pure, tested) ───────────────────────────
@@ -359,6 +422,7 @@ fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomM
             continue;
         }
         link.after = m.id;
+        let m = &opened(&link.key, m);
         let Some((role, speaker)) = incoming_row(m, &link.me, &link.seen) else { continue };
         let from_person = role == "user" && !speaker.is_empty();
         if let Some(row) = add_row(&link.chat_id, role, &m.body, speaker) {
@@ -372,13 +436,22 @@ fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomM
 
 /// Up: post what we said here that the room hasn't got. Ok, Failed (try again later, in order) or Gone.
 async fn push(cloud: &Cloud, chat: &chatstore::Chat, link: &mut Link) -> Synced {
+    if cipher(&link.key).is_none() {
+        // Shared before encryption: leave that room rather than send anything readable.
+        let _ = cloud.call(reqwest::Method::DELETE, &format!("/{}/members/me", link.room_id), None).await;
+        drop_link(&link.chat_id);
+        add_row(&link.chat_id, "system", "This group was shared before messages were end-to-end encrypted, so it's no longer shared. Invite people again to start an encrypted group.", String::new());
+        return Synced::Gone;
+    }
     let answering = crate::crewgroup::busy(&chat.id);
     let (send, skip) = plan_push(&chat.messages, &link.seen, answering, |speaker| {
         chat.crew_ids.iter().any(|id| id == speaker).then(|| crate::crewstore::get(speaker).map(|m| m.name)).flatten()
     });
     link.seen.extend(skip);
     for out in send {
-        let body = json!({ "client_id": out.id, "body": out.body, "crew_name": out.crew_name });
+        // Only the sealed text goes to the cloud; the crew name is inside it.
+        let Some(sealed) = seal(&link.key, &out.body, out.crew_name.as_deref()) else { return Synced::Failed(CloudError::Offline) };
+        let body = json!({ "client_id": out.id, "body": sealed });
         match cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
             Ok(v) => {
                 if let Some(me) = v.get("me").and_then(Value::as_str) {
@@ -581,8 +654,9 @@ macro_rules! cloud {
     };
 }
 
-pub fn invite_link(code: &str) -> String {
-    format!("https://tryzwork.app/join/{code}")
+/// The key rides in the `#` part, which browsers and servers never send on.
+pub fn invite_link(code: &str, key: &str) -> String {
+    format!("https://tryzwork.app/join/{code}#k={key}")
 }
 
 #[derive(Deserialize)]
@@ -600,7 +674,8 @@ pub async fn share(Json(b): Json<ShareBody>) -> Response {
 pub async fn share_with(cloud: &Cloud, chat_id: &str) -> Response {
     let _g = gate().lock().await;
     let Some(chat) = chatstore::get(chat_id) else { return error(StatusCode::NOT_FOUND, "That chat isn't there any more.") };
-    let link = match load_links().into_iter().find(|l| l.chat_id == chat_id) {
+    // A room shared before encryption has no key: share this chat again as a new room.
+    let link = match load_links().into_iter().find(|l| l.chat_id == chat_id && cipher(&l.key).is_some()) {
         Some(l) => l,
         None => {
             let room = match cloud.call(reqwest::Method::POST, "", Some(json!({ "title": chat.title }))).await {
@@ -614,6 +689,7 @@ pub async fn share_with(cloud: &Cloud, chat_id: &str) -> Response {
                 after: 0,
                 // What was said before sharing stays private.
                 seen: chat.messages.iter().map(|m| m.id.clone()).collect(),
+                key: new_key(),
             };
             update_link(&link);
             link
@@ -622,7 +698,7 @@ pub async fn share_with(cloud: &Cloud, chat_id: &str) -> Response {
     match cloud.call(reqwest::Method::POST, &format!("/{}/invites", link.room_id), None).await {
         Ok(v) => {
             let code = v["invite"]["code"].as_str().unwrap_or_default();
-            Json(json!({ "room_id": link.room_id, "code": code, "link": invite_link(code), "expires_at": v["invite"]["expires_at"] })).into_response()
+            Json(json!({ "room_id": link.room_id, "code": code, "link": invite_link(code, &link.key), "expires_at": v["invite"]["expires_at"] })).into_response()
         }
         Err(e) => cloud_error(e),
     }
@@ -643,8 +719,11 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
     if code.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "Paste the invite link you were sent.");
     }
+    let (code, Some(key)) = split_invite(code) else {
+        return error(StatusCode::BAD_REQUEST, "This invite link is missing its last part, the key that opens the messages. Ask for the whole link again.");
+    };
     let _g = gate().lock().await;
-    let v = match cloud.call(reqwest::Method::POST, "/join", Some(json!({ "code": code.trim() }))).await {
+    let v = match cloud.call(reqwest::Method::POST, "/join", Some(json!({ "code": code }))).await {
         Ok(v) => v,
         Err(e) => return cloud_error(e),
     };
@@ -655,7 +734,7 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
         }
     }
     let chat = chatstore::create(v["room"]["title"].as_str().unwrap_or("Group chat"), "", "");
-    let link = Link { chat_id: chat.id.clone(), room_id, me: v["me"].as_str().unwrap_or_default().into(), ..Default::default() };
+    let link = Link { chat_id: chat.id.clone(), room_id, me: v["me"].as_str().unwrap_or_default().into(), key: key.into(), ..Default::default() };
     update_link(&link);
     // The history arrives now, not on the next tick.
     sync_link(cloud, link).await;
@@ -832,9 +911,40 @@ mod tests {
 
     // ── Against a stand-in cloud ──────────────────────────────────────────
 
+    #[test]
+    fn sealed_messages_open_only_with_their_key_and_unchanged() {
+        let key = new_key();
+        let sealed = seal(&key, "meet at 6", Some("Ada")).unwrap();
+        assert!(!sealed.contains("meet") && !sealed.contains("Ada"));
+        assert_eq!(open(&key, &sealed), Some(("meet at 6".into(), Some("Ada".into()))));
+        assert_ne!(seal(&key, "meet at 6", None), seal(&key, "meet at 6", None), "a new nonce each time");
+        // Changed on the way: one character of the ciphertext.
+        let mut env: Value = serde_json::from_str(&sealed).unwrap();
+        let c = env["c"].as_str().unwrap().to_string();
+        env["c"] = json!(format!("{}{}", if c.starts_with('A') { 'B' } else { 'A' }, &c[1..]));
+        assert_eq!(open(&key, &env.to_string()), None);
+        // Another room's key, a plain message, a later version.
+        assert_eq!(open(&new_key(), &sealed), None);
+        assert_eq!(open(&key, "hello"), None);
+        assert_eq!(open(&key, &sealed.replace("\"v\":1", "\"v\":2")), None);
+        let m = RoomMessage { body: seal(&new_key(), "secret", None).unwrap(), ..rm("s", "Sam", None, "x") };
+        assert_eq!(opened(&key, &m).body, UNREADABLE);
+    }
+
+    #[test]
+    fn invite_links_carry_the_key_after_the_hash() {
+        let key = new_key();
+        let link = invite_link("abc", &key);
+        assert_eq!(split_invite(&format!(" {link} ")), ("https://tryzwork.app/join/abc", Some(key.as_str())));
+        assert_eq!(split_invite("https://tryzwork.app/join/abc"), ("https://tryzwork.app/join/abc", None));
+        assert_eq!(split_invite("https://tryzwork.app/join/abc#k=short"), ("https://tryzwork.app/join/abc", None));
+    }
+
     #[derive(Default)]
     struct FakeRoom {
         messages: Vec<Value>,
+        /// Every request the relay got: path, query and body.
+        received: Vec<String>,
         joined: bool,
         /// Message fetches, the polling way.
         fetches: usize,
@@ -878,10 +988,17 @@ mod tests {
             }
             ([("content-type", "text/event-stream")], body).into_response()
         }
+        async fn record(State(s): State<Fake>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+            let (parts, body) = req.into_parts();
+            let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+            s.lock().unwrap().received.push(format!("{} {}", parts.uri, String::from_utf8_lossy(&bytes)));
+            next.run(axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))).await
+        }
         let app = Router::new()
             .route("/api/rooms/stream", get(stream))
             .route("/api/rooms/join", post(join))
             .route("/api/rooms/R1/messages", get(get_msgs).post(post_msg))
+            .layer(axum::middleware::from_fn_with_state(state.clone(), record))
             .with_state(state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -897,12 +1014,23 @@ mod tests {
         let home = std::env::temp_dir().join(format!("zwork-rooms-{}", uuid::Uuid::new_v4().simple()));
         std::env::set_var("ZWORK_HOME", &home);
 
+        let key = new_key();
         let state = Fake::default();
-        state.lock().unwrap().messages.push(json!({ "id": 1, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x1", "body": "welcome" }));
-        state.lock().unwrap().messages.push(json!({ "id": 2, "author_id": "s", "author_name": "Sam", "crew_name": "Ada", "client_id": "x2", "body": "hi kim" }));
+        let sam = |id: i64, text: &str, crew: Option<&str>| {
+            let m = json!({ "id": id, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": format!("x{id}"), "body": seal(&key, text, crew).unwrap() });
+            state.lock().unwrap().messages.push(m);
+        };
+        sam(1, "welcome", None);
+        sam(2, "hi kim", Some("Ada"));
         let cloud = Cloud { base: fake_cloud(state.clone()).await, token: "t".into() };
 
+        // A link without its key doesn't get as far as the cloud.
         let res = join_with(&cloud, "https://tryzwork.app/join/abc").await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(state.lock().unwrap().received.is_empty());
+
+        let link = invite_link("abc", &key);
+        let res = join_with(&cloud, &link).await;
         let body: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
         let chat_id = body["chat_id"].as_str().unwrap().to_string();
         let chat = chatstore::get(&chat_id).unwrap();
@@ -911,7 +1039,7 @@ mod tests {
         assert_eq!(got, vec![("user", "welcome".into(), "room:Sam"), ("assistant", "hi kim".into(), "room:Ada (Sam's crew)")]);
 
         // Joining again with the same link opens the same chat.
-        let again = join_with(&cloud, "abc").await;
+        let again = join_with(&cloud, &link).await;
         let again: Value = serde_json::from_slice(&axum::body::to_bytes(again.into_body(), 1 << 20).await.unwrap()).unwrap();
         assert_eq!(again["chat_id"], chat_id.as_str());
 
@@ -924,17 +1052,18 @@ mod tests {
         assert_eq!(sync_link(&cloud, link).await, Synced::Ok);
         let room = state.lock().unwrap().messages.clone();
         assert_eq!(room.len(), 3);
-        assert_eq!((room[2]["body"].as_str(), room[2]["crew_name"].is_null()), (Some("thanks!"), true));
+        assert!(room[2]["crew_name"].is_null() && !room[2]["body"].as_str().unwrap().contains("thanks"));
+        assert_eq!(open(&key, room[2]["body"].as_str().unwrap()), Some(("thanks!".into(), None)));
         assert_eq!(chatstore::get(&chat_id).unwrap().messages.len(), 3);
 
         // Sam answers; it arrives on the next round.
-        state.lock().unwrap().messages.push(json!({ "id": 4, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x3", "body": "see you" }));
+        sam(4, "see you", None);
         sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
         let last = chatstore::get(&chat_id).unwrap().messages.last().cloned().unwrap();
         assert_eq!((chatstore::content_to_text(&last.content), last.speaker), ("see you".into(), "room:Sam".into()));
 
         // Sam again, while we listen: it comes over the stream, with no fetch.
-        state.lock().unwrap().messages.push(json!({ "id": 5, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x4", "body": "on my way" }));
+        sam(5, "on my way", None);
         let fetches = state.lock().unwrap().fetches;
         let mut since = 3;
         assert!(listen(&cloud, &mut since).await);
@@ -945,16 +1074,35 @@ mod tests {
         assert_eq!(since, 5);
 
         // Reconnecting asks only for what came after the last one we got.
-        state.lock().unwrap().messages.push(json!({ "id": 6, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x5", "body": "missed it?" }));
+        sam(6, "missed it?", None);
         assert!(listen(&cloud, &mut since).await);
         assert_eq!(state.lock().unwrap().streams, vec![3, 5]);
         assert_eq!(texts(&chat_id)[4..], ["on my way".to_string(), "missed it?".to_string()]);
         assert_eq!(state.lock().unwrap().fetches, fetches);
 
+        // One sealed with another key: it says so in place, and the thread goes on.
+        let other = new_key();
+        state.lock().unwrap().messages.push(json!({ "id": 7, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x7", "body": seal(&other, "?", None).unwrap() }));
+        sam(8, "still here", None);
+        sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
+        assert_eq!(texts(&chat_id)[6..], [UNREADABLE.to_string(), "still here".to_string()]);
+
+        // The key never went to the relay.
+        let received = state.lock().unwrap().received.clone();
+        assert!(received.iter().any(|r| r.contains("/join")));
+        assert!(received.iter().all(|r| !r.contains(&key) && !r.contains("thanks")), "{received:?}");
+
         // Deleting the chat here leaves the room and drops the link.
         chatstore::delete(&chat_id);
         assert_eq!(sync_link(&cloud, load_links().into_iter().next().unwrap()).await, Synced::ChatDeleted);
         assert!(load_links().is_empty());
+
+        // A chat shared before encryption isn't written to; it stops being shared.
+        let old = chatstore::create("Old", "", "");
+        update_link(&Link { chat_id: old.id.clone(), room_id: "R0".into(), ..Default::default() });
+        assert_eq!(sync_link(&cloud, load_links().remove(0)).await, Synced::Gone);
+        assert!(load_links().is_empty());
+        assert!(!state.lock().unwrap().received.iter().any(|r| r.contains("R0/messages")));
 
         match prev {
             Some(v) => std::env::set_var("ZWORK_HOME", v),

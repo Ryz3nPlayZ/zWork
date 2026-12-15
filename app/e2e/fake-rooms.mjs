@@ -7,7 +7,9 @@
 // a cloud without the relay deployed does; "reset": true also empties it and
 // drops open streams; "streams": false drops them and refuses new ones (503)
 // until "streams": true, as when the connection is lost. GET /__e2e/rooms counts what the backend did: streams
-// open now, streams opened, and message fetches (polling) per person.
+// open now, streams opened, message fetches (polling) per person, and every
+// room request it got ("METHOD /path?query body"), to check what reached the relay.
+// Message bodies are opaque here: the apps seal them end to end.
 // GET /api/rooms/stream?since=<id> pushes each new message as an SSE event,
 // after replaying the ones newer than `since`, like the real relay.
 import { randomUUID } from "node:crypto";
@@ -21,6 +23,7 @@ export function roomsFake() {
   let streamsOn = true;
   let refused = 0;
   let fetches = {};
+  let received = [];
   const push = (res, room, msg) => res.write(`event: message\nid: ${msg.id}\ndata: ${JSON.stringify({ room_id: room.id, message: msg })}\n\n`);
   const person = (req) => {
     const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
@@ -49,6 +52,7 @@ export function roomsFake() {
       if (b.reset) {
         rooms = new Map();
         fetches = {};
+        received = [];
         opened = 0;
         refused = 0;
         streamsOn = true;
@@ -57,11 +61,12 @@ export function roomsFake() {
       return true;
     }
     if (req.method === "GET" && url.pathname === "/__e2e/rooms") {
-      send(res, 200, { open: streams.size, opened, refused, fetches });
+      send(res, 200, { open: streams.size, opened, refused, fetches, received });
       return true;
     }
     const m = url.pathname.match(/^\/api\/rooms(?:\/([^/]+))?(?:\/(\w+))?(?:\/([^/]+))?$/);
     if (!m) return false;
+    received.push(`${req.method} ${req.url} ${body || ""}`);
     if (!on) {
       res.writeHead(404);
       res.end();
