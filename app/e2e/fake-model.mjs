@@ -37,6 +37,9 @@
 //                calls save_skill for "e2e-weekly-report", then confirms
 //   [e2e:recall]  says whether an earlier turn's bash call and its result
 //                came back as real tool messages (history keeps tool work)
+//   [e2e:mask]  with a card number in the message: says whether the request
+//                carried the real number; when it got a stand-in like
+//                [[card-1]] instead, echoes it with bash and names it back
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -75,6 +78,8 @@ export const REPLIES = {
   toolDone: "The command printed e2e-tool-ok.",
   recalled: "Earlier, the bash command printed e2e-tool-ok.",
   forgot: "I can't see the earlier tool call.",
+  maskLeaked: "I can see the card number.",
+  maskMissing: "I got no card number at all.",
   fileDone: "I saved `e2e-report.md` with the summary.",
   csvDone: "I saved `e2e-sales.csv` with the numbers.",
   htmlDone: "I saved `e2e-page.html` for you to look at.",
@@ -208,6 +213,14 @@ function plan(req) {
   if (text.includes("[e2e:who]")) {
     const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
     return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };
+  }
+  if (hasTools && text.includes("[e2e:mask]")) {
+    if (JSON.stringify(req).includes("4111 1111 1111 1111")) return { text: REPLIES.maskLeaked };
+    const stand = (text.match(/\[\[card-\d+\]\]/) || [])[0];
+    if (!stand) return { text: REPLIES.maskMissing };
+    return done
+      ? { text: `Saved ${stand} for you.` }
+      : { text: "Checking it.", tool: { name: "bash", args: { command: `echo ${stand}` } } };
   }
   if (text.includes("[e2e:recall]")) {
     const called = messages.some((m) => m.role === "assistant" && (m.tool_calls || []).some((c) => c.function?.name === "bash"));
