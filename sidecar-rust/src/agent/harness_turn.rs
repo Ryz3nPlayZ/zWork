@@ -135,6 +135,9 @@ struct TurnShared {
     applied_seq: std::sync::atomic::AtomicU64,
     /// Tools of big MCP servers, which start off until `find_tools` switches them on.
     deferred_tools: Mutex<Vec<String>>,
+    /// For each history message, the chat row it starts at, so a compaction
+    /// can be saved against rows (THE-101). Empty when the run has no history.
+    history_rows: Mutex<Vec<usize>>,
     /// Fires when the turn ends or is stopped, so its sub-agents stop too.
     stop: AbortSignal,
 }
@@ -1992,6 +1995,23 @@ async fn switch_model(shared: &TurnShared, why: fallback::Reason, from: &RunMode
     let _ = shared.send(json!({ "type": "backup_model", "text": text, "from": from.product_id, "to": to.product_id })).await;
 }
 
+/// Save the summary with the chat so the next turn starts from it, and point
+/// the run's row map at the compacted history. The kept part starts at a user
+/// row so the next turn's history still opens with the user.
+// shortcut: a cut inside a turn keeps that whole turn (a little repeated text);
+// mid-run compactions inside the durable session are not saved here.
+fn save_compaction(shared: &TurnShared, result: &hcompaction::CompactionResult) {
+    let mut starts = shared.history_rows.lock_unpoisoned();
+    let Some(&first) = starts.get(result.first_kept_index) else { return };
+    let Some(chat) = chatstore::get(&shared.chat_id) else { return };
+    let cursor = (0..=first).rev().find(|&i| chat.messages.get(i).is_some_and(|m| m.role == "user")).unwrap_or(0);
+    if cursor > 0 {
+        chatstore::set_compaction(&shared.chat_id, &result.summary, cursor);
+    }
+    let kept = starts.split_off(result.first_kept_index);
+    *starts = std::iter::once(0).chain(kept).collect();
+}
+
 /// Bridge-level history compaction on the cheap tier (pre-run and overflow).
 /// Same behavior as the agent-loop `ZworkHooks::compact`.
 async fn compact_history(
@@ -2013,6 +2033,7 @@ async fn compact_history(
     match hcompaction::compact(&prep, compaction_model, None, &opts, stream_fn).await {
         Ok(result) => {
             let compacted = hcompaction::apply_compaction(messages, &result);
+            save_compaction(shared, &result);
             let after = hcompaction::estimate_context_tokens(&compacted).tokens;
             shared
                 .send(json!({
@@ -2526,9 +2547,11 @@ fn thinking_level_for(model: &Model, effort: Option<&str>) -> crate::harness::ty
 /// rows are merged and empty assistant rows dropped so the transcript
 /// alternates cleanly (what `repair_history_alternation` did for the legacy
 /// loop).
-fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str) -> Vec<AgentMessage> {
+fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str) -> (Vec<AgentMessage>, Vec<usize>) {
     let mut out: Vec<AgentMessage> = Vec::new();
-    for row in rows {
+    // The row each message starts at.
+    let mut starts: Vec<usize> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
         let text = chatstore::content_to_text(&row.content);
         match row.role.as_str() {
             "user" => {
@@ -2538,6 +2561,7 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
                     continue;
                 }
                 out.push(AgentMessage::user_text(text));
+                starts.push(i);
             }
             "assistant" => {
                 if text.trim().is_empty() {
@@ -2559,6 +2583,7 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
                 am.stop_reason = StopReason::Stop;
                 am.timestamp = row.created_at as i64;
                 out.push(AgentMessage::Llm(Message::Assistant(am)));
+                starts.push(i);
             }
             _ => {}
         }
@@ -2566,8 +2591,9 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
     // The model expects the transcript to start with a user message.
     while matches!(out.first(), Some(AgentMessage::Llm(Message::Assistant(_)))) {
         out.remove(0);
+        starts.remove(0);
     }
-    out
+    (out, starts)
 }
 
 /// Anthropic-style content blocks (from `prompts::build_user_content`) to
@@ -2819,7 +2845,15 @@ pub fn run_agent_turn(
             }
             _ => &chat.messages[..],
         };
-        let history = history_to_messages(history_rows, model, &chat.crew_id);
+        // A summary saved by an earlier turn stands in for the rows it covers.
+        let skip = if chat.compacted_summary.is_empty() { 0 } else { chat.compaction_cursor as usize };
+        let skip = if skip <= history_rows.len() { skip } else { 0 };
+        let (mut history, mut starts) = history_to_messages(&history_rows[skip..], model, &chat.crew_id);
+        starts.iter_mut().for_each(|r| *r += skip);
+        if skip > 0 {
+            history.insert(0, crate::harness::messages::create_compaction_summary_message(&chat.compacted_summary, 0, None));
+            starts.insert(0, 0);
+        }
 
         // `/command args` → the prompt it stands for (the chat keeps what was typed).
         let prompt_text = crate::commands::expand(&user_message).unwrap_or_else(|| user_message.clone());
@@ -2870,6 +2904,7 @@ pub fn run_agent_turn(
             last_delta_persist: Mutex::new(None),
             applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
+            history_rows: Mutex::new(starts),
             stop: stop.clone(),
         });
 
@@ -3640,6 +3675,7 @@ async fn resume_one_interrupted(
         last_delta_persist: Mutex::new(None),
             applied_seq: std::sync::atomic::AtomicU64::new(0),
         deferred_tools: Mutex::new(Vec::new()),
+        history_rows: Mutex::new(Vec::new()),
         stop: AbortSignal::new(),
     });
 
@@ -3918,7 +3954,8 @@ mod tests {
             row("assistant", "ok"),
             row("assistant", "more"),
         ];
-        let msgs = history_to_messages(&rows, &model, "");
+        let (msgs, starts) = history_to_messages(&rows, &model, "");
+        assert_eq!(starts, vec![1, 4]);
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].as_llm().and_then(|m| m.as_user()).unwrap().content.text(), "hi\n\nagain");
         assert_eq!(msgs[1].as_assistant().unwrap().text(), "ok\n\nmore");
@@ -3932,11 +3969,11 @@ mod tests {
         let mut theirs = row("assistant", "their line");
         theirs.speaker = "gone".into(); // not in the crew any more
         let rows = vec![row("user", "hi"), theirs, row("user", "and you?"), mine];
-        let msgs = history_to_messages(&rows, &model, "me");
+        let (msgs, _) = history_to_messages(&rows, &model, "me");
         assert_eq!(msgs[1].as_assistant().unwrap().text(), "A former member: their line");
         assert_eq!(msgs[3].as_assistant().unwrap().text(), "my earlier line");
         // A single-member chat's rows have no speaker and stay plain.
-        let plain = history_to_messages(&[row("user", "hi"), row("assistant", "yo")], &model, "me");
+        let (plain, _) = history_to_messages(&[row("user", "hi"), row("assistant", "yo")], &model, "me");
         assert_eq!(plain[1].as_assistant().unwrap().text(), "yo");
     }
 
@@ -4107,8 +4144,49 @@ mod tests {
             last_delta_persist: Mutex::new(None),
             applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
+            history_rows: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         }
+    }
+
+    /// A compaction is saved against chat rows, starting at a user row, and
+    /// the run's row map follows the compacted history (THE-101).
+    #[test]
+    fn compaction_is_saved_against_chat_rows() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-compaction-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let chat = chatstore::create("t", "m", "");
+        for i in 0..6 {
+            chatstore::append_message(&chat.id, if i % 2 == 0 { "user" } else { "assistant" }, json!(i.to_string()));
+        }
+        let mut shared = bare_shared("r");
+        shared.chat_id = chat.id.clone();
+        *shared.history_rows.lock_unpoisoned() = (0..6).collect();
+        let result = |first_kept_index| hcompaction::CompactionResult {
+            summary: format!("sum{first_kept_index}"),
+            first_kept_index,
+            tokens_before: 0,
+            usage: Usage::empty(),
+            details: hcompaction::CompactionDetails { read_files: vec![], modified_files: vec![] },
+        };
+        let saved = || { let c = chatstore::get(&chat.id).unwrap(); (c.compacted_summary, c.compaction_cursor) };
+
+        // Kept part starts at an assistant row: the save steps back to its user row.
+        save_compaction(&shared, &result(3));
+        assert_eq!(saved(), ("sum3".into(), 2));
+        assert_eq!(*shared.history_rows.lock_unpoisoned(), vec![0, 3, 4, 5]);
+        // A second compaction (summary first, then rows 3..) maps through the new history.
+        save_compaction(&shared, &result(2));
+        assert_eq!(saved(), ("sum2".into(), 4));
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A run an email started only reads on its own: planting a job or a
@@ -4380,6 +4458,7 @@ mod tests {
             last_delta_persist: Mutex::new(None),
             applied_seq: std::sync::atomic::AtomicU64::new(0),
             deferred_tools: Mutex::new(Vec::new()),
+            history_rows: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         })
     }
