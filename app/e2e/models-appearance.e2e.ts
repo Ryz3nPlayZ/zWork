@@ -155,3 +155,27 @@ test("Connected apps still opens, and its add dialog reads in plain words", asyn
   await expect(dialog.getByText("Web address").first()).toBeVisible();
   await expect(dialog.getByText(/stdio|JSON/)).toHaveCount(0);
 });
+
+test("Adding a Z.AI Coding Plan model says which z.ai key it needs (dark, short window)", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 720, height: 560 });
+  await openApp(page, { dark: true });
+  await openSettings(page);
+  await page.getByRole("button", { name: /^Models/ }).click();
+  await page.getByRole("button", { name: /^Advanced/ }).click();
+  await page.getByRole("button", { name: "Add model" }).click();
+  const form = page.locator("section", { has: page.getByRole("heading", { name: "Add model" }) });
+  const picker = form.getByText("Provider", { exact: true }).locator("xpath=../..").getByRole("button").first();
+  const note = form.getByText(/Use a key made under API Keys → Personal Coding Plan/);
+
+  // A standard z.ai key bills the balance, not the plan (#188), so the form says which key to use.
+  await picker.click();
+  await form.getByPlaceholder(/^Search \d+ providers/).fill("Z.AI Coding");
+  await form.getByRole("button", { name: /^Z\.AI Coding Plan/ }).click();
+  await expect(note).toBeVisible();
+
+  // Any other provider: the note goes.
+  await picker.click();
+  await form.getByRole("button", { name: /^Another provider \(your own address\)/ }).click();
+  await expect(note).toBeHidden();
+});
