@@ -2571,7 +2571,9 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
                     .filter(|e| e.get("input").is_some())
                     .enumerate()
                     .map(|(k, e)| {
-                        let id = format!("h{i}_{k}");
+                        // Nine letters and digits: Mistral takes no other tool-call id, and these
+                        // rows come back as the same model, so no provider rewrites them.
+                        let id = format!("h{:05}{:03}", i % 100_000, k % 1_000);
                         let name = e.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
                         let output = e.get("output").and_then(Value::as_str).unwrap_or("");
                         let call = ToolCall { id: id.clone(), name: name.clone(), arguments: e["input"].clone(), thought_signature: None, namespace: None };
@@ -4020,10 +4022,10 @@ mod tests {
         let call = msgs[1].as_assistant().unwrap();
         assert_eq!(call.stop_reason, StopReason::ToolUse);
         let ids: Vec<&str> = call.content.iter().filter_map(|c| match c { AssistantContent::ToolCall(t) => Some(t.id.as_str()), _ => None }).collect();
-        assert_eq!(ids, ["h2_0", "h2_1"]);
+        assert_eq!(ids, ["h00002000", "h00002001"]);
         let result = |m: &AgentMessage| match m { AgentMessage::Llm(Message::ToolResult(r)) => (r.tool_call_id.clone(), r.text(), r.is_error), _ => panic!("{m:?}") };
-        assert_eq!(result(&msgs[2]), ("h2_0".into(), "a.txt\nb.txt".into(), false));
-        assert_eq!(result(&msgs[3]), ("h2_1".into(), "no such file".into(), true));
+        assert_eq!(result(&msgs[2]), ("h00002000".into(), "a.txt\nb.txt".into(), false));
+        assert_eq!(result(&msgs[3]), ("h00002001".into(), "no such file".into(), true));
         assert_eq!(msgs[4].as_assistant().unwrap().text(), "Found two.");
         // Entries saved before full calls were kept stay in the digest block only.
         let mut old = row("assistant", "done");
