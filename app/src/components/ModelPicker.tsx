@@ -36,6 +36,7 @@ export function ModelPicker() {
   const setModel = useApp((s) => s.setModel);
   const providers = useApp((s) => s.providers);
   const setView = useApp((s) => s.setView);
+  const openAddModel = useApp((s) => s.openAddModel);
   const effort = useApp((s) => s.effort);
   const setEffort = useApp((s) => s.setEffort);
   const plan = PLAN_RANK[useApp((s) => s.user?.tier) ?? "free"];
@@ -238,7 +239,7 @@ export function ModelPicker() {
               <button
                 type="button"
                 className="text-ink underline underline-offset-2"
-                onClick={() => { setOpen(false); setView("settings"); }}
+                onClick={() => { setOpen(false); openAddModel(); }}
               >
                 Add one in Settings
               </button>
@@ -302,7 +303,7 @@ export function ModelPicker() {
               <button
                 type="button"
                 data-glide=""
-                onClick={() => { setOpen(false); setView("settings"); }}
+                onClick={() => { setOpen(false); openAddModel(); }}
                 className="press flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] text-ink-soft hover:text-ink focus-visible:outline-none"
               >
                 <Plus className="h-3.5 w-3.5" />

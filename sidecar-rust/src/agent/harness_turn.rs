@@ -919,6 +919,9 @@ impl GatedTool {
         if !shared.permission_gate(&name, self.risk(&params), tc_id, &params).await {
             return Err(shared.denied(&name, tc_id).await);
         }
+        if let Some(why) = crate::tools::home_scan::refuse(&name, &params) {
+            return Err(why.to_string());
+        }
 
         let activity_id = format!("tool_{}_{}", name, uuid::Uuid::new_v4().simple());
         let (label, finished) = self.step_labels(&params);
@@ -1947,6 +1950,13 @@ async fn drive_durable_attempts(
         // The user sees plain words; keep the provider's own detail for debugging.
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
+        // A reply that failed before any text was saved as an empty message:
+        // after a reload the chat showed nothing at all. Keep the reason.
+        let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
+        if empty {
+            *shared.accumulated_text.lock_unpoisoned() = friendly.clone();
+            shared.persist().await;
+        }
         let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
         return compacted_on_overflow;
     }
@@ -2386,9 +2396,11 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
     tokio::spawn(async move {
         let prompt: String = first_message.chars().take(2000).collect();
         // Bounded: this task holds the turn's event stream open until it ends.
-        // Generous token cap: reasoning models spend some before answering.
-        let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, 400);
-        let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(20), call).await else { return };
+        // Thinking models (your own GPT-5, DeepSeek, Kimi...) spend hidden
+        // reasoning tokens before the title: 400 left them with nothing to say,
+        // so their chats kept the cut-off first line. The title itself is short.
+        let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, TITLE_MAX_TOKENS);
+        let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(TITLE_TIMEOUT_SECS), call).await else { return };
         let Some(title) = clean_title(&raw) else { return };
         // The user may have renamed it while we waited: only an untouched title is replaced.
         if chatstore::rename_if_title(&chat_id, &chatstore::auto_title(&first_message), &title).is_some() {
@@ -2396,6 +2408,9 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
         }
     });
 }
+
+const TITLE_MAX_TOKENS: u64 = 4000;
+const TITLE_TIMEOUT_SECS: u64 = 40;
 
 const TITLE_PROMPT: &str = "Write a short title (2 to 6 words) for a conversation that starts with the user's message below. \
 Plain words, sentence case, no quotes, no trailing punctuation, no emoji. Reply with the title only.";

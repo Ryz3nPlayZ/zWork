@@ -1129,12 +1129,21 @@ pub async fn chat_stream_route(
     }
 
     // One run per chat: a message for a chat whose run is still going (a second
-    // window, a send racing a reload) joins that run's queue instead of starting
-    // a parallel run on the same history. The client then keeps watching the run.
+    // window, a send racing a reload) joins that run instead of starting a
+    // parallel run on the same history. It goes in as a steer, so the agent
+    // reads it at its next step: a question mid-task gets answered then, not
+    // after the whole task. The client then keeps watching the run.
     // shortcut: attachments still start a new run (the queue carries text only); queue them too if that bites.
     if let (Some(existing), true) = (req.chat_id.as_deref(), req.attachments.is_empty()) {
         let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
-        match crate::agent::run_state::queue_follow_up(existing, &req.message).await {
+        let mut outcome = crate::agent::run_state::steer(existing, &req.message).await;
+        // Another message for this chat is starting its run right now: wait
+        // for that run to register, then join it.
+        while matches!(outcome, crate::agent::run_state::QueueOutcome::NotBusy) && !crate::agent::run_state::claim_start(existing) {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            outcome = crate::agent::run_state::steer(existing, &req.message).await;
+        }
+        match outcome {
             crate::agent::run_state::QueueOutcome::NotBusy => {}
             crate::agent::run_state::QueueOutcome::Done(entry_id) => {
                 let head = futures_util::stream::iter(vec![json!({ "type": "queued", "entry_id": entry_id })]);
