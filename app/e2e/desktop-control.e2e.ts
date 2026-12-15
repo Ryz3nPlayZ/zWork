@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { openApp, openSettings, shot } from "./helpers";
 
-type Status = { driver_ok: boolean; accessibility: boolean; screen_recording: boolean };
+type Status = { driver_ok: boolean; accessibility: boolean; screen_recording: boolean; error?: string };
 
 /** Mocks the status and grant routes; `grant` decides what one ask changes. */
 async function mockDesktop(page: Page, initial: Status, grant: (s: Status) => Status) {
@@ -61,7 +61,10 @@ test("turns on desktop control one step at a time, and notices a grant made in S
   // and says which switch to turn on.
   await apps.click();
   await expect(badge(card, "accessibility", "Waiting for you")).toBeVisible();
-  await expect(card.getByText("In System Settings, switch on zWork Desktop Control. zWork notices by itself.")).toBeVisible();
+  // The hint steers away from the old "CuaDriver" row people kept switching on instead.
+  await expect(
+    card.getByText('In System Settings, switch on zWork Desktop Control, not an older "CuaDriver" entry. zWork notices by itself.'),
+  ).toBeVisible();
   const openPane = card.getByRole("button", { name: "Open System Settings for control your apps" });
   await openPane.click();
   expect(mock.grants, "a second click must not ask macOS again").toBe(1);
@@ -100,8 +103,26 @@ test("explains when this copy of zWork has no desktop control", async ({ page },
   const card = await openComputerAccess(page);
   await expect(card.getByText(/Desktop control isn't included in this copy of zWork/)).toBeVisible();
   await expect(card.getByRole("button")).toHaveCount(0);
+  await expect(card.getByTestId("old-cuadriver-note")).toHaveCount(0);
   expect(mock.grants).toBe(0);
   await shot(page, testInfo, "desktop-control-missing");
+});
+
+test("says it couldn't check, instead of Off, when macOS doesn't answer, and recovers", async ({ page }, testInfo) => {
+  const mock = await mockDesktop(
+    page,
+    { driver_ok: true, accessibility: false, screen_recording: false, error: "no answer within 10s" },
+    (s) => s,
+  );
+  await openApp(page);
+  const card = await openComputerAccess(page);
+  await expect(badge(card, "accessibility", "Couldn't check")).toBeVisible();
+  await expect(badge(card, "accessibility", "Off")).toHaveCount(0);
+  await shot(page, testInfo, "desktop-control-couldnt-check");
+  // The next read works: the true state shows up by itself.
+  mock.status = { driver_ok: true, accessibility: true, screen_recording: false };
+  await expect(badge(card, "accessibility", "On")).toBeVisible({ timeout: 5_000 });
+  await expect(badge(card, "screen_recording", "Off")).toBeVisible();
 });
 
 for (const dark of [false, true]) {
@@ -115,6 +136,7 @@ for (const dark of [false, true]) {
     await page.setViewportSize({ width: 1100, height: 560 });
     const card = await openComputerAccess(page);
     await expect(card.getByText("Desktop control is on", { exact: true })).toBeVisible();
+    await expect(card.getByTestId("old-cuadriver-note")).toBeVisible();
     await expect(page.getByText("Connected", { exact: true })).toBeVisible();
     // The only control left is the Safety switch.
     await expect(page.getByRole("switch", { name: "Skip the check before risky actions" })).toBeVisible();

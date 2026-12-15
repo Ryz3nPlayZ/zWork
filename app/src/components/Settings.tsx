@@ -1991,6 +1991,12 @@ function DesktopControlGroup() {
         ) : (
           <DesktopControlSteps status={status} onStatus={setStatus} />
         )}
+        {status?.driver_ok && (
+          <p className="pb-3.5 text-[11.5px] leading-relaxed text-ink-muted" data-testid="old-cuadriver-note">
+            If System Settings also lists "CuaDriver", it's left over from an earlier zWork and does nothing now.
+            Select it and click the minus button to remove it.
+          </p>
+        )}
       </div>
     </Group>
   );

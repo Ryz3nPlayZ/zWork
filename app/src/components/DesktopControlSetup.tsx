@@ -98,6 +98,8 @@ export function DesktopControlSteps({
   }
 
   const on = (step: Step) => !!status && !!status[step];
+  // The read can fail (helper slow to answer): say so rather than show "Off".
+  const unknown = !!status?.error;
   const next = STEPS.find((s) => !on(s.id))?.id ?? null;
 
   const turnOn = async (step: Step) => {
@@ -143,11 +145,15 @@ export function DesktopControlSteps({
               <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
                 <span>{s.label}</span>
                 {status && (
-                  <Badge tone={done ? "success" : "neutral"}>{done ? "On" : waiting ? "Waiting for you" : "Off"}</Badge>
+                  <Badge tone={done ? "success" : "neutral"}>
+                    {done ? "On" : unknown ? "Couldn't check" : waiting ? "Waiting for you" : "Off"}
+                  </Badge>
                 )}
               </div>
               <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-                {waiting ? `In System Settings, switch on ${HELPER_NAME}. zWork notices by itself.` : s.hint}
+                {waiting
+                  ? `In System Settings, switch on ${HELPER_NAME}, not an older "CuaDriver" entry. zWork notices by itself.`
+                  : s.hint}
               </div>
             </div>
             {status && !done && !current && (

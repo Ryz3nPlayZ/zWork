@@ -140,7 +140,7 @@ test("a backend that can't answer the extension check logs one error, not one pe
 });
 
 // The real backend, with a fake extension on the bridge socket.
-test("the backend asks an old extension to reload once, and spots a copy it can't update", async ({ request }) => {
+test("the backend asks an old extension to reload once, and spots a copy it can't update", async ({ request, page }) => {
   const port = Number(process.env.E2E_BACKEND_PORT || 8799);
   const headers = { "x-zwork-token": process.env.E2E_TOKEN || "e2e" };
   const base = `http://127.0.0.1:${port}`;
@@ -149,22 +149,45 @@ test("the backend asks an old extension to reload once, and spots a copy it can'
   const status = async () => (await (await request.get(`${base}/api/browser-bridge/status`, { headers })).json()) as Record<string, unknown>;
   const appVersion = (await status()).app_version as string;
 
-  /** Connects as extension `v`; `reload` decides how it answers a reload. Records the actions it gets. */
+  /** Connects as extension `v`; `reload` decides how it answers a reload. Records the actions it gets.
+   *  Runs in the test browser: CI's Node 20 has no WebSocket. */
   const connect = async (v: string, reload: "ok" | "error") => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?key=${key}&v=${v}`);
-    const got: string[] = [];
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(String(e.data));
-      got.push(msg.action);
-      ws.send(JSON.stringify(reload === "ok" ? { id: msg.id, ok: true, result: { reloading: true } } : { id: msg.id, ok: false, error: "Unknown action: reload" }));
+    const url = `ws://127.0.0.1:${port}/ws?key=${key}&v=${v}`;
+    const i = await page.evaluate(
+      async ([url, reload]) => {
+        const w = window as unknown as { exts?: { ws: WebSocket; got: string[] }[] };
+        const ws = new WebSocket(url);
+        const got: string[] = [];
+        ws.onmessage = (e) => {
+          const msg = JSON.parse(String(e.data));
+          got.push(msg.action);
+          ws.send(JSON.stringify(reload === "ok" ? { id: msg.id, ok: true, result: { reloading: true } } : { id: msg.id, ok: false, error: "Unknown action: reload" }));
+        };
+        await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
+        w.exts = [...(w.exts ?? []), { ws, got }];
+        return w.exts.length - 1;
+      },
+      [url, reload] as const,
+    );
+    type W = { exts: { ws: WebSocket; got: string[] }[] };
+    return {
+      got: () => page.evaluate((i) => (window as unknown as W).exts[i].got, i),
+      close: () =>
+        page.evaluate(
+          (i) =>
+            new Promise((res) => {
+              const { ws } = (window as unknown as W).exts[i];
+              ws.onclose = res;
+              ws.close();
+            }),
+          i,
+        ),
     };
-    await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
-    return { ws, got, close: () => new Promise((res) => ((ws.onclose = res), ws.close())) };
   };
 
   // An old copy that knows the reload command: told to reload, the page says "updating".
   let ext = await connect("0.4.1", "ok");
-  await expect.poll(() => ext.got).toEqual(["reload"]);
+  await expect.poll(() => ext.got()).toEqual(["reload"]);
   expect((await status()).update).toBe("updating");
   await ext.close();
   // It comes back current: nothing more to do.
@@ -172,7 +195,7 @@ test("the backend asks an old extension to reload once, and spots a copy it can'
   await expect.poll(async () => (await status()).outdated).toBe(false);
   expect((await status()).update).toBeNull();
   await new Promise((r) => setTimeout(r, 500));
-  expect(ext.got).toEqual([]);
+  expect(await ext.got()).toEqual([]);
   await ext.close();
 
   // A copy too old to know the command: one step by hand.
@@ -183,7 +206,7 @@ test("the backend asks an old extension to reload once, and spots a copy it can'
   ext = await connect("0.4.2", "ok");
   await expect.poll(async () => (await status()).update).toBe("other_copy");
   await new Promise((r) => setTimeout(r, 500));
-  expect(ext.got).toEqual([]);
+  expect(await ext.got()).toEqual([]);
   await ext.close();
   await expect.poll(async () => (await status()).connected).toBe(false);
 });
