@@ -33,11 +33,20 @@ chat.
 - **Sending is idempotent**: each message carries the sender's local message id
   as `client_id`; `(room, author, client_id)` is unique, so a retry after a
   dropped connection never posts twice.
-- **Sync**: the sidecar polls each shared room every 3 s while the app is open
-  (one cheap indexed query). SSE or long-poll later, when rooms are busy enough
-  to matter; the cursor and `after` API stay the same.
+- **Sync (push)**: the app holds one Server-Sent Events stream,
+  `GET /api/rooms/stream`, for all of its person's rooms, as messaging apps do.
+  The cloud wakes open streams when a message is posted (an in-process tokio
+  broadcast: there is one API container; Postgres LISTEN/NOTIFY if that
+  changes), sends a heartbeat comment every 25 s and ends the stream after
+  5 min. Message ids are global, so one `since` (or `Last-Event-ID`) covers every
+  room: on reconnect the cloud replays everything newer first. The app
+  reconnects after 1, 2, 5, 10, 20, then 30 s, with jitter. While the stream
+  can't connect at all it fetches `messages?after=` at most once a minute. With
+  no shared rooms it keeps no connection open. Going up, the app checks locally
+  every 3 s and only calls the cloud when there is something to post.
 - **Offline**: messages written offline stay in the local chat and go up, in
-  order, on the next successful poll. Messages from others arrive on reconnect.
+  order, once the cloud answers again. Messages from others are replayed on
+  reconnect.
   A local message is shown where it was typed; the cloud order can differ by a
   few seconds for two people typing at once. Accepted for v1.
 
@@ -93,9 +102,9 @@ Two people plus crew, text only, invite by link.
 1. Cloud (this PR): rooms, members, invite links, messages, membership checks
    and limits, with tests. Not deployed.
 2. Sidecar (this PR): `rooms.rs` with `/api/rooms/share`, `/api/rooms/join`,
-   `/api/rooms`, `/api/rooms/:chat_id/leave`, and a 3 s sync loop that mirrors
+   `/api/rooms`, `/api/rooms/:chat_id/leave`, and a sync loop that mirrors
    the room into the local group chat and posts local messages and finished
-   crew replies up. It lives in its own files, outside #475's.
+   crew replies up (now pushed down one stream; see Sync above). It lives in its own files, outside #475's.
 3. UI (this PR, on top of #475): the group members sheet has a People
    section (Invite people with copy-link, the list of people, Leave group
    behind a confirm), Crew has "Join a group" (paste the link), and people's
@@ -120,7 +129,7 @@ These are the picks this PR ships; any of them can change later.
 | D4 | Whose crew answers another person's message | Only crew that person @mentions, so two crews never pile on |
 | D5 | Free-plan access | Free users can create and join rooms; crew replies spend the crew owner's normal allowance |
 | D6 | Message retention | Kept while the room exists; deleted with the room. No server-side expiry in v1 |
-| D7 | Sync transport | Polling every 3 s; SSE when needed |
+| D7 | Sync transport | Push: one SSE stream per signed-in app for all its rooms, replay from the last id on reconnect, fallback fetch at most once a minute (replaced the first version's 3 s polling) |
 | D8 | Link | `https://tryzwork.app/join/<code>`, valid 7 days. v1 joins by pasting the link into Crew → Join a group; the web page that opens the app is not built yet |
 | D9 | Cloud deploy | Needs the owner's yes; the tables are created on startup by `rooms::ensure_tables` |
 | D10 | End-to-end encryption | Not in v1 (the server can read room text, like most chat apps). The People section says so |

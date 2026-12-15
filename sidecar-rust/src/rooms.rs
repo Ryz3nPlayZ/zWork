@@ -2,10 +2,12 @@
 //! other zWork users can be in it too. Plan: docs/plans/group-chat-with-people.md.
 //!
 //! The cloud only relays text. This module keeps each linked chat in step with
-//! its room: every few seconds it posts the local messages the room hasn't got
-//! (yours, and your crew's finished replies) and adds the room's new messages to
-//! the local chat. Your crew still runs here, on your allowance; another
-//! person's message wakes it only when it @mentions one of your crew.
+//! its room. Up: every few seconds it checks, locally, for messages the room
+//! hasn't got (yours, and your crew's finished replies) and posts them. Down: one
+//! open stream from the cloud, for all your rooms, brings everyone else's messages
+//! as they're sent; none is open while you have no shared rooms. Your crew still
+//! runs here, on your allowance; another person's message wakes it only when it
+//! @mentions one of your crew.
 //!
 //! Rows from the room carry `speaker = "room:<label>"` ("room:Kim", or
 //! "room:Ada (Kim's crew)" for someone else's crew), so the app can show who
@@ -25,7 +27,14 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
-const POLL: Duration = Duration::from_secs(3);
+/// How often to look for local messages to post. Local only: the network is used when there's something to send.
+const PUSH_EVERY: Duration = Duration::from_secs(3);
+/// Waits between stream reconnects, in seconds, after 0, 1, 2... failures in a row.
+const BACKOFF: [u64; 6] = [1, 2, 5, 10, 20, 30];
+/// While the stream can't connect, fetch what's new the old way at most this often.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(60);
+/// The cloud sends a heartbeat every 25 s; this long without one means the connection is dead.
+const STREAM_SILENCE: Duration = Duration::from_secs(60);
 const PAGE: usize = 200;
 pub const MAX_CHARS: usize = 4_000;
 pub const SPEAKER_PREFIX: &str = "room:";
@@ -70,6 +79,12 @@ fn gate() -> &'static tokio::sync::Mutex<()> {
     &GATE
 }
 
+/// Signalled when links change, so the stream opens when the first room is shared and closes after the last one goes.
+fn links_changed() -> &'static tokio::sync::Notify {
+    static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    &CHANGED
+}
+
 fn update_link(link: &Link) {
     let mut all = load_links();
     match all.iter_mut().find(|l| l.chat_id == link.chat_id) {
@@ -77,12 +92,14 @@ fn update_link(link: &Link) {
         None => all.push(link.clone()),
     }
     save_links(&all);
+    links_changed().notify_one();
 }
 
 fn drop_link(chat_id: &str) {
     let mut all = load_links();
     all.retain(|l| l.chat_id != chat_id);
     save_links(&all);
+    links_changed().notify_one();
 }
 
 // ── The cloud ─────────────────────────────────────────────────────────────
@@ -301,38 +318,9 @@ pub async fn sync_link(cloud: &Cloud, mut link: Link) -> Synced {
         drop_link(&link.chat_id);
         return Synced::ChatDeleted;
     };
-
-    // Up: what we said here.
-    let answering = crate::crewgroup::busy(&chat.id);
-    let (send, skip) = plan_push(&chat.messages, &link.seen, answering, |speaker| {
-        chat.crew_ids.iter().any(|id| id == speaker).then(|| crate::crewstore::get(speaker).map(|m| m.name)).flatten()
-    });
-    link.seen.extend(skip);
-    let mut result = Synced::Ok;
-    for out in send {
-        let body = json!({ "client_id": out.id, "body": out.body, "crew_name": out.crew_name });
-        match cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
-            Ok(v) => {
-                if let Some(me) = v.get("me").and_then(Value::as_str) {
-                    link.me = me.to_string();
-                }
-                link.seen.insert(out.id);
-            }
-            Err(CloudError::Refused(404, _)) => {
-                drop_link(&link.chat_id);
-                add_row(&link.chat_id, "system", "You're no longer in this shared group. New messages stay on this computer.", String::new());
-                return Synced::Gone;
-            }
-            Err(CloudError::Refused(400, _)) => {
-                link.seen.insert(out.id);
-                add_row(&link.chat_id, "system", "A message couldn't be shared with the group.", String::new());
-            }
-            // Offline, signed out or too fast: try again next round, in order.
-            Err(e) => {
-                result = Synced::Failed(e);
-                break;
-            }
-        }
+    let result = push(cloud, &chat, &mut link).await;
+    if result == Synced::Gone {
+        return result;
     }
 
     // Down: what everyone else said.
@@ -354,17 +342,7 @@ pub async fn sync_link(cloud: &Cloud, mut link: Link) -> Synced {
             link.me = me.to_string();
         }
         let msgs: Vec<RoomMessage> = serde_json::from_value(page.get("messages").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-        for m in &msgs {
-            link.after = link.after.max(m.id);
-            let Some((role, speaker)) = incoming_row(m, &link.me, &link.seen) else { continue };
-            let from_person = role == "user" && !speaker.is_empty();
-            if let Some(row) = add_row(&link.chat_id, role, &m.body, speaker) {
-                link.seen.insert(row.id.clone());
-                if from_person && mentions_any(&names, &m.body) {
-                    wake_crew(&chat, &row.id);
-                }
-            }
-        }
+        take(&mut link, &chat, &names, &msgs);
         // Save as we go, so a crash never adds a message twice.
         update_link(&link);
         if msgs.len() < PAGE {
@@ -372,6 +350,79 @@ pub async fn sync_link(cloud: &Cloud, mut link: Link) -> Synced {
         }
     }
     result
+}
+
+/// Add the room's messages to the local chat; ours and ones already here are skipped.
+fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomMessage]) {
+    for m in msgs {
+        if m.id <= link.after {
+            continue;
+        }
+        link.after = m.id;
+        let Some((role, speaker)) = incoming_row(m, &link.me, &link.seen) else { continue };
+        let from_person = role == "user" && !speaker.is_empty();
+        if let Some(row) = add_row(&link.chat_id, role, &m.body, speaker) {
+            link.seen.insert(row.id.clone());
+            if from_person && mentions_any(names, &m.body) {
+                wake_crew(chat, &row.id);
+            }
+        }
+    }
+}
+
+/// Up: post what we said here that the room hasn't got. Ok, Failed (try again later, in order) or Gone.
+async fn push(cloud: &Cloud, chat: &chatstore::Chat, link: &mut Link) -> Synced {
+    let answering = crate::crewgroup::busy(&chat.id);
+    let (send, skip) = plan_push(&chat.messages, &link.seen, answering, |speaker| {
+        chat.crew_ids.iter().any(|id| id == speaker).then(|| crate::crewstore::get(speaker).map(|m| m.name)).flatten()
+    });
+    link.seen.extend(skip);
+    for out in send {
+        let body = json!({ "client_id": out.id, "body": out.body, "crew_name": out.crew_name });
+        match cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
+            Ok(v) => {
+                if let Some(me) = v.get("me").and_then(Value::as_str) {
+                    link.me = me.to_string();
+                }
+                link.seen.insert(out.id);
+            }
+            Err(CloudError::Refused(404, _)) => {
+                drop_link(&link.chat_id);
+                add_row(&link.chat_id, "system", "You're no longer in this shared group. New messages stay on this computer.", String::new());
+                return Synced::Gone;
+            }
+            Err(CloudError::Refused(400, _)) => {
+                link.seen.insert(out.id);
+                add_row(&link.chat_id, "system", "A message couldn't be shared with the group.", String::new());
+            }
+            // Offline, signed out or too fast: try again next round, in order.
+            Err(e) => return Synced::Failed(e),
+        }
+    }
+    Synced::Ok
+}
+
+/// Up, for every shared chat: post anything new. No network unless there's something to send.
+async fn push_all() {
+    if load_links().is_empty() {
+        return;
+    }
+    let Ok(cloud) = Cloud::from_settings() else { return };
+    let _g = gate().lock().await;
+    for mut link in load_links() {
+        let Some(chat) = chatstore::get(&link.chat_id) else {
+            sync_link(&cloud, link).await; // leaves the room
+            continue;
+        };
+        let before = link.seen.len();
+        let result = push(&cloud, &chat, &mut link).await;
+        if result != Synced::Gone && link.seen.len() != before {
+            update_link(&link);
+        }
+        if let Synced::Failed(CloudError::Offline | CloudError::SignedOut) = result {
+            return; // the rest would fail the same way
+        }
+    }
 }
 
 async fn sync_all() {
@@ -390,9 +441,118 @@ async fn sync_all() {
 
 /// Runs for the life of the app.
 pub async fn sync_loop() {
+    tokio::spawn(async {
+        loop {
+            push_all().await;
+            tokio::time::sleep(PUSH_EVERY).await;
+        }
+    });
+    // Catch up on start: the first connection replays everything after the oldest message we have.
+    let mut since = load_links().iter().map(|l| l.after).min().unwrap_or(0);
+    let (mut fails, mut caught_up) = (0usize, None::<std::time::Instant>);
     loop {
-        sync_all().await;
-        tokio::time::sleep(POLL).await;
+        let cloud = match Cloud::from_settings() {
+            Ok(c) if !load_links().is_empty() => c,
+            // No shared rooms, or signed out: no connection at all.
+            _ => {
+                let _ = tokio::time::timeout(Duration::from_secs(30), links_changed().notified()).await;
+                continue;
+            }
+        };
+        let connected = listen(&cloud, &mut since).await;
+        if connected {
+            fails = 0;
+        } else if caught_up.is_none_or(|t| t.elapsed() >= CATCH_UP_EVERY) {
+            sync_all().await;
+            caught_up = Some(std::time::Instant::now());
+        }
+        let wait = BACKOFF[fails.min(BACKOFF.len() - 1)] as f64 * rand::Rng::gen_range(&mut rand::thread_rng(), 0.8..1.2);
+        if !connected {
+            fails += 1;
+        }
+        tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+    }
+}
+
+/// A message event from the cloud's stream.
+#[derive(Deserialize, Debug, PartialEq)]
+pub struct StreamEvent {
+    pub room_id: String,
+    pub message: RoomMessage,
+}
+
+/// One Server-Sent Events block: the `message` event in it, if any. Heartbeats and other events give None.
+pub fn parse_event(block: &str) -> Option<StreamEvent> {
+    let (mut event, mut data) = ("message", String::new());
+    for line in block.lines() {
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => event = value,
+            "data" => {
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                data.push_str(value);
+            }
+            _ => {}
+        }
+    }
+    if event != "message" {
+        return None;
+    }
+    serde_json::from_str(&data).ok()
+}
+
+/// Hold the cloud's stream open and add each message as it comes, moving `since` along
+/// so a reconnect replays only what was missed. Returns whether it connected at all.
+pub async fn listen(cloud: &Cloud, since: &mut i64) -> bool {
+    use futures_util::StreamExt;
+    let resp = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .build()
+        .unwrap_or_default()
+        .get(format!("{}/rooms/stream?since={since}", cloud.base))
+        .bearer_auth(&cloud.token)
+        .header("accept", "text/event-stream")
+        .send()
+        .await;
+    let Ok(resp) = resp.and_then(|r| r.error_for_status()) else { return false };
+    let mut body = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let chunk = tokio::select! {
+            c = tokio::time::timeout(STREAM_SILENCE, body.next()) => c,
+            _ = links_changed().notified() => {
+                if load_links().is_empty() {
+                    return true; // the last shared room went: close the stream
+                }
+                continue;
+            }
+        };
+        // Silent too long, closed by the cloud, or broken: the caller reconnects.
+        let Ok(Some(Ok(bytes))) = chunk else { return true };
+        buf.extend(bytes.iter().filter(|b| **b != b'\r'));
+        while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
+            let block: Vec<u8> = buf.drain(..end + 2).collect();
+            if let Some(ev) = parse_event(&String::from_utf8_lossy(&block)) {
+                *since = (*since).max(ev.message.id);
+                take_event(ev).await;
+            }
+        }
+    }
+}
+
+async fn take_event(ev: StreamEvent) {
+    let _g = gate().lock().await;
+    // A room not shared on this computer (joined elsewhere, or left here) is skipped.
+    let Some(mut link) = load_links().into_iter().find(|l| l.room_id == ev.room_id) else { return };
+    // A deleted chat is handled by the next push round, which leaves the room.
+    let Some(chat) = chatstore::get(&link.chat_id) else { return };
+    let after = link.after;
+    take(&mut link, &chat, &crew_names(&chat), std::slice::from_ref(&ev.message));
+    if link.after != after {
+        update_link(&link);
     }
 }
 
@@ -633,6 +793,15 @@ mod tests {
     }
 
     #[test]
+    fn stream_blocks_parse() {
+        let m = r#"{"room_id":"R1","message":{"id":7,"author_id":"s","author_name":"Sam","crew_name":null,"client_id":"x","body":"hi"}}"#;
+        assert_eq!(parse_event(&format!("event: message\nid: 7\ndata: {m}\n")).map(|e| (e.room_id, e.message.id)), Some(("R1".into(), 7)));
+        assert_eq!(parse_event(&format!("data:{m}")).map(|e| e.message.body), Some("hi".into()));
+        assert_eq!(parse_event(":ping\n"), None);
+        assert_eq!(parse_event(&format!("event: other\ndata: {m}")), None);
+    }
+
+    #[test]
     fn a_missing_room_service_is_not_a_missing_room() {
         assert_eq!(refusal(404, String::new()), CloudError::Unavailable);
         assert_eq!(refusal(404, "room_not_found".into()), CloudError::Refused(404, "room_not_found".into()));
@@ -667,6 +836,10 @@ mod tests {
     struct FakeRoom {
         messages: Vec<Value>,
         joined: bool,
+        /// Message fetches, the polling way.
+        fetches: usize,
+        /// The `since` each stream connection asked for.
+        streams: Vec<i64>,
     }
 
     type Fake = std::sync::Arc<std::sync::Mutex<FakeRoom>>;
@@ -685,7 +858,8 @@ mod tests {
         }
         async fn get_msgs(State(s): State<Fake>, Query(q): Query<std::collections::HashMap<String, String>>) -> Json<Value> {
             let after: i64 = q.get("after").and_then(|a| a.parse().ok()).unwrap_or(0);
-            let s = s.lock().unwrap();
+            let mut s = s.lock().unwrap();
+            s.fetches += 1;
             let msgs: Vec<&Value> = s.messages.iter().filter(|m| m["id"].as_i64().unwrap() > after).collect();
             Json(json!({ "me": "k", "messages": msgs }))
         }
@@ -693,7 +867,19 @@ mod tests {
             s.lock().unwrap().joined = true;
             Json(json!({ "me": "k", "room": { "id": "R1", "title": "Trip" } }))
         }
+        // Replays what's newer than `since`, with a heartbeat, then ends, as the real one does after a while.
+        async fn stream(State(s): State<Fake>, Query(q): Query<std::collections::HashMap<String, String>>) -> Response {
+            let since: i64 = q.get("since").and_then(|a| a.parse().ok()).unwrap_or(0);
+            let mut s = s.lock().unwrap();
+            s.streams.push(since);
+            let mut body = String::from(":ping\n\n");
+            for m in s.messages.iter().filter(|m| m["id"].as_i64().unwrap() > since) {
+                body += &format!("event: message\r\nid: {}\r\ndata: {}\r\n\r\n", m["id"], json!({ "room_id": "R1", "message": m }));
+            }
+            ([("content-type", "text/event-stream")], body).into_response()
+        }
         let app = Router::new()
+            .route("/api/rooms/stream", get(stream))
             .route("/api/rooms/join", post(join))
             .route("/api/rooms/R1/messages", get(get_msgs).post(post_msg))
             .with_state(state);
@@ -746,6 +932,24 @@ mod tests {
         sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
         let last = chatstore::get(&chat_id).unwrap().messages.last().cloned().unwrap();
         assert_eq!((chatstore::content_to_text(&last.content), last.speaker), ("see you".into(), "room:Sam".into()));
+
+        // Sam again, while we listen: it comes over the stream, with no fetch.
+        state.lock().unwrap().messages.push(json!({ "id": 5, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x4", "body": "on my way" }));
+        let fetches = state.lock().unwrap().fetches;
+        let mut since = 3;
+        assert!(listen(&cloud, &mut since).await);
+        assert_eq!(state.lock().unwrap().fetches, fetches);
+        let texts = |id: &str| chatstore::get(id).unwrap().messages.iter().map(|m| chatstore::content_to_text(&m.content)).collect::<Vec<_>>();
+        assert_eq!(texts(&chat_id).last().map(String::as_str), Some("on my way"));
+        assert_eq!(texts(&chat_id).len(), 5, "the replayed id 4 isn't added twice");
+        assert_eq!(since, 5);
+
+        // Reconnecting asks only for what came after the last one we got.
+        state.lock().unwrap().messages.push(json!({ "id": 6, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x5", "body": "missed it?" }));
+        assert!(listen(&cloud, &mut since).await);
+        assert_eq!(state.lock().unwrap().streams, vec![3, 5]);
+        assert_eq!(texts(&chat_id)[4..], ["on my way".to_string(), "missed it?".to_string()]);
+        assert_eq!(state.lock().unwrap().fetches, fetches);
 
         // Deleting the chat here leaves the room and drops the link.
         chatstore::delete(&chat_id);

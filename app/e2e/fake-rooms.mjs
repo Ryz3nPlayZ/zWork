@@ -4,13 +4,24 @@
 // /api/rooms/* here. A bearer token is a person: "e2e-sam" is Sam, "e2e-kim"
 // is Kim, and so on (the word after "e2e-", capitalised).
 // POST /__e2e/rooms {"on": false} answers every room call with a bare 404, as
-// a cloud without the relay deployed does.
+// a cloud without the relay deployed does; "reset": true also empties it and
+// drops open streams; "streams": false drops them and refuses new ones (503)
+// until "streams": true, as when the connection is lost. GET /__e2e/rooms counts what the backend did: streams
+// open now, streams opened, and message fetches (polling) per person.
+// GET /api/rooms/stream?since=<id> pushes each new message as an SSE event,
+// after replaying the ones newer than `since`, like the real relay.
 import { randomUUID } from "node:crypto";
 
 export function roomsFake() {
   let on = true;
   let rooms = new Map();
   let nextMessage = 1;
+  let streams = new Set();
+  let opened = 0;
+  let streamsOn = true;
+  let refused = 0;
+  let fetches = {};
+  const push = (res, room, msg) => res.write(`event: message\nid: ${msg.id}\ndata: ${JSON.stringify({ room_id: room.id, message: msg })}\n\n`);
   const person = (req) => {
     const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
     const word = token.match(/^e2e-(\w+)$/)?.[1];
@@ -30,8 +41,23 @@ export function roomsFake() {
     if (req.method === "POST" && url.pathname === "/__e2e/rooms") {
       const b = JSON.parse(body || "{}");
       on = b.on !== false;
-      if (b.reset) rooms = new Map();
+      if (b.streams !== undefined) streamsOn = b.streams;
+      if (b.reset || b.streams === false) {
+        for (const s of streams) s.res.end();
+        streams = new Set();
+      }
+      if (b.reset) {
+        rooms = new Map();
+        fetches = {};
+        opened = 0;
+        refused = 0;
+        streamsOn = true;
+      }
       send(res, 200, { ok: true, on });
+      return true;
+    }
+    if (req.method === "GET" && url.pathname === "/__e2e/rooms") {
+      send(res, 200, { open: streams.size, opened, refused, fetches });
       return true;
     }
     const m = url.pathname.match(/^\/api\/rooms(?:\/([^/]+))?(?:\/(\w+))?(?:\/([^/]+))?$/);
@@ -50,6 +76,20 @@ export function roomsFake() {
       const room = { id: randomUUID(), title: (b.title || "").trim() || "Group chat", owner: me.id, members: new Map([[me.id, me]]), messages: [], invites: new Set() };
       rooms.set(room.id, room);
       return ok("room", view(room)), true;
+    }
+    if (id === "stream" && !part && req.method === "GET") {
+      if (!streamsOn) return refused++, send(res, 503, { error: "unavailable" }), true;
+      const since = Number(req.headers["last-event-id"] || url.searchParams.get("since") || 0);
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.write(":ok\n\n");
+      const mine = [...rooms.values()].filter((r) => r.members.has(me.id));
+      const missed = mine.flatMap((r) => r.messages.filter((x) => x.id > since).map((x) => [r, x])).sort((a, b) => a[1].id - b[1].id);
+      for (const [r, x] of missed) push(res, r, x);
+      const s = { res, me: me.id };
+      streams.add(s);
+      opened++;
+      res.on("close", () => streams.delete(s));
+      return true;
     }
     if (!id && req.method === "GET") return ok("rooms", [...rooms.values()].filter((r) => r.members.has(me.id)).map(view)), true;
     if (id === "join" && req.method === "POST") {
@@ -73,6 +113,7 @@ export function roomsFake() {
     }
     if (part === "messages" && req.method === "GET") {
       const after = Number(url.searchParams.get("after") || 0);
+      fetches[me.id] = (fetches[me.id] || 0) + 1;
       return ok("messages", room.messages.filter((x) => x.id > after)), true;
     }
     if (part === "messages" && req.method === "POST") {
@@ -80,6 +121,7 @@ export function roomsFake() {
       if (!msg) {
         msg = { id: nextMessage++, author_id: me.id, author_name: me.name, crew_name: b.crew_name ?? null, client_id: b.client_id, body: b.body, created_at: new Date().toISOString() };
         room.messages.push(msg);
+        for (const s of streams) if (room.members.has(s.me)) push(s.res, room, msg);
       }
       return ok("message", msg), true;
     }

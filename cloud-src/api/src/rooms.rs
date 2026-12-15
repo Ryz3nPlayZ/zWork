@@ -10,12 +10,18 @@
 use axum::{
     extract::{Json, Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
+use std::sync::OnceLock;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use uuid::Uuid;
 
 use super::{ensure_gateway_access, resolve_app_user, AppState};
@@ -28,6 +34,10 @@ pub const MAX_CLIENT_ID_CHARS: usize = 100;
 /// Messages one person may post in one room per minute (their crew's replies included).
 pub const MAX_POSTS_PER_MINUTE: i64 = 30;
 pub const MAX_OPEN_INVITES: i64 = 20;
+/// The stream sends a comment this often so proxies keep it open...
+pub const STREAM_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(25);
+/// ...and ends after this long; the app reconnects with the last id it got.
+pub const STREAM_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 pub const MAX_ROOMS_CREATED: i64 = 50;
 pub const INVITE_DAYS: i64 = 7;
 const PAGE: i64 = 200;
@@ -479,7 +489,68 @@ pub async fn post_message(
     .bind(body)
     .execute(db)
     .await?;
+    let _ = posted().send(room);
     find_message(db, room, user, client_id).await?.ok_or(RoomError::Db)
+}
+
+// ── Push: one stream per signed-in app, for all its rooms ─────────────────
+
+/// Wakes open streams when a room gets a message.
+// shortcut: in-process, as there is one API container; with more, wake through Postgres LISTEN/NOTIFY.
+fn posted() -> &'static broadcast::Sender<Uuid> {
+    static TX: OnceLock<broadcast::Sender<Uuid>> = OnceLock::new();
+    TX.get_or_init(|| broadcast::channel(256).0)
+}
+
+/// Messages newer than `since` in every room this person is in, oldest first.
+/// Message ids are global, so one number covers all rooms.
+pub async fn messages_since(db: &PgPool, user: &str, since: i64, limit: i64) -> Result<Vec<(Uuid, Message)>, RoomError> {
+    let rows = sqlx::query(&format!(
+        "SELECT m.room_id, {MESSAGE_COLUMNS} FROM chat_room_messages m
+         JOIN chat_room_members r ON r.room_id = m.room_id AND r.user_id = $1
+         LEFT JOIN app_users u ON u.user_id = m.author_id
+         WHERE m.id > $2 ORDER BY m.id LIMIT $3"
+    ))
+    .bind(user)
+    .bind(since)
+    .bind(limit.clamp(1, PAGE))
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(|r| (r.get("room_id"), message_from(r))).collect())
+}
+
+/// Everything newer than `since` first, then each new message as it's posted,
+/// until `STREAM_LIFETIME` is up or the reader goes away.
+pub fn message_stream(db: PgPool, user: String, mut since: i64) -> ReceiverStream<(Uuid, Message)> {
+    // Subscribe before the first read, so nothing posted in between is missed.
+    let mut woken = posted().subscribe();
+    let (tx, rx) = mpsc::channel(PAGE as usize);
+    tokio::spawn(async move {
+        let end = tokio::time::sleep(STREAM_LIFETIME);
+        tokio::pin!(end);
+        loop {
+            loop {
+                let Ok(page) = messages_since(&db, &user, since, PAGE).await else { return };
+                let full = page.len() == PAGE as usize;
+                for item in page {
+                    since = item.1.id;
+                    if tx.send(item).await.is_err() {
+                        return;
+                    }
+                }
+                if !full {
+                    break;
+                }
+            }
+            // shortcut: every post wakes every stream for one indexed query; fine for now, filter by member if streams pile up.
+            tokio::select! {
+                _ = &mut end => return,
+                _ = tx.closed() => return,
+                r = woken.recv() => if let Err(broadcast::error::RecvError::Closed) = r { return },
+            }
+        }
+    });
+    ReceiverStream::new(rx)
 }
 
 // ── HTTP ──────────────────────────────────────────────────────────────────
@@ -597,6 +668,22 @@ pub async fn http_post(
 ) -> Response {
     let me = me!(state, headers);
     reply(&me, post_message(&state.db, room, &me, &b.client_id, &b.body, b.crew_name.as_deref()).await, "message")
+}
+
+#[derive(Deserialize)]
+pub struct StreamQuery {
+    since: Option<i64>,
+}
+
+/// `GET /api/rooms/stream?since=<id>` (or `Last-Event-ID`): Server-Sent Events,
+/// one `message` event per message in any of your rooms, `{ room_id, message }`.
+pub async fn http_stream(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<StreamQuery>) -> Response {
+    let me = me!(state, headers);
+    let last_id = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+    let events = message_stream(state.db.clone(), me, last_id.or(q.since).unwrap_or(0)).map(|(room_id, message)| {
+        Event::default().id(message.id.to_string()).event("message").json_data(json!({ "room_id": room_id, "message": message }))
+    });
+    Sse::new(events).keep_alive(KeepAlive::new().interval(STREAM_HEARTBEAT).text("ping")).into_response()
 }
 
 #[cfg(test)]
@@ -777,6 +864,31 @@ mod tests {
         let old = create_invite_at(&db, room.id, &owner, Utc::now() - Duration::minutes(1)).await;
         let late = person(&db, "Late").await;
         assert_eq!(join(&db, &old, &late).await.unwrap_err(), RoomError::InviteDead);
+    }
+
+    #[tokio::test]
+    async fn the_stream_replays_then_pushes_only_your_rooms() {
+        let Some(db) = test_db().await else { return eprintln!("skipped: ZWORK_TEST_DATABASE_URL not set") };
+        let (sam, kim) = (person(&db, "Sam").await, person(&db, "Kim").await);
+        let ours = create_room(&db, &sam, None).await.unwrap();
+        join(&db, &create_invite(&db, ours.id, &sam).await.unwrap().code, &kim).await.unwrap();
+        let theirs = create_room(&db, &sam, None).await.unwrap();
+        let seen = post_message(&db, ours.id, &sam, "a", "seen already", None).await.unwrap();
+        let missed = post_message(&db, ours.id, &sam, "b", "sent while Kim was away", None).await.unwrap();
+        post_message(&db, theirs.id, &sam, "c", "not Kim's room", None).await.unwrap();
+
+        // Reconnecting with the last id seen replays only what came after, in Kim's rooms.
+        let mut stream = message_stream(db.clone(), kim.clone(), seen.id);
+        assert_eq!(next_event(&mut stream).await, (ours.id, missed.clone()));
+
+        // A new post arrives on the open stream; nobody asks for it.
+        post_message(&db, theirs.id, &sam, "d", "still not Kim's", None).await.unwrap();
+        let live = post_message(&db, ours.id, &sam, "e", "live", None).await.unwrap();
+        assert_eq!(next_event(&mut stream).await, (ours.id, live));
+    }
+
+    async fn next_event(s: &mut ReceiverStream<(Uuid, Message)>) -> (Uuid, Message) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), s.next()).await.expect("an event in time").expect("stream open")
     }
 
     async fn create_invite_at(db: &PgPool, room: Uuid, by: &str, expires_at: DateTime<Utc>) -> String {
