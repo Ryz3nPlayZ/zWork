@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Users } from "lucide-react";
 import type { ScheduledTask } from "../../lib/api";
 import type { CalendarEvent } from "../../lib/store";
@@ -38,11 +38,17 @@ export function WeekView({
   events,
   onOpenTask,
   onStartChat,
+  embedded = false,
+  actions,
 }: {
   tasks: ScheduledTask[];
   events: CalendarEvent[];
   onOpenTask: (t: ScheduledTask) => void;
   onStartChat: () => void;
+  /** Inside a Home block: no frame of its own, and an empty week still shows. */
+  embedded?: boolean;
+  /** Extra buttons before "Today" in the toolbar. */
+  actions?: ReactNode;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
@@ -60,7 +66,7 @@ export function WeekView({
   const byEmail = tasks.filter((t) => t.enabled && t.trigger_type === "email").length;
   const paused = tasks.filter((t) => !t.enabled).length;
 
-  if (!onClock && events.length === 0) {
+  if (!embedded && !onClock && events.length === 0) {
     return (
       <EmptyState
         compact
@@ -75,6 +81,7 @@ export function WeekView({
   const notes = [
     byEmail > 0 && (byEmail === 1 ? "1 task runs when an email arrives, so it isn't on the calendar." : `${byEmail} tasks run when an email arrives, so they aren't on the calendar.`),
     paused > 0 && (paused === 1 ? "1 paused task isn't shown." : `${paused} paused tasks aren't shown.`),
+    embedded && days.every((d) => d.length === 0) && "Nothing planned this week yet.",
   ].filter(Boolean);
 
   return (
@@ -83,7 +90,8 @@ export function WeekView({
         <h2 className="text-[13px] font-semibold tabular-nums text-ink" aria-live="polite">
           {rangeFormat.formatRange(weekStart, addDays(weekStart, 6))}
         </h2>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {actions}
           <Button disabled={weekStart.getTime() === thisWeek} onClick={() => setWeekStart(new Date(thisWeek))}>
             Today
           </Button>
@@ -94,7 +102,7 @@ export function WeekView({
 
       <div
         className={cn(
-          "overflow-hidden rounded-2xl border border-line bg-paper",
+          embedded ? "overflow-hidden rounded-xl border border-line-soft bg-paper" : "overflow-hidden rounded-2xl border border-line bg-paper",
           wide ? "grid grid-cols-7 divide-x divide-line-soft" : "divide-y divide-line-soft",
         )}
       >
@@ -110,12 +118,12 @@ export function WeekView({
               className={cn(
                 "min-w-0",
                 isToday && "bg-paper-raised",
-                wide ? "flex min-h-[220px] flex-col px-1.5 pb-2 pt-2.5" : "flex gap-3 px-3 py-2.5",
+                wide ? cn("flex flex-col px-1.5 pb-2 pt-2.5", embedded ? "min-h-[132px]" : "min-h-[220px]") : "flex gap-3 px-3 py-2.5",
               )}
             >
               <DayLabel day={day} isToday={isToday} wide={wide} />
               <ul className={cn("flex min-w-0 flex-1 flex-col gap-0.5", wide && "mt-2")}>
-                {items.length === 0 && !wide && <li className="px-2 py-1 text-[12px] text-ink-muted">Nothing scheduled</li>}
+                {items.length === 0 && !wide && <li className="px-2 py-1 text-[12px] text-ink-soft">Nothing scheduled</li>}
                 {items.map((item, j) => (
                   <li key={item.key}>
                     {j === upcoming && <NowLine />}
@@ -133,7 +141,7 @@ export function WeekView({
         })}
       </div>
 
-      {notes.length > 0 && <p className="mt-2.5 text-[12px] text-ink-muted">{notes.join(" ")}</p>}
+      {notes.length > 0 && <p className="mt-2.5 text-[12px] text-ink-soft">{notes.join(" ")}</p>}
     </div>
   );
 }
@@ -172,11 +180,11 @@ function Item({ item, onOpenTask }: { item: WeekItem; onOpenTask: (t: ScheduledT
   const title = item.kind === "meeting" ? item.event.title : item.task.title;
   const body = (
     <>
-      <span className="flex min-w-0 items-center gap-1 text-[11.5px] tabular-nums text-ink-muted">
+      <span className="flex min-w-0 items-center gap-1 text-[11.5px] tabular-nums text-ink-soft">
         {item.kind === "meeting" && <Users className="h-3 w-3 shrink-0" aria-label="Meeting" role="img" />}
         <span className="truncate">{time}</span>
       </span>
-      <span className={cn("line-clamp-2 break-words text-[12.5px] leading-snug", item.past ? "text-ink-muted" : "text-ink")}>
+      <span className={cn("line-clamp-2 break-words text-[12.5px] leading-snug", item.past ? "text-ink-soft" : "text-ink")}>
         {title}
       </span>
     </>

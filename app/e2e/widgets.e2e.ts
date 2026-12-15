@@ -29,7 +29,7 @@ async function makeWidgets(page: Page) {
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true }).click();
 }
 
-const card = (page: Page, title: string) => page.locator("li", { has: page.locator(`iframe[title="${title}"]`) });
+const card = (page: Page, title: string) => page.locator("[data-block]", { has: page.locator(`iframe[title="${title}"]`) });
 const frame = (page: Page, title: string) => page.frameLocator(`iframe[title="${title}"]`);
 
 /** The colour a CSS colour value paints, as sRGB, by drawing it (color-mix computes to oklab). */
@@ -93,12 +93,12 @@ for (const dark of [false, true]) {
     const market = frame(page, "Market Watch");
     await expect(market.locator("li")).toHaveCount(5);
     await frame(page, "Daily Habits").getByText("Read 30 min").click();
-    await page.getByRole("heading", { name: /Your widgets/ }).scrollIntoViewIfNeeded();
+    await card(page, "Clock & World Times").scrollIntoViewIfNeeded();
 
     for (const width of [1280, 760]) {
       await page.setViewportSize({ width, height: 900 });
       await page.waitForTimeout(400); // frames re-report their height
-      await page.getByRole("heading", { name: /Your widgets/ }).evaluate((h) => h.scrollIntoView({ block: "start" }));
+      await card(page, "Clock & World Times").evaluate((h) => h.scrollIntoView({ block: "start" }));
       await shot(page, testInfo, `home-widgets-${dark ? "dark" : "light"}-${width}`);
       await expectHouseStyle(page, market);
     }
