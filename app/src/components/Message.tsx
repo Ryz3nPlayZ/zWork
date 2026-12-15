@@ -43,7 +43,7 @@ import { cardsIn, isCardPart } from "../lib/cards";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { AttachmentChip } from "./AttachmentChip";
 import { Lightbox } from "./Lightbox";
-import { memberInk, parseMentions, splitBubbles, type GroupSlot } from "./crew/groupThread";
+import { memberInk, parseMentions, splitBubbles, type GroupSlot } from "./crew/groupChat";
 
 const safeDecode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 // A Windows drive path as markdown hands it over: C:/… or C:\… (the backslash arrives as %5C).
