@@ -53,7 +53,7 @@ export function ChartTooltip({
 }) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="pointer-events-none min-w-[120px] rounded-xl border border-line bg-paper px-3 py-2 text-[12px] shadow-md">
+    <div role="tooltip" className="pointer-events-none min-w-[120px] rounded-xl border border-line bg-paper px-3 py-2 text-[12px] shadow-md">
       {label !== undefined && label !== "" && (
         <div className="mb-1.5 border-b border-line pb-1 font-medium text-ink">
           {labelFormatter ? labelFormatter(label) : label}
