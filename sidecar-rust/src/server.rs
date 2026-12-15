@@ -679,6 +679,7 @@ pub struct SettingsPatch {
     pub telemetry_enabled: Option<bool>,
     pub error_reports_enabled: Option<bool>,
     pub learn_from_runs: Option<bool>,
+    pub privacy_mask: Option<bool>,
     pub telegram_chat_id: Option<String>,
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
     /// The sidecar uses it to enforce the free-tier scheduled-task cap.
@@ -727,6 +728,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(on) = patch.learn_from_runs {
         s.learn_from_runs = on;
     }
+    if let Some(on) = patch.privacy_mask {
+        s.privacy_mask = on;
+    }
     if let Some(chat_id) = patch.telegram_chat_id {
         s.telegram_chat_id = chat_id;
     }
@@ -758,6 +762,7 @@ pub struct SettingsPublic {
     pub telemetry_enabled: bool,
     pub error_reports_enabled: bool,
     pub learn_from_runs: bool,
+    pub privacy_mask: bool,
     pub api_keys: HashMap<String, String>,
     pub provider_config: HashMap<String, HashMap<String, String>>,
     pub custom_models: Vec<settings::CustomModel>,

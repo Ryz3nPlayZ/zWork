@@ -1281,6 +1281,7 @@ type SaveSettings = (patch: {
   telemetry_enabled?: boolean;
   error_reports_enabled?: boolean;
   learn_from_runs?: boolean;
+  privacy_mask?: boolean;
 }) => Promise<void>;
 
 type SettingsValue = ReturnType<typeof useApp.getState>["settings"];
@@ -2034,6 +2035,8 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
   useEffect(() => setTelemetryEnabled(!!settings?.telemetry_enabled), [settings?.telemetry_enabled]);
   const [errorReports, setErrorReports] = useState(settings?.error_reports_enabled !== false);
   useEffect(() => setErrorReports(settings?.error_reports_enabled !== false), [settings?.error_reports_enabled]);
+  const [privacyMask, setPrivacyMask] = useState(settings?.privacy_mask !== false);
+  useEffect(() => setPrivacyMask(settings?.privacy_mask !== false), [settings?.privacy_mask]);
   const [cleared, setCleared] = useState<"done" | "failed" | null>(null);
 
   const clearCache = () => {
@@ -2081,6 +2084,20 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
               void onSave({ error_reports_enabled: next });
             }}
             label="Send error reports"
+          />
+        </Row>
+        <Row
+          label="Hide keys and card numbers from AI models"
+          hint="Before a message leaves this computer, zWork swaps API keys, access tokens, card numbers and social security numbers for stand-ins like [[card-1]], then puts the real ones back in the reply. zWork can still use them for you. The AI company never sees them."
+        >
+          <Switch
+            checked={privacyMask}
+            onChange={() => {
+              const next = !privacyMask;
+              setPrivacyMask(next);
+              void onSave({ privacy_mask: next });
+            }}
+            label="Hide keys and card numbers from AI models"
           />
         </Row>
         <LearnRows on={!!settings?.learn_from_runs} onSave={onSave} />

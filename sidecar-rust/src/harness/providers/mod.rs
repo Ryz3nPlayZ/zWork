@@ -13,8 +13,17 @@ use super::types::{
     TranscriptContext,
 };
 
-/// Dispatch on `model.api`.
-pub fn stream(model: Model, context: TranscriptContext, options: StreamOptions) -> AssistantMessageEventStream {
+/// Dispatch on `model.api`. Keys, card numbers and ID numbers in the context
+/// are swapped for placeholders first and put back in the reply
+/// (`privacy_mask`), so the provider never sees them.
+pub fn stream(model: Model, mut context: TranscriptContext, options: StreamOptions) -> AssistantMessageEventStream {
+    match super::privacy_mask::apply(&mut context, options.api_key.as_deref()) {
+        Some(mask) => mask.unmask_stream(dispatch(model, context, options)),
+        None => dispatch(model, context, options),
+    }
+}
+
+fn dispatch(model: Model, context: TranscriptContext, options: StreamOptions) -> AssistantMessageEventStream {
     match model.api {
         Api::OpenAICompletions => openai_completions::stream(model, context, options),
         Api::OpenAIResponses => openai_responses::stream(model, context, options),

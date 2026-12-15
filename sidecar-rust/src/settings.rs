@@ -55,6 +55,10 @@ pub struct Settings {
     /// Learn from chats that went well (Settings → Privacy, `lessons.rs`).
     #[serde(default)]
     pub learn_from_runs: bool,
+    /// Hide keys, card numbers and ID numbers from AI providers
+    /// (Settings → Privacy, `harness/privacy_mask.rs`).
+    #[serde(default = "default_true")]
+    pub privacy_mask: bool,
     #[serde(default)]
     pub custom_models: Vec<CustomModel>,
     /// Model ids to answer with, in order, when the chosen model's provider
@@ -176,6 +180,7 @@ impl Default for Settings {
             telemetry_install_id: String::new(),
             error_reports_enabled: true,
             learn_from_runs: false,
+            privacy_mask: true,
             custom_models: Vec::new(),
             backup_models: Vec::new(),
             telegram_chat_id: String::new(),
@@ -209,6 +214,7 @@ pub fn load() -> Settings {
     
     let loaded_keys = secretstore::load_api_keys(&credential_names);
     data.api_keys = loaded_keys.clone();
+    crate::harness::privacy_mask::configure(data.privacy_mask, data.api_keys.values().cloned());
     
     // Save masked settings back to disk if raw keys were present in the loaded JSON
     let mut needs_rewrite = false;
@@ -235,6 +241,7 @@ pub fn save(settings: &mut Settings) {
     if (settings.telemetry_enabled || settings.error_reports_enabled) && settings.telemetry_install_id.is_empty() {
         settings.telemetry_install_id = Uuid::new_v4().simple().to_string();
     }
+    crate::harness::privacy_mask::configure(settings.privacy_mask, settings.api_keys.values().cloned());
 
     // Persist api_keys to secret store and write empty strings to JSON as presence markers
     let mut placeholders = HashMap::new();
@@ -281,6 +288,7 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
         telemetry_enabled: s.telemetry_enabled,
         error_reports_enabled: s.error_reports_enabled,
         learn_from_runs: s.learn_from_runs,
+        privacy_mask: s.privacy_mask,
         api_keys: s.api_keys.iter()
             .filter(|(_, v)| !v.is_empty())
             .map(|(k, v)| (k.clone(), mask(v)))

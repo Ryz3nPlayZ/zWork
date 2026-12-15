@@ -329,6 +329,8 @@ export interface SettingsPublic {
   error_reports_enabled?: boolean;
   /** Save short notes of what worked in chats that went well, and reuse them on similar requests. */
   learn_from_runs?: boolean;
+  /** Swap keys, card numbers and ID numbers for placeholders before a request leaves the computer. On by default. */
+  privacy_mask?: boolean;
   api_keys: Record<string, string>;
   provider_config: Record<string, Record<string, string>>;
   custom_models: CustomModel[];
@@ -1445,6 +1447,7 @@ export const api = {
     telemetry_enabled: boolean;
     error_reports_enabled: boolean;
     learn_from_runs: boolean;
+    privacy_mask: boolean;
     profile: SettingsProfile;
     monthly_limit_usd: number;
   }>) =>
