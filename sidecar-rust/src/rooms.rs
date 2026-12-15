@@ -269,6 +269,7 @@ fn add_row(chat_id: &str, role: &str, text: &str, speaker: String) -> Option<Cha
         activities: Vec::new(),
         tool_trace: Vec::new(),
         usage: None,
+        spend: None,
         speaker,
     };
     chat.messages.push(row.clone());
@@ -585,6 +586,7 @@ mod tests {
             activities: Vec::new(),
             tool_trace: Vec::new(),
             usage: None,
+            spend: None,
             speaker: speaker.into(),
         }
     }

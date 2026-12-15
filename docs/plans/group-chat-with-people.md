@@ -96,24 +96,31 @@ Two people plus crew, text only, invite by link.
    `/api/rooms`, `/api/rooms/:chat_id/leave`, and a 3 s sync loop that mirrors
    the room into the local group chat and posts local messages and finished
    crew replies up. It lives in its own files, outside #475's.
-3. UI (next PR, after #475 lands): Share button with copy-link, "Join a group"
-   field, people's messages with their name, "(Sam's crew)" labels. Until then
-   the sidecar routes are there but no screen calls them.
+3. UI (this PR, on top of #475): the group members sheet has a People
+   section (Invite people with copy-link, the list of people, Leave group
+   behind a confirm), Crew has "Join a group" (paste the link), and people's
+   messages show with their name, an initials avatar and "(Kim's crew)" labels
+   for their crew. If the relay isn't deployed (a bare 404) the app says
+   "Group chats with other people aren't switched on yet" and crew group chats
+   work as before. `ZWORK_ROOMS_API_BASE` points the sidecar at a test relay.
 
-Not in v1: files and images, reactions, edits and deletes, read receipts,
-typing indicators, push notifications, email invites, blocking.
+Not in v1: files and images, reactions, edits and deletes, read receipts and
+typing indicators for people (crew have them since #475), push notifications, email invites, blocking.
 
-## 7. Owner decisions
+## 7. Decisions (picked for v1, closest to iMessage/WhatsApp)
 
-| # | Decision | Recommended default |
+The owner asked for the simplest choice that feels like a normal group chat.
+These are the picks this PR ships; any of them can change later.
+
+| # | Decision | Picked |
 | --- | --- | --- |
 | D1 | Invite method for v1 | Link only. Email/username invites in v2 |
-| D2 | Who can make invite links | Any member |
+| D2 | Who can make invite links | Any member, like WhatsApp groups with default settings |
 | D3 | Room size | 8 people (crew members don't count) |
-| D4 | Whose crew answers another person's message | Only crew that person @mentions |
+| D4 | Whose crew answers another person's message | Only crew that person @mentions, so two crews never pile on |
 | D5 | Free-plan access | Free users can create and join rooms; crew replies spend the crew owner's normal allowance |
 | D6 | Message retention | Kept while the room exists; deleted with the room. No server-side expiry in v1 |
 | D7 | Sync transport | Polling every 3 s; SSE when needed |
-| D8 | Link domain | `tryzwork.app/join/<code>` page that opens the app, with the code shown to paste as a fallback |
-| D9 | Cloud deploy | Needs the owner's yes; the new tables are created on startup like the existing ones |
-| D10 | End-to-end encryption | Not in v1 (the server can read room text, like most chat apps). Say so in the Share dialog |
+| D8 | Link | `https://tryzwork.app/join/<code>`, valid 7 days. v1 joins by pasting the link into Crew → Join a group; the web page that opens the app is not built yet |
+| D9 | Cloud deploy | Needs the owner's yes; the tables are created on startup by `rooms::ensure_tables` |
+| D10 | End-to-end encryption | Not in v1 (the server can read room text, like most chat apps). The People section says so |
