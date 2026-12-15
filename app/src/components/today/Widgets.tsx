@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LayoutGrid, Pencil, Plus, X } from "lucide-react";
 import { api, type HomeWidget } from "../../lib/api";
 import { useApp } from "../../lib/store";
+import { useResolvedTheme } from "../../lib/theme";
+import interFont from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import { Button, RowIconButton, SectionHeading } from "../page/Page";
 
 /** Opens a new chat with the request started, so the user only adds the words. */
@@ -16,12 +18,30 @@ type BridgeMsg =
   | { zwork: 1; type: "save"; state: unknown }
   | { zwork: 1; type: "quotes"; id: number; symbols: unknown };
 
+/** Tokens a widget page's house style reads (sidecar widgets.rs HOUSE_CSS). */
+const TOKENS = ["paper", "paper-raised", "paper-sunken", "ink", "ink-soft", "ink-muted", "ink-faint", "line", "line-soft", "line-strong", "accent", "success", "warning", "error", "info"];
+
+// The app's font, as bytes: a widget page may not fetch anything, so it gets them by message.
+let fontBytes: Promise<ArrayBuffer | null> | null = null;
+const loadFont = () => (fontBytes ??= fetch(interFont).then((r) => r.arrayBuffer(), () => null));
+
+/** Sends the app's current colours (any scheme, light or dark) and font into a widget frame. */
+async function sendTheme(frame: HTMLIFrameElement) {
+  const css = getComputedStyle(document.documentElement);
+  const tokens = Object.fromEntries(TOKENS.map((t) => [t, css.getPropertyValue(`--${t}`).trim()]));
+  const dark = document.documentElement.classList.contains("dark");
+  frame.contentWindow?.postMessage({ zwork: 1, type: "theme", dark, tokens, font: await loadFont() }, "*");
+}
+
 /** The user's own widgets on Home, made and changed from chat. */
 export function Widgets() {
   const [widgets, setWidgets] = useState<HomeWidget[] | null>(null);
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [confirming, setConfirming] = useState<string | null>(null);
   const frames = useRef(new Map<string, HTMLIFrameElement>());
+  // The frame matches the app's theme, which may differ from the OS one; a
+  // mismatch would paint the frame an opaque white or black.
+  const scheme = useResolvedTheme();
 
   const load = useCallback(() => {
     api.listWidgets().then((r) => setWidgets(r.widgets), () => setWidgets((w) => w ?? []));
@@ -55,15 +75,18 @@ export function Widgets() {
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
+  // A colour scheme change keeps light/dark but swaps every token.
+  useEffect(() => {
+    const obs = new MutationObserver(() => frames.current.forEach((f) => void sendTheme(f)));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+    return () => obs.disconnect();
+  }, []);
+
   async function remove(id: string) {
     setConfirming(null);
     await api.deleteWidget(id);
     load();
   }
-
-  // The frame matches the app's theme, which may differ from the OS one; a
-  // mismatch would paint the frame an opaque white or black.
-  const scheme = getComputedStyle(document.documentElement).colorScheme.includes("dark") ? "dark" : "light";
 
   if (widgets === null) return null;
 
@@ -92,7 +115,7 @@ export function Widgets() {
           </Button>
         </div>
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2">
+        <ul className="grid items-start gap-3 sm:grid-cols-2">
           {widgets.map((w) => (
             <li key={w.id} className="group overflow-hidden rounded-2xl border border-line bg-paper-raised">
               <div className="flex items-center gap-1 py-1.5 pl-3.5 pr-1.5">
@@ -124,6 +147,7 @@ export function Widgets() {
                 src={api.widgetPageUrl(w.id, w.updated_at, scheme)}
                 // No allow-same-origin: the page can't reach the app, the sidecar or the user's data.
                 sandbox="allow-scripts"
+                onLoad={(e) => void sendTheme(e.currentTarget)}
                 className="block w-full border-0"
                 style={{ height: heights[w.id] ?? 160, colorScheme: scheme }}
               />
