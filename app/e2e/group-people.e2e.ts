@@ -2,7 +2,8 @@
 // it talks to zWork Cloud. You are Sam (token "e2e-sam"); the test plays Kim by calling the relay with "e2e-kim".
 // Covered: invite people from a crew group, Kim joins and writes, it shows with her name and initials, your reply
 // reaches her; joining someone else's group by pasting their link; a dead link; leaving; and the relay not being
-// switched on yet (the cloud as it is today), which must say so plainly.
+// switched on yet (the cloud as it is today), which must say so plainly. Messages come down one open stream (push,
+// not polling); none is open without a shared group, and a dropped connection catches up when it's back.
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
 import { openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
@@ -21,6 +22,8 @@ const NAME = "Maxine Ops";
 const as = (who: string) => ({ authorization: `Bearer e2e-${who}` });
 const signIn = (request: APIRequestContext, token: string) => request.put(`${backend}/api/settings`, { headers, data: { api_keys: { zwork_router: token } } });
 const relayOn = (request: APIRequestContext, on: boolean) => request.post(`${relay}/__e2e/rooms`, { data: { on, reset: true } });
+type Stats = { open: number; opened: number; refused: number; fetches: Record<string, number> };
+const stats = async (request: APIRequestContext) => (await (await request.get(`${relay}/__e2e/rooms`)).json()) as Stats;
 
 async function kim<T>(request: APIRequestContext, method: "get" | "post", path: string, data?: object): Promise<T> {
   const res = await request[method](`${relay}/api/rooms${path}`, { headers: as("kim"), data });
@@ -70,6 +73,8 @@ for (const dark of [false, true]) {
     await page.setViewportSize({ width: 1100, height: 760 });
     await openApp(page, { dark });
     await startGroup(page);
+    // No shared group yet: no connection to the relay at all.
+    await expect.poll(async () => (await stats(request)).open).toBe(0);
 
     let sheet = await openMembers(page);
     await expect(sheet.getByRole("heading", { name: "People" })).toBeVisible();
@@ -88,6 +93,9 @@ for (const dark of [false, true]) {
     await expect(thread.getByText("Hi Sam, Kim here. Shall we plan the trip?")).toBeVisible({ timeout: 20_000 });
     await expect(thread.getByText("Kim", { exact: true })).toBeVisible();
     await expect(thread.getByTestId("person-avatar").first()).toHaveText("K");
+    // It was pushed down the one open stream; the app never polled for it.
+    expect(await stats(request)).toMatchObject({ open: 1 });
+    expect((await stats(request)).fetches["u-sam"] ?? 0).toBe(0);
     // Kim's message didn't @name Maxine, so Maxine stays quiet.
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     // The header shows Kim beside the crew.
@@ -114,8 +122,37 @@ for (const dark of [false, true]) {
     await expect
       .poll(async () => (await kim<{ room: { members: { user_id: string }[] } }>(request, "get", `/${room.id}`)).room.members.map((m) => m.user_id))
       .toEqual(["u-kim"]);
+    // The last shared group is gone, and so is the connection.
+    await expect.poll(async () => (await stats(request)).open).toBe(0);
   });
 }
+
+test("a dropped connection catches up when it's back, without polling", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  // Kim starts a group; Sam joins it by link.
+  const { room } = await kim<{ room: { id: string } }>(request, "post", "", { title: "Book club" });
+  const { invite } = await kim<{ invite: { code: string } }>(request, "post", `/${room.id}/invites`);
+  await openApp(page);
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "Join a group" }).click();
+  const dialog = page.getByRole("dialog", { name: "Join a group chat" });
+  await dialog.getByRole("textbox", { name: /Paste the invite link/ }).fill(`https://tryzwork.app/join/${invite.code}`);
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  await expect.poll(async () => (await stats(request)).open, { timeout: 20_000 }).toBe(1);
+
+  // The connection drops and can't come back yet. The app catches up the slow way once, then waits.
+  await request.post(`${relay}/__e2e/rooms`, { data: { streams: false } });
+  await expect.poll(async () => (await stats(request)).refused, { timeout: 20_000 }).toBeGreaterThan(0);
+  await expect.poll(async () => (await stats(request)).fetches["u-sam"] ?? 0, { timeout: 20_000 }).toBeGreaterThan(1);
+  const fetched = (await stats(request)).fetches["u-sam"];
+
+  // Kim writes while Sam is cut off; when the connection is back, the missed message is replayed down it.
+  await kimSays(request, room.id, "Chapter three by Sunday?");
+  await request.post(`${relay}/__e2e/rooms`, { data: { streams: true } });
+  await expect(page.getByTestId("group-thread").getByText("Chapter three by Sunday?")).toBeVisible({ timeout: 45_000 });
+  expect((await stats(request)).fetches["u-sam"]).toBe(fetched);
+  expect((await stats(request)).open).toBe(1);
+});
 
 test("join a group by pasting a link, in a short dark window; a dead link says so", async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);

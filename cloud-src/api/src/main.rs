@@ -9190,6 +9190,7 @@ async fn main() {
         // Shared group chats (docs/plans/group-chat-with-people.md)
         .route("/api/rooms", get(rooms::http_list).post(rooms::http_create))
         .route("/api/rooms/join", post(rooms::http_join))
+        .route("/api/rooms/stream", get(rooms::http_stream))
         .route("/api/rooms/:id", get(rooms::http_get))
         .route("/api/rooms/:id/invites", post(rooms::http_invite))
         .route("/api/rooms/:id/invites/:code", delete(rooms::http_revoke_invite))
