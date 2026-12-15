@@ -165,18 +165,8 @@ pub fn classify_provider_error_with_raw(message: &str, raw: Option<&str>) -> Err
     // they short-circuit to Permanent. (Only inspect when we are actually
     // looking at a router envelope — otherwise 400/401/403 substrings in the
     // top-level message would be transient-classified first.)
-    if raw_lower.contains("router_upstreams_failed") {
-        if raw_lower.contains("400")
-            || raw_lower.contains("invalid_request_error")
-            || raw_lower.contains("bad request")
-            || raw_lower.contains("401")
-            || raw_lower.contains("unauthorized")
-            || raw_lower.contains("gateway_access_denied")
-            || raw_lower.contains("403")
-            || raw_lower.contains("forbidden")
-        {
-            return ErrorClass::Permanent;
-        }
+    if crate::harness::retry::router_refused_for_good(&format!("{message} {}", raw.unwrap_or(""))) {
+        return ErrorClass::Permanent;
     }
 
     // Transient: rate limits, service unavailable, connection issues.
@@ -191,6 +181,7 @@ pub fn classify_provider_error_with_raw(message: &str, raw: Option<&str>) -> Err
         || lower.contains("timed out")
         || lower.contains("connect failed")
         || lower.contains("stream read error")
+        || lower.contains("ended without")
         || lower.contains("temporarily unavailable")
         || lower.contains("try again")
         // 5xx gateway errors are transient: the reverse proxy (nginx,
@@ -277,6 +268,29 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     if says(&["team_models_off"]) {
         return "Team models are turned off right now. Pick another model.".to_string();
     }
+    // Every provider behind zWork's router turned the request down the same
+    // way. Say what broke and that it's zWork's to fix, not the person's.
+    if let Some(failures) = crate::harness::retry::router_failures(&all).filter(|f| !f.is_empty()) {
+        let every = |codes: &[u16]| failures.iter().all(|s| s.is_some_and(|c| codes.contains(&c)));
+        if every(&[404]) || (every(&[400, 404]) && says(&["no endpoints found"])) {
+            return "zWork's model for this task isn't available right now. That's on zWork's side, not yours. \
+                    Pick another model in Settings → Models for now."
+                .to_string();
+        }
+        if every(&[402, 404]) {
+            return "zWork's AI provider account has run out of funds. That's on zWork's side, not yours. \
+                    Pick another model in Settings → Models for now."
+                .to_string();
+        }
+        if every(&[401, 403]) {
+            return "zWork's AI provider turned down zWork's account. That's on zWork's side, not yours. \
+                    Pick another model in Settings → Models for now."
+                .to_string();
+        }
+        if failures.iter().all(Option::is_none) {
+            return format!("zWork couldn't reach its AI providers{tries}. Try again in a few minutes, or pick another model in Settings → Models.");
+        }
+    }
     // Out of credit. z.ai sends this as a 429, so it must come before "busy".
     if !via_router && crate::harness::retry::is_provider_limit_error(&all) {
         return "Your account with this AI service is out of credit, or this model isn't in your plan. \
@@ -297,6 +311,10 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     if status(&["413"]) || says(&["context_length", "context length", "maximum context", "prompt is too long", "too_large"]) {
         return "This chat has grown too long for the model. Start a new chat to keep going.".to_string();
     }
+    if !via_router && (status(&["404"]) || says(&["model_not_found", "model not found", "does not exist", "no endpoints found"])) {
+        return "The AI service doesn't know this model. Check the model name in Settings → Models, or pick another model."
+            .to_string();
+    }
     if status(&["400", "422"]) || says(&["bad request", "invalid_request"]) {
         return "The AI service couldn't handle this message. Try again, and if it keeps happening, start a new chat \
                 or pick another model."
@@ -315,6 +333,9 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     }
     if status(&["504"]) || says(&["timed out", "timeout"]) {
         return format!("The AI service took too long to answer{tries}. Try again in a moment.");
+    }
+    if says(&["ended without", "stream ended", "finish_reason: error"]) {
+        return format!("The AI service stopped partway through its reply{tries}. Try again in a moment, or pick another model in Settings → Models.");
     }
     if !via_router && says(&["connect", "error sending request", "dns", "network"]) {
         return "zWork couldn't reach the AI service. Check your internet connection, then try again.".to_string();
@@ -647,7 +668,7 @@ mod tests {
         let cases: &[(&str, Option<&str>, &str)] = &[
             (router_400, None, "couldn't handle this message"),
             ("upstream HTTP 502 Bad Gateway", Some("router_upstreams_failed: DeepSeek:deepseek-v4-flash 400 {\"error\":{}}"), "couldn't handle this message"),
-            ("502 Bad Gateway: router_upstreams_failed: DeepSeek:deepseek-v4-flash unreachable", None, "ran into a problem"),
+            ("502 Bad Gateway: router_upstreams_failed: DeepSeek:deepseek-v4-flash unreachable", None, "couldn't reach its AI providers"),
             ("upstream HTTP 502 Bad Gateway", Some("router_upstreams_failed: "), "ran into a problem"),
             ("upstream HTTP 401 Unauthorized", Some("gateway_access_denied"), "Sign in again"),
             ("401 Unauthorized: {\"error\":{\"message\":\"Incorrect API key provided\",\"type\":\"invalid_request_error\"}}", None, "didn't accept your key"),
@@ -667,7 +688,13 @@ mod tests {
             ("upstream HTTP 504 Gateway Timeout", None, "took too long"),
             ("error sending request for url (https://api.example.com/v1/chat/completions)", None, "internet connection"),
             ("upstream HTTP 418 I'm a teapot", Some("{\"short\":\"and stout\"}"), "ran into a problem"),
-            ("Provider stream ended without a terminal event", None, "ran into a problem"),
+            ("Provider stream ended without a terminal event", None, "stopped partway"),
+            ("Stream ended without finish_reason", None, "stopped partway"),
+            ("Provider finish_reason: error", None, "stopped partway"),
+            ("upstream HTTP 500 Internal Server Error", None, "ran into a problem"),
+            (r#"404 Not Found: {"error":{"message":"The model `gpt-9-ultra` does not exist","code":"model_not_found"}}"#, None, "doesn't know this model"),
+            ("upstream HTTP 502 Bad Gateway", Some(r#"router_upstreams_failed: OpenRouter:z-ai/glm-5.3-flash:floor 404 Not Found {"error":{"message":"No endpoints found that support tool use."}} | OpenRouter:deepseek/deepseek-v4 404 Not Found {}"#), "isn't available right now"),
+            ("upstream HTTP 502 Bad Gateway", Some("router_upstreams_failed: OpenRouter:a unreachable: error sending request | OpenRouter:b unreachable: dns error"), "couldn't reach its AI providers"),
         ];
         for (message, raw, want) in cases {
             let got = friendly_upstream_error(message, *raw, false);
@@ -683,17 +710,19 @@ mod tests {
     #[test]
     fn router_failures_are_not_blamed_on_the_person() {
         let cases: &[(&str, &str)] = &[
-            ("OpenRouter:z-ai/glm-4.7-flash unreachable: error sending request for url (https://openrouter.ai/api/v1/chat/completions)", "ran into a problem"),
-            (r#"DeepSeek:deepseek-v4-flash 402 {"error":{"message":"Insufficient Balance"}}"#, "ran into a problem"),
-            (r#"DeepSeek:deepseek-v4-flash 401 {"error":{"message":"invalid api key","type":"authentication_error"}}"#, "ran into a problem"),
-            (r#"OpenRouter:z-ai/glm-4.7-flash 403 {"error":{"message":"forbidden"}}"#, "ran into a problem"),
+            ("OpenRouter:z-ai/glm-4.7-flash unreachable: error sending request for url (https://openrouter.ai/api/v1/chat/completions)", "couldn't reach its AI providers"),
+            (r#"DeepSeek:deepseek-v4-flash 402 Payment Required {"error":{"message":"Insufficient Balance"}}"#, "zWork's side"),
+            (r#"DeepSeek:deepseek-v4-flash 401 Unauthorized {"error":{"message":"invalid api key","type":"authentication_error"}}"#, "zWork's side"),
+            (r#"OpenRouter:z-ai/glm-4.7-flash 403 Forbidden {"error":{"message":"forbidden"}}"#, "zWork's side"),
+            (r#"OpenRouter:z-ai/glm-4.7-flash 404 Not Found {"error":{"message":"No endpoints found"}}"#, "zWork's side"),
             (r#"OpenRouter:a 402 {"error":{"message":"Insufficient Balance"}} | OpenRouter:b 429 {"error":{"message":"Rate limit exceeded"}}"#, "busy"),
+            (r#"OpenRouter:a 404 {} | OpenRouter:b 500 Internal Server Error {}"#, "ran into a problem"),
         ];
         for (failures, want) in cases {
             let raw = format!("router_upstreams_failed: {failures}");
             let got = friendly_upstream_error("upstream HTTP 502 Bad Gateway", Some(&raw), false);
             assert!(got.contains(want), "{failures} -> {got}");
-            for blame in ["internet", "credit", "your key"] {
+            for blame in ["internet", "credit", "your key", "Check"] {
                 assert!(!got.contains(blame), "{failures} -> {got}");
             }
         }
@@ -809,6 +838,12 @@ mod tests {
             ErrorClass::Transient,
             "router-wrapped transient failures should still retry"
         );
+        // Every provider says the model is gone: retrying won't bring it back.
+        let raw_404 = "router_upstreams_failed: OpenRouter:a 404 Not Found {} | OpenRouter:b 402 Payment Required {}";
+        assert_eq!(classify_provider_error_with_raw("upstream HTTP 502 Bad Gateway", Some(raw_404)), ErrorClass::Permanent);
+        // One provider busy or down: worth another try.
+        let raw_mixed = "router_upstreams_failed: OpenRouter:a 404 Not Found {} | OpenRouter:b 429 Too Many Requests {}";
+        assert_eq!(classify_provider_error_with_raw("upstream HTTP 502 Bad Gateway", Some(raw_mixed)), ErrorClass::Transient);
     }
 
     #[test]

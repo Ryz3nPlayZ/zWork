@@ -27,11 +27,22 @@ async function addCrew(request: APIRequestContext) {
   }
 }
 
+/** Delete the group chats these tests made, so each test's sidebar shows only its own. */
+async function removeGroupChats(request: APIRequestContext) {
+  const res = await request.get(`${backend()}/api/chats`, { headers: headers() });
+  const { chats } = (await res.json()) as { chats: { id: string; crew_ids?: string[] }[] };
+  for (const c of chats.filter((c) => c.crew_ids?.length)) await request.delete(`${backend()}/api/chats/${c.id}`, { headers: headers() });
+}
+
 test.beforeEach(async ({ request }) => {
+  await removeGroupChats(request);
   await removeCrew(request, NAMES);
   await addCrew(request);
 });
-test.afterEach(({ request }) => removeCrew(request, NAMES));
+test.afterEach(async ({ request }) => {
+  await removeGroupChats(request);
+  await removeCrew(request, NAMES);
+});
 
 async function startGroup(page: Page, names: string[]) {
   await page.getByRole("button", { name: "Crew", exact: true }).click();
@@ -68,6 +79,17 @@ async function withHistory(page: Page, request: APIRequestContext) {
       const body = await res.json();
       if (!body.crew_ids?.length) return route.fulfill({ response: res, json: body });
       await route.fulfill({ response: res, json: { ...body, messages } });
+    },
+  );
+  // The chat list too, so the sidebar row matches the thread: the last message is yours.
+  await page.route(
+    (u) => u.pathname === "/api/chats",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      const body = (await res.json()) as { chats: { crew_ids?: string[] }[] };
+      const chats = body.chats.map((c) => (c.crew_ids?.length ? { ...c, last_preview: "thanks both", last_speaker: "" } : c));
+      await route.fulfill({ response: res, json: { ...body, chats } });
     },
   );
 }
@@ -131,6 +153,9 @@ for (const dark of [false, true]) {
       expect(ratio(c, bg), `${name} reads on the page`).toBeGreaterThanOrEqual(4.5);
     }
     expect(await color(thread.getByText("Maxine Ops", { exact: true }))).not.toBe(await color(thread.getByText("Pip Quick", { exact: true })));
+    // One row in the sidebar, and it shows the latest message: yours.
+    await expect(page.getByTestId("group-row-preview")).toHaveCount(1);
+    await expect(page.getByTestId("group-row-preview")).toHaveText("You: thanks both");
     await shot(page, testInfo, `thread ${dark ? "dark" : "light"}`);
   });
 }

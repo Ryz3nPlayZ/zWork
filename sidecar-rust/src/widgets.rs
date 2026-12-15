@@ -119,35 +119,128 @@ pub fn delete(id: &str) -> bool {
     path(id).is_some_and(|p| std::fs::remove_file(p).is_ok())
 }
 
-/// The bridge every widget page gets before its own code.
+/// zWork's colour tokens (`r g b`, as in the app's index.css) for Parchment,
+/// light then dark. Home sends the live values once the frame loads, so other
+/// colour schemes apply too; these keep the first paint right.
+const TOKENS: [(&str, &str, &str); 15] = [
+    ("paper", "242 240 232", "22 22 24"),
+    ("paper-raised", "234 232 224", "31 31 34"),
+    ("paper-sunken", "246 244 236", "18 18 20"),
+    ("ink", "48 46 40", "236 236 234"),
+    ("ink-soft", "80 76 68", "213 213 211"),
+    ("ink-muted", "110 106 96", "160 160 157"),
+    ("ink-faint", "155 150 138", "108 108 106"),
+    ("line", "218 214 202", "45 45 49"),
+    ("line-soft", "228 224 212", "40 40 44"),
+    ("line-strong", "200 196 184", "62 62 66"),
+    ("accent", "48 46 40", "236 236 234"),
+    ("success", "16 185 129", "52 211 153"),
+    ("warning", "245 158 11", "251 191 36"),
+    ("error", "239 68 68", "248 113 113"),
+    ("info", "59 130 246", "96 165 250"),
+];
+
+/// The house style, added after the widget's own CSS: it wins over plain
+/// element rules (h2, ul, button) while the widget's own classes still apply.
+/// `!important` only where a widget's look fights the card: its own fonts,
+/// spaced capitals and backgrounds. Status colours are mixed toward ink
+/// (`--tint`) so gains and losses read as text in both themes (4.5:1).
+const HOUSE_CSS: &str = r#"
+:root{--font:"Inter Variable",Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+--up:color-mix(in oklab,rgb(var(--success)) var(--tint),rgb(var(--ink)));--down:color-mix(in oklab,rgb(var(--error)) var(--tint),rgb(var(--ink)))}
+html,body{background:transparent!important}
+body{margin:0;padding:2px 14px 14px;color:rgb(var(--ink));font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;overflow-wrap:break-word}
+*{font-family:var(--font)!important;text-transform:none!important;letter-spacing:normal!important}
+:is(code,pre,kbd,samp),:is(code,pre,kbd,samp) *{font-family:ui-monospace,SFMono-Regular,Menlo,monospace!important}
+h1,h2,h3,h4,h5,h6{margin:0 0 6px;font-size:13px;font-weight:600;line-height:1.35;color:rgb(var(--ink))}
+p{margin:0 0 6px}
+small,.muted{color:rgb(var(--ink-muted))}
+ul,ol{margin:0;padding:0}
+ul{list-style:none}
+ol{list-style-position:inside}
+li,.rows>*{padding:7px 0;border:0}
+li+li,.rows>*+*{border-top:1px solid rgb(var(--line))}
+hr{margin:10px 0;border:0;border-top:1px solid rgb(var(--line))}
+table{width:100%;border-collapse:collapse}
+th,td{padding:7px 0;text-align:left;vertical-align:baseline;border-bottom:1px solid rgb(var(--line))}
+th{font-weight:500;color:rgb(var(--ink-muted))}
+:is(th,td):last-child:not(:first-child){text-align:right}
+tr:last-child>td{border-bottom:0}
+button{height:28px;margin:0;padding:0 10px;border:1px solid rgb(var(--line-strong));border-radius:8px;background:rgb(var(--paper));color:rgb(var(--ink));font-size:12.5px;font-weight:500;cursor:pointer;transition:background-color 140ms ease-out,transform 120ms ease-out}
+button:hover{background:rgb(var(--paper-sunken))}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.4;cursor:not-allowed}
+:focus-visible{outline:2px solid rgb(var(--accent));outline-offset:2px}
+input:not([type=checkbox],[type=radio],[type=range]),select,textarea{height:28px;padding:0 8px;border:1px solid rgb(var(--ink-muted));border-radius:8px;background:rgb(var(--paper));color:rgb(var(--ink));font-size:12.5px}
+textarea{height:auto;padding:6px 8px}
+input[type=checkbox]{appearance:none;display:inline-grid;place-content:center;width:16px;height:16px;margin:0 8px 0 0;vertical-align:-3px;border:1.5px solid rgb(var(--ink-muted));border-radius:4px;background:transparent;cursor:pointer}
+input[type=checkbox]:checked{border-color:rgb(var(--ink));background:rgb(var(--ink))}
+input[type=checkbox]:checked::after{content:"";width:8px;height:4px;border:solid rgb(var(--paper));border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+input[type=radio],input[type=range]{accent-color:rgb(var(--ink))}
+label{cursor:pointer}
+progress{appearance:none;display:block;width:100%;height:4px;border:0;border-radius:2px;background:rgb(var(--line));overflow:hidden}
+progress::-webkit-progress-bar{background:rgb(var(--line))}
+progress::-webkit-progress-value{background:rgb(var(--ink));border-radius:2px}
+progress::-moz-progress-bar{background:rgb(var(--ink))}
+.big{font-size:32px;font-weight:600;line-height:1.1;letter-spacing:-.02em!important}
+.num{font-variant-numeric:tabular-nums}
+.up,.positive,.gain{color:var(--up)}
+.down,.negative,.loss{color:var(--down)}
+.row{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+@media (prefers-reduced-motion:reduce){button{transition:none}}
+"#;
+
+/// A widget page: the bridge first, then the widget, then the house style.
 fn page(w: &Widget, dark: bool) -> String {
     // `</` can't appear inside the inline script, or a saved string could close it.
     let state = serde_json::to_string(&w.state).unwrap_or_else(|_| "null".into()).replace("</", "<\\/");
+    let title = serde_json::to_string(&w.title).unwrap_or_else(|_| "\"\"".into()).replace('<', "\\u003c");
     let bridge = format!(
         r#"<script>
 (function(){{
-  var n = 0, waiting = {{}};
+  var n = 0, waiting = {{}}, font = 0, root = document.documentElement;
   function post(m){{ parent.postMessage(Object.assign({{zwork: 1}}, m), "*"); }}
+  function theme(m){{
+    root.style.colorScheme = m.dark ? "dark" : "light";
+    root.style.setProperty("--tint", m.dark ? "80%" : "45%");
+    for (var k in m.tokens || {{}}) root.style.setProperty("--" + k, m.tokens[k]);
+    // The app's own font, sent as bytes: the page may not fetch anything.
+    if (m.font && !font++) {{ var f = new FontFace("Inter Variable", m.font, {{weight: "100 900"}}); document.fonts.add(f); f.load(); }}
+  }}
   addEventListener("message", function(e){{
     var m = e.data || {{}};
-    if (e.source === parent && m.zwork && waiting[m.reply]) {{ waiting[m.reply](m.data); delete waiting[m.reply]; }}
+    if (e.source !== parent || !m.zwork) return;
+    if (m.type === "theme") theme(m);
+    else if (waiting[m.reply]) {{ waiting[m.reply](m.data); delete waiting[m.reply]; }}
   }});
   window.zwork = {{
     state: {state},
     save: function(s){{ window.zwork.state = s; post({{type: "save", state: s}}); }},
     quotes: function(symbols){{ return new Promise(function(ok){{ var id = ++n; waiting[id] = ok; post({{type: "quotes", id: id, symbols: symbols}}); }}); }}
   }};
+  // The card shows the title already; hide the widget's own copy of it near the top.
+  function key(s){{ return (s || "").toLowerCase().replace(/[^\p{{L}}\p{{N}}]+/gu, ""); }}
+  var title = key({title});
+  function untitle(){{
+    var els = document.body ? document.body.querySelectorAll("h1,h2,h3,h4,h5,h6,header,div,span,p,strong,b") : [];
+    for (var i = 0; i < els.length && i < 12; i++) if (title && key(els[i].textContent) === title) {{ els[i].style.display = "none"; return; }}
+  }}
   function size(){{ post({{type: "height", height: document.documentElement.scrollHeight}}); }}
-  addEventListener("load", function(){{ size(); new ResizeObserver(size).observe(document.body); }});
+  addEventListener("DOMContentLoaded", untitle);
+  addEventListener("load", function(){{ untitle(); size(); new ResizeObserver(size).observe(document.body); }});
 }})();
 </script>"#
     );
-    // The app's theme, not the OS one, so the frame stays see-through and text fits.
+    let tokens: String = TOKENS
+        .iter()
+        .map(|(k, light, dark_v)| format!("--{k}:{};", if dark { dark_v } else { light }))
+        .collect();
     let style = format!(
-        "<style>:root{{color-scheme:{}}}body{{margin:0;font:13px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}}</style>",
-        if dark { "dark" } else { "light" }
+        "<style>:root{{color-scheme:{};--tint:{};{tokens}}}{HOUSE_CSS}</style>",
+        if dark { "dark" } else { "light" },
+        if dark { "80%" } else { "45%" },
     );
-    format!("<!doctype html><meta charset=utf-8>{style}{bridge}{}", w.html)
+    format!("<!doctype html><meta charset=utf-8>{bridge}{}{style}", w.html)
 }
 
 const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; \
@@ -166,7 +259,12 @@ pub fn prompt_block() -> String {
     format!(
         "\n\n## Home widgets\nThe user's Home page shows small widgets you build: a world clock, a trip countdown with a checklist, a habit tracker, a market watch. \
          When they ask for one, or to change one, write a single self-contained HTML page and call `save_widget` (with `widget_id` to change an existing one; read it first with `read_widget`). \
-         Rules: no network access and no outside scripts, fonts or images: everything inline. It shows in a card about 340px wide, so lay it out for that. Leave the background transparent and use `currentColor` or `light-dark()` for colours (the page's color-scheme follows the app's light or dark theme). \
+         It runs with no network: no outside scripts, fonts or images, everything inline. It sits in a card about 340px wide, under the title you give, so don't repeat the title inside.\n\
+         zWork styles the page to match the app, in light and dark: font, text colour, headings, lists with no indent and hairlines between rows, tables, buttons, checkboxes and `<progress>`. \
+         Write plain HTML and add only layout CSS (flex, grid, gaps). Don't set fonts, colours or backgrounds, and no capitals with letter-spacing. \
+         When you need a colour, use the theme's: `rgb(var(--ink))`, `rgb(var(--ink-muted))`, `rgb(var(--line))`, `var(--up)` and `var(--down)`. \
+         Classes: `big` for the one large number, `muted` for quiet secondary text, `up` and `down` for gains and losses (with a + or − sign so colour isn't the only cue), `row` for a label on the left and a value on the right. \
+         Keep it to one idea: lead with the number or list that matters, short labels, no emoji, icons, badges, gradients or shadows. Keep it current with `setInterval` instead of a Refresh button; add a button only for something the user decides. \
          `window.zwork.state` holds what it saved last; `window.zwork.save(obj)` keeps state (ticks, logs, settings) across restarts; \
          `await window.zwork.quotes([\"AAPL\"])` returns [{{symbol, name, price, change, changePct}}] for live prices. {have}"
     )
@@ -180,7 +278,7 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "Short name shown above the widget" },
+                    "title": { "type": "string", "description": "Short name shown on the card above the widget; the page itself should not repeat it" },
                     "html": { "type": "string", "description": "The whole page" },
                     "widget_id": { "type": "string", "description": "Change this widget instead of adding one" }
                 },
@@ -295,6 +393,12 @@ mod tests {
         set_state(&w.id, json!("</script><script>alert(1)")).unwrap();
         let p = page(&get(&w.id).unwrap(), true);
         assert_eq!(p.matches("</script>").count(), 1, "{p}");
+        // The house style comes after the widget's CSS, with the theme's tokens.
+        assert!(p.find("<p>11 days</p>") < p.find("--ink:236 236 234") && p.contains("--tint:80%"));
+        assert!(page(&get(&w.id).unwrap(), false).contains("--ink:48 46 40"));
+        // A title can't close the bridge either.
+        let odd = Widget { title: "</script><b>".into(), ..get(&w.id).unwrap() };
+        assert_eq!(page(&odd, false).matches("</script>").count(), 1);
 
         // Only a well-formed page path skips the token; bad ids never touch disk.
         assert!(is_page_route(&format!("/api/widgets/{}/page", w.id)));

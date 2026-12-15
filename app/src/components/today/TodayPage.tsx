@@ -2,27 +2,41 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CalendarDays,
+  CalendarRange,
   Check,
   CircleHelp,
   ExternalLink,
+  Eye,
+  EyeOff,
+  LayoutGrid,
   MessageSquare,
   Moon,
   NotebookPen,
+  Pencil,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  Shrink,
   Sparkles,
   Sun,
+  Trash2,
   Video,
   X,
 } from "lucide-react";
-import { api, type OvernightRun, type TodayMeeting, type TodayResponse, type TodayWaiting } from "../../lib/api";
-import { START_VIEW_KEY, useApp } from "../../lib/store";
+import { api, type OvernightRun, type ScheduledTask, type TodayMeeting, type TodayResponse, type TodayWaiting } from "../../lib/api";
+import { START_VIEW_KEY, useApp, type CalendarEvent } from "../../lib/store";
 import { openNoteNext } from "../../lib/handoff";
 import { openExternal, timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
-import { Badge, Button, EmptyState, IconTile, RowIconButton, SectionHeading, Switch } from "../page/Page";
+import { IconButton } from "../IconButton";
+import { Badge, Button, EmptyState, IconTile, OverflowMenu, RowIconButton, Switch, useConfirm, type MenuItem } from "../page/Page";
+import { WeekView } from "../scheduled/WeekView";
+import { addDays, startOfWeek, weekItems } from "../scheduled/week";
 import { DraftReply } from "./DraftReply";
-import { Widgets } from "./Widgets";
+import { Dashboard, type Block } from "./Dashboard";
+import { loadLayout, saveLayout, type Layout } from "./layout";
+import { NEW_WIDGET, TEMPLATES, WidgetFrame, startChat, useWidgets } from "./Widgets";
 
 function greeting(hour: number): string {
   if (hour < 5) return "Good evening";
@@ -71,12 +85,59 @@ function withoutMail(d: TodayResponse): TodayResponse {
   };
 }
 
+/** Built-in blocks the user can take off Home and put back. */
+const BUILT_IN: Record<string, string> = { meetings: "Today's meetings", overnight: "Overnight", week: "This week", starter: "Add a widget" };
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const hhmm = (s: string) => {
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
+/** Today's Google meetings, in the shape the week reads (meetings saved in zWork are already in `events`). */
+function googleEvents(meetings: TodayMeeting[]): CalendarEvent[] {
+  return meetings
+    .filter((m) => m.source === "google")
+    .map((m) => ({
+      id: `g-${m.id}`,
+      title: m.title,
+      date: iso(new Date(m.start)),
+      created_at: 0,
+      start_time: m.all_day ? null : hhmm(m.start),
+      end_time: m.all_day || !m.end ? null : hhmm(m.end),
+    }));
+}
+
+/** The chat request behind "Plan my week": what's already on the calendar, in plain lines. */
+function planPrompt(tasks: ScheduledTask[], events: CalendarEvent[], now: number): string {
+  const start = startOfWeek(new Date(now));
+  const days = weekItems(tasks, events, start, now);
+  const lines = days.flatMap((items, i) => {
+    const day = addDays(start, i).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    return items
+      .filter((x) => !x.past)
+      .map((x) => {
+        const title = x.kind === "meeting" ? x.event.title : x.task.title;
+        const time = x.kind === "repeat" ? "repeats" : x.at === null ? "all day" : new Date(x.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        return `- ${day}, ${time}: ${title}`;
+      });
+  });
+  return lines.length > 0
+    ? `Help me plan the rest of my week. This is already on my calendar:\n${lines.join("\n")}\n\nWhere do I have room, and what should I put there? What I need to get done: `
+    : "Help me plan my week. Nothing is on my calendar yet. What I need to get done: ";
+}
+
 export function TodayPage() {
   const setView = useApp((s) => s.setView);
   const openChat = useApp((s) => s.openChat);
+  const tasks = useApp((s) => s.scheduledTasks);
+  const savedEvents = useApp((s) => s.events);
   const [data, setData] = useState<TodayResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const { widgets, remove } = useWidgets();
+  const [layout, setLayout] = useState(loadLayout);
+  const [confirmDialog, askConfirm] = useConfirm();
 
   const load = useCallback(async (refresh = false) => {
     if (refresh) setLoading(true);
@@ -92,75 +153,182 @@ export function TodayPage() {
 
   useEffect(() => {
     void load();
-    // Pick up new mail and finished runs while the page is open.
+    const { fetchSchedules, fetchEvents } = useApp.getState();
+    void fetchSchedules();
+    void fetchEvents();
+    // Pick up new meetings and finished runs while the page is open.
     const id = setInterval(() => void load(), 60_000);
     return () => clearInterval(id);
   }, [load]);
+
+  const update = (l: Layout) => {
+    setLayout(l);
+    saveLayout(l);
+  };
+  const hide = (id: string) => update({ ...layout, hidden: [...layout.hidden, id] });
+  const show = (id: string) => update({ ...layout, hidden: layout.hidden.filter((x) => x !== id), order: [...layout.order.filter((x) => x !== id), id] });
+  const fitItem = (id: string): MenuItem[] =>
+    layout.size[id]?.h !== undefined
+      ? [{ label: "Fit to content", icon: <Shrink />, onSelect: () => update({ ...layout, size: { ...layout.size, [id]: { w: layout.size[id].w } } }) }]
+      : [];
+  const hideItem = (id: string): MenuItem => ({ label: "Hide from Home", icon: <EyeOff />, onSelect: () => hide(id), divider: fitItem(id).length > 0 });
 
   const now = data?.now_ms ?? Date.now();
   const hour = new Date(now).getHours();
   const firstName = (data?.name ?? "").split(" ")[0];
   const title = firstName ? `${greeting(hour)}, ${firstName}` : greeting(hour);
-  const subtitle = new Date(now).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+  const events = data ? [...savedEvents, ...googleEvents(data.meetings)] : savedEvents;
+
+  const blocks: Block[] = [];
+  if (data) {
+    const upcoming = data.meetings.filter((m) => meetingPhase(m, now) !== "past");
+    blocks.push({
+      id: "meetings",
+      title: BUILT_IN.meetings,
+      meta: upcoming.length > 0 ? `${upcoming.length} to go` : undefined,
+      menu: [...fitItem("meetings"), hideItem("meetings")],
+      children: <Meetings data={data} now={now} onChanged={() => void load()} onConnect={() => setView("connectors")} />,
+    });
+    if (data.mail.connected) {
+      blocks.push({
+        id: "waiting",
+        title: "Waiting on you",
+        meta: data.waiting.length || undefined,
+        menu: [...fitItem("waiting"), hideItem("waiting")],
+        children: <WaitingOnYou data={data} onChanged={() => void load()} />,
+      });
+    }
+    blocks.push({
+      id: "overnight",
+      title: data.overnight.label,
+      meta: data.overnight.runs.length || undefined,
+      menu: [...fitItem("overnight"), hideItem("overnight")],
+      children: <Overnight runs={data.overnight.runs} onOpenChat={(id) => void openChat(id)} onOpenInbox={() => setView("inbox")} />,
+    });
+    blocks.push({
+      id: "week",
+      title: BUILT_IN.week,
+      menu: [...fitItem("week"), hideItem("week")],
+      children: (
+        <div className="px-4 pb-4">
+          <WeekView
+            embedded
+            actions={
+              <Button icon={<CalendarRange />} onClick={() => startChat(planPrompt(tasks, events, now))}>
+                Plan my week
+              </Button>
+            }
+            tasks={tasks} events={events} onOpenTask={() => setView("scheduled")} onStartChat={() => startChat("")} />
+        </div>
+      ),
+    });
+  }
+  for (const w of widgets ?? []) {
+    blocks.push({
+      id: `widget:${w.id}`,
+      title: w.title,
+      menu: [
+        { label: "Change in chat", icon: <Pencil />, onSelect: () => startChat(`Change my "${w.title}" widget (id ${w.id}): `) },
+        ...fitItem(`widget:${w.id}`),
+        {
+          label: "Remove widget",
+          icon: <Trash2 />,
+          danger: true,
+          divider: true,
+          onSelect: async () => {
+            const ok = await askConfirm({ title: `Remove “${w.title}”?`, body: "It goes away for good. You can ask zWork to make it again.", confirmLabel: "Remove" });
+            if (ok) void remove(w.id);
+          },
+        },
+      ],
+      children: <WidgetFrame widget={w} />,
+    });
+  }
+  if (widgets && widgets.length === 0) {
+    blocks.push({ id: "starter", title: BUILT_IN.starter, menu: [hideItem("starter")], children: <Starter /> });
+  }
+
+  const hiddenHere = layout.hidden.filter((id) => id in BUILT_IN && (id !== "starter" || widgets?.length === 0));
+  const addItems: MenuItem[] = [
+    ...hiddenHere.map((id) => ({ label: `Show ${BUILT_IN[id].toLowerCase()}`, icon: <Eye />, onSelect: () => show(id) })),
+    ...TEMPLATES.map((t, i) => ({ label: t.label, icon: <LayoutGrid />, onSelect: () => startChat(t.prompt), divider: i === 0 && hiddenHere.length > 0 })),
+    { label: "Describe your own", icon: <MessageSquare />, onSelect: () => startChat(NEW_WIDGET) },
+    { label: "Reset layout", icon: <RotateCcw />, onSelect: () => update({ order: [], size: {}, hidden: [] }), divider: true },
+  ];
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-paper">
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[960px] flex-col px-6 pb-16 pt-8">
-          <header className="mb-2 flex flex-wrap items-end justify-between gap-3">
+        <div className="mx-auto flex min-h-full w-full max-w-[1180px] flex-col px-6 pb-16 pt-8">
+          <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0">
               <h1 className="text-[22px] font-semibold tracking-tight text-ink">{title}</h1>
-              <p className="mt-0.5 text-[13px] text-ink-muted">{subtitle}</p>
+              <p className="mt-0.5 text-[13px] text-ink-soft">{data ? summary(data, now) : dateLine(now)}</p>
             </div>
-            <Button icon={<RefreshCw className={cn(loading && "animate-spin")} />} onClick={() => void load(true)} disabled={loading}>
-              Refresh
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <OverflowMenu items={addItems} trigger={{ text: "Add to Home", icon: <Plus /> }} className="w-52" />
+              <IconButton
+                variant="outline"
+                label="Refresh"
+                icon={<RefreshCw className={cn(loading && "animate-spin")} />}
+                onClick={() => void load(true)}
+                disabled={loading}
+              />
+            </div>
           </header>
 
           {error && !data && (
             <EmptyState icon={<AlertTriangle />} title="Home didn't load" body={error} action={<Button onClick={() => void load(true)}>Try again</Button>} />
           )}
 
-          {data && (
-            <>
-              <Setup data={data} onConnectCalendar={() => setView("connectors")} />
-              {(data.calendar.state !== "not_connected" || data.meetings.length > 0) && (
-                <Meetings data={data} now={now} onChanged={() => void load()} />
-              )}
-              <WaitingOnYou data={data} onChanged={() => void load()} />
-              <Overnight runs={data.overnight.runs} label={data.overnight.label} onOpenChat={(id) => void openChat(id)} onOpenInbox={() => setView("inbox")} />
-              <Widgets />
-              <Preferences data={data} onChanged={() => void load()} />
-            </>
-          )}
+          {data && <Dashboard blocks={blocks} layout={layout} onLayout={update} />}
+          {data && <Preferences data={data} onChanged={() => void load()} />}
+          {confirmDialog}
         </div>
       </div>
     </div>
   );
 }
 
-function Setup({ data, onConnectCalendar }: { data: TodayResponse; onConnectCalendar: () => void }) {
-  if (data.calendar.state !== "not_connected") return null;
-  return (
-    <div className="mt-5 flex flex-wrap gap-2">
-      <SetupChip icon={<CalendarDays />} text="Connect Google Calendar to see today's meetings" action="Connect" onClick={onConnectCalendar} />
-    </div>
-  );
+const dateLine = (now: number) => new Date(now).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+
+/** The date, then the one fact worth knowing first. */
+function summary(d: TodayResponse, now: number): string {
+  const next = d.meetings.find((m) => !m.all_day && meetingPhase(m, now) !== "past");
+  const needs = d.overnight.runs.filter((r) => r.status !== "done").length;
+  const facts = [
+    next && (meetingPhase(next, now) === "now" ? `${next.title} is on now.` : `Next up: ${next.title} at ${clock(next.start)}.`),
+    !next && d.calendar.state === "connected" && "No more meetings today.",
+    needs > 0 && (needs === 1 ? "One overnight job needs a look." : `${needs} overnight jobs need a look.`),
+  ].filter(Boolean);
+  return [`${dateLine(now)}.`, ...facts].join(" ");
 }
 
-function SetupChip({ icon, text, action, onClick }: { icon: React.ReactNode; text: string; action: string; onClick: () => void }) {
+/** Shown while there are no widgets yet: what a widget is, and a few to start from. */
+function Starter() {
   return (
-    <div className="flex items-center gap-2.5 rounded-xl border border-line bg-paper-raised py-1.5 pl-3 pr-1.5 text-[12.5px] text-ink-muted [&>svg]:h-3.5 [&>svg]:w-3.5">
-      {icon}
-      <span>{text}</span>
-      <Button onClick={onClick}>{action}</Button>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-3.5 pb-3.5">
+      <p className="min-w-[220px] flex-1 text-[12.5px] leading-relaxed text-ink-soft">
+        Describe a widget in chat and zWork builds it here. Start from one of these, or say what you want.
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {TEMPLATES.map((t) => (
+          <Button key={t.label} onClick={() => startChat(t.prompt)}>
+            {t.label}
+          </Button>
+        ))}
+        <Button variant="primary" icon={<Plus />} onClick={() => startChat(NEW_WIDGET)}>
+          Describe your own
+        </Button>
+      </div>
     </div>
   );
 }
 
 // ─── Meetings ────────────────────────────────────────────────────────────────
 
-function Meetings({ data, now, onChanged }: { data: TodayResponse; now: number; onChanged: () => void }) {
+/** Today's meetings as one list: time, who, and the one or two things to do before each. */
+function Meetings({ data, now, onChanged, onConnect }: { data: TodayResponse; now: number; onChanged: () => void; onConnect: () => void }) {
   const setView = useApp((s) => s.setView);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -199,115 +367,100 @@ function Meetings({ data, now, onChanged }: { data: TodayResponse; now: number; 
     }
   }
 
-  const upcoming = meetings.filter((m) => meetingPhase(m, now) !== "past");
-  const done = meetings.length - upcoming.length;
+  if (meetings.length === 0) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 pb-3.5">
+        <p className="min-w-0 flex-1 text-[12.5px] text-ink-soft">
+          {data.calendar.state === "not_connected"
+            ? "Connect Google Calendar to see today's meetings here."
+            : data.calendar.state === "error"
+              ? data.calendar.error
+              : "Nothing on your calendar today."}
+        </p>
+        {data.calendar.state === "not_connected" && (
+          <Button icon={<CalendarDays />} onClick={onConnect}>
+            Connect
+          </Button>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <section>
-      <SectionHeading
-        title="Today's meetings"
-        count={meetings.length || undefined}
-        description={
-          data.calendar.state === "error"
-            ? data.calendar.error
-            : meetings.length > 0 && upcoming.length === 0
-              ? "That's all of them for today."
-              : done > 0
-                ? `${done} already done.`
-                : undefined
-        }
-      />
-      {meetings.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-muted">
-          {data.calendar.state === "connected" ? "Nothing on your calendar today." : "No meetings to show."}
-        </p>
-      ) : (
-        <ul className="space-y-2">
-          {meetings.map((m) => {
-            const phase = meetingPhase(m, now);
-            const isOpen = open === m.id;
-            const who = people(m, me);
-            const extras = m.related_mail.length + m.past_notes.length;
-            return (
-              <li
-                key={`${m.id}-${m.start}`}
-                className={cn("rounded-2xl border border-line bg-paper-raised", phase === "past" && "opacity-60")}
+    <ul className="divide-y divide-line-soft border-t border-line-soft">
+      {meetings.map((m) => {
+        const phase = meetingPhase(m, now);
+        const isOpen = open === m.id;
+        const who = people(m, me);
+        const video = !!m.link && (m.link.includes("meet.google") || m.link.includes("zoom"));
+        return (
+          <li key={`${m.id}-${m.start}`}>
+            <div className="flex items-center gap-3 py-2 pl-3.5 pr-2">
+              <div className={cn("w-[64px] shrink-0 text-[12px] tabular-nums", phase === "past" ? "text-ink-soft" : "text-ink")}>
+                {m.all_day ? "All day" : clock(m.start)}
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(isOpen ? null : m.id)}
+                aria-expanded={isOpen}
+                title={`${m.title}, ${meetingTime(m)}`}
+                className="ring-focus min-w-0 flex-1 rounded-md text-left"
               >
-                <div className="flex items-center gap-3 px-3.5 py-3">
-                  <div className="w-[92px] shrink-0 text-[12px] tabular-nums text-ink-muted">
-                    {meetingTime(m)}
-                    {phase === "now" && <div className="mt-0.5"><Badge tone="success">Now</Badge></div>}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setOpen(isOpen ? null : m.id)}
-                    aria-expanded={isOpen}
-                    className="ring-focus min-w-0 flex-1 rounded-lg text-left"
-                  >
-                    <div className="truncate text-[13.5px] font-semibold text-ink">{m.title}</div>
-                    <div className="truncate text-[12px] text-ink-muted">
-                      {[who, m.location].filter(Boolean).join(" · ") || (m.source === "zwork" ? "On your zWork calendar" : "Just you")}
-                      {extras > 0 && !isOpen && (
-                        <span className="text-ink-faint">
-                          {" "}· {[m.related_mail.length && `${m.related_mail.length} email${m.related_mail.length > 1 ? "s" : ""}`, m.past_notes.length && `${m.past_notes.length} past note${m.past_notes.length > 1 ? "s" : ""}`].filter(Boolean).join(", ")}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {m.link && phase !== "past" && (
-                      <Button icon={m.link.includes("meet.google") || m.link.includes("zoom") ? <Video /> : <ExternalLink />} onClick={() => void openExternal(m.link!)}>
-                        {m.link.includes("meet.google") || m.link.includes("zoom") ? "Join" : "Open"}
-                      </Button>
-                    )}
-                    {phase !== "past" && (data.mail.connected || m.past_notes.length > 0) && (
-                      <Button icon={<Sparkles />} disabled={busy === m.id} onClick={() => void prep(m)}>
-                        {busy === m.id ? "Preparing…" : "Prep me"}
-                      </Button>
-                    )}
-                    <Button icon={<NotebookPen />} onClick={() => void openNote(m)}>
-                      {m.note_id ? "Notes" : "Take notes"}
-                    </Button>
-                  </div>
+                <div className={cn("flex items-center gap-1.5 truncate text-[13px] font-medium", phase === "past" ? "text-ink-soft" : "text-ink")}>
+                  <span className="truncate">{m.title}</span>
+                  {phase === "now" && <Badge tone="success">Now</Badge>}
                 </div>
-                {error?.id === m.id && <p className="px-3.5 pb-3 text-[12px] text-error">{error.message}</p>}
-                {isOpen && (
-                  <div className="space-y-3 border-t border-line px-3.5 py-3 pl-[118px]">
-                    {m.past_notes.length > 0 && (
-                      <div>
-                        <div className="mb-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-faint">Notes from before</div>
-                        <ul className="space-y-1">
-                          {m.past_notes.map((n) => (
-                            <li key={n.id}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  openNoteNext(n.id);
-                                  setView("notes");
-                                }}
-                                className="ring-focus w-full truncate rounded-md text-left text-[12.5px] text-ink-soft hover:text-ink"
-                              >
-                                <span className="font-medium">{n.title}</span>
-                                {n.excerpt && <span className="text-ink-faint"> · {n.excerpt}</span>}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {extras === 0 && (
-                      <p className="text-[12.5px] text-ink-muted">
-                        No earlier notes about this one.
-                      </p>
-                    )}
-                  </div>
+                <div className="truncate text-[12px] text-ink-soft">
+                  {[who, m.location].filter(Boolean).join(", ") || (m.source === "zwork" ? "On your zWork calendar" : "Just you")}
+                </div>
+              </button>
+              <div className="flex shrink-0 items-center">
+                {m.link && phase !== "past" && (
+                  <RowIconButton label={video ? `Join ${m.title}` : `Open ${m.title}`} onClick={() => void openExternal(m.link!)}>
+                    {video ? <Video /> : <ExternalLink />}
+                  </RowIconButton>
                 )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+                {phase !== "past" && (data.mail.connected || m.past_notes.length > 0) && (
+                  <RowIconButton label={busy === m.id ? "Preparing a brief" : "Prep me for this"} disabled={busy === m.id} onClick={() => void prep(m)}>
+                    {busy === m.id ? <RefreshCw className="animate-spin" /> : <Sparkles />}
+                  </RowIconButton>
+                )}
+                <RowIconButton label={m.note_id ? "Open notes" : "Take notes"} onClick={() => void openNote(m)}>
+                  <NotebookPen />
+                </RowIconButton>
+              </div>
+            </div>
+            {error?.id === m.id && <p className="px-3.5 pb-2 pl-[90px] text-[12px] text-error">{error.message}</p>}
+            {isOpen && (
+              <div className="space-y-1 pb-2.5 pl-[90px] pr-3.5 text-[12.5px]">
+                <p className="tabular-nums text-ink-soft">{meetingTime(m)}</p>
+                {m.past_notes.length === 0 ? (
+                  <p className="text-ink-soft">No earlier notes about this one.</p>
+                ) : (
+                  <ul className="space-y-0.5">
+                    {m.past_notes.map((n) => (
+                      <li key={n.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openNoteNext(n.id);
+                            setView("notes");
+                          }}
+                          className="ring-focus w-full truncate rounded-md text-left text-ink-soft hover:text-ink"
+                        >
+                          <span className="font-medium">{n.title}</span>
+                          {n.excerpt && <span className="text-ink-soft">: {n.excerpt}</span>}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -333,22 +486,13 @@ function WaitingOnYou({ data, onChanged }: { data: TodayResponse; onChanged: () 
   }
 
   return (
-    <section>
-      <SectionHeading
-        title="Waiting on you"
-        count={waiting.length || undefined}
-        description={
-          waiting.length > 0
-            ? "Mail that looks like it needs your answer. Replies are drafted for you and only go out when you send them."
-            : undefined
-        }
-      />
+    <div>
       {waiting.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-muted">
+        <p className="px-3.5 pb-3.5 text-[12.5px] text-ink-soft">
           {data.mail.messages === 0 ? "Your mail is still syncing to this computer." : "Nothing in your inbox is waiting on an answer."}
         </p>
       ) : (
-        <ul className="divide-y divide-line rounded-2xl border border-line bg-paper-raised">
+        <ul className="divide-y divide-line-soft border-t border-line-soft">
           {waiting.map((w) => {
             const isOpen = open === w.thread_id || (open === null && w.draft !== null && waiting[0].thread_id === w.thread_id);
             return (
@@ -365,9 +509,9 @@ function WaitingOnYou({ data, onChanged }: { data: TodayResponse; onChanged: () 
                   >
                     <div className={cn("truncate text-[13px] text-ink", w.unread && "font-semibold")}>
                       {w.from_name || w.from_addr}
-                      <span className="font-normal text-ink-muted"> · {w.subject || "(no subject)"}</span>
+                      <span className="font-normal text-ink-soft"> · {w.subject || "(no subject)"}</span>
                     </div>
-                    <div className="truncate text-[12px] text-ink-muted">
+                    <div className="truncate text-[12px] text-ink-soft">
                       {w.reason}
                       {w.draft && <span className="text-success"> · Reply drafted</span>}
                       {!isOpen && w.snippet && <span className="text-ink-faint"> · {w.snippet}</span>}
@@ -389,7 +533,7 @@ function WaitingOnYou({ data, onChanged }: { data: TodayResponse; onChanged: () 
           })}
         </ul>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -403,29 +547,22 @@ function statusBadge(run: OvernightRun) {
 
 function Overnight({
   runs,
-  label,
   onOpenChat,
   onOpenInbox,
 }: {
   runs: OvernightRun[];
-  label: string;
   onOpenChat: (chatId: string) => void;
   onOpenInbox: () => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   return (
-    <section>
-      <SectionHeading
-        title={label}
-        count={runs.length || undefined}
-        description={runs.length > 0 ? "What your scheduled jobs did, and where they looked." : undefined}
-      />
+    <div>
       {runs.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-muted">
+        <p className="px-3.5 pb-3.5 text-[12.5px] text-ink-soft">
           No scheduled jobs ran. Jobs you schedule report here the next morning.
         </p>
       ) : (
-        <ul className="divide-y divide-line rounded-2xl border border-line bg-paper-raised">
+        <ul className="divide-y divide-line-soft border-t border-line-soft">
           {runs.map((run) => {
             const isOpen = open === run.task_id;
             return (
@@ -441,14 +578,12 @@ function Overnight({
                     className="ring-focus min-w-0 flex-1 rounded-lg text-left"
                   >
                     <div className="truncate text-[13px] font-semibold text-ink">{run.title}</div>
-                    <div className="truncate text-[12px] text-ink-muted">
+                    <div className="truncate text-[12px] text-ink-soft">
+                      <span className="tabular-nums">{new Date(run.ran_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
+                      {", "}
                       {run.headline ?? "Ran"}
-                      {run.sources.length > 0 && <span className="text-ink-faint"> · checked {run.sources.length} source{run.sources.length > 1 ? "s" : ""}</span>}
                     </div>
                   </button>
-                  <span className="shrink-0 text-[11.5px] text-ink-faint">
-                    {new Date(run.ran_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-                  </span>
                   {statusBadge(run)}
                 </div>
                 {isOpen && (
@@ -460,7 +595,7 @@ function Overnight({
                     )}
                     {run.sources.length > 0 && (
                       <div>
-                        <div className="mb-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-faint">What it checked</div>
+                        <div className="mb-1 text-[12px] font-medium text-ink-soft">What it checked</div>
                         <ul className="space-y-0.5">
                           {run.sources.map((s, i) => (
                             <li key={i} className="truncate text-[12.5px] text-ink-soft">
@@ -487,7 +622,7 @@ function Overnight({
           })}
         </ul>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -511,7 +646,7 @@ function Preferences({ data, onChanged }: { data: TodayResponse; onChanged: () =
   }
 
   return (
-    <section className="mt-10 space-y-2 border-t border-line pt-4 text-[12.5px] text-ink-muted">
+    <section className="mt-10 space-y-2 border-t border-line pt-4 text-[12.5px] text-ink-soft">
       <label className="flex items-center justify-between gap-3">
         <span className="flex items-center gap-2">
           <Sun className="h-3.5 w-3.5" /> Open zWork on Home

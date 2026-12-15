@@ -83,8 +83,7 @@ pub async fn scheduler_loop() {
         startup_backfill();
         // Don't hold a lock across runs; snapshot the task list.
         let tasks = schedulestore::get_all();
-        // A run only moves next_run_at when it ends, so a task still running
-        // looks overdue every tick; skip it or the inbox gets a "ran late" a minute.
+        // Jobs already running (a "Run now", an email run) aren't started twice.
         let busy = running_ids().await;
         if crate::mail::is_connected() {
             let me = crate::mail::account_email();
@@ -92,51 +91,41 @@ pub async fn scheduler_loop() {
                 tokio::spawn(run_task(run.task.clone(), Some(run)));
             }
         }
-        for task in tasks {
-            if !task.enabled || busy.contains(&task.id) || task.trigger_type != "time" {
-                continue;
-            }
-            let Some(next) = task.next_run_at else { continue };
-            if next > now_ms() {
-                continue;
-            }
-            // Minimal startup catch-up: if a run is overdue, fire once then
-            // advance. Full catch-up (run N missed intervals) is intentionally
-            // deferred — see plan.
-            if now_ms().saturating_sub(next) > MISSED_AFTER_MS {
-                note_missed_run(&task, next);
-            }
-            // Spawned so one long job can't hold up every other task.
+        // Spawned so one long job can't hold up every other task.
+        for task in claim_due(&tasks, &busy, now_ms()) {
             tokio::spawn(run_task(task, None));
         }
     }
 }
 
-/// How late a run must be before the user is told about it.
-const MISSED_AFTER_MS: u64 = 10 * 60 * 1000;
-
-/// Tell the user a job ran late rather than letting it look on time.
-fn note_missed_run(task: &ScheduledTask, due_ms: u64) {
-    let due = chrono::DateTime::from_timestamp_millis(due_ms as i64)
-        .map(|d| d.with_timezone(&Local).format("%A at %-I:%M %p").to_string())
-        .unwrap_or_else(|| "its scheduled time".to_string());
-    let title = format!("“{}” ran late", task.title);
-    // One unread late notice per task is enough.
-    if crate::inboxstore::get_all(true)
-        .iter()
-        .any(|i| i.task_id.as_deref() == Some(task.id.as_str()) && i.title == title)
-    {
-        return;
+/// The time jobs due at `now`, each moved to its next slot before it starts.
+/// The slot used to move only when a run ended, so a run cut short (zWork
+/// closed or restarted mid-run, a crash) left the job overdue: it ran again on
+/// every launch and posted a fresh "ran late" notice each time. A cut-short run
+/// is therefore not retried; it waits for its next slot like a missed one.
+fn claim_due(tasks: &[ScheduledTask], busy: &HashSet<String>, now: u64) -> Vec<ScheduledTask> {
+    let mut due = Vec::new();
+    for task in tasks {
+        if !task.enabled || busy.contains(&task.id) || task.trigger_type != "time" {
+            continue;
+        }
+        if !task.next_run_at.is_some_and(|next| next <= now) {
+            continue;
+        }
+        // Not saved (task deleted meanwhile): don't run what we couldn't claim.
+        if schedulestore::set_run_state(
+            &task.id,
+            task.last_run_at.unwrap_or(0),
+            next_after(task, now),
+            &task.last_chat_id.clone().unwrap_or_default(),
+        )
+        .is_none()
+        {
+            continue;
+        }
+        due.push(task.clone());
     }
-    crate::inboxstore::create(crate::inboxstore::CreateParams {
-        task_id: Some(task.id.clone()),
-        kind: Some("flag".to_string()),
-        title,
-        body: Some(format!(
-            "It was due {due}, but your computer was asleep or zWork was closed, so it ran as soon as zWork was back."
-        )),
-        ..Default::default()
-    });
+    due
 }
 
 /// Compute the next run time (epoch-ms) given the schedule and "from" instant.
@@ -350,8 +339,9 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
                there is none, this is the first run: give the current result.\n\
              - If nothing that matters to the objective changed, reply with just {NOTHING_CHANGED} \
                (a short note in parentheses after it is fine). Nothing is posted.\n\
-             - If something changed, say what changed in one line, then list the current value of \
-               each thing you're watching, one per line. Keep it short: no transcript.\n"
+             - If something changed, say what changed in one line (it becomes the headline), then \
+               the current value of each thing you're watching as `- ` bullets, one per line. \
+               Keep it short: no transcript.\n"
         ));
         if !email_job {
             extra.push_str(
@@ -364,8 +354,10 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
         extra.push_str(
             "\n\n### Reporting\n\
              - If you find something the user should act on — an anomaly, a decision needed, \
-               a failure — call `post_to_inbox` with a concise title and body. This is how the \
-               user hears from you without opening the app. List finished files in `files`.\n",
+               a failure — call `post_to_inbox`. This is how the user hears from you without opening the app. \
+               Title: one line that states the finding. Body: at most 5 short `- ` bullets, the \
+               thing to act on first. List finished files in `files`. Don't also repeat it in your \
+               final reply.\n",
         );
         if !email_job {
             extra.push_str(
@@ -374,8 +366,11 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
             );
         }
         extra.push_str(
-            "- Keep your final text response short — the user reads a one-line summary in their \
-               inbox, not a full transcript. The detailed transcript lives in the run's chat.",
+            "- Your final reply is the message the user reads in their inbox, so write it as one: \
+               first line a plain headline that states the finding (\"3 emails need a reply\", not \
+               \"Here is your summary\"), then at most 5 short `- ` bullets, one line each, with \
+               anything the user must act on first and its key fact in **bold**. No greeting, no \
+               recap of what you did, no headings. The detailed transcript lives in the run's chat.",
         );
     }
 
@@ -386,6 +381,13 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     // tools (`tools::email_run_may_use`), however they were started.
     let kind = if task.trigger_type == "email" { "sched_mail" } else { "sched" };
     let run_id = format!("{kind}_{}_{}", chrono::Local::now().format("%Y%m%d%H%M%S"), &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    // Settings → Usage: at the monthly limit a run on the user's own keys doesn't start;
+    // the inbox says why, like any other failed run.
+    if let crate::spend::Gate::Stop(text) = crate::spend::check(&model) {
+        let events = vec![Ok(serde_json::json!({ "type": "error", "text": text })), Ok(serde_json::json!({ "type": "end" }))];
+        report_run(&task, &chat.id, futures_util::stream::iter(events), started_at, mail_from.as_deref()).await;
+        return;
+    }
     crate::email_triggers::note_sender(&run_id, mail_from.as_deref());
     let stream = crate::agent::run_agent_turn(
         chat.id.clone(),
@@ -560,18 +562,12 @@ async fn report_run(
             }
         }
         if !summary.is_empty() && !posted_to_inbox && !unchanged {
-            // Truncate very long summaries so the inbox stays scannable.
-            let body = if summary.chars().count() > 600 {
-                let cut: String = summary.chars().take(600).collect();
-                format!("{cut}…")
-            } else {
-                summary.to_string()
-            };
+            let (title, body) = headline(task_title, summary);
             crate::inboxstore::create(crate::inboxstore::CreateParams {
                 task_id: Some(task_id.clone()),
                 chat_id: Some(chat_id.to_string()),
                 kind: Some("summary".to_string()),
-                title: format!("“{}” finished", task_title),
+                title,
                 body: Some(body),
                 ..Default::default()
             });
@@ -590,6 +586,38 @@ async fn report_run(
             .map(|dt| dt.to_string())
             .unwrap_or_else(|| "when matching mail arrives".to_string())
     );
+}
+
+/// A run's reply as an inbox message: its first line is the headline when it
+/// reads as one, else "“Task” finished". The rest is clipped at a line break
+/// so a long report stays readable; the full text is in the conversation.
+fn headline(task_title: &str, reply: &str) -> (String, String) {
+    const MAX_HEADLINE: usize = 90;
+    const MAX_BODY: usize = 1500;
+    let reply = reply.trim();
+    let (first, rest) = reply.split_once('\n').unwrap_or((reply, ""));
+    let first = first.trim().trim_start_matches(['#', ' ']).trim_matches('*').trim_end_matches(':').trim();
+    let is_headline = !first.is_empty() && first.chars().count() <= MAX_HEADLINE && !first.starts_with(['-', '•', '|']);
+    let (title, body) = if is_headline {
+        (first.to_string(), rest.trim())
+    } else {
+        (format!("“{task_title}” finished"), reply)
+    };
+    if body.chars().count() <= MAX_BODY {
+        return (title, body.to_string());
+    }
+    let mut clipped = String::new();
+    for line in body.lines() {
+        if clipped.chars().count() + line.chars().count() > MAX_BODY {
+            break;
+        }
+        clipped.push_str(line);
+        clipped.push('\n');
+    }
+    if clipped.is_empty() {
+        clipped = body.chars().take(MAX_BODY).collect();
+    }
+    (title, format!("{}\n\n…", clipped.trim_end()))
 }
 
 /// A watch job's reply when nothing changed since its last result.
@@ -840,6 +868,76 @@ mod tests {
         crate::inboxstore::get_all(false).into_iter().filter(|i| i.task_id.as_deref() == Some(task_id)).collect()
     }
 
+    /// The inbox flood: a run cut short (zWork closed mid-run) never moved the
+    /// job's next run, so every launch ran it again and posted another
+    /// "ran late" notice, one more each time the user cleared the last.
+    #[test]
+    fn an_overdue_job_runs_once_however_often_zwork_restarts() {
+        in_scratch_home(async {
+            let task = schedulestore::create(schedulestore::CreateParams {
+                title: "Check my emails every monday morning".into(),
+                prompt: "p".into(),
+                daily_time: Some("09:00".into()),
+                daily_weekdays: Some(vec![1]),
+                ..Default::default()
+            });
+            let three_days_ago = now_ms() - 3 * 24 * 3_600_000;
+            schedulestore::set_run_state(&task.id, 0, Some(three_days_ago), "");
+
+            let mut runs = 0;
+            for _launch in 0..50 {
+                // Each launch: fresh RUNNING set, the run never reports back,
+                // and the user has read everything in between.
+                runs += claim_due(&schedulestore::get_all(), &HashSet::new(), now_ms()).len();
+                crate::inboxstore::mark_all_read();
+            }
+            assert_eq!(runs, 1, "a missed slot runs once, not once per launch");
+            assert!(schedulestore::get(&task.id).unwrap().next_run_at.unwrap() > now_ms());
+            assert!(inbox_for(&task.id).is_empty(), "no standalone lateness notices");
+        });
+    }
+
+    #[test]
+    fn claim_due_skips_running_disabled_and_future_jobs() {
+        in_scratch_home(async {
+            let mk = |title: &str, enabled: bool| {
+                let t = schedulestore::create(schedulestore::CreateParams {
+                    title: title.into(),
+                    prompt: "p".into(),
+                    interval_minutes: Some(60),
+                    enabled: Some(enabled),
+                    ..Default::default()
+                });
+                schedulestore::set_run_state(&t.id, 0, Some(now_ms() - 1000), "");
+                t
+            };
+            let (busy, off, due) = (mk("busy", true), mk("off", false), mk("due", true));
+            let future = schedulestore::create(schedulestore::CreateParams {
+                title: "later".into(),
+                prompt: "p".into(),
+                interval_minutes: Some(60),
+                ..Default::default()
+            });
+            let running: HashSet<String> = [busy.id.clone()].into();
+            let got: Vec<String> = claim_due(&schedulestore::get_all(), &running, now_ms()).into_iter().map(|t| t.id).collect();
+            assert_eq!(got, vec![due.id]);
+            let _ = (off, future);
+        });
+    }
+
+    #[test]
+    fn a_reply_becomes_a_headline_and_a_clipped_body() {
+        let (t, b) = headline("Mail", "**3 emails need a reply**\n- Ana: invoice\n- Bo: lunch");
+        assert_eq!((t.as_str(), b.as_str()), ("3 emails need a reply", "- Ana: invoice\n- Bo: lunch"));
+        // A reply that opens with a bullet or a long sentence keeps the job's name.
+        assert_eq!(headline("Mail", "- one\n- two").0, "“Mail” finished");
+        assert_eq!(headline("Mail", &"word ".repeat(40)).0, "“Mail” finished");
+        let long = (0..200).map(|i| format!("- line {i} with some words")).collect::<Vec<_>>().join("\n");
+        let (_, b) = headline("Mail", &format!("Report\n{long}"));
+        assert!(b.chars().count() < 1600 && b.ends_with('…'));
+        assert!(b.lines().all(|l| l == "…" || l.is_empty() || l.starts_with("- line")), "cut at a line break");
+    }
+
     #[test]
     fn stream_that_never_closes_is_stopped_released_and_reported() {
         in_scratch_home(async {
@@ -910,8 +1008,8 @@ mod tests {
             assert!(!running_ids().await.contains(&task.id));
             let items = inbox_for(&task.id);
             assert_eq!(items.len(), 1);
-            assert_eq!((items[0].kind.as_str(), items[0].title.as_str()), ("summary", "“test” finished"));
-            assert_eq!(items[0].body, "Three new emails, none urgent.");
+            assert_eq!((items[0].kind.as_str(), items[0].title.as_str()), ("summary", "Three new emails, none urgent."));
+            assert_eq!(items[0].body, "");
         });
     }
 
@@ -973,7 +1071,7 @@ mod tests {
             run_watch(&task, "chat-3", "The price dropped from €412 to €365.").await;
             let items = inbox_for(&task.id);
             assert_eq!(items.len(), 2);
-            assert!(items.iter().any(|i| i.body.contains("€365")));
+            assert!(items.iter().any(|i| i.title.contains("€365")));
             let task = schedulestore::get(&task.id).unwrap();
             assert_eq!(task.last_result.as_deref(), Some("The price dropped from €412 to €365."));
         });

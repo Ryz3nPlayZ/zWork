@@ -25,6 +25,10 @@ pub struct ChatMessage {
     /// so the last write equals the run's total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
+    /// What this row's own model calls cost (deltas, not the run total), and
+    /// who bills for them. Settings → Usage adds these up per month.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<RowSpend>,
     /// In a crew group chat: the id of the member who wrote this reply.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub speaker: String,
@@ -73,6 +77,24 @@ pub struct Chat {
     /// Ollama turns too, because the sidecar sees every request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_totals: Option<Value>,
+}
+
+/// One assistant row's share of what a run cost (see `ChatMessage::spend`).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct RowSpend {
+    /// US dollars at list price (`pricing.rs`).
+    pub cost: f64,
+    pub tokens: u64,
+    /// Provider of the last call (`zwork_router`, `chatgpt_plan`, `anthropic`…).
+    /// shortcut: a run that switches to a backup on another provider is filed under the last one; split per call if that matters.
+    #[serde(default)]
+    pub provider: String,
+    /// Some call used tokens with no known price, so `cost` is short.
+    #[serde(default)]
+    pub unpriced: bool,
+    /// Model of the last call, as the provider names it. Empty on rows saved before it existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 fn default_chat_kind() -> String { "chat".to_string() }
@@ -491,6 +513,7 @@ pub fn append_message_as(chat_id: &str, role: &str, content: Value, speaker: Opt
         activities: Vec::new(),
         tool_trace: Vec::new(),
         usage: None,
+        spend: None,
         speaker: if role == "assistant" && !c.crew_ids.is_empty() { speaker.map_or_else(|| c.crew_id.clone(), str::to_string) } else { String::new() },
     };
     
@@ -512,6 +535,28 @@ pub fn append_message_as(chat_id: &str, role: &str, content: Value, speaker: Opt
     Some(msg)
 }
 
+/// Save a compaction summary of rows `..cursor`, so the next turn starts from it
+/// instead of summarizing the same rows again (THE-101).
+pub fn set_compaction(chat_id: &str, summary: &str, cursor: usize) {
+    let _lock = chat_lock();
+    let Some(mut c) = get(chat_id) else { return };
+    if cursor > c.messages.len() {
+        return;
+    }
+    c.compacted_summary = summary.to_string();
+    c.compaction_cursor = cursor as u64;
+    save(&c);
+}
+
+/// The saved summary covers rows `..compaction_cursor`; a change at or before
+/// row `changed` makes it stale.
+fn forget_compaction_from(c: &mut Chat, changed: usize) {
+    if (changed as u64) < c.compaction_cursor {
+        c.compacted_summary.clear();
+        c.compaction_cursor = 0;
+    }
+}
+
 pub fn update_message(
     chat_id: &str,
     message_id: &str,
@@ -520,11 +565,13 @@ pub fn update_message(
 ) -> Option<ChatMessage> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
+    let mut changed = usize::MAX;
     let mut updated = None;
-    for msg in &mut c.messages {
+    for (i, msg) in c.messages.iter_mut().enumerate() {
         if msg.id == message_id {
             if let Some(ref val) = content {
                 msg.content = val.clone();
+                changed = i;
             }
             if let Some(ref acts) = activities {
                 msg.activities = acts.clone();
@@ -533,6 +580,7 @@ pub fn update_message(
             break;
         }
     }
+    forget_compaction_from(&mut c, changed);
     if updated.is_some() {
         c.updated_at = now_ms();
         save(&c);
@@ -548,6 +596,8 @@ pub fn record_usage(
     message_id: &str,
     running_total: &crate::harness::types::Usage,
     delta: &crate::harness::types::Usage,
+    provider: &str,
+    model: &str,
 ) -> Option<()> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
@@ -555,6 +605,12 @@ pub fn record_usage(
     for msg in &mut c.messages {
         if msg.id == message_id {
             msg.usage = Some(serde_json::to_value(running_total).ok()?);
+            let spend = msg.spend.get_or_insert_with(RowSpend::default);
+            spend.cost += delta.cost.total;
+            spend.tokens += delta.total_tokens;
+            spend.provider = provider.to_string();
+            spend.model = model.to_string();
+            spend.unpriced |= delta.total_tokens > 0 && delta.cost.total == 0.0;
             found = true;
             break;
         }
@@ -704,6 +760,7 @@ pub fn truncate_at_message(chat_id: &str, message_id: &str, content: Option<Valu
     if let Some(ref val) = content {
         c.messages[pos].content = val.clone();
     }
+    forget_compaction_from(&mut c, if content.is_some() { pos } else { pos + 1 });
     let tail: Vec<ChatMessage> = c.messages.split_off(pos + 1);
     if !tail.is_empty() {
         c.branches.push(BranchRecord {
@@ -741,10 +798,7 @@ pub fn rewind_before_message(chat_id: &str, message_id: &str, fallback: Option<(
     let from_message_id = if pos == 0 { String::new() } else { c.messages[pos - 1].id.clone() };
     let tail: Vec<ChatMessage> = c.messages.split_off(pos);
     c.branches.push(BranchRecord { id: uid(), created_at: now_ms(), from_message_id, messages: tail });
-    if c.compaction_cursor > pos as u64 {
-        c.compacted_summary.clear();
-        c.compaction_cursor = 0;
-    }
+    forget_compaction_from(&mut c, pos);
     c.updated_at = now_ms();
     save(&c);
     Some(c)
@@ -771,8 +825,9 @@ pub fn fork_chat(chat_id: &str, at_message_id: Option<&str>, before: bool) -> Op
         project_id: source.project_id.clone(),
         crew_id: source.crew_id.clone(),
         crew_ids: source.crew_ids.clone(),
-        compacted_summary: source.compacted_summary.clone(),
-        compaction_cursor: source.compaction_cursor,
+        // The summary only carries over when the fork keeps every row it covers.
+        compacted_summary: if source.compaction_cursor <= cut as u64 { source.compacted_summary.clone() } else { String::new() },
+        compaction_cursor: if source.compaction_cursor <= cut as u64 { source.compaction_cursor } else { 0 },
         kind: "chat".to_string(),
         parent_chat_id: Some(source.id.clone()),
         forked_at_message_id: at_message_id.map(String::from),
@@ -797,6 +852,7 @@ pub fn restore_branch(chat_id: &str, branch_id: &str) -> Option<Chat> {
     } else {
         c.messages.iter().position(|m| m.id == branch.from_message_id)? + 1
     };
+    forget_compaction_from(&mut c, cut);
     let tail: Vec<ChatMessage> = c.messages.split_off(cut);
     if !tail.is_empty() {
         c.branches.push(BranchRecord {
@@ -870,8 +926,8 @@ mod tests {
         let msg = append_message(&chat.id, "assistant", serde_json::json!("hi")).unwrap();
 
         // Two MessageEnds in one run: running totals on the row, deltas in chat.
-        record_usage(&chat.id, &msg.id, &usage(100, 10), &usage(100, 10)).unwrap();
-        record_usage(&chat.id, &msg.id, &usage(150, 30), &usage(50, 20)).unwrap();
+        record_usage(&chat.id, &msg.id, &usage(100, 10), &usage(100, 10), "anthropic", "claude").unwrap();
+        record_usage(&chat.id, &msg.id, &usage(150, 30), &usage(50, 20), "anthropic", "claude").unwrap();
 
         let c = get(&chat.id).unwrap();
         let row_usage: Usage = serde_json::from_value(c.messages[0].usage.clone().unwrap()).unwrap();
@@ -879,6 +935,9 @@ mod tests {
         let totals: Usage = serde_json::from_value(c.usage_totals.clone().unwrap()).unwrap();
         assert_eq!((totals.input, totals.output), (150, 30));
         assert_eq!(totals.cost.total, row_usage.cost.total);
+        // The row's own spend is the sum of deltas, equal here to the run total.
+        let spend = c.messages[0].spend.clone().unwrap();
+        assert_eq!((spend.cost, spend.tokens, spend.provider.as_str(), spend.unpriced), (row_usage.cost.total, 180, "anthropic", false));
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {
@@ -979,6 +1038,44 @@ mod tests {
         let c = restore_branch(&chat.id, &first_branch).unwrap();
         assert_eq!(c.messages.len(), 4);
         assert_eq!(content_to_text(&c.messages[2].content), "new question");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Env-mutating test — must stay single and self-cleaning.
+    #[test]
+    fn saved_compaction_survives_until_a_covered_row_changes() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-chatstore-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let chat = create("t", "m", "");
+        let ids: Vec<String> = ["a", "b", "c", "d", "e", "f"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| append_message(&chat.id, if i % 2 == 0 { "user" } else { "assistant" }, json!(t)).unwrap().id)
+            .collect();
+        set_compaction(&chat.id, "sum", 99);
+        assert!(get(&chat.id).unwrap().compacted_summary.is_empty(), "a cursor past the rows is refused");
+        set_compaction(&chat.id, "sum", 4);
+        let saved = |id: &str| { let c = get(id).unwrap(); (c.compacted_summary, c.compaction_cursor) };
+        assert_eq!(saved(&chat.id), ("sum".into(), 4));
+
+        // Rows after the cursor can change freely.
+        update_message(&chat.id, &ids[5], Some(json!("F")), None);
+        truncate_at_message(&chat.id, &ids[4], None);
+        assert_eq!(saved(&chat.id), ("sum".into(), 4));
+        // A fork that keeps every covered row keeps the summary; one that doesn't drops it.
+        assert_eq!(fork_chat(&chat.id, Some(&ids[3]), false).unwrap().compaction_cursor, 4);
+        assert!(fork_chat(&chat.id, Some(&ids[2]), false).unwrap().compacted_summary.is_empty());
+        // Editing a covered row makes the summary stale.
+        update_message(&chat.id, &ids[1], Some(json!("B")), None);
+        assert_eq!(saved(&chat.id), (String::new(), 0));
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {

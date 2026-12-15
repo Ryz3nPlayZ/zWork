@@ -68,3 +68,32 @@ test("a model error reads as plain words, and the next message still works", asy
   await send(page, "Are you there now?");
   await expect(page.getByText(REPLIES.hello)).toBeVisible({ timeout: 30_000 });
 });
+
+// The owner's case: every provider behind zWork's router says the model is
+// gone. Before, zWork retried for 15 seconds and then said only "ran into a
+// problem". Now it says what broke, whose side it's on, and what to do.
+test("a model zWork can't reach says so at once, without blaming the person", async ({ page }, testInfo) => {
+  const started = Date.now();
+  await send(page, "[e2e:router-model-gone] Make a widget for my Home page: stock chart for nvidia");
+  const banner = page.getByText(/isn't available right now/);
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  expect(Date.now() - started, "retried a request that can't succeed").toBeLessThan(8_000);
+  const text = (await banner.textContent()) ?? "";
+  expect(text).toContain("Settings → Models");
+  expect(text).not.toMatch(/[{}]|\b40[0-9]\b|router|endpoint|internet|your key/i);
+  await waitForTurnEnd(page);
+  await shot(page, testInfo, "router-model-gone");
+});
+
+test("the model-gone message fits a short window in dark mode", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 560 });
+  await page.evaluate(() => localStorage.setItem("zwork.theme", "dark"));
+  await page.reload();
+  await expect(page.locator("html.dark")).toBeAttached();
+  await send(page, "[e2e:router-model-gone] Make a widget for my Home page: stock chart for nvidia");
+  const banner = page.getByText(/isn't available right now/);
+  await expect(banner).toBeVisible({ timeout: 30_000 });
+  await expect(banner).toBeInViewport();
+  await waitForTurnEnd(page);
+  await shot(page, testInfo, "router-model-gone-dark-short");
+});
