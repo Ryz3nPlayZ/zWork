@@ -460,6 +460,12 @@ async fn run_job(chat_id: &str, job: Job, ctx: SendCtx) {
         Plan::Skip => return,
         Plan::Speak(i) => members[i].clone(),
     };
+    // Settings → Usage: the monthly limit stops group replies too, with the same one notice.
+    if let crate::spend::Gate::Stop(text) = crate::spend::check(&ctx.model_id) {
+        lock().entry(chat_id.to_string()).or_default().queue.clear();
+        say(chat_id, text);
+        return;
+    }
     let _mark = ReplyingMark::new(chat_id, &speaker.id);
     let stops_before = stop_count(chat_id);
     let prompt = if job.depth == 0 {
@@ -545,7 +551,7 @@ mod tests {
             created_at: at,
             activities: vec![],
             tool_trace: vec![],
-            usage: None,
+            usage: None, spend: None,
             speaker: speaker.into(),
         }
     }

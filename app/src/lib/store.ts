@@ -329,6 +329,8 @@ export interface Message {
   upstreamProvider?: string;
   /** Set when a backup model answered: says which model stood in and why. Live only, not saved. */
   backupNote?: string;
+  /** This month's spend is near the monthly limit (Settings → Usage). `text` is ready to show. */
+  spendNote?: string;
   /** Token/cost usage for this assistant run (live event or reloaded row). */
   usage?: MessageUsage;
   /** In a group chat: the id of the crew member who wrote this reply. */
@@ -586,6 +588,8 @@ export interface Chat {
   activities: Activity[];
   /** True when the backend signaled the provider isn't set up; UI shows a retry action. */
   needsSetup?: boolean;
+  /** The monthly spending limit stopped this message. The text is ready to show. */
+  limitReached?: string;
   /** Last user message in this chat, used for the retry button. */
   lastUserMessage?: string;
   /** Chat-scoped agent todo list + panel open state (driven by `todo_update` events). */
@@ -2315,7 +2319,7 @@ export const useApp = create<AppState>((set, get) => ({
       return {
         chats: {
           ...s.chats,
-          [id]: { ...chat, messages: msgs, needsSetup: false, error: undefined },
+          [id]: { ...chat, messages: msgs, needsSetup: false, error: undefined, limitReached: undefined },
         },
       };
     });
@@ -2458,6 +2462,7 @@ export const useApp = create<AppState>((set, get) => ({
           messages: s.chats[id].messages.slice(0, idx),
           needsSetup: false,
           error: undefined,
+          limitReached: undefined,
         },
       },
     }));
@@ -2563,6 +2568,7 @@ export const useApp = create<AppState>((set, get) => ({
           status: "Thinking",
           error: undefined,
           needsSetup: false,
+          limitReached: undefined,
           lastUserMessage: resume ? existing.lastUserMessage : userMsgText || chatTitle,
           activities: resume ? existing.activities : [],
           updatedAt: Date.now(),
@@ -2882,6 +2888,23 @@ export const useApp = create<AppState>((set, get) => ({
               if (!c) return s;
               const msgs = c.messages.map((m) => (m.id === activeAsstId ? { ...m, usage: u } : m));
               return { chats: { ...s.chats, [localId]: { ...c, messages: msgs } } };
+            });
+          } else if (evt.type === "spend_warning") {
+            set((s) => {
+              const c = s.chats[localId];
+              if (!c) return s;
+              const msgs = c.messages.map((m) => (m.id === activeAsstId ? { ...m, spendNote: evt.text } : m));
+              return { chats: { ...s.chats, [localId]: { ...c, messages: msgs } } };
+            });
+          } else if (evt.type === "spend_limit") {
+            // Nothing ran: drop the empty reply and say why, with a way to raise the limit.
+            set((s) => {
+              const c = s.chats[localId];
+              if (!c) return s;
+              const msgs = c.messages.filter((m) => m.id !== activeAsstId);
+              return {
+                chats: { ...s.chats, [localId]: { ...c, messages: msgs, limitReached: evt.text, working: false, status: undefined } },
+              };
             });
           } else if (evt.type === "needs_setup") {
             set((s) => {

@@ -102,7 +102,7 @@ export function SearchModal() {
     }] : []),
     {
       id: "view-analytics",
-      label: "View Analytics",
+      label: "View usage",
       icon: <BarChart3 className="h-4 w-4" />,
       run: () => { setView("analytics"); setOpen(false); },
       keywords: "analytics usage stats",
