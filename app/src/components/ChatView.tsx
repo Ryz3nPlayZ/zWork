@@ -30,7 +30,10 @@ import { hasTrafficLights, usesIntegratedTitleBar } from "../lib/platform";
 import { CAPTION_CLEARANCE } from "./TitleBar";
 import { downloadChatJson, downloadChatMarkdown } from "../lib/chatExport";
 import { cn } from "../lib/cn";
+import { GroupThread } from "./crew/GroupThread";
+import type { GroupSlot } from "./crew/groupThread";
 import { CrewAvatar } from "./crew/CrewAvatar";
+import { GroupHeaderStrip } from "./crew/GroupHeaderStrip";
 import { GroupMembersSheet } from "./crew/GroupMembersSheet";
 
 /** `embedded`: shown as a side panel (the Finance page), so no window-drag header or sidebar gutters. */
@@ -239,21 +242,7 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden />
               </span>
             )}
-            {isGroup && !embedded && (
-              <button
-                type="button"
-                data-no-drag
-                onClick={() => setMembersOpen(true)}
-                className="press ring-focus flex shrink-0 -space-x-2 rounded-full"
-                aria-label={`Group members: ${groupMembers.map((m) => m.name).join(", ") || "none left"}`}
-              >
-                {groupMembers.map((member) => (
-                  <span key={member.id} title={member.name} className="rounded-full ring-2 ring-paper">
-                    <CrewAvatar member={member} size={26} />
-                  </span>
-                ))}
-              </button>
-            )}
+            {isGroup && !embedded && chat && <GroupHeaderStrip chatId={chat.id} onOpen={() => setMembersOpen(true)} />}
             {crewMember && !embedded && (
               <span data-no-drag title={`Crew member: ${crewMember.name}`} className="inline-flex shrink-0">
                 <CrewAvatar member={crewMember} size={28} />
@@ -434,34 +423,42 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                 </p>
               </div>
             )}
-            {chat.messages.map((m, idx) => {
-              const isLast = idx === chat.messages.length - 1;
-              const isStreaming = !!chat.working && isLast;
-              const activities = isStreaming && m.role === "assistant"
-                ? chat.activities
-                : m.activities;
-              return (
-                <Message
-                  key={m.id}
-                  message={m}
-                  streaming={isStreaming}
-                  activities={activities}
-                  status={isStreaming ? chat.status : undefined}
-                  onRetry={regenerateMessage}
-                  onBadResponse={flagBadResponse}
-                  onFork={forkFromMessage}
-                  // A finished task (it used tools) can be saved as a skill. Not
-                  // while planning: nothing is written then.
-                  // The reply to that ask is the saving itself, so it gets no button.
-                  onSaveSkill={
-                    isLast && !chat.working && !planMode && m.role === "assistant" && m.activities?.length &&
-                    chat.messages[idx - 1]?.content !== SAVE_SKILL_ASK
-                      ? saveAsSkill
-                      : undefined
-                  }
-                />
+            {(() => {
+              const renderMessage = (m: (typeof chat.messages)[number], idx: number, group?: GroupSlot) => {
+                const isLast = idx === chat.messages.length - 1;
+                const isStreaming = !!chat.working && isLast;
+                const activities = isStreaming && m.role === "assistant"
+                  ? chat.activities
+                  : m.activities;
+                return (
+                  <Message
+                    key={m.id}
+                    message={m}
+                    streaming={isStreaming}
+                    activities={activities}
+                    status={isStreaming ? chat.status : undefined}
+                    group={group}
+                    onRetry={regenerateMessage}
+                    onBadResponse={flagBadResponse}
+                    onFork={forkFromMessage}
+                    // A finished task (it used tools) can be saved as a skill. Not
+                    // while planning: nothing is written then.
+                    // The reply to that ask is the saving itself, so it gets no button.
+                    onSaveSkill={
+                      isLast && !chat.working && !planMode && m.role === "assistant" && m.activities?.length &&
+                      chat.messages[idx - 1]?.content !== SAVE_SKILL_ASK
+                        ? saveAsSkill
+                        : undefined
+                    }
+                  />
+                );
+              };
+              return isGroup ? (
+                <GroupThread key={chat.id} chat={chat} members={groupMembers} renderMessage={renderMessage} />
+              ) : (
+                chat.messages.map((m, idx) => renderMessage(m, idx))
               );
-            })}
+            })()}
             {chat.error && (
               <div className="flex animate-fade-in items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />

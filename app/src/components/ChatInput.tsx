@@ -58,6 +58,7 @@ import { dragRegionAttrs } from "../lib/drag";
 import { ModelPicker } from "./ModelPicker";
 import { SlashMenu } from "./SlashMenu";
 import { GlideGroup } from "./Glide";
+import { useGroupMembers, useMentionPicker } from "./crew/MentionPicker";
 import { CrewPicker } from "./crew/CrewPicker";
 
 interface ComposerAttachment {
@@ -311,6 +312,7 @@ export function ChatInput({
   }, [dictateNonce]);
 
   const inGroup = useApp((s) => !!(s.activeChatId && s.chats[s.activeChatId]?.crewIds?.length));
+  const mention = useMentionPicker({ value, setValue, areaRef, members: useGroupMembers(), composing });
   const send = useApp((s) => s.send);
   const stop = useApp((s) => s.stop);
   const sendWhileBusy = useApp((s) => s.sendWhileBusy);
@@ -545,10 +547,10 @@ export function ChatInput({
     if (editing && editing.chatId !== activeChatId) cancelEditMessage();
   }, [activeChatId, editing, cancelEditMessage]);
 
-  /** Send while a run is live: queue the text against the run instead of
-   *  starting a new one. Default kind = follow-up (answered after the
-   *  current run); the Steer button sends kind "steer". */
-  const submitQueue = (kind: QueuedItem["kind"] = "follow_up") => {
+  /** Send while a run is live: the text joins the run instead of starting a
+   *  new one. Default kind = steer (zWork reads it at its next step, so a
+   *  question gets answered now); "After this" sends a follow-up. */
+  const submitQueue = (kind: QueuedItem["kind"] = "steer") => {
     if (!canQueue) return;
     const text = value.trim();
     setValue("");
@@ -872,6 +874,7 @@ export function ChatInput({
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mention.onKeyDown(e)) return;
     if (slashOpen && !e.nativeEvent.isComposing) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1075,25 +1078,25 @@ export function ChatInput({
     />
   );
 
-  // Queue-while-busy: two labelled choices instead of icons. Queue (Enter)
-  // waits for the run to finish; Steer joins the run at its next step.
+  // Sending while zWork works: two labelled choices instead of icons. Send
+  // now (Enter) reaches zWork at its next step; After this waits for the end.
   const queueButtons = canQueue && (
     <div className="flex items-center gap-1">
       <button
         type="button"
-        title="Send now; zWork reads it at its next step"
-        onClick={() => submitQueue("steer")}
+        title="Send when zWork finishes this task"
+        onClick={() => submitQueue("follow_up")}
         className="press ring-focus inline-flex h-8 items-center rounded-full border border-line px-3 text-[12.5px] font-medium text-ink-soft hover:border-line-strong hover:bg-state-hover hover:text-ink"
       >
-        Steer
+        After this
       </button>
       <button
         type="button"
-        title="Send when the current run finishes (Enter)"
-        onClick={() => submitQueue("follow_up")}
+        title="zWork reads it at its next step (Enter)"
+        onClick={() => submitQueue("steer")}
         className="press ring-focus inline-flex h-8 items-center rounded-full bg-ink px-3 text-[12.5px] font-medium text-paper hover:bg-ink/90"
       >
-        Queue
+        Send now
       </button>
     </div>
   );
@@ -1260,6 +1263,7 @@ export function ChatInput({
           {queueChips}
           {attachmentList}
           {slashMenu}
+          {mention.menu}
           <textarea
             ref={areaRef}
             rows={1}
@@ -1316,6 +1320,7 @@ export function ChatInput({
           {queueChips}
           {attachmentList}
           {slashMenu}
+          {mention.menu}
           <textarea
             ref={areaRef}
             rows={1}

@@ -133,6 +133,9 @@ export interface ApiChatSummary {
   project_id?: string;
   crew_id?: string;
   crew_ids?: string[];
+  /** Group chats: who wrote the latest message (a crew id, or empty when you did) and a snippet of it. */
+  last_speaker?: string;
+  last_preview?: string;
   /** Short plaintext snippet of the most recent message — powers content
    *  matching in SearchModal. Empty string when unavailable. */
   preview?: string;

@@ -746,6 +746,9 @@ interface AppState {
   /** Pending settings section to focus when SettingsPage mounts. */
   settingsSection: SettingsSection | null;
   openSettings: (section?: SettingsSection) => void;
+  /** Set by "Add custom model": Models opens with the add form showing. */
+  addModelRequested: boolean;
+  openAddModel: () => void;
   consumeSettingsSection: () => SettingsSection | null;
 
   // Auth
@@ -1107,7 +1110,12 @@ function startGroupPoll(id: string) {
         useApp.setState((s) => {
           const c = s.chats[id];
           if (!c) return s;
-          const rows = rowsToMessages(full.messages, true);
+          // Messages that haven't changed keep their object, so their bubbles don't draw again every poll.
+          const before = new Map(c.messages.map((m) => [m.id, m]));
+          const rows = rowsToMessages(full.messages, true).map((r) => {
+            const old = before.get(r.id);
+            return old && JSON.stringify(old) === JSON.stringify(r) ? old : r;
+          });
           // A message still being saved stays at the end until the server has its row.
           const pending = keep.filter((k) => !rows.some((r) => r.role === "user" && r.content === k.content));
           return {
@@ -1124,7 +1132,11 @@ function startGroupPoll(id: string) {
             },
           };
         });
-        if (!full.group_busy && keep.length === 0) break;
+        if (!full.group_busy && keep.length === 0) {
+          // The sidebar row shows the latest words, so it asks again once the answers are in.
+          void useApp.getState().refreshChats();
+          break;
+        }
         await new Promise((r) => setTimeout(r, 600));
       }
     } catch {
@@ -1157,6 +1169,8 @@ export const useApp = create<AppState>((set, get) => ({
   settingsSection: null,
   openSettings: (section) =>
     set({ view: "settings", settingsSection: section ?? null }),
+  addModelRequested: false,
+  openAddModel: () => set({ view: "settings", settingsSection: "models", addModelRequested: true }),
   consumeSettingsSection: () => {
     const pending = get().settingsSection;
     if (pending) set({ settingsSection: null });
@@ -3387,7 +3401,9 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } finally {
       clearTimeout(safetyTimer);
-      set({ _abort: null });
+      // The stream can stay open a while after `done` (the chat title is still
+      // coming); by then a second send may own the Stop handle. Keep it.
+      if (get()._abort === controller) set({ _abort: null });
       // Refresh history so the new chat shows up in the sidebar.
       get().refreshChats();
       // Notify the other window (overlay ↔ main) so its sidebar updates too.

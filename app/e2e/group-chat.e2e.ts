@@ -68,14 +68,14 @@ test("start a group chat, one member answers, @name picks who", async ({ page, r
 
   // No @name: the first member answers, and only one reply appears.
   await send(page, "[e2e:who] hello everyone");
-  await expect(page.getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
-  await expect(page.getByText(/ here\.$/)).toHaveCount(1);
+  await expect(page.getByTestId("group-thread").getByText(/ here\.$/)).toHaveCount(1);
 
   await send(page, "[e2e:who] @Pip what do you think?");
-  await expect(page.getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Pip Quick here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
-  await expect(page.getByText(/ here\.$/)).toHaveCount(2);
+  await expect(page.getByTestId("group-thread").getByText(/ here\.$/)).toHaveCount(2);
   await shot(page, testInfo, "thread");
 });
 
@@ -87,12 +87,12 @@ test("you can type ahead while a member replies; answers come in order", async (
   await expect(composer(page)).toBeEnabled();
   await send(page, "[e2e:who] @Maxine you too");
   await send(page, "[e2e:who] and @Orla again");
-  await expect(page.getByText("[e2e:who] @Maxine you too")).toBeVisible();
-  await expect(page.getByText("[e2e:who] and @Orla again")).toBeVisible();
+  await expect(page.getByTestId("group-thread").getByText("[e2e:who] @Maxine you too")).toBeVisible();
+  await expect(page.getByTestId("group-thread").getByText("[e2e:who] and @Orla again")).toBeVisible();
   await shot(page, testInfo, "typed-ahead");
   // Each is answered when it is its turn, by the member it names: Orla's count, then Maxine, then Orla.
-  await expect(page.getByText("Maxine Ops here.")).toBeVisible({ timeout: 40_000 });
-  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByTestId("group-thread").getByText("Maxine Ops here.")).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toBeVisible({ timeout: 40_000 });
   await idle(request);
   const text = await page.locator("main").innerText();
   expect(text.indexOf("part40.")).toBeLessThan(text.indexOf("Maxine Ops here."));
@@ -107,9 +107,9 @@ test("Stop ends the reply being written and the message waiting still gets its a
   await page.getByRole("button", { name: "Stop reply" }).click();
   await shot(page, testInfo, "stopped");
   // Maxine's message was waiting: it is answered, and Orla's count never reaches the end.
-  await expect(page.getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Maxine Ops here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
-  await expect(page.getByText(/part40\./)).toHaveCount(0);
+  await expect(page.getByTestId("group-thread").getByText(/part40\./)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0);
 });
 
@@ -121,8 +121,8 @@ test("Stop on a reply that names someone hands nothing over", async ({ page, req
   await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: 15_000 });
   await idle(request);
   // Orla was named, but the reply was stopped, so she never starts.
-  await expect(page.getByText(/here\. @\w+ baton/)).toHaveCount(0);
-  await expect(page.getByText("Orla Notes here.")).toHaveCount(0);
+  await expect(page.getByTestId("group-thread").getByText(/here\. @\w+ baton/)).toHaveCount(0);
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toHaveCount(0);
   await shot(page, testInfo, "stopped-no-hand-off");
 });
 
@@ -131,9 +131,9 @@ test("a reply that @mentions someone hands over, at most twice", async ({ page, 
   await startGroup(page, [NAMES[0], NAMES[1], NAMES[2]]);
   await send(page, "[e2e:chain] start the relay");
   // Maxine answers and names Orla, Orla names Pip, Pip names Maxine: no more after two hand-offs.
-  await expect(page.getByText("Pip Quick here. @Maxine baton")).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByTestId("group-thread").getByText("Pip Quick here. @Maxine baton")).toBeVisible({ timeout: 40_000 });
   await idle(request);
-  await expect(page.getByText(/ here\. @\w+ baton$/)).toHaveCount(3);
+  await expect(page.getByTestId("group-thread").getByText(/ here\. @\w+ baton$/)).toHaveCount(3);
   await shot(page, testInfo, "hand-off");
 });
 
@@ -152,10 +152,10 @@ test("members can be added and removed after the chat starts", async ({ page, re
   await shot(page, testInfo, "members");
   await sheet.getByRole("button", { name: "Done" }).click();
   // The thread says who joined and left, and the group answers with who is left.
-  await expect(page.getByText("Orla Notes joined")).toBeVisible();
-  await expect(page.getByText("Maxine Ops left")).toBeVisible();
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes joined")).toBeVisible();
+  await expect(page.getByTestId("group-thread").getByText("Maxine Ops left")).toBeVisible();
   await send(page, "[e2e:who] hello");
-  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
   expect((await newestGroup(request)).crew_ids).toHaveLength(1);
 });
@@ -173,14 +173,14 @@ test("a regenerated group reply is answered again in turn", async ({ page, reque
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
   await send(page, "[e2e:who] @Orla hello");
-  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
   await page.getByRole("button", { name: "Regenerate" }).click();
-  await expect(page.getByText("Orla Notes here.")).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toHaveCount(1, { timeout: 30_000 });
   await idle(request);
-  await expect(page.getByText(/ here\.$/)).toHaveCount(1);
+  await expect(page.getByTestId("group-thread").getByText(/ here\.$/)).toHaveCount(1);
   // Still one copy of your message, in the thread and in the saved chat.
-  await expect(page.getByText("[e2e:who] @Orla hello")).toHaveCount(1);
+  await expect(page.getByTestId("group-thread").getByText("[e2e:who] @Orla hello")).toHaveCount(1);
   const { id } = await newestGroup(request);
   const saved = await (await request.get(`${backend()}/api/chats/${id}`, { headers: headers() })).json();
   expect(saved.messages.filter((m: { role: string }) => m.role === "user")).toHaveLength(1);
@@ -192,12 +192,12 @@ test("the group stops replying at the hourly cap and says so", async ({ page, re
   // The e2e backend allows 6 replies an hour.
   for (let i = 1; i <= 6; i++) {
     await send(page, `[e2e:who] message ${i}`);
-    await expect(page.getByText(/ here\.$/)).toHaveCount(i, { timeout: 30_000 });
+    await expect(page.getByTestId("group-thread").getByText(/ here\.$/)).toHaveCount(i, { timeout: 30_000 });
     await idle(request);
   }
   await send(page, "[e2e:who] one more");
-  await expect(page.getByText(/taking a break/)).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText(/ here\.$/)).toHaveCount(6);
+  await expect(page.getByTestId("group-thread").getByText(/taking a break/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText(/ here\.$/)).toHaveCount(6);
   await shot(page, testInfo, "cap");
 });
 
@@ -205,7 +205,7 @@ test("a removed member shows as a former member; an empty group says so", async 
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
   await send(page, "[e2e:who] @Orla hi");
-  await expect(page.getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
   await removeCrew(request, [NAMES[1]]);
   await page.reload();
@@ -219,7 +219,7 @@ test("a removed member shows as a former member; an empty group says so", async 
   await expect(page.getByText("A former member").first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Send", exact: true })).toHaveCount(1);
   await send(page, "anyone there?");
-  await expect(page.getByText(/removed from your crew/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-thread").getByText(/removed from your crew/)).toBeVisible({ timeout: 30_000 });
   await shot(page, testInfo, "everyone-gone");
 });
 

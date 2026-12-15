@@ -108,6 +108,16 @@ export default {
           "0%": { opacity: "0", transform: "scale(.97)", filter: "blur(5px)" },
           "100%": { opacity: "1", transform: "none", filter: "blur(0)" },
         },
+        // A group chat message settling in as it arrives: the only motion in the thread.
+        "bubble-in": {
+          "0%": { opacity: "0", transform: "translateY(4px) scale(.985)" },
+          "100%": { opacity: "1", transform: "none" },
+        },
+        // The three dots in a member's "replying" bubble: a soft breath, only while they reply.
+        typing: {
+          "0%, 100%": { opacity: ".3" },
+          "40%": { opacity: "1" },
+        },
         shimmer: {
           "0%":   { "background-position": "200% 0" },
           "100%": { "background-position": "-200% 0" },
@@ -133,6 +143,8 @@ export default {
         "fade-in": "fade-in 180ms ease-out both",
         "fold-in": "fade-in 300ms cubic-bezier(0.22,1,0.36,1) both",
         "menu-in": "menu-in 260ms cubic-bezier(.32,.72,0,1) both",
+        "bubble-in": "bubble-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both",
+        typing: "typing 1.2s ease-in-out infinite",
         shimmer:   "shimmer 2.2s linear infinite",
         "logo-spin": "logo-spin 60s linear infinite",
       },
