@@ -361,6 +361,9 @@ cd ~/cloud
 sudo docker compose up -d --build
 ```
 
+The `db_backup` service copies the database every day. How it works, how to
+send copies off the server, and how to restore: [BACKUPS.md](BACKUPS.md).
+
 ## Health checks
 
 ```bash

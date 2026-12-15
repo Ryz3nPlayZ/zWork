@@ -119,7 +119,41 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql/data
 
+  # 5. Nightly database backups (docs/BACKUPS.md)
+  db_backup:
+    build:
+      context: ./backup
+    restart: unless-stopped
+    init: true
+    environment:
+      - PGHOST=postgres
+      - PGUSER=zwork
+      - PGPASSWORD=${POSTGRES_PASSWORD}
+      - PGDATABASE=zwork_db
+      - BACKUP_HOUR_UTC=${BACKUP_HOUR_UTC:-7}
+      - BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-14}
+      # Off-server copies: an rclone remote named "offsite", set up from these.
+      - BACKUP_REMOTE=${BACKUP_REMOTE:-}
+      - RCLONE_CONFIG_OFFSITE_TYPE=${RCLONE_CONFIG_OFFSITE_TYPE:-s3}
+      - RCLONE_CONFIG_OFFSITE_PROVIDER=${RCLONE_CONFIG_OFFSITE_PROVIDER:-}
+      - RCLONE_CONFIG_OFFSITE_ENDPOINT=${RCLONE_CONFIG_OFFSITE_ENDPOINT:-}
+      - RCLONE_CONFIG_OFFSITE_REGION=${RCLONE_CONFIG_OFFSITE_REGION:-}
+      - RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID=${RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID:-}
+      - RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY=${RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY:-}
+      # A key limited to one bucket can't check or create buckets.
+      - RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET=true
+    volumes:
+      - pg_backups:/backups
+    healthcheck:
+      # Unhealthy when no copy has succeeded in the last 26 hours.
+      test: ["CMD-SHELL", "find /backups/last-ok -mmin -1560 | grep -q ."]
+      interval: 30m
+      start_period: 10m
+    depends_on:
+      - postgres
+
 volumes:
   caddy_data:
   caddy_config:
   pg_data:
+  pg_backups:
