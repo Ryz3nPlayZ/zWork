@@ -1907,7 +1907,10 @@ export const api = {
 
   getProjectFiles: (projectId: string) =>
     localFetch(`/api/projects/${projectId}/files`).then((r) =>
-      j<{ files: Array<{ name: string; display_name?: string; size: number; path: string }> }>(r),
+      j<{
+        files: Array<{ name: string; display_name?: string; size: number; path: string }>;
+        folder_missing?: boolean;
+      }>(r),
     ),
 
   uploadProjectFiles: (projectId: string, body: { files: Array<{ name: string; mime: string; kind: string; data_url: string }> }) =>

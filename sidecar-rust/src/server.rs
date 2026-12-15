@@ -1478,9 +1478,11 @@ pub async fn list_projects() -> impl IntoResponse {
             if let Ok(content) = std::fs::read_to_string(&meta_path) {
                 if let Ok(mut proj) = serde_json::from_str::<serde_json::Value>(&content) {
                     let id = proj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    // No stat here: this runs at startup, and touching a folder in
+                    // Documents or Downloads makes macOS ask for access. The files
+                    // route reports folder_missing when the project is opened.
                     if let Some(folder) = project_folder_setting(&id) {
                         proj["folder"] = json!(folder.to_string_lossy());
-                        proj["folder_missing"] = json!(!folder.is_dir());
                     }
                     projects.push(proj);
                 }
@@ -2366,7 +2368,8 @@ pub async fn list_project_files(Path(project_id): Path<String>) -> impl IntoResp
             json!({ "name": stored, "display_name": shown, "size": size, "path": path.to_string_lossy() })
         })
         .collect();
-    Json(json!({ "files": files }))
+    let folder_missing = project_folder_setting(&project_id).is_some_and(|f| !f.is_dir());
+    Json(json!({ "files": files, "folder_missing": folder_missing }))
 }
 
 pub async fn upload_project_files(
