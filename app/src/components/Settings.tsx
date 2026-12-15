@@ -871,6 +871,22 @@ function ModelsPanel({
     setForm(EMPTY_MODEL);
   };
 
+  // "Add custom model" in the chat's model menu lands here with the form open.
+  const addModelRequested = useApp((s) => s.addModelRequested);
+  const formRef = useRef<HTMLElement>(null);
+  const scrollToForm = useRef(false);
+  useEffect(() => {
+    if (!addModelRequested) return;
+    useApp.setState({ addModelRequested: false });
+    scrollToForm.current = true;
+    openNew();
+  }, [addModelRequested]);
+  useEffect(() => {
+    if (!showForm || !scrollToForm.current) return;
+    scrollToForm.current = false;
+    formRef.current?.scrollIntoView({ block: "start" });
+  }, [showForm]);
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-start justify-between gap-4">
@@ -970,7 +986,7 @@ function ModelsPanel({
         </div>
       )}
       {showForm && (
-        <section className="rounded-2xl bg-paper hairline-ring p-4">
+        <section ref={formRef} className="scroll-mt-4 rounded-2xl bg-paper hairline-ring p-4">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-[13.5px] font-semibold text-ink">{editId ? "Edit model" : "Add model"}</h3>
             <IconButton icon={<X />} label="Cancel" size="sm" onClick={() => setShowForm(false)} />
