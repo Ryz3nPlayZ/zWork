@@ -3295,6 +3295,16 @@ pub async fn delete_inbox_item(Path(item_id): Path<String>) -> impl IntoResponse
     Json(json!({ "success": ok }))
 }
 
+#[derive(Deserialize)]
+pub struct InboxIds {
+    ids: Vec<String>,
+}
+
+pub async fn delete_inbox_items(Json(body): Json<InboxIds>) -> impl IntoResponse {
+    let removed = crate::inboxstore::delete_many(&body.ids);
+    Json(json!({ "success": true, "removed": removed }))
+}
+
 // ─── MCP ─────────────────────────────────────────────────────────────────────
 // Connector management over `connectors::mcp`: list/add/remove/toggle servers
 // in ~/.zwork/mcp.json, retry a connection, and import from other apps.

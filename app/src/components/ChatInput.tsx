@@ -493,9 +493,13 @@ export function ChatInput({
 
   // Stop hands unconsumed queued messages back to the composer — consume the
   // injected draft (non-destructively: appended under anything already typed).
+  const injected = useRef(0);
   useEffect(() => {
     // chatId "" is the new-chat composer.
     if (!draftInject || draftInject.chatId !== (activeChatId ?? "")) return;
+    // React's dev double-mount runs this twice for one draft; add it once.
+    if (injected.current === draftInject.nonce) return;
+    injected.current = draftInject.nonce;
     const text = draftInject.text;
     setValue((prev) => (prev.trim() ? `${prev}\n\n${text}` : text));
     clearDraftInject();

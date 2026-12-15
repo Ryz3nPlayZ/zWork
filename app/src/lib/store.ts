@@ -23,6 +23,7 @@ import {
 import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
 import { notifyInBackground } from "./notify";
+import { unreadMessages } from "./inbox";
 import { invoke } from "@tauri-apps/api/core";
 import { answerCard, attachCard, parseCard, type ActionCardData, type CardAnswer } from "./cards";
 import { setTelemetryEnabled, trackError, recordTelemetry } from "./telemetry";
@@ -1024,6 +1025,7 @@ interface AppState {
   markInboxRead: (id: string) => Promise<void>;
   markAllInboxRead: () => Promise<void>;
   deleteInboxItem: (id: string) => Promise<void>;
+  deleteInboxItems: (ids: string[]) => Promise<void>;
 }
 
 const uid = () =>
@@ -1698,18 +1700,18 @@ export const useApp = create<AppState>((set, get) => ({
 
   fetchInbox: async (unreadOnly) => {
     try {
-      const { items, unread_count } = await api.listInbox(unreadOnly);
-      set({ inboxItems: items, inboxUnreadCount: unread_count });
+      const { items } = await api.listInbox(unreadOnly);
+      set({ inboxItems: items, inboxUnreadCount: unreadMessages(items) });
     } catch (e) { console.warn("fetchInbox failed:", e); }
   },
 
   markInboxRead: async (id) => {
     try {
       await api.markInboxRead(id);
-      set((s) => ({
-        inboxItems: s.inboxItems.map((i) => (i.id === id ? { ...i, read: true } : i)),
-        inboxUnreadCount: Math.max(0, s.inboxUnreadCount - 1),
-      }));
+      set((s) => {
+        const inboxItems = s.inboxItems.map((i) => (i.id === id ? { ...i, read: true } : i));
+        return { inboxItems, inboxUnreadCount: unreadMessages(inboxItems) };
+      });
     } catch (e) { console.warn("markInboxRead failed:", e); }
   },
 
@@ -1728,6 +1730,17 @@ export const useApp = create<AppState>((set, get) => ({
       await api.deleteInboxItem(id);
       set((s) => ({ inboxItems: s.inboxItems.filter((i) => i.id !== id) }));
     } catch (e) { console.warn("deleteInboxItem failed:", e); }
+  },
+
+  deleteInboxItems: async (ids) => {
+    try {
+      await api.deleteInboxItems(ids);
+      const gone = new Set(ids);
+      set((s) => {
+        const inboxItems = s.inboxItems.filter((i) => !gone.has(i.id));
+        return { inboxItems, inboxUnreadCount: unreadMessages(inboxItems) };
+      });
+    } catch (e) { console.warn("deleteInboxItems failed:", e); }
   },
 
   bootstrap: async () => {
