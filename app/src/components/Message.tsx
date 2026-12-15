@@ -25,6 +25,7 @@ import {
   GitFork,
   BookmarkPlus,
   ArrowRightLeft,
+  Gauge,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { protectCurrency } from "../lib/markdown";
@@ -879,6 +880,12 @@ function MessageView({
           <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
             <ArrowRightLeft className="mt-[3px] h-3.5 w-3.5 shrink-0" aria-hidden />
             <span className="min-w-0">{message.backupNote}</span>
+          </p>
+        )}
+        {message.spendNote && (
+          <p className="mb-1.5 flex items-start gap-1.5 text-[12px] leading-5 text-ink-muted">
+            <Gauge className="mt-[3px] h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0">{message.spendNote}</span>
           </p>
         )}
         <div className="font-[family-name:var(--message-font)] text-[length:var(--message-size,15px)] leading-[1.7333] text-ink">

@@ -24,6 +24,7 @@ import {
 import { ChevronDown, MoreHorizontal, X } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { GlideGroup } from "../Glide";
+import { menuPlacement } from "../../lib/menu";
 
 // ---- Page shell ----
 
@@ -331,7 +332,7 @@ export function Segmented<T extends string>({
             "press ring-focus rounded-md px-2.5 py-1 text-[12px] transition-colors",
             value === o.value
               ? "bg-paper font-medium text-ink shadow-sm"
-              : "text-ink-muted hover:text-ink",
+              : "text-ink-soft hover:text-ink",
           )}
         >
           {o.label}
@@ -531,10 +532,28 @@ export interface MenuItem {
   icon?: ReactNode;
   onSelect: () => void;
   danger?: boolean;
+  /** Draw a hairline above this item, to start a new group. */
+  divider?: boolean;
 }
 
-export function OverflowMenu({ items, label = "More actions" }: { items: MenuItem[]; label?: string }) {
+/**
+ * A "more" menu. It opens toward the side with more room and scrolls inside
+ * when the window is too short. Pass `trigger` for a labelled button instead
+ * of the ••• icon.
+ */
+export function OverflowMenu({
+  items,
+  label = "More actions",
+  trigger,
+  className,
+}: {
+  items: MenuItem[];
+  label?: string;
+  trigger?: { text: string; icon?: ReactNode };
+  className?: string;
+}) {
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState({ dropDown: true, maxHeight: 400 });
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -551,45 +570,56 @@ export function OverflowMenu({ items, label = "More actions" }: { items: MenuIte
     };
   }, [open]);
 
+  const toggle = (e: { stopPropagation(): void }) => {
+    e.stopPropagation();
+    if (!open) setPlace(menuPlacement(ref.current));
+    setOpen((v) => !v);
+  };
+
   return (
     <div ref={ref} className="relative">
-      <RowIconButton
-        label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-      >
-        <MoreHorizontal />
-      </RowIconButton>
+      {trigger ? (
+        <Button icon={trigger.icon} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+          {trigger.text}
+        </Button>
+      ) : (
+        <RowIconButton label={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+          <MoreHorizontal />
+        </RowIconButton>
+      )}
       {open && (
         <GlideGroup
           role="menu"
-          className="absolute right-0 top-full z-30 mt-1 w-40 origin-top-right animate-menu-in rounded-xl border border-line bg-paper-raised p-1 shadow-pop"
+          aria-label={trigger?.text ?? label}
+          style={{ maxHeight: place.maxHeight }}
+          className={cn(
+            "absolute right-0 z-40 w-40 animate-menu-in overflow-y-auto overscroll-contain rounded-xl border border-line bg-paper-raised p-1 shadow-pop",
+            place.dropDown ? "top-full mt-1 origin-top-right" : "bottom-full mb-1 origin-bottom-right",
+            className,
+          )}
           highlightClassName="rounded-lg"
         >
           {items.map((it) => (
-            <button
-              key={it.label}
-              type="button"
-              role="menuitem"
-              data-glide=""
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpen(false);
-                it.onSelect();
-              }}
-              className={cn(
-                "press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] [&_svg]:h-3.5 [&_svg]:w-3.5",
-                "focus-visible:outline-none",
-                it.danger ? "text-error" : "text-ink",
-              )}
-            >
-              {it.icon}
-              {it.label}
-            </button>
+            <div key={it.label} className={cn(it.divider && "mt-1 border-t border-line-soft pt-1")}>
+              <button
+                type="button"
+                role="menuitem"
+                data-glide=""
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  it.onSelect();
+                }}
+                className={cn(
+                  "press flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] [&_svg]:h-3.5 [&_svg]:w-3.5 [&_svg]:shrink-0",
+                  "focus-visible:outline-none",
+                  it.danger ? "text-error" : "text-ink",
+                )}
+              >
+                {it.icon}
+                <span className="min-w-0 truncate">{it.label}</span>
+              </button>
+            </div>
           ))}
         </GlideGroup>
       )}

@@ -339,6 +339,27 @@ export interface SettingsPublic {
   display_name?: string;
   /** False while zWork's memory is switched off (sidecar `memory::ENABLED`). */
   memory_enabled?: boolean;
+  /** Settings → Usage: monthly spending limit in US dollars, 0 = off. */
+  monthly_limit_usd?: number;
+}
+
+/** Settings → Usage: this month so far, from what each reply recorded. */
+export interface UsageMonth {
+  /** `YYYY-MM`, local time. */
+  month: string;
+  /** Billed to the user's own keys, US dollars. */
+  spent: number;
+  /** What replies a plan paid for would have cost. */
+  plan_covered: number;
+  /** Replies whose model has no known price. */
+  unpriced: number;
+  days: { day: string; spent: number }[];
+  /** Chats and scheduled tasks (`kind: "automation"`) with replies this month, most spent first, then most replies. */
+  top_chats: { id: string; title: string; kind: string; spent: number; replies: number }[];
+  /** Replies per model this month, most first. `cost` is the list price, `spent` the part billed to the user's keys. */
+  by_model: { model: string; replies: number; cost: number; spent: number }[];
+  /** 0 = no limit. */
+  limit: number;
 }
 
 async function j<T>(r: Response): Promise<T> {
@@ -470,7 +491,7 @@ export interface InboxItem {
   id: string;
   task_id: string | null;
   chat_id: string | null;
-  kind: "summary" | "flag" | "question" | "error" | "approval";
+  kind: "summary" | "flag" | "question" | "error" | "approval" | "finance";
   title: string;
   body: string;
   created_at: number;
@@ -1250,6 +1271,13 @@ export const api = {
       j<{ success: boolean }>(r),
     ),
 
+  deleteInboxItems: (ids: string[]) =>
+    localFetch("/api/inbox/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }).then((r) => j<{ success: boolean; removed: number }>(r)),
+
   // --- Mail cache (on-device Gmail) ---
   mailStatus: () => localFetch("/api/mail/status").then((r) => j<MailStatus>(r)),
   mailConnect: () =>
@@ -1371,6 +1399,9 @@ export const api = {
   chatGptSignOut: () =>
     localFetch("/api/chatgpt/sign-out", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
 
+  usageMonth: () =>
+    localFetch("/api/usage/month").then((r) => j<UsageMonth>(r)),
+
   getSettings: () =>
     localFetch("/api/settings").then((r) => j<SettingsPublic>(r)),
 
@@ -1384,6 +1415,7 @@ export const api = {
     error_reports_enabled: boolean;
     learn_from_runs: boolean;
     profile: SettingsProfile;
+    monthly_limit_usd: number;
   }>) =>
     localFetch("/api/settings", {
       method: "PUT",
@@ -1941,6 +1973,10 @@ export type StreamEvent =
   | { type: "meta"; provider: string; resolved_model: string; upstream_provider?: string }
   /** The chosen model couldn't answer, so a backup did. `text` is ready to show. */
   | { type: "backup_model"; text: string; from: string; to: string }
+  /** This month's spend passed 80% of the monthly limit; the run goes ahead. */
+  | { type: "spend_warning"; text: string }
+  /** This month's spend reached the monthly limit; nothing ran. */
+  | { type: "spend_limit"; text: string }
   | { type: "done" }
   | { type: "end" }
   | { type: "heartbeat" }

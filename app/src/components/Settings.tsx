@@ -310,7 +310,7 @@ export function SettingsPage() {
               {section === "profile" && <ProfilePanel onOpenMemory={memoryOn ? () => setSection("memory") : undefined} />}
               {section === "account" && <AccountPanel />}
               {section === "usage" && (
-                <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, and when you've worked with zWork." }}>
+                <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, what you use it for, and what your own keys cost." }}>
                   <AnalyticsPage />
                 </EmbeddedPage.Provider>
               )}

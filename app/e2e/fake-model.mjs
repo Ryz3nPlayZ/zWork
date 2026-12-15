@@ -11,6 +11,9 @@
 //                its heading and tries to reach the app, its storage and the network
 //   [e2e:styled-page]  saves e2e-style.css, then e2e-styled.html that links it
 //                as ./e2e-style.css (relative assets in the web page preview)
+//   [e2e:widgets]  saves the Home widgets in fixtures/widgets.mjs with
+//                save_widget, one per step (written the way models did before
+//                the house style: own fonts and greys, a repeated title)
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
@@ -22,6 +25,8 @@
 //                tools start off, calls find_tools, then the tool it switched on
 //   [e2e:bad-request]  refuses with a raw provider 400 JSON error, so the
 //                test can check the user sees plain words instead
+//   [e2e:router-model-gone]  answers like zWork's cloud router when every
+//                provider says the model is gone (a 502 wrapping 404s)
 //   [e2e:out-of-credit]  says 402 (out of credit) to every model but
 //                e2e-spare-model, which answers SPARE_REPLY: the backup model flow
 //   "Save what you just did as a skill" (what the Save as a skill button sends):
@@ -30,6 +35,7 @@
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
 import http from "node:http";
+import { E2E_WIDGETS } from "./fixtures/widgets.mjs";
 
 // The page's script proves scripts run (it writes the heading), then reports
 // what the sandbox lets it reach: the app's page, its storage, the network.
@@ -59,6 +65,7 @@ const E2E_STYLE = "body { font-family: sans-serif; margin: 24px } h1 { color: rg
 
 export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
+  widgetsDone: "Your widgets are on Home.",
   toolDone: "The command printed e2e-tool-ok.",
   fileDone: "I saved `e2e-report.md` with the summary.",
   csvDone: "I saved `e2e-sales.csv` with the numbers.",
@@ -218,7 +225,13 @@ function plan(req) {
     }
     return { text: REPLIES.calendarRead };
   }
+  if (hasTools && text.includes("[e2e:widgets]")) {
+    const w = E2E_WIDGETS[toolResultsSinceLastUser(messages)];
+    return w ? { text: `Adding ${w.title}.`, tool: { name: "save_widget", args: w } } : { text: REPLIES.widgetsDone };
+  }
   if (text.includes("[e2e:long]")) return { text: LONG };
+  // A reply big enough to cost real money on a priced model (spend.e2e.ts).
+  if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
   if (text.includes("[e2e:pause]")) return { text: "Thought it over: yes.", firstMs: 2500 };
   return { text: REPLIES.hello };
@@ -254,7 +267,9 @@ async function stream(res, p) {
     send(chunk({}, "stop"));
   }
   send({ id: "e2e", object: "chat.completion.chunk", created: 0, model: "e2e-model", choices: [],
-    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
+    usage: p.usage
+      ? { ...p.usage, total_tokens: p.usage.prompt_tokens + p.usage.completion_tokens }
+      : { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } });
   res.end("data: [DONE]\n\n");
 }
 
@@ -282,6 +297,12 @@ export function startFakeModel(port = 0) {
       if (lastUserText(parsed.messages || []).includes("[e2e:bad-request]")) {
         return json(400, { error: { message: "messages.4: `tool_use` ids were found without `tool_result` blocks",
           type: "invalid_request_error" } });
+      }
+      if (lastUserText(parsed.messages || []).includes("[e2e:router-model-gone]")) {
+        res.writeHead(502, { "content-type": "text/plain" });
+        return void res.end("router_upstreams_failed: OpenRouter:z-ai/glm-5.3-flash:floor 404 Not Found "
+          + '{"error":{"message":"No endpoints found that support tool use.","code":404}}'
+          + " | OpenRouter:deepseek/deepseek-v4-flash 404 Not Found {\"error\":{\"code\":404}}");
       }
       if (lastUserText(parsed.messages || []).includes("[e2e:out-of-credit]")) {
         if (parsed.model !== "e2e-spare-model") {

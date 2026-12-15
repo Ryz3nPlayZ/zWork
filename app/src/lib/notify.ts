@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { IS_TAURI } from "./platform";
 import { api } from "./api";
+import { unreadMessages } from "./inbox";
 
 export type NotifyPrefs = {
   /** A chat finished its work. */
@@ -79,7 +80,7 @@ export function watchInbox(onCount: (n: number) => void): () => void {
         notifyInBackground("scheduled", newest?.title || "New in your Inbox", newest?.body?.slice(0, 140) || "A scheduled task finished.");
       }
       last = unread_count;
-      onCount(unread_count);
+      onCount(unreadMessages(items));
     } catch {}
   };
   void tick();
