@@ -149,6 +149,7 @@ mod mail;
 mod notes;
 mod widgets;
 mod today;
+mod rooms;
 
 fn main() {
     // Before the runtime starts threads: `set_var` is only sound while the
@@ -377,6 +378,8 @@ async fn run() {
         .route("/api/scrape", post(server::scrape_url))
         .route("/api/export/docx", post(server::export_docx))
         .route("/api/export/pdf", post(server::export_pdf))
+        // Shared group chats with other zWork users (docs/plans/group-chat-with-people.md).
+        .merge(rooms::routes())
         // Token gate on every route (with the `/ws` exemption documented on
         // `require_sidecar_token`). Added before the CORS layer so CORS stays
         // outermost and preflight OPTIONS requests are answered without a token.
@@ -424,6 +427,9 @@ async fn run() {
 
     // Finance: fill practice limit orders and fire price alerts every 15 minutes.
     tokio::spawn(finance::portfolio::watch_loop());
+
+    // Shared group chats: keep linked chats in step with their cloud rooms.
+    tokio::spawn(rooms::sync_loop());
 
     // Provider/model catalog: cached models.dev copy, refreshed daily in the
     // background (the embedded snapshot covers offline and first launch).

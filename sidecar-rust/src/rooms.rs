@@ -1,0 +1,739 @@
+//! Shared group chats: a local group chat linked to a room in the zWork cloud, so
+//! other zWork users can be in it too. Plan: docs/plans/group-chat-with-people.md.
+//!
+//! The cloud only relays text. This module keeps each linked chat in step with
+//! its room: every few seconds it posts the local messages the room hasn't got
+//! (yours, and your crew's finished replies) and adds the room's new messages to
+//! the local chat. Your crew still runs here, on your allowance; another
+//! person's message wakes it only when it @mentions one of your crew.
+//!
+//! Rows from the room carry `speaker = "room:<label>"` ("room:Kim", or
+//! "room:Ada (Kim's crew)" for someone else's crew), so the app can show who
+//! wrote them.
+
+use crate::chatstore::{self, ChatMessage};
+use crate::http_body::{self, CappedBody};
+use axum::{
+    extract::Path,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::time::Duration;
+
+const POLL: Duration = Duration::from_secs(3);
+const PAGE: usize = 200;
+pub const MAX_CHARS: usize = 4_000;
+pub const SPEAKER_PREFIX: &str = "room:";
+
+// ── Links: which local chat is which room ─────────────────────────────────
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Link {
+    pub chat_id: String,
+    pub room_id: String,
+    /// Our cloud user id, as the room reports it.
+    #[serde(default)]
+    pub me: String,
+    /// The last room message id added here.
+    #[serde(default)]
+    pub after: i64,
+    /// Local message ids the room already has (sent from here or taken from it).
+    // shortcut: grows with the chat; fine for text chats of a few thousand rows. Trim to a watermark if it shows up.
+    #[serde(default)]
+    pub seen: HashSet<String>,
+}
+
+fn links_path() -> std::path::PathBuf {
+    crate::paths::home_dir().join("rooms.json")
+}
+
+pub fn load_links() -> Vec<Link> {
+    std::fs::read_to_string(links_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_links(links: &[Link]) {
+    if let Ok(s) = serde_json::to_string_pretty(links) {
+        if let Err(e) = crate::paths::replace_file(&links_path(), s.as_bytes()) {
+            tracing::warn!("could not save rooms.json: {e}");
+        }
+    }
+}
+
+/// One sync or link change at a time: the loop and the routes all go through it.
+fn gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &GATE
+}
+
+fn update_link(link: &Link) {
+    let mut all = load_links();
+    match all.iter_mut().find(|l| l.chat_id == link.chat_id) {
+        Some(l) => *l = link.clone(),
+        None => all.push(link.clone()),
+    }
+    save_links(&all);
+}
+
+fn drop_link(chat_id: &str) {
+    let mut all = load_links();
+    all.retain(|l| l.chat_id != chat_id);
+    save_links(&all);
+}
+
+// ── The cloud ─────────────────────────────────────────────────────────────
+
+#[derive(Debug, PartialEq)]
+pub enum CloudError {
+    SignedOut,
+    Offline,
+    /// The room said no: status and its error code.
+    Refused(u16, String),
+}
+
+#[derive(Clone)]
+pub struct Cloud {
+    pub base: String,
+    pub token: String,
+}
+
+impl Cloud {
+    pub fn from_settings() -> Result<Cloud, CloudError> {
+        let settings = crate::settings::load();
+        let token = settings.api_keys.get("zwork_router").map(|t| t.trim().to_string()).unwrap_or_default();
+        if token.is_empty() {
+            return Err(CloudError::SignedOut);
+        }
+        let base = crate::logs_report::cloud_base(&settings).trim_end_matches('/').to_string();
+        Ok(Cloud { base, token })
+    }
+
+    async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, CloudError> {
+        let mut req = reqwest::Client::new()
+            .request(method, format!("{}/rooms{path}", self.base))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(20));
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.map_err(|_| CloudError::Offline)?;
+        let status = resp.status();
+        let v: Value = resp.json_capped(http_body::API).await.unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(v);
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(CloudError::SignedOut);
+        }
+        let code = v.get("error").and_then(Value::as_str).unwrap_or("").to_string();
+        Err(CloudError::Refused(status.as_u16(), code))
+    }
+}
+
+fn plain(e: &CloudError) -> &'static str {
+    match e {
+        CloudError::SignedOut => "Sign in to zWork to chat with other people.",
+        CloudError::Offline => "Couldn't reach zWork. Check your internet connection and try again.",
+        CloudError::Refused(404, _) => "That group isn't there any more, or you're no longer in it.",
+        CloudError::Refused(_, c) if c == "invite_expired" => "That invite link has expired or was turned off. Ask for a new one.",
+        CloudError::Refused(_, c) if c == "room_full" => "That group is full.",
+        CloudError::Refused(_, c) if c == "too_many_messages" => "You're sending messages very fast. Wait a minute and try again.",
+        CloudError::Refused(_, c) if c == "too_many_invites" => "This group has a lot of open invite links. Turn some off first.",
+        CloudError::Refused(_, c) if c == "too_many_rooms" => "You've made a lot of shared groups. Leave one first.",
+        CloudError::Refused(_, _) => "zWork couldn't do that. Try again.",
+    }
+}
+
+// ── What to send and what to add (pure, tested) ───────────────────────────
+
+/// A local message to post to the room.
+#[derive(Debug, PartialEq)]
+pub struct Outgoing {
+    pub id: String,
+    pub body: String,
+    pub crew_name: Option<String>,
+}
+
+/// The local rows the room hasn't got, in order, plus rows to mark seen without
+/// sending (notices, empty replies). A crew reply waits while the chat is still
+/// answering, so a half-written reply is never sent, and nothing after it jumps ahead.
+pub fn plan_push(
+    messages: &[ChatMessage],
+    seen: &HashSet<String>,
+    answering: bool,
+    crew_name: impl Fn(&str) -> Option<String>,
+) -> (Vec<Outgoing>, Vec<String>) {
+    let (mut send, mut skip) = (Vec::new(), Vec::new());
+    for m in messages.iter().filter(|m| !seen.contains(&m.id)) {
+        let body = chatstore::content_to_text(&m.content).trim().to_string();
+        let from_room = m.speaker.starts_with(SPEAKER_PREFIX);
+        match m.role.as_str() {
+            "user" if !from_room && !body.is_empty() => {
+                send.push(Outgoing { id: m.id.clone(), body: clip(&body), crew_name: None })
+            }
+            "assistant" if !from_room => {
+                if answering {
+                    break;
+                }
+                match crew_name(&m.speaker) {
+                    Some(name) if !body.is_empty() => {
+                        send.push(Outgoing { id: m.id.clone(), body: clip(&body), crew_name: Some(name) })
+                    }
+                    _ => skip.push(m.id.clone()),
+                }
+            }
+            _ => skip.push(m.id.clone()),
+        }
+    }
+    (send, skip)
+}
+
+fn clip(s: &str) -> String {
+    s.chars().take(MAX_CHARS).collect()
+}
+
+/// A message from the room, as the cloud sends it.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct RoomMessage {
+    pub id: i64,
+    pub author_id: String,
+    #[serde(default)]
+    pub author_name: String,
+    pub crew_name: Option<String>,
+    pub client_id: String,
+    pub body: String,
+}
+
+/// How a room message lands here: None when it's our own, already in the chat.
+/// Otherwise (role, speaker).
+pub fn incoming_row(m: &RoomMessage, me: &str, seen: &HashSet<String>) -> Option<(&'static str, String)> {
+    if m.author_id == me && seen.contains(&m.client_id) {
+        return None;
+    }
+    let who = if m.author_name.trim().is_empty() { "Someone" } else { m.author_name.trim() };
+    Some(match &m.crew_name {
+        Some(crew) => ("assistant", format!("{SPEAKER_PREFIX}{crew} ({who}'s crew)")),
+        // Our own message from another device: ours, like any we type here.
+        None if m.author_id == me => ("user", String::new()),
+        None => ("user", format!("{SPEAKER_PREFIX}{who}")),
+    })
+}
+
+/// Whether a message @mentions one of these names (full or first name, whole word).
+pub fn mentions_any(names: &[String], text: &str) -> bool {
+    let lower = text.to_lowercase();
+    names.iter().any(|name| {
+        let full = name.trim().to_lowercase();
+        let first = full.split_whitespace().next().unwrap_or("").to_string();
+        [full, first].iter().filter(|c| !c.is_empty()).any(|c| {
+            let needle = format!("@{c}");
+            lower.match_indices(&needle).any(|(at, _)| {
+                !lower[at + needle.len()..].chars().next().is_some_and(char::is_alphanumeric)
+            })
+        })
+    })
+}
+
+// ── Sync ──────────────────────────────────────────────────────────────────
+
+fn crew_names(chat: &chatstore::Chat) -> Vec<String> {
+    chat.crew_ids.iter().filter_map(|id| crate::crewstore::get(id)).map(|m| m.name).collect()
+}
+
+/// Add a row from the room. `append_message_as` drops the speaker on user rows, so this writes it directly.
+fn add_row(chat_id: &str, role: &str, text: &str, speaker: String) -> Option<ChatMessage> {
+    let _lock = chatstore::chat_lock();
+    let mut chat = chatstore::get(chat_id)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let row = ChatMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        role: role.into(),
+        content: json!(text),
+        created_at: now,
+        activities: Vec::new(),
+        tool_trace: Vec::new(),
+        usage: None,
+        speaker,
+    };
+    chat.messages.push(row.clone());
+    chat.updated_at = now;
+    chatstore::save(&chat);
+    Some(row)
+}
+
+fn wake_crew(chat: &chatstore::Chat, row_id: &str) {
+    let ctx = crate::crewgroup::SendCtx { model_id: chat.model.clone(), project_id: chat.project_id.clone(), ..Default::default() };
+    crate::crewgroup::answer(&chat.id, row_id, ctx);
+}
+
+/// What one sync round ended with.
+#[derive(Debug, PartialEq)]
+pub enum Synced {
+    Ok,
+    /// The room is gone or we were removed: the link was dropped.
+    Gone,
+    /// The local chat was deleted: we left the room.
+    ChatDeleted,
+    Failed(CloudError),
+}
+
+/// Bring one linked chat and its room into step. Call with the gate held.
+pub async fn sync_link(cloud: &Cloud, mut link: Link) -> Synced {
+    let Some(chat) = chatstore::get(&link.chat_id) else {
+        let _ = cloud.call(reqwest::Method::DELETE, &format!("/{}/members/me", link.room_id), None).await;
+        drop_link(&link.chat_id);
+        return Synced::ChatDeleted;
+    };
+
+    // Up: what we said here.
+    let answering = crate::crewgroup::busy(&chat.id);
+    let (send, skip) = plan_push(&chat.messages, &link.seen, answering, |speaker| {
+        chat.crew_ids.iter().any(|id| id == speaker).then(|| crate::crewstore::get(speaker).map(|m| m.name)).flatten()
+    });
+    link.seen.extend(skip);
+    let mut result = Synced::Ok;
+    for out in send {
+        let body = json!({ "client_id": out.id, "body": out.body, "crew_name": out.crew_name });
+        match cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
+            Ok(v) => {
+                if let Some(me) = v.get("me").and_then(Value::as_str) {
+                    link.me = me.to_string();
+                }
+                link.seen.insert(out.id);
+            }
+            Err(CloudError::Refused(404, _)) => {
+                drop_link(&link.chat_id);
+                add_row(&link.chat_id, "system", "You're no longer in this shared group. New messages stay on this computer.", String::new());
+                return Synced::Gone;
+            }
+            Err(CloudError::Refused(400, _)) => {
+                link.seen.insert(out.id);
+                add_row(&link.chat_id, "system", "A message couldn't be shared with the group.", String::new());
+            }
+            // Offline, signed out or too fast: try again next round, in order.
+            Err(e) => {
+                result = Synced::Failed(e);
+                break;
+            }
+        }
+    }
+
+    // Down: what everyone else said.
+    let names = crew_names(&chat);
+    loop {
+        let page = match cloud.call(reqwest::Method::GET, &format!("/{}/messages?after={}&limit={PAGE}", link.room_id, link.after), None).await {
+            Ok(v) => v,
+            Err(CloudError::Refused(404, _)) => {
+                drop_link(&link.chat_id);
+                add_row(&link.chat_id, "system", "You're no longer in this shared group. New messages stay on this computer.", String::new());
+                return Synced::Gone;
+            }
+            Err(e) => {
+                update_link(&link);
+                return Synced::Failed(e);
+            }
+        };
+        if let Some(me) = page.get("me").and_then(Value::as_str) {
+            link.me = me.to_string();
+        }
+        let msgs: Vec<RoomMessage> = serde_json::from_value(page.get("messages").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+        for m in &msgs {
+            link.after = link.after.max(m.id);
+            let Some((role, speaker)) = incoming_row(m, &link.me, &link.seen) else { continue };
+            let from_person = role == "user" && !speaker.is_empty();
+            if let Some(row) = add_row(&link.chat_id, role, &m.body, speaker) {
+                link.seen.insert(row.id.clone());
+                if from_person && mentions_any(&names, &m.body) {
+                    wake_crew(&chat, &row.id);
+                }
+            }
+        }
+        // Save as we go, so a crash never adds a message twice.
+        update_link(&link);
+        if msgs.len() < PAGE {
+            break;
+        }
+    }
+    result
+}
+
+async fn sync_all() {
+    let links = load_links();
+    if links.is_empty() {
+        return;
+    }
+    let Ok(cloud) = Cloud::from_settings() else { return };
+    let _g = gate().lock().await;
+    for link in load_links() {
+        if let Synced::Failed(CloudError::Offline | CloudError::SignedOut) = sync_link(&cloud, link).await {
+            return; // the rest would fail the same way
+        }
+    }
+}
+
+/// Runs for the life of the app.
+pub async fn sync_loop() {
+    loop {
+        sync_all().await;
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+// ── Routes ────────────────────────────────────────────────────────────────
+
+fn error(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "error": msg }))).into_response()
+}
+
+fn cloud_error(e: CloudError) -> Response {
+    let status = match e {
+        CloudError::SignedOut => StatusCode::UNAUTHORIZED,
+        CloudError::Offline => StatusCode::BAD_GATEWAY,
+        CloudError::Refused(s, _) => StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_GATEWAY),
+    };
+    error(status, plain(&e))
+}
+
+macro_rules! cloud {
+    () => {
+        match Cloud::from_settings() {
+            Ok(c) => c,
+            Err(e) => return cloud_error(e),
+        }
+    };
+}
+
+pub fn invite_link(code: &str) -> String {
+    format!("https://tryzwork.app/join/{code}")
+}
+
+#[derive(Deserialize)]
+pub struct ShareBody {
+    chat_id: String,
+}
+
+/// `POST /api/rooms/share {chat_id}` → `{ room_id, link, code, expires_at }`.
+/// Shares a group chat (once) and makes a new invite link. Earlier messages stay here.
+pub async fn share(Json(b): Json<ShareBody>) -> Response {
+    let cloud = cloud!();
+    share_with(&cloud, &b.chat_id).await
+}
+
+pub async fn share_with(cloud: &Cloud, chat_id: &str) -> Response {
+    let _g = gate().lock().await;
+    let Some(chat) = chatstore::get(chat_id) else { return error(StatusCode::NOT_FOUND, "That chat isn't there any more.") };
+    let link = match load_links().into_iter().find(|l| l.chat_id == chat_id) {
+        Some(l) => l,
+        None => {
+            let room = match cloud.call(reqwest::Method::POST, "", Some(json!({ "title": chat.title }))).await {
+                Ok(v) => v,
+                Err(e) => return cloud_error(e),
+            };
+            let link = Link {
+                chat_id: chat_id.into(),
+                room_id: room["room"]["id"].as_str().unwrap_or_default().into(),
+                me: room["me"].as_str().unwrap_or_default().into(),
+                after: 0,
+                // What was said before sharing stays private.
+                seen: chat.messages.iter().map(|m| m.id.clone()).collect(),
+            };
+            update_link(&link);
+            link
+        }
+    };
+    match cloud.call(reqwest::Method::POST, &format!("/{}/invites", link.room_id), None).await {
+        Ok(v) => {
+            let code = v["invite"]["code"].as_str().unwrap_or_default();
+            Json(json!({ "room_id": link.room_id, "code": code, "link": invite_link(code), "expires_at": v["invite"]["expires_at"] })).into_response()
+        }
+        Err(e) => cloud_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct JoinBody {
+    code: String,
+}
+
+/// `POST /api/rooms/join {code}` (the link or the bare code) → `{ chat_id }`.
+pub async fn join(Json(b): Json<JoinBody>) -> Response {
+    let cloud = cloud!();
+    join_with(&cloud, &b.code).await
+}
+
+pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
+    if code.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "Paste the invite link you were sent.");
+    }
+    let _g = gate().lock().await;
+    let v = match cloud.call(reqwest::Method::POST, "/join", Some(json!({ "code": code.trim() }))).await {
+        Ok(v) => v,
+        Err(e) => return cloud_error(e),
+    };
+    let room_id = v["room"]["id"].as_str().unwrap_or_default().to_string();
+    if let Some(l) = load_links().into_iter().find(|l| l.room_id == room_id) {
+        if chatstore::get(&l.chat_id).is_some() {
+            return Json(json!({ "chat_id": l.chat_id, "room": v["room"] })).into_response();
+        }
+    }
+    let chat = chatstore::create(v["room"]["title"].as_str().unwrap_or("Group chat"), "", "");
+    let link = Link { chat_id: chat.id.clone(), room_id, me: v["me"].as_str().unwrap_or_default().into(), ..Default::default() };
+    update_link(&link);
+    // The history arrives now, not on the next tick.
+    sync_link(cloud, link).await;
+    Json(json!({ "chat_id": chat.id, "room": v["room"] })).into_response()
+}
+
+/// `GET /api/rooms` → `{ rooms: [{ chat_id, room_id, me, room }] }`; `room` (title,
+/// members) is null while offline.
+pub async fn list() -> Response {
+    let links = load_links();
+    let rooms: Vec<Value> = match Cloud::from_settings() {
+        Ok(cloud) => cloud.call(reqwest::Method::GET, "", None).await.ok().and_then(|v| v["rooms"].as_array().cloned()).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let out: Vec<Value> = links
+        .iter()
+        .map(|l| {
+            let room = rooms.iter().find(|r| r["id"].as_str() == Some(l.room_id.as_str())).cloned().unwrap_or(Value::Null);
+            json!({ "chat_id": l.chat_id, "room_id": l.room_id, "me": l.me, "room": room })
+        })
+        .collect();
+    Json(json!({ "rooms": out })).into_response()
+}
+
+/// `POST /api/rooms/:chat_id/leave`. The chat stays here, no longer shared.
+pub async fn leave(Path(chat_id): Path<String>) -> Response {
+    let cloud = cloud!();
+    let _g = gate().lock().await;
+    let Some(link) = load_links().into_iter().find(|l| l.chat_id == chat_id) else {
+        return error(StatusCode::NOT_FOUND, "This chat isn't shared.");
+    };
+    match cloud.call(reqwest::Method::DELETE, &format!("/{}/members/me", link.room_id), None).await {
+        Ok(_) | Err(CloudError::Refused(404, _)) => {
+            drop_link(&chat_id);
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => cloud_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SendBody {
+    text: String,
+}
+
+/// `POST /api/rooms/:chat_id/send {text}`: say something in a shared chat. Your
+/// crew answers as in any group chat; a chat with no crew just sends. Never waits.
+pub async fn send(Path(chat_id): Path<String>, Json(b): Json<SendBody>) -> Response {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "Type a message first.");
+    }
+    if text.chars().count() > MAX_CHARS {
+        return error(StatusCode::BAD_REQUEST, "That message is too long to send in a group chat. Shorten it and try again.");
+    }
+    if !load_links().iter().any(|l| l.chat_id == chat_id) {
+        return error(StatusCode::NOT_FOUND, "This chat isn't shared.");
+    }
+    let Some(chat) = chatstore::get(&chat_id) else { return error(StatusCode::NOT_FOUND, "That chat isn't there any more.") };
+    let Some(row) = add_row(&chat_id, "user", text, String::new()) else {
+        return error(StatusCode::NOT_FOUND, "That chat isn't there any more.");
+    };
+    if !chat.crew_ids.is_empty() {
+        wake_crew(&chat, &row.id);
+    }
+    Json(json!({ "message": row })).into_response()
+}
+
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route("/api/rooms", get(list))
+        .route("/api/rooms/share", post(share))
+        .route("/api/rooms/join", post(join))
+        .route("/api/rooms/:chat_id/leave", post(leave))
+        .route("/api/rooms/:chat_id/send", post(send))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, role: &str, text: &str, speaker: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            role: role.into(),
+            content: json!(text),
+            created_at: 0,
+            activities: Vec::new(),
+            tool_trace: Vec::new(),
+            usage: None,
+            speaker: speaker.into(),
+        }
+    }
+
+    fn crew(speaker: &str) -> Option<String> {
+        (speaker == "c1").then(|| "Ada".to_string())
+    }
+
+    #[test]
+    fn push_sends_ours_in_order_and_holds_a_reply_being_written() {
+        let msgs = vec![
+            row("old", "user", "before sharing", ""),
+            row("u1", "user", "hi all", ""),
+            row("a1", "assistant", "on it", "c1"),
+            row("s1", "system", "a notice", ""),
+            row("r1", "user", "from Kim", "room:Kim"),
+            row("r2", "assistant", "from Kim's crew", "room:Bo (Kim's crew)"),
+            row("e1", "assistant", "", "c1"),
+            row("u2", "user", "thanks", ""),
+        ];
+        let seen: HashSet<String> = ["old".to_string()].into();
+        let (send, skip) = plan_push(&msgs, &seen, false, crew);
+        assert_eq!(
+            send,
+            vec![
+                Outgoing { id: "u1".into(), body: "hi all".into(), crew_name: None },
+                Outgoing { id: "a1".into(), body: "on it".into(), crew_name: Some("Ada".into()) },
+                Outgoing { id: "u2".into(), body: "thanks".into(), crew_name: None },
+            ]
+        );
+        assert_eq!(skip, vec!["s1", "r1", "r2", "e1"]);
+
+        // While the crew is still answering: up to the reply, nothing after it.
+        let (send, _) = plan_push(&msgs, &seen, true, crew);
+        assert_eq!(send.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), vec!["u1"]);
+
+        // Long text is cut to what the room takes.
+        let long = vec![row("l", "user", &"字".repeat(MAX_CHARS + 5), "")];
+        assert_eq!(plan_push(&long, &HashSet::new(), false, crew).0[0].body.chars().count(), MAX_CHARS);
+    }
+
+    fn rm(author: &str, name: &str, crew: Option<&str>, client: &str) -> RoomMessage {
+        RoomMessage { id: 1, author_id: author.into(), author_name: name.into(), crew_name: crew.map(str::to_string), client_id: client.into(), body: "x".into() }
+    }
+
+    #[test]
+    fn incoming_rows_say_who_wrote_them() {
+        let seen: HashSet<String> = ["mine".to_string()].into();
+        assert_eq!(incoming_row(&rm("me", "Sam", None, "mine"), "me", &seen), None);
+        assert_eq!(incoming_row(&rm("me", "Sam", Some("Ada"), "mine"), "me", &seen), None);
+        assert_eq!(incoming_row(&rm("me", "Sam", None, "other-device"), "me", &seen), Some(("user", String::new())));
+        assert_eq!(incoming_row(&rm("kim", "Kim", None, "mine"), "me", &seen), Some(("user", "room:Kim".into())));
+        assert_eq!(incoming_row(&rm("kim", "Kim", Some("Bo"), "k1"), "me", &seen), Some(("assistant", "room:Bo (Kim's crew)".into())));
+        assert_eq!(incoming_row(&rm("kim", " ", None, "k2"), "me", &seen), Some(("user", "room:Someone".into())));
+    }
+
+    #[test]
+    fn only_an_at_mention_wakes_our_crew() {
+        let names = vec!["Ada Lovelace".to_string(), "Max".to_string()];
+        assert!(mentions_any(&names, "@ada can you check"));
+        assert!(mentions_any(&names, "hey @Ada Lovelace!"));
+        assert!(mentions_any(&names, "ok @max."));
+        assert!(!mentions_any(&names, "@maxine said hi"));
+        assert!(!mentions_any(&names, "ada and max are great"));
+        assert!(!mentions_any(&[], "@ada"));
+    }
+
+    // ── Against a stand-in cloud ──────────────────────────────────────────
+
+    #[derive(Default)]
+    struct FakeRoom {
+        messages: Vec<Value>,
+        joined: bool,
+    }
+
+    type Fake = std::sync::Arc<std::sync::Mutex<FakeRoom>>;
+
+    /// A cloud with one room, "R1", as Kim (`k`) sees it: just enough of the real API.
+    async fn fake_cloud(state: Fake) -> String {
+        use axum::extract::{Query, State};
+        async fn post_msg(State(s): State<Fake>, Json(b): Json<Value>) -> Json<Value> {
+            let mut s = s.lock().unwrap();
+            let id = s.messages.len() as i64 + 1;
+            let m = json!({ "id": id, "author_id": "k", "author_name": "Kim", "crew_name": b["crew_name"], "client_id": b["client_id"], "body": b["body"] });
+            if !s.messages.iter().any(|x| x["client_id"] == b["client_id"]) {
+                s.messages.push(m.clone());
+            }
+            Json(json!({ "me": "k", "message": m }))
+        }
+        async fn get_msgs(State(s): State<Fake>, Query(q): Query<std::collections::HashMap<String, String>>) -> Json<Value> {
+            let after: i64 = q.get("after").and_then(|a| a.parse().ok()).unwrap_or(0);
+            let s = s.lock().unwrap();
+            let msgs: Vec<&Value> = s.messages.iter().filter(|m| m["id"].as_i64().unwrap() > after).collect();
+            Json(json!({ "me": "k", "messages": msgs }))
+        }
+        async fn join(State(s): State<Fake>) -> Json<Value> {
+            s.lock().unwrap().joined = true;
+            Json(json!({ "me": "k", "room": { "id": "R1", "title": "Trip" } }))
+        }
+        let app = Router::new()
+            .route("/api/rooms/join", post(join))
+            .route("/api/rooms/R1/messages", get(get_msgs).post(post_msg))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/api")
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn joining_brings_the_history_and_messages_go_both_ways() {
+        let _env = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-rooms-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let state = Fake::default();
+        state.lock().unwrap().messages.push(json!({ "id": 1, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x1", "body": "welcome" }));
+        state.lock().unwrap().messages.push(json!({ "id": 2, "author_id": "s", "author_name": "Sam", "crew_name": "Ada", "client_id": "x2", "body": "hi kim" }));
+        let cloud = Cloud { base: fake_cloud(state.clone()).await, token: "t".into() };
+
+        let res = join_with(&cloud, "https://tryzwork.app/join/abc").await;
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        let chat_id = body["chat_id"].as_str().unwrap().to_string();
+        let chat = chatstore::get(&chat_id).unwrap();
+        assert_eq!(chat.title, "Trip");
+        let got: Vec<(&str, String, &str)> = chat.messages.iter().map(|m| (m.role.as_str(), chatstore::content_to_text(&m.content), m.speaker.as_str())).collect();
+        assert_eq!(got, vec![("user", "welcome".into(), "room:Sam"), ("assistant", "hi kim".into(), "room:Ada (Sam's crew)")]);
+
+        // Joining again with the same link opens the same chat.
+        let again = join_with(&cloud, "abc").await;
+        let again: Value = serde_json::from_slice(&axum::body::to_bytes(again.into_body(), 1 << 20).await.unwrap()).unwrap();
+        assert_eq!(again["chat_id"], chat_id.as_str());
+
+        // Kim writes; it goes up once, and its echo isn't added twice.
+        let res = send(Path(chat_id.clone()), Json(SendBody { text: " thanks! ".into() })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let link = load_links().into_iter().next().unwrap();
+        assert_eq!(sync_link(&cloud, link).await, Synced::Ok);
+        let link = load_links().into_iter().next().unwrap();
+        assert_eq!(sync_link(&cloud, link).await, Synced::Ok);
+        let room = state.lock().unwrap().messages.clone();
+        assert_eq!(room.len(), 3);
+        assert_eq!((room[2]["body"].as_str(), room[2]["crew_name"].is_null()), (Some("thanks!"), true));
+        assert_eq!(chatstore::get(&chat_id).unwrap().messages.len(), 3);
+
+        // Sam answers; it arrives on the next round.
+        state.lock().unwrap().messages.push(json!({ "id": 4, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x3", "body": "see you" }));
+        sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
+        let last = chatstore::get(&chat_id).unwrap().messages.last().cloned().unwrap();
+        assert_eq!((chatstore::content_to_text(&last.content), last.speaker), ("see you".into(), "room:Sam".into()));
+
+        // Deleting the chat here leaves the room and drops the link.
+        chatstore::delete(&chat_id);
+        assert_eq!(sync_link(&cloud, load_links().into_iter().next().unwrap()).await, Synced::ChatDeleted);
+        assert!(load_links().is_empty());
+
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
