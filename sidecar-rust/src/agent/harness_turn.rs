@@ -425,7 +425,8 @@ impl TurnShared {
             } else {
                 String::new()
             };
-            format!("{from}A scheduled job skipped this step because nobody was there to approve it:\n\n**{reason}**\n\nOpen the conversation and ask zWork to do it.")
+            // The title names the step; the Inbox offers to do it in the conversation.
+            format!("{from}A scheduled job stopped before this step because nobody was there to say yes:\n\n**{reason}**")
         };
         crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: crate::schedulestore::task_for_chat(&self.chat_id),
