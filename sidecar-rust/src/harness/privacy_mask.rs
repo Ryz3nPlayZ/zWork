@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::types::{
     AssistantContent, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, Message,
-    TranscriptContext, UserContent, UserMessageContent,
+    ThinkingContent, TranscriptContext, UserContent, UserMessageContent,
 };
 
 /// The Settings switch (`privacy_mask`, on by default), mirrored here so a
@@ -79,7 +79,8 @@ fn secret_patterns() -> &'static [Regex] {
 
 fn card_pattern() -> &'static Regex {
     static P: OnceLock<Regex> = OnceLock::new();
-    P.get_or_init(|| Regex::new(r"\b[3-6]\d{3}(?:[ -]?\d{2,4}){2,4}\d?\b").expect("valid card pattern"))
+    // A digit run that starts like a card; `is_card` decides.
+    P.get_or_init(|| Regex::new(r"\b[2-6][0-9]{3}(?:[ -]?[0-9]{1,6}){1,5}\b").expect("valid card pattern"))
 }
 
 fn ssn_pattern() -> &'static Regex {
@@ -107,18 +108,61 @@ fn luhn(digits: &[u8]) -> bool {
     sum % 10 == 0
 }
 
-/// A card number: 13-19 digits, one kind of separator used in groups, and a
-/// valid Luhn checksum.
+/// Whether the digits start the way a real card network's numbers do: Visa,
+/// Mastercard (51-55 and 2221-2720), Amex, Discover, JCB and Diners.
+fn card_prefix(d: &str) -> bool {
+    let n = |len: usize| d.get(..len).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+    d.starts_with('4')
+        || (51..=55).contains(&n(2))
+        || (2221..=2720).contains(&n(4))
+        || matches!(n(2), 34 | 37 | 35 | 36 | 38 | 65)
+        || n(4) == 6011
+        || (644..=649).contains(&n(3))
+        || (300..=305).contains(&n(3))
+}
+
+/// A card number: 13-19 digits with a card network's prefix and a valid Luhn
+/// checksum, either unbroken or split the way cards are printed (4-4-4-4,
+/// 4-6-5, 4-6-4, 4-4-4-4-x) with one kind of separator. Rows of numbers in a
+/// table don't match those shapes, so they stay readable.
 fn is_card(s: &str) -> bool {
-    let digits: Vec<u8> = s.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
-    if !(13..=19).contains(&digits.len()) {
+    let digits: String = s.chars().filter(char::is_ascii_digit).collect();
+    if !(13..=19).contains(&digits.len()) || !card_prefix(&digits) {
         return false;
     }
     let seps: Vec<char> = s.chars().filter(|c| !c.is_ascii_digit()).collect();
-    if seps.iter().any(|c| *c != seps[0]) {
-        return false;
+    if let Some(first) = seps.first() {
+        if seps.iter().any(|c| c != first) {
+            return false;
+        }
+        let groups: Vec<usize> = s.split(*first).map(str::len).collect();
+        let printed = matches!(groups.as_slice(), [4, 4, 4, 4] | [4, 6, 5] | [4, 6, 4] | [4, 4, 4, 4, 1..=3]);
+        if !printed {
+            return false;
+        }
     }
-    luhn(&digits)
+    luhn(&digits.bytes().map(|b| b - b'0').collect::<Vec<u8>>())
+}
+
+/// A match that is only part of a longer run of numbers (a table row, a list
+/// of ids) is not a card.
+fn inside_number_run(text: &str, start: usize, end: usize) -> bool {
+    let before = text[..start].trim_end_matches([' ', '-']);
+    let after = text[end..].trim_start_matches([' ', '-']);
+    let near = |a: usize, b: usize| b - a <= 1;
+    (before.len() < start && near(before.len(), start) && before.ends_with(|c: char| c.is_ascii_digit()))
+        || (after.len() < text.len() - end
+            && near(end, text.len() - after.len())
+            && after.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Signed thinking has to go back to the provider byte for byte, so it is
+/// neither masked nor unmasked. A bare reasoning field name (how OpenAI-style
+/// providers mark where thinking came from) is not a signature.
+fn is_signed(t: &ThinkingContent) -> bool {
+    t.thinking_signature
+        .as_deref()
+        .is_some_and(|s| !super::providers::openai_completions::is_reasoning_field(s))
 }
 
 fn is_ssn(area: &str, group: &str, serial: &str) -> bool {
@@ -137,7 +181,12 @@ pub struct Mask {
 
 impl Mask {
     pub fn new(request_key: Option<&str>) -> Self {
-        let mut extra: Vec<String> = SAVED_KEYS.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let saved = SAVED_KEYS.read().unwrap_or_else(|e| e.into_inner()).clone();
+        Self::with_keys(saved, request_key)
+    }
+
+    fn with_keys(mut extra: Vec<String>, request_key: Option<&str>) -> Self {
+        extra.retain(|k| k.trim().len() >= 12);
         extra.extend(request_key.filter(|k| k.trim().len() >= 12).map(str::to_string));
         // Longest first, so a key that contains another is matched whole.
         extra.sort_by_key(|k| std::cmp::Reverse(k.len()));
@@ -175,7 +224,7 @@ impl Mask {
             }
         }
         for m in card_pattern().find_iter(text) {
-            if is_card(m.as_str()) {
+            if is_card(m.as_str()) && !inside_number_run(text, m.start(), m.end()) {
                 found.push((m.start(), m.end(), Kind::Card));
             }
         }
@@ -242,7 +291,7 @@ impl Mask {
                         match c {
                             AssistantContent::Text(t) => t.text = self.mask_text(&t.text),
                             // Signed thinking must go back byte for byte.
-                            AssistantContent::Thinking(t) if t.thinking_signature.is_none() => {
+                            AssistantContent::Thinking(t) if !is_signed(t) => {
                                 t.thinking = self.mask_text(&t.thinking)
                             }
                             AssistantContent::Thinking(_) => {}
@@ -295,9 +344,7 @@ impl Mask {
         for c in &mut m.content {
             match c {
                 AssistantContent::Text(t) => t.text = self.unmask_text(&t.text),
-                AssistantContent::Thinking(t) if t.thinking_signature.is_none() => {
-                    t.thinking = self.unmask_text(&t.thinking)
-                }
+                AssistantContent::Thinking(t) if !is_signed(t) => t.thinking = self.unmask_text(&t.thinking),
                 AssistantContent::Thinking(_) => {}
                 AssistantContent::ToolCall(tc) => self.unmask_value(&mut tc.arguments),
             }
@@ -371,7 +418,9 @@ impl Mask {
                         partial: partial.clone(),
                     });
                 }
-                out.push(E::ThinkingEnd { content_index, content: self.unmask_text(&content), partial });
+                let signed = partial.content.get(content_index).and_then(|c| c.as_thinking()).is_some_and(is_signed);
+                let content = if signed { content } else { self.unmask_text(&content) };
+                out.push(E::ThinkingEnd { content_index, content, partial });
                 out
             }
             E::ToolcallEnd { content_index, mut tool_call, partial } => {
@@ -396,9 +445,47 @@ impl Mask {
             E::ToolcallStart { content_index, partial } => {
                 vec![E::ToolcallStart { content_index, partial: fix(partial) }]
             }
-            E::Done { reason, message } => vec![E::Done { reason, message: fix(message) }],
-            E::Error { reason, error } => vec![E::Error { reason, error: fix(error) }],
+            E::Done { reason, message } => {
+                let message = fix(message);
+                let mut out = self.flush(held, &message);
+                out.push(E::Done { reason, message });
+                out
+            }
+            E::Error { reason, error } => {
+                let error = fix(error);
+                let mut out = self.flush(held, &error);
+                out.push(E::Error { reason, error });
+                out
+            }
         }
+    }
+
+    /// A stream that stops before a block's end (an error, Stop) still owes
+    /// the reader whatever was held back: send it as a last delta.
+    fn flush(
+        &self,
+        held: &mut std::collections::HashMap<usize, String>,
+        message: &AssistantMessage,
+    ) -> Vec<AssistantMessageEvent> {
+        use AssistantMessageEvent as E;
+        let mut indexes: Vec<usize> = held.keys().copied().collect();
+        indexes.sort_unstable();
+        indexes
+            .into_iter()
+            .filter_map(|i| {
+                let rest = held.remove(&i).filter(|r| !r.is_empty())?;
+                let partial = message.clone();
+                Some(match message.content.get(i) {
+                    Some(AssistantContent::Thinking(_)) => {
+                        E::ThinkingDelta { content_index: i, delta: self.unmask_text(&rest), partial }
+                    }
+                    Some(AssistantContent::ToolCall(_)) => {
+                        E::ToolcallDelta { content_index: i, delta: self.unmask_with(&rest, true), partial }
+                    }
+                    _ => E::TextDelta { content_index: i, delta: self.unmask_text(&rest), partial },
+                })
+            })
+            .collect()
     }
 
     /// Join what was held back with the new delta, unmask what's certain, and
@@ -484,13 +571,11 @@ mod tests {
 
     #[test]
     fn bearer_keeps_the_word_and_saved_keys_are_masked_whatever_their_shape() {
-        configure(true, vec!["plainsavedkey12345".to_string()]);
-        let mut m = Mask::new(Some("request-key-0000000"));
+        let mut m = Mask::with_keys(vec!["plainsavedkey12345".to_string()], Some("request-key-0000000"));
         let out = m.mask_text(
             "Authorization: Bearer abcdefghijklmnopqrstuvwxyz.123 uses plainsavedkey12345 and request-key-0000000",
         );
         assert_eq!(out, "Authorization: Bearer [[secret-1]] uses [[secret-2]] and [[secret-3]]");
-        configure(true, Vec::new());
     }
 
     #[test]
@@ -575,6 +660,77 @@ mod tests {
         }
         assert_eq!(text, format!("Key: {key}!"));
         assert_eq!(done.unwrap().content[0].as_text().unwrap().text, format!("Key: {key}!"));
+    }
+
+    #[test]
+    fn cards_need_a_network_prefix_and_a_printed_shape() {
+        let mut m = Mask::new(None);
+        // Mastercard 2-series, unbroken and printed.
+        assert_eq!(m.mask_text("2221000000000009"), "[[card-1]]");
+        assert_eq!(m.mask_text("Amex 3782 822463 10005."), "Amex [[card-2]].");
+        // Luhn-valid but no card network starts with 9 or 1.
+        assert_eq!(m.mask_text("9999 9999 9999 9995"), "9999 9999 9999 9995");
+        // A row of a table: same digits as a card, but part of a longer run.
+        let row = "1200 4111 1111 1111 1111 3400";
+        assert_eq!(m.mask_text(row), row);
+        // Groups that aren't how cards are printed.
+        assert_eq!(m.mask_text("41 1111 1111 1111 11"), "41 1111 1111 1111 11");
+    }
+
+    #[test]
+    fn reasoning_field_names_are_not_signatures() {
+        let mut ctx = TranscriptContext {
+            messages: vec![Message::Assistant(AssistantMessage {
+                content: vec![
+                    AssistantContent::Thinking(ThinkingContent {
+                        thinking: format!("the card is {}", card()),
+                        thinking_signature: Some("reasoning_content".into()),
+                        redacted: None,
+                    }),
+                    AssistantContent::Thinking(ThinkingContent {
+                        thinking: format!("signed {}", card()),
+                        thinking_signature: Some("abc123signature".into()),
+                        redacted: None,
+                    }),
+                ],
+                ..AssistantMessage::pending(&crate::harness::test_support::default_model())
+            })],
+        };
+        let mut m = Mask::new(None);
+        m.mask_context(&mut ctx);
+        let Message::Assistant(a) = &ctx.messages[0] else { panic!() };
+        assert_eq!(a.content[0].as_thinking().unwrap().thinking, "the card is [[card-1]]");
+        assert_eq!(a.content[1].as_thinking().unwrap().thinking, format!("signed {}", card()));
+    }
+
+    #[tokio::test]
+    async fn held_tail_comes_out_when_the_stream_stops_early() {
+        let mut m = Mask::new(None);
+        m.mask_text("sk-proj-abcdefghijklmnopqrstuvwxyz");
+        let model = crate::harness::test_support::default_model();
+        let mut partial = AssistantMessage::pending(&model);
+        partial.content.push(AssistantContent::Text(TextContent { text: "see [[secr".into(), text_signature: None }));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(AssistantMessageEvent::TextDelta { content_index: 0, delta: "see [[secr".into(), partial: partial.clone() })
+            .await
+            .unwrap();
+        tx.send(AssistantMessageEvent::Error { reason: StopReason::Aborted, error: partial }).await.unwrap();
+        drop(tx);
+        let mut out = m.unmask_stream(rx);
+        let mut text = String::new();
+        let mut ended = false;
+        while let Some(e) = out.recv().await {
+            match e {
+                AssistantMessageEvent::TextDelta { delta, .. } => {
+                    assert!(!ended, "held text must come before the error");
+                    text.push_str(&delta)
+                }
+                AssistantMessageEvent::Error { .. } => ended = true,
+                _ => {}
+            }
+        }
+        assert!(ended);
+        assert_eq!(text, "see [[secr");
     }
 
     #[tokio::test]

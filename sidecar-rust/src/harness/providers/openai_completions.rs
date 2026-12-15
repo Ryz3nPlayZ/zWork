@@ -218,7 +218,7 @@ fn sanitize_surrogates(s: &str) -> String {
 
 const REASONING_FIELDS: [&str; 3] = ["reasoning_content", "reasoning", "reasoning_text"];
 
-fn is_reasoning_field(s: &str) -> bool {
+pub(crate) fn is_reasoning_field(s: &str) -> bool {
     REASONING_FIELDS.contains(&s)
 }
 
