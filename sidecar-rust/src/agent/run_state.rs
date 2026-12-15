@@ -106,6 +106,29 @@ fn runs() -> &'static Mutex<HashMap<String, LiveRun>> {
 /// no-op because its session no longer matches.
 pub fn register_run(chat_id: &str, run: LiveRun) {
     runs().lock_unpoisoned().insert(chat_id.to_string(), run);
+    starting().lock_unpoisoned().remove(chat_id);
+}
+
+/// Chats whose turn has been accepted but has not registered its live run
+/// yet. Two messages sent in the same second both found no run and started
+/// two runs side by side; the second now waits for the first to register.
+fn starting() -> &'static Mutex<HashMap<String, u64>> {
+    static STARTING: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    STARTING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How long a claim holds when its turn never registers (it failed first).
+const START_CLAIM_MS: u64 = 20_000;
+
+/// Claim the chat's next run. False while another turn is starting.
+pub fn claim_start(chat_id: &str) -> bool {
+    let mut map = starting().lock_unpoisoned();
+    let now = now_ms();
+    if map.get(chat_id).is_some_and(|&at| now.saturating_sub(at) < START_CLAIM_MS) {
+        return false;
+    }
+    map.insert(chat_id.to_string(), now);
+    true
 }
 
 /// Register only when the chat has no live run — startup recovery racing a
@@ -798,6 +821,14 @@ pub(crate) mod tests {
         assert!(live_run("chat-b").is_some());
         unregister_run("chat-b", "s-new");
         assert!(live_run("chat-b").is_none());
+    }
+
+    #[test]
+    fn a_second_start_waits_for_the_first() {
+        assert!(claim_start("chat-race"));
+        assert!(!claim_start("chat-race"));
+        starting().lock_unpoisoned().remove("chat-race");
+        assert!(claim_start("chat-race"));
     }
 
     #[tokio::test]
