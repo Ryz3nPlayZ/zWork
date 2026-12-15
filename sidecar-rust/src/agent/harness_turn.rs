@@ -1948,6 +1948,8 @@ async fn drive_durable_attempts(
         let exhausted = classify_provider_error_with_raw(&error_message, None) == ErrorClass::Transient;
         let friendly = friendly_upstream_error(&error_message, None, exhausted);
         // The user sees plain words; keep the provider's own detail for debugging.
+        let cause: String = error_message.chars().take(800).collect();
+        tracing::warn!(provider = %model.provider, model = %model.id, "model call failed: {cause}");
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
         // A reply that failed before any text was saved as an empty message:
