@@ -270,20 +270,24 @@ pub fn friendly_upstream_error(message: &str, raw: Option<&str>, retries_exhaust
     }
     // Every provider behind zWork's router turned the request down the same
     // way. Say what broke and that it's zWork's to fix, not the person's.
+    use crate::harness::retry::{router_account_problem, RouterAccountProblem};
+    match router_account_problem(&all) {
+        Some(RouterAccountProblem::Credit) => {
+            return "zWork's AI service has run out of credit. That's a problem on zWork's side, not something you did. \
+                    Try again later, or pick your own model in Settings → Models to keep going now."
+                .to_string();
+        }
+        Some(RouterAccountProblem::Key) => {
+            return "zWork's AI service turned down zWork's account. That's a problem on zWork's side, not something you did. \
+                    Try again later, or pick your own model in Settings → Models to keep going now."
+                .to_string();
+        }
+        None => {}
+    }
     if let Some(failures) = crate::harness::retry::router_failures(&all).filter(|f| !f.is_empty()) {
         let every = |codes: &[u16]| failures.iter().all(|s| s.is_some_and(|c| codes.contains(&c)));
         if every(&[404]) || (every(&[400, 404]) && says(&["no endpoints found"])) {
             return "zWork's model for this task isn't available right now. That's on zWork's side, not yours. \
-                    Pick another model in Settings → Models for now."
-                .to_string();
-        }
-        if every(&[402, 404]) {
-            return "zWork's AI provider account has run out of funds. That's on zWork's side, not yours. \
-                    Pick another model in Settings → Models for now."
-                .to_string();
-        }
-        if every(&[401, 403]) {
-            return "zWork's AI provider turned down zWork's account. That's on zWork's side, not yours. \
                     Pick another model in Settings → Models for now."
                 .to_string();
         }
@@ -708,6 +712,9 @@ mod tests {
             (r#"404 Not Found: {"error":{"message":"The model `gpt-9-ultra` does not exist","code":"model_not_found"}}"#, None, "doesn't know this model"),
             ("upstream HTTP 502 Bad Gateway", Some(r#"router_upstreams_failed: OpenRouter:z-ai/glm-5.3-flash:floor 404 Not Found {"error":{"message":"No endpoints found that support tool use."}} | OpenRouter:deepseek/deepseek-v4 404 Not Found {}"#), "isn't available right now"),
             ("upstream HTTP 502 Bad Gateway", Some("router_upstreams_failed: OpenRouter:a unreachable: error sending request | OpenRouter:b unreachable: dns error"), "couldn't reach its AI providers"),
+            // A newer cloud names the account problem up front.
+            ("upstream HTTP 502 Bad Gateway", Some(r#"{"error":"router_out_of_credit; router_upstreams_failed: OpenRouter:a 402 {}"}"#), "run out of credit"),
+            ("upstream HTTP 502 Bad Gateway", Some(r#"{"error":"router_key_rejected; router_upstreams_failed: OpenRouter:a 401 {}"}"#), "not something you did"),
         ];
         for (message, raw, want) in cases {
             let got = friendly_upstream_error(message, *raw, false);
@@ -728,14 +735,17 @@ mod tests {
             (r#"DeepSeek:deepseek-v4-flash 401 Unauthorized {"error":{"message":"invalid api key","type":"authentication_error"}}"#, "zWork's side"),
             (r#"OpenRouter:z-ai/glm-4.7-flash 403 Forbidden {"error":{"message":"forbidden"}}"#, "zWork's side"),
             (r#"OpenRouter:z-ai/glm-4.7-flash 404 Not Found {"error":{"message":"No endpoints found"}}"#, "zWork's side"),
-            (r#"OpenRouter:a 402 {"error":{"message":"Insufficient Balance"}} | OpenRouter:b 429 {"error":{"message":"Rate limit exceeded"}}"#, "busy"),
+            // One 402 means the shared account is empty, whatever the others said.
+            (r#"OpenRouter:a 402 {"error":{"message":"Insufficient Balance"}} | OpenRouter:b 429 {"error":{"message":"Rate limit exceeded"}}"#, "run out of credit"),
+            (r#"OpenRouter:a 402 {} | OpenRouter:b unreachable: timeout"#, "run out of credit"),
+            (r#"OpenRouter:a 401 {"error":{"message":"User not found."}} | OpenRouter:b 404 {}"#, "turned down zWork's account"),
             (r#"OpenRouter:a 404 {} | OpenRouter:b 500 Internal Server Error {}"#, "ran into a problem"),
         ];
         for (failures, want) in cases {
             let raw = format!("router_upstreams_failed: {failures}");
             let got = friendly_upstream_error("upstream HTTP 502 Bad Gateway", Some(&raw), false);
             assert!(got.contains(want), "{failures} -> {got}");
-            for blame in ["internet", "credit", "your key", "Check"] {
+            for blame in ["internet", "your credit", "Add credit", "your key", "Check"] {
                 assert!(!got.contains(blame), "{failures} -> {got}");
             }
         }
