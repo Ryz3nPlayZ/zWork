@@ -957,6 +957,55 @@ pub struct StatusOverview {
     surfaces: Vec<SurfaceProbe>,
     database: DbStatus,
     integrations: Vec<Integration>,
+    /// OpenRouter balance, so a low balance shows before the router starts failing.
+    provider_credit: Option<ProviderCredit>,
+}
+
+#[derive(Serialize)]
+pub struct ProviderCredit {
+    provider: String,
+    /// Dollars left. None when OpenRouter didn't say (see `error`).
+    remaining_usd: Option<f64>,
+    /// "account" (purchased minus used) or "key" (the key's own spending limit).
+    source: String,
+    error: Option<String>,
+}
+
+/// What's left on zWork's OpenRouter account: `/credits` (purchased minus
+/// used), else the key's own limit from `/key`. Server side only; the key
+/// never leaves this process and only the numbers are returned.
+async fn openrouter_credit(client: &reqwest::Client, state: &AppState) -> Option<ProviderCredit> {
+    let p = state.gateway.providers.iter().find(|p| p.name == "OpenRouter" && p.protocol == super::GatewayProtocol::OpenAi)?;
+    let base = p.base_url.trim_end_matches('/');
+    let get = |path: &str| client.get(format!("{base}/{path}")).bearer_auth(&p.api_key).send();
+    let credit = |remaining: Option<f64>, source: &str, error: Option<String>| ProviderCredit {
+        provider: p.name.clone(),
+        remaining_usd: remaining.map(round2),
+        source: source.into(),
+        error,
+    };
+    let mut error = None;
+    match get("credits").await {
+        Ok(r) if r.status().is_success() => {
+            let j: Value = r.json().await.unwrap_or_default();
+            if let (Some(total), Some(used)) = (j.pointer("/data/total_credits").and_then(Value::as_f64), j.pointer("/data/total_usage").and_then(Value::as_f64)) {
+                return Some(credit(Some(total - used), "account", None));
+            }
+        }
+        Ok(r) => error = Some(format!("credits: HTTP {}", r.status().as_u16())),
+        Err(_) => error = Some("credits: unreachable".into()),
+    }
+    match get("key").await {
+        Ok(r) if r.status().is_success() => {
+            let j: Value = r.json().await.unwrap_or_default();
+            match j.pointer("/data/limit_remaining").and_then(Value::as_f64) {
+                Some(left) => Some(credit(Some(left), "key", None)),
+                None => Some(credit(None, "key", Some(error.unwrap_or_else(|| "the key has no spending limit".into())))),
+            }
+        }
+        Ok(r) => Some(credit(None, "key", Some(format!("key: HTTP {}", r.status().as_u16())))),
+        Err(_) => Some(credit(None, "key", Some("key: unreachable".into()))),
+    }
 }
 
 /// (name, url, host, role, expected status class). "2xx" accepts 200–299,
@@ -1096,6 +1145,7 @@ pub async fn admin_metrics_status(
         });
     }
 
+    let provider_credit = openrouter_credit(&client, &state).await;
     let started = STARTED_AT.get().copied();
     Ok(Json(StatusOverview {
         api_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1104,6 +1154,7 @@ pub async fn admin_metrics_status(
         surfaces,
         database: DbStatus { ok: db_ok, latency_ms, size_bytes, tables },
         integrations,
+        provider_credit,
     }))
 }
 

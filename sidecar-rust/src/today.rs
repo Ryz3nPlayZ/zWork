@@ -471,7 +471,7 @@ pub fn waiting_threads(me: &str, now_ms: i64, dismissed: &HashSet<String>, limit
 }
 
 fn draft_of(item_id: &str) -> Option<Draft> {
-    let item = crate::inboxstore::get_all(false).into_iter().find(|i| i.id == item_id)?;
+    let item = crate::inboxstore::get_all(false).into_iter().find(|i| i.id == item_id && i.done_at.is_none())?;
     let action = item.pending_action?;
     Some(Draft { item_id: item.id, body: action.params["message_body"].as_str().unwrap_or("").to_string() })
 }
@@ -676,7 +676,7 @@ fn overnight(now: DateTime<Local>) -> Value {
                 inbox.iter().filter(|i| i.task_id.as_deref() == Some(t.id.as_str()) && i.created_at as i64 >= since).collect();
             let status = if items.iter().any(|i| i.kind == "error") {
                 "failed"
-            } else if items.iter().any(|i| i.pending_action.is_some() || i.kind == "question") {
+            } else if items.iter().any(|i| i.done_at.is_none() && (i.pending_action.is_some() || i.kind == "question")) {
                 "needs_you"
             } else {
                 "done"

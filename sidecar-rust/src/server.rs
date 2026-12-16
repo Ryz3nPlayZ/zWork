@@ -835,7 +835,15 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::
     Json(chat).into_response()
 }
 
-pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
+#[derive(Deserialize, Default)]
+pub struct GetChatQuery {
+    /// Only messages from this index on (a group chat's poll already has the rest).
+    from: Option<usize>,
+}
+
+pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>) -> impl IntoResponse {
+    // Read before the chat: a member no longer marked as replying has already saved their last words.
+    let replying = crate::crewgroup::replying(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -845,13 +853,24 @@ pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
         _ => chatstore::get(&chat_id),
     };
     match chat {
-        Some(chat) => {
+        Some(mut chat) => {
+            // Past the end means messages were removed: send them all so the app starts over.
+            let from = q.from.filter(|&f| f <= chat.messages.len()).unwrap_or(0);
+            let count = chat.messages.len();
+            chat.messages.drain(..from);
             let mut body = json!(chat);
+            body["from"] = json!(from);
+            body["count"] = json!(count);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
             // Group chat: which members are replying now (the app shows it and keeps asking).
-            body["replying"] = json!(crate::crewgroup::replying(&chat_id));
+            // ...and after it, in case a member started in between (the union only makes the app ask for more).
+            let mut replying = replying;
+            for m in crate::crewgroup::replying(&chat_id) {
+                if !replying.contains(&m) { replying.push(m); }
+            }
+            body["replying"] = json!(replying);
             body["group_busy"] = json!(crate::crewgroup::busy(&chat_id));
             // Where in the live stream the saved text ends (-1: before the first
             // event): the app follows the run after that, so no piece is lost or shown twice.
@@ -3307,6 +3326,18 @@ pub async fn delete_inbox_item(Path(item_id): Path<String>) -> impl IntoResponse
 #[derive(Deserialize)]
 pub struct InboxIds {
     ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct InboxDone {
+    ids: Vec<String>,
+    done: bool,
+}
+
+/// Move messages to Done, or back to the Inbox.
+pub async fn set_inbox_done(Json(body): Json<InboxDone>) -> impl IntoResponse {
+    let changed = crate::inboxstore::set_done(&body.ids, body.done);
+    Json(json!({ "success": true, "changed": changed }))
 }
 
 pub async fn delete_inbox_items(Json(body): Json<InboxIds>) -> impl IntoResponse {

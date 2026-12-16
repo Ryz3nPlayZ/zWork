@@ -1,6 +1,11 @@
-/** The Dock icon choice. "system" leaves the bundle icon, which follows the Mac's appearance. */
+/** The Dock (Mac) or taskbar (Windows) icon choice. "system" leaves the bundle icon. */
 import { useState } from "react";
-import { hasTrafficLights } from "./platform";
+import { IS_TAURI, isMacOS, isWindows } from "./platform";
+
+/** Where the choice does something: the Mac's Dock and the Windows taskbar. */
+export function appIconSupported(): boolean {
+  return IS_TAURI && (isMacOS() || isWindows());
+}
 
 export type AppIconPref = "system" | "light" | "dark";
 const KEY = "zwork.appIcon";
@@ -14,7 +19,7 @@ export function loadAppIconPref(): AppIconPref {
 }
 
 export function applyAppIcon(variant: AppIconPref): void {
-  if (!hasTrafficLights()) return;
+  if (!appIconSupported()) return;
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("set_app_icon", { variant }))
     .catch((err) => console.warn("[appIcon] set_app_icon failed:", err));

@@ -29,7 +29,7 @@ import {
 import { formatMs, formatNumber, formatPct, formatUsd, shortDate } from "./format";
 import type { ModelUsage, UsageRow } from "./UsageTab";
 import type { FinanceOverview } from "./FinanceTab";
-import type { StatusOverview } from "./StatusTab";
+import { CREDIT_ERROR_USD, CREDIT_WARN_USD, type StatusOverview } from "./StatusTab";
 import type { DownloadsOverview } from "./GrowthTab";
 import { UNTAGGED_WARN_PCT, type JobsOverview } from "./JobsTab";
 
@@ -257,6 +257,21 @@ function attentionItems(
     if (!s.ok) out.push({ tone: "error", text: `${s.name} (${s.url.replace(/^https?:\/\//, "")}) answered ${s.status ?? "nothing"}, expected ${s.expect}`, tab: "status" });
   }
   if (st && !st.database.ok) out.push({ tone: "error", text: "The database probe failed", tab: "status" });
+  const credit = st?.provider_credit;
+  if (credit) {
+    const left = credit.remaining_usd;
+    // Days left at this month's pace, when finance knows the pace.
+    const perDay = f && f.projected_month_spend_usd > 0 ? f.projected_month_spend_usd / 30 : 0;
+    const days = left !== null && perDay > 0 ? Math.floor(left / perDay) : null;
+    const pace = days !== null ? `, about ${days} ${days === 1 ? "day" : "days"} at this month's pace` : "";
+    if (left === null) {
+      out.push({ tone: "warn", text: `Couldn't read the ${credit.provider} balance${credit.error ? ` (${credit.error})` : ""}`, tab: "status" });
+    } else if (left < CREDIT_ERROR_USD || (days !== null && days < 2)) {
+      out.push({ tone: "error", text: `${credit.provider} credit is almost gone: ${formatUsd(left)} left${pace}. At zero, every zWork model request fails`, tab: "status" });
+    } else if (left < CREDIT_WARN_USD || (days !== null && days < 7)) {
+      out.push({ tone: "warn", text: `${credit.provider} credit is low: ${formatUsd(left)} left${pace}`, tab: "status" });
+    }
+  }
   if (h && h.error_rate >= 0.02) {
     out.push({
       tone: h.error_rate >= 0.05 ? "error" : "warn",
