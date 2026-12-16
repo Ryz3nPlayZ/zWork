@@ -87,15 +87,17 @@ export function tokensFromColors(colors: ThemeColors): TokenSet {
   const s = hexToRgb(colors.surface);
   const dark = isDarkSurface(colors);
   const t = readableText(s, hexToRgb(colors.text));
+  const raised = mix(s, t, 0.05);
   return {
     paper: triplet(s),
     paperSoft: triplet(mix(s, t, 0.025)),
-    paperRaised: triplet(mix(s, t, 0.05)),
+    paperRaised: triplet(raised),
     paperSunken: triplet(mix(s, t, -0.03)),
     paperSidebar: triplet(mix(s, t, 0.035)),
     ink: triplet(t),
     inkSoft: triplet(mix(t, s, 0.18)),
-    inkMuted: triplet(mix(t, s, 0.38)),
+    // Raised is the surface closest to the text, so passing there passes on every surface.
+    inkMuted: triplet(readableText(raised, mix(t, s, 0.38))),
     inkFaint: triplet(mix(t, s, 0.55)),
     line: triplet(mix(s, t, 0.12)),
     lineSoft: triplet(mix(s, t, 0.08)),

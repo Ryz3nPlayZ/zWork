@@ -241,6 +241,9 @@ interface Props {
   /** Callback when the user resolves a permission card. On deny-with-text,
    *  `otherText` carries the "what to do instead" instruction. */
   onResolvePermission?: (allow: boolean, otherText?: string) => void;
+  /** Which chat this box writes into. The start page passes "" so a draft
+   *  meant for another chat isn't taken while the start page fades out. */
+  forChatId?: string;
   /** Start dictating whenever this number changes (the companion's Dictate button). */
   dictateNonce?: number;
   /** Narrow side-panel composer: hides the crew picker (the Finance chat is always its own crew member) and the permission picker (it still applies). */
@@ -264,6 +267,7 @@ export function ChatInput({
   onResolvePermission,
   dictateNonce,
   compact,
+  forChatId,
 }: Props) {
   const [localValue, setLocalValue] = useState("");
   const isControlled = propValue !== undefined;
@@ -498,7 +502,7 @@ export function ChatInput({
   const injected = useRef(0);
   useEffect(() => {
     // chatId "" is the new-chat composer.
-    if (!draftInject || draftInject.chatId !== (activeChatId ?? "")) return;
+    if (!draftInject || draftInject.chatId !== (forChatId ?? activeChatId ?? "")) return;
     // React's dev double-mount runs this twice for one draft; add it once.
     if (injected.current === draftInject.nonce) return;
     injected.current = draftInject.nonce;
@@ -506,7 +510,7 @@ export function ChatInput({
     setValue((prev) => (prev.trim() ? `${prev}\n\n${text}` : text));
     clearDraftInject();
     areaRef.current?.focus();
-  }, [draftInject, activeChatId, clearDraftInject, setValue]);
+  }, [draftInject, activeChatId, forChatId, clearDraftInject, setValue]);
 
   // Editing a sent message happens here in the composer: park whatever was
   // being typed, load the message, and put the draft back when the edit is

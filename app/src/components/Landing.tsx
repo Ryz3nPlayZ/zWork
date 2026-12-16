@@ -158,6 +158,7 @@ export function Landing({
           >
             <ChatInput
               autoFocus
+              forChatId=""
               placeholder="What paperwork can I take off your plate?"
               value={inputValue}
               onChange={setInputValue}

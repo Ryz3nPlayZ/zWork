@@ -16,7 +16,7 @@ Light mode:
 - `--paper-sidebar` 236 234 226
 - `--ink`     48 46 40
 - `--ink-soft` 80 76 68
-- `--ink-muted` 110 106 96
+- `--ink-muted` 106 102 93
 - `--ink-faint` 155 150 138
 - `--line`    218 214 202
 - `--line-soft` 228 224 212

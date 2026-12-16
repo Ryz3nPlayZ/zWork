@@ -23,7 +23,11 @@ use std::sync::{Mutex, MutexGuard};
 pub struct Widget {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub html: String,
+    /// A widget spec Home draws with its own components (see `SPEC_GUIDE`), instead of `html`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ui: String,
     /// Whatever the widget saved with `zwork.save()` (a checklist's ticks, a habit log).
     #[serde(default)]
     pub state: Value,
@@ -71,13 +75,15 @@ pub fn all() -> Vec<Widget> {
 
 /// Make a widget, or replace the page of an existing one. Saved state is kept
 /// across edits, so changing a habit tracker's colours keeps the habit log.
-pub fn save(id: Option<&str>, title: &str, html: &str) -> Result<Widget, String> {
-    let html = html.trim();
-    if html.is_empty() {
-        return Err("html is required".into());
+/// A widget is either `html` (a framed page) or `ui` (a spec); saving one clears the other.
+pub fn save(id: Option<&str>, title: &str, html: &str, ui: &str) -> Result<Widget, String> {
+    let (html, ui) = (html.trim(), ui.trim());
+    if html.is_empty() == ui.is_empty() {
+        return Err("Give either ui (a widget spec) or html (a page), not both.".into());
     }
-    if html.len() > MAX_HTML {
-        return Err(format!("The page is {} KB; keep a widget under {} KB.", html.len() / 1000, MAX_HTML / 1000));
+    let size = html.len().max(ui.len());
+    if size > MAX_HTML {
+        return Err(format!("The widget is {} KB; keep it under {} KB.", size / 1000, MAX_HTML / 1000));
     }
     let _g = write_lock();
     let now = chrono::Utc::now().timestamp_millis();
@@ -87,6 +93,7 @@ pub fn save(id: Option<&str>, title: &str, html: &str) -> Result<Widget, String>
             Widget {
                 title: if title.trim().is_empty() { old.title } else { title.trim().to_string() },
                 html: html.to_string(),
+                ui: ui.to_string(),
                 updated_at: now,
                 ..old
             }
@@ -95,6 +102,7 @@ pub fn save(id: Option<&str>, title: &str, html: &str) -> Result<Widget, String>
             id: uuid::Uuid::new_v4().simple().to_string(),
             title: if title.trim().is_empty() { "Widget".into() } else { title.trim().to_string() },
             html: html.to_string(),
+            ui: ui.to_string(),
             state: Value::Null,
             created_at: now,
             updated_at: now,
@@ -258,8 +266,11 @@ pub fn prompt_block() -> String {
     };
     format!(
         "\n\n## Home widgets\nThe user's Home page shows small widgets you build: a world clock, a trip countdown with a checklist, a habit tracker, a market watch. \
-         When they ask for one, or to change one, write a single self-contained HTML page and call `save_widget` (with `widget_id` to change an existing one; read it first with `read_widget`). \
-         It runs with no network: no outside scripts, fonts or images, everything inline. It sits in a card about 340px wide, under the title you give, so don't repeat the title inside.\n\
+         When they ask for one, or to change one, call `save_widget` (with `widget_id` to change an existing one; read it first with `read_widget`). \
+         When they ask to add something from the conversation to their Home (\"add this to my Home\"), build a widget that shows it: the numbers, list or plan from your last answer. \
+         Two kinds:\n{SPEC_GUIDE}\n\
+         Use `html` only for what a spec can't do: something that keeps itself current (a clock, live prices) or that the user ticks or types into. \
+         An html page runs with no network: no outside scripts, fonts or images, everything inline. It sits in a card about 340px wide, under the title you give, so don't repeat the title inside.\n\
          zWork styles the page to match the app, in light and dark: font, text colour, headings, lists with no indent and hairlines between rows, tables, buttons, checkboxes and `<progress>`. \
          Write plain HTML and add only layout CSS (flex, grid, gaps). Don't set fonts, colours or backgrounds, and no capitals with letter-spacing. \
          When you need a colour, use the theme's: `rgb(var(--ink))`, `rgb(var(--ink-muted))`, `rgb(var(--line))`, `var(--up)` and `var(--down)`. \
@@ -270,19 +281,41 @@ pub fn prompt_block() -> String {
     )
 }
 
+/// How to write `ui`, with zWork's widget library. Keep in step with WIDGET_LIBRARY in app/src/components/today/GenUI.tsx (genuiSpec.test.ts checks).
+const SPEC_GUIDE: &str = "- `ui` (prefer it for numbers, lists, tables and charts): a short program in OpenUI Lang, one `name = value` statement per line. \
+Arguments are positional in the order below; leave optional ones off the end, or write null to skip one. Names can be used before they're defined. \
+The page starts at `root`. Values are strings, numbers, true/false/null, [lists] and {objects}. Components:\n\
+  Stack(children, direction?) direction \"row\" puts them side by side\n\
+  Header(title, subtitle?)\n\
+  Metric(label, value, change?) change like \"+4.2%\" or \"-3\"\n\
+  Text(text, tone?) tone \"muted\" for quiet text\n\
+  List(items) of Item(title, detail?, meta?)\n\
+  Table(columns, rows) rows are lists of cells\n\
+  BarChart(labels, series) and LineChart(labels, series), series a list of Series(name, values), at most 5\n\
+  Progress(label, value, max?)\n\
+  Tag(text)\n\
+  Buttons(buttons) of Button(label, action), action @ToAssistant(\"what to ask zWork\") or @OpenUrl(\"https://...\")\n\
+  Separator()\n\
+Example:\n\
+  root = Stack([kpis, chart])\n\
+  kpis = Stack([Metric(\"Spent\", \"$1,240\", \"+8%\"), Metric(\"Budget left\", \"$760\")], \"row\")\n\
+  chart = BarChart([\"Jan\", \"Feb\", \"Mar\"], [Series(\"Spent\", [980, 1150, 1240])])\n\
+- `html`: a single self-contained HTML page.";
+
 pub fn tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "save_widget",
-            "description": "Add or change a Home widget.\nWith widget_id it replaces that widget's page. html is one self-contained page (inline CSS and JS, no network).",
+            "description": "Add or change a Home widget.\nGive ui (a widget spec, preferred) or html (one self-contained page, inline CSS and JS, no network). With widget_id it replaces that widget.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "description": "Short name shown on the card above the widget; the page itself should not repeat it" },
-                    "html": { "type": "string", "description": "The whole page" },
+                    "ui": { "type": "string", "description": "A widget spec in OpenUI Lang, starting with root = ..." },
+                    "html": { "type": "string", "description": "The whole page, when a spec can't do it" },
                     "widget_id": { "type": "string", "description": "Change this widget instead of adding one" }
                 },
-                "required": ["html"]
+                "required": []
             }
         }),
         json!({
@@ -302,12 +335,13 @@ pub fn run_tool(name: &str, params: &Value) -> Result<String, String> {
     match name {
         "save_widget" => {
             let id = arg("widget_id");
-            let w = save(Some(id.trim()), &arg("title"), &arg("html"))?;
+            let w = save(Some(id.trim()), &arg("title"), &arg("html"), &arg("ui"))?;
             Ok(format!("{} \"{}\" on Home (id {}).", if id.trim().is_empty() { "Added" } else { "Updated" }, w.title, w.id))
         }
         "read_widget" => {
             let w = get(arg("widget_id").trim()).ok_or("No widget with that id.")?;
-            Ok(format!("# {} (id {})\nSaved state: {}\n\n{}", w.title, w.id, w.state, w.html))
+            let body = if w.ui.is_empty() { format!("html:\n{}", w.html) } else { format!("ui:\n{}", w.ui) };
+            Ok(format!("# {} (id {})\nSaved state: {}\n\n{body}", w.title, w.id, w.state))
         }
         _ => Err(format!("unknown widget tool {name}")),
     }
@@ -318,7 +352,7 @@ pub fn run_tool(name: &str, params: &Value) -> Result<String, String> {
 pub async fn list_handler() -> impl IntoResponse {
     let list: Vec<Value> = all()
         .into_iter()
-        .map(|w| json!({ "id": w.id, "title": w.title, "updated_at": w.updated_at }))
+        .map(|w| json!({ "id": w.id, "title": w.title, "updated_at": w.updated_at, "ui": (!w.ui.is_empty()).then_some(&w.ui) }))
         .collect();
     Json(json!({ "widgets": list }))
 }
@@ -403,8 +437,14 @@ mod tests {
         // Only a well-formed page path skips the token; bad ids never touch disk.
         assert!(is_page_route(&format!("/api/widgets/{}/page", w.id)));
         assert!(!is_page_route("/api/widgets/../settings/page") && !is_page_route("/api/widgets/x/state"));
-        assert!(save(Some("../x"), "", "<p>").is_err() && get("../x").is_none());
-        assert!(save(None, "", "  ").is_err());
+        assert!(save(Some("../x"), "", "<p>", "").is_err() && get("../x").is_none());
+        assert!(save(None, "", "  ", "").is_err() && save(None, "", "<p>", "root = Text(\"x\")").is_err());
+
+        // A spec widget replaces the page, and reads back as a spec.
+        run_tool("save_widget", &json!({ "widget_id": w.id, "ui": "root = Metric(\"Days\", 11)" })).unwrap();
+        let w3 = get(&w.id).unwrap();
+        assert!(w3.html.is_empty() && w3.ui.starts_with("root"));
+        assert!(run_tool("read_widget", &json!({ "widget_id": w.id })).unwrap().contains("ui:\nroot = Metric"));
 
         assert!(delete(&w.id) && all().is_empty());
 

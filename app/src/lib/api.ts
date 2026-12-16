@@ -690,6 +690,8 @@ export interface TodayResponse {
   now_ms: number;
   name: string;
   meetings: TodayMeeting[];
+  /** Google meetings from a week back to two weeks ahead, for the week calendar. */
+  week_meetings?: TodayMeeting[];
   calendar: { state: "connected" | "not_connected" | "error"; error: string | null };
   waiting: TodayWaiting[];
   /** The Gmail app connection that sends approved replies is connected. */
@@ -827,6 +829,8 @@ export interface HomeWidget {
   id: string;
   title: string;
   updated_at: number;
+  /** A widget spec Home draws itself; without one, the widget is a framed page. */
+  ui?: string | null;
 }
 
 export interface FinanceQuote {
