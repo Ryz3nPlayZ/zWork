@@ -61,10 +61,8 @@ for (const dark of [false, true]) {
       await expect(page.getByText("3 saved")).toBeVisible();
       await snap(page, testInfo, `memory-list-${theme}`);
 
-      // Strict for this panel. The shared danger button (Page.tsx, red text on a
-      // red tint) is a known contrast gap on every screen that uses it, tracked
-      // in a11y-baseline.json, so it's left out here.
-      const axe = await new AxeBuilder({ page }).include("main").exclude(".border-error\\/30").analyze();
+      // Strict for this panel, danger button included.
+      const axe = await new AxeBuilder({ page }).include("main").analyze();
       expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join("; ")}`)).toEqual([]);
 
       // Edit: fix the title.
