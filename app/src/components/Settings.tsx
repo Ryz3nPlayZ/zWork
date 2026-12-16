@@ -62,6 +62,7 @@ import { ConnectorsPage } from "./ConnectorsPage";
 import { SkillsPage } from "./SkillsPage";
 import { KeyCombo, shortcutCategories } from "./KeybindingsModal";
 import { DICTATION_LANG_KEY, dictationSupported } from "../lib/dictation";
+import { WORD_FIXES_KEY } from "../lib/dictationText";
 import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
 import { detectUpdate, installUpdate, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
@@ -1740,9 +1741,16 @@ function VoicePanel() {
       return "";
     }
   });
+  const [fixes, setFixes] = useState(() => {
+    try {
+      return window.localStorage.getItem(WORD_FIXES_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
   return (
     <>
-      <PanelHeader title="Voice" description="Talk instead of typing: press the microphone in the message box and speak. Nothing is sent until you press Send." />
+      <PanelHeader title="Voice" description="Talk instead of typing: hold the microphone in the message box while you speak, or tap it to start and stop. Nothing is sent until you press Send." />
       {!dictationSupported && (
         <Notice icon={<Mic className="h-4 w-4" />} title="Dictation isn't available on this computer">
           Typing works as usual. The microphone button stays hidden.
@@ -1767,6 +1775,26 @@ function VoicePanel() {
               </option>
             ))}
           </Select>
+        </Row>
+        <Row
+          stack
+          label="Word fixes"
+          hint="Names and words zWork keeps getting wrong. One per line: what it writes, then -> and what you meant."
+        >
+          <textarea
+            aria-label="Word fixes"
+            value={fixes}
+            onChange={(e) => {
+              setFixes(e.target.value);
+              try {
+                window.localStorage.setItem(WORD_FIXES_KEY, e.target.value);
+              } catch {}
+            }}
+            rows={3}
+            spellCheck={false}
+            placeholder={"Jon -> John\nzee work -> zWork"}
+            className={cn(inputClass, "ring-focus resize-y leading-5")}
+          />
         </Row>
         <Row label="Voice glow" hint="The light around the message box while you dictate. Match theme is rainbow on plain themes and the accent on colored ones.">
           <VoiceGlowSelect />

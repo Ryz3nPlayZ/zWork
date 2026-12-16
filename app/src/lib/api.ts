@@ -633,10 +633,16 @@ export interface PendingMeeting {
   error: string | null;
 }
 
+export interface SpeechModel {
+  ready: boolean;
+  bytes: number;
+  download: { active: boolean; done: number; total: number; error: string | null };
+}
+
 export interface MeetingsStatus {
   recording: { id: string; started_at: number; system_audio: boolean } | null;
   pending: PendingMeeting[];
-  model: { ready: boolean; bytes: number; download: { active: boolean; done: number; total: number; error: string | null } };
+  model: SpeechModel;
 }
 
 export interface TodayMeeting {
@@ -1436,6 +1442,17 @@ export const api = {
     localFetch(`/api/meetings/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: pcm }),
   stopMeeting: (id: string) => localFetch(`/api/meetings/${id}/stop`, { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
   downloadMeetingModel: () => localFetch("/api/meetings/model", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
+  /** The speech model dictation shares with meetings. */
+  dictationStatus: () => localFetch("/api/dictation/status").then((r) => j<SpeechModel>(r)),
+  /** Fetch the model if it's missing, and load it so the next clip is quick. */
+  warmDictation: () => localFetch("/api/dictation/warm", { method: "POST" }).then((r) => j<{ ok: boolean; ready: boolean }>(r)),
+  /** 16 kHz mono 16-bit little-endian samples in, text out. */
+  transcribeDictation: (pcm: ArrayBuffer, lang: string, words: string) =>
+    localFetch(`/api/dictation/transcribe?${new URLSearchParams({ lang, words })}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: pcm,
+    }).then((r) => r.json() as Promise<{ ok: boolean; text?: string; error?: string }>),
   retryMeeting: (id: string) => localFetch(`/api/meetings/${id}/process`, { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
 
   me: () => localFetch("/api/me").then((r) => j<MeResponse>(r)),
