@@ -14,6 +14,8 @@
 //   [e2e:widgets]  saves the Home widgets in fixtures/widgets.mjs with
 //                save_widget, one per step (written the way models did before
 //                the house style: own fonts and greys, a repeated title)
+//   "Add this to my Home as a widget." (the Add to Home button): saves
+//                E2E_SPEC_WIDGET, a widget written as a spec, then confirms
 //   [e2e:long]  a long markdown answer (headings, list, table, code)
 //   [e2e:visuals]  a reply with diagrams and charts: the physics flowchart
 //                from the owner's screenshot (two subgraphs, math-ish labels),
@@ -46,7 +48,7 @@
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
 import http from "node:http";
-import { E2E_WIDGETS } from "./fixtures/widgets.mjs";
+import { E2E_SPEC_WIDGET, E2E_WIDGETS } from "./fixtures/widgets.mjs";
 
 // The page's script proves scripts run (it writes the heading), then reports
 // what the sandbox lets it reach: the app's page, its storage, the network.
@@ -335,6 +337,10 @@ function plan(req) {
   if (hasTools && text.includes("[e2e:widgets]")) {
     const w = E2E_WIDGETS[toolResultsSinceLastUser(messages)];
     return w ? { text: `Adding ${w.title}.`, tool: { name: "save_widget", args: w } } : { text: REPLIES.widgetsDone };
+  }
+  // What the "Add to Home" button under a reply sends: one widget, as a spec.
+  if (hasTools && text.includes("Add this to my Home as a widget.")) {
+    return done ? { text: REPLIES.widgetsDone } : { text: "Adding it.", tool: { name: "save_widget", args: E2E_SPEC_WIDGET } };
   }
   // Meeting notes (sidecar meetings::write_up): the transcript comes in, a note goes out.
   if (text.startsWith("Recorded ") && text.includes("Transcript:")) return { text: MEETING_NOTE };

@@ -90,7 +90,7 @@ export function TrendChart({
           </ResponsiveContainer>
         </div>
       </Stage>
-      <table className="sr-only">
+      <div className="sr-only">{/* a table ignores width: 1px, so a box clips it */}<table>
         <caption>{title}</caption>
         <thead>
           <tr>
@@ -106,7 +106,7 @@ export function TrendChart({
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </figure>
   );
 }

@@ -90,3 +90,15 @@ export const E2E_WIDGETS = [
   { title: "Market Watch", html: MARKET },
   { title: "Daily Habits", html: HABITS },
 ];
+
+// A widget written as a spec (OpenUI Lang, zWork's widget library), saved when
+// the user presses "Add to Home" under a reply. Home draws it with its own
+// components. The long title and item check that text wraps instead of spilling.
+export const E2E_SPEC_WIDGET = {
+  title: "Reading list for the quarterly planning offsite with the whole regional team",
+  ui: `root = Stack([kpis, chart, books, ask])
+kpis = Stack([Metric("Pages read", "1,240", "+8%"), Metric("Books left", "3", "-1")], "row")
+chart = BarChart(["Oct", "Nov", "Dec"], [Series("Pages", [380, 420, 440]), Series("Goal", [400, 400, 400])])
+books = List([Item("Thinking in Systems", "Donella Meadows", "Done"), Item("An unusually long book title that keeps going well past the edge of a small card", "Somebody with a long name too", "Next")])
+ask = Buttons([Button("Suggest the next book", @ToAssistant("Suggest the next book for my reading list"))])`,
+};
