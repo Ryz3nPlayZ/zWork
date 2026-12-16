@@ -147,6 +147,7 @@ mod fileopen;
 mod logs_report;
 mod error_reports;
 mod mail;
+mod meetings;
 mod notes;
 mod widgets;
 mod today;
@@ -358,6 +359,14 @@ async fn run() {
             "/api/notes/:note_id",
             get(notes::get_handler).put(notes::update_handler).delete(notes::delete_handler),
         )
+        .route("/api/meetings", get(meetings::list_handler))
+        .route("/api/meetings/status", get(meetings::status_handler))
+        .route("/api/meetings/start", post(meetings::start_handler))
+        .route("/api/meetings/model", post(meetings::model_handler))
+        .route("/api/meetings/:meeting_id", get(meetings::get_handler).delete(meetings::delete_handler))
+        .route("/api/meetings/:meeting_id/audio", post(meetings::audio_handler))
+        .route("/api/meetings/:meeting_id/stop", post(meetings::stop_handler))
+        .route("/api/meetings/:meeting_id/process", post(meetings::process_handler))
         .route("/api/widgets", get(widgets::list_handler))
         .route("/api/widgets/:widget_id", axum::routing::delete(widgets::delete_handler))
         .route("/api/widgets/:widget_id/page", get(widgets::page_handler))
