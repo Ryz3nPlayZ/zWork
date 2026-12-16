@@ -1041,6 +1041,8 @@ interface AppState {
   markAllInboxRead: () => Promise<void>;
   deleteInboxItem: (id: string) => Promise<void>;
   deleteInboxItems: (ids: string[]) => Promise<void>;
+  /** Move messages to Done (which also reads them), or back to the Inbox. */
+  setInboxDone: (ids: string[], done: boolean) => Promise<void>;
 }
 
 const uid = () =>
@@ -1815,6 +1817,21 @@ export const useApp = create<AppState>((set, get) => ({
       await api.deleteInboxItem(id);
       set((s) => ({ inboxItems: s.inboxItems.filter((i) => i.id !== id) }));
     } catch (e) { console.warn("deleteInboxItem failed:", e); }
+  },
+
+  setInboxDone: async (ids, done) => {
+    // Moves at once; the next fetch corrects it if the save failed.
+    const these = new Set(ids);
+    const at = Date.now();
+    set((s) => {
+      const inboxItems = s.inboxItems.map((i) =>
+        these.has(i.id) ? { ...i, done_at: done ? at : undefined, read: done || i.read } : i,
+      );
+      return { inboxItems, inboxUnreadCount: unreadMessages(inboxItems) };
+    });
+    try {
+      await api.setInboxDone(ids, done);
+    } catch (e) { console.warn("setInboxDone failed:", e); }
   },
 
   deleteInboxItems: async (ids) => {

@@ -3328,6 +3328,18 @@ pub struct InboxIds {
     ids: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct InboxDone {
+    ids: Vec<String>,
+    done: bool,
+}
+
+/// Move messages to Done, or back to the Inbox.
+pub async fn set_inbox_done(Json(body): Json<InboxDone>) -> impl IntoResponse {
+    let changed = crate::inboxstore::set_done(&body.ids, body.done);
+    Json(json!({ "success": true, "changed": changed }))
+}
+
 pub async fn delete_inbox_items(Json(body): Json<InboxIds>) -> impl IntoResponse {
     let removed = crate::inboxstore::delete_many(&body.ids);
     Json(json!({ "success": true, "removed": removed }))

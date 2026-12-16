@@ -49,6 +49,10 @@ pub struct InboxItem {
     /// Finished files the item is about; the inbox offers to open them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// When the user acted on it or marked it done; it then shows under Done
+    /// instead of the Inbox. `None` while it still needs a look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -121,9 +125,10 @@ pub struct CreateParams {
 pub fn create(p: CreateParams) -> InboxItem {
     let _guard = write_lock();
     let mut data = load_data();
-    // A model retrying a denied send must not queue the same email twice.
+    // A model retrying a denied send must not queue the same email twice. One
+    // the user already turned down (done) doesn't count: that would hide it.
     if let Some(pending) = &p.pending_action {
-        if let Some(existing) = data.items.iter().find(|i| i.pending_action.as_ref() == Some(pending)) {
+        if let Some(existing) = data.items.iter().find(|i| i.done_at.is_none() && i.pending_action.as_ref() == Some(pending)) {
             return existing.clone();
         }
     }
@@ -138,6 +143,7 @@ pub fn create(p: CreateParams) -> InboxItem {
         read: false,
         pending_action: p.pending_action,
         files: p.files,
+        done_at: None,
     };
     data.items.push(item.clone());
     save_data(&data);
@@ -188,8 +194,30 @@ pub fn mark_action_done(item_id: &str) {
         item.kind = "summary".to_string();
         item.title = format!("Done: {}", item.title);
         item.read = true;
+        item.done_at = Some(now_ms());
         save_data(&data);
     }
+}
+
+/// Move items to Done (read as well) or back to the Inbox. Returns how many changed.
+pub fn set_done(ids: &[String], done: bool) -> usize {
+    let _guard = write_lock();
+    let mut data = load_data();
+    let now = now_ms();
+    let mut changed = 0;
+    for i in data.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+        if i.done_at.is_some() != done {
+            i.done_at = done.then_some(now);
+            changed += 1;
+        }
+        if done {
+            i.read = true;
+        }
+    }
+    if changed > 0 {
+        save_data(&data);
+    }
+    changed
 }
 
 pub fn mark_read(item_id: &str) -> bool {
@@ -278,6 +306,25 @@ mod tests {
         mark_action_done(&item.id);
         let done = get_all(false).into_iter().find(|i| i.id == item.id).unwrap();
         assert_eq!((done.kind.as_str(), done.read), ("summary", true));
+        assert!(done.done_at.is_some(), "an approved step moves to Done");
+
+        // Once handled (approved or turned down), the same send asked for again
+        // gets its own card instead of hiding behind one in Done.
+        let again = create(params());
+        assert_ne!(again.id, item.id, "an approved step doesn't swallow a new ask");
+        assert_eq!(set_done(&[again.id.clone()], true), 1);
+        assert_ne!(create(params()).id, again.id, "nor does a declined one");
+
+        // Done and back: read stays, done clears, repeating is a no-op.
+        let note = create(CreateParams { title: "Weekly summary".into(), ..Default::default() });
+        let ids = vec![note.id.clone()];
+        assert_eq!(set_done(&ids, true), 1);
+        assert_eq!(set_done(&ids, true), 0, "a second click changes nothing");
+        let n = get_all(false).into_iter().find(|i| i.id == note.id).unwrap();
+        assert!(n.read && n.done_at.is_some());
+        assert_eq!(set_done(&ids, false), 1);
+        let n = get_all(false).into_iter().find(|i| i.id == note.id).unwrap();
+        assert!(n.read && n.done_at.is_none());
 
         let _ = std::fs::remove_dir_all(&home);
         match prev_home {
