@@ -335,7 +335,7 @@ export function Segmented<T extends string>({
           aria-selected={value === o.value}
           onClick={() => onChange(o.value)}
           className={cn(
-            "press ring-focus rounded-md px-2.5 py-1 text-[12px] transition-colors",
+            "press ring-focus whitespace-nowrap rounded-md px-2.5 py-1 text-[12px] transition-colors",
             value === o.value
               ? "bg-paper font-medium text-ink shadow-sm"
               : "text-ink-soft hover:text-ink",

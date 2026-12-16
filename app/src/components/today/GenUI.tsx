@@ -70,7 +70,7 @@ function Chart({ kind, labels, list }: { kind: "bar" | "line"; labels: string[];
   const motion = useChartMotion();
   if (list.length === 0 || labels.length === 0) return null;
   const rows = labels.map((label, i) => Object.fromEntries([["label", label], ...list.map((s, j) => [`s${j}`, s.values[i] ?? null])]));
-  const common = { data: rows, margin: { top: 6, right: 4, bottom: 0, left: -18 } };
+  const common = { data: rows, margin: { top: 6, right: 4, bottom: 0, left: 0 } };
   const axes = (
     <>
       <CartesianGrid {...gridProps} />
@@ -111,7 +111,7 @@ function Chart({ kind, labels, list }: { kind: "bar" | "line"; labels: string[];
           )}
         </ResponsiveContainer>
       </div>
-      <table className="sr-only">
+      <div className="sr-only">{/* a table ignores width: 1px, so a box clips it */}<table>
         <thead>
           <tr>
             <th scope="col">Label</th>
@@ -130,7 +130,7 @@ function Chart({ kind, labels, list }: { kind: "bar" | "line"; labels: string[];
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </figure>
   );
 }

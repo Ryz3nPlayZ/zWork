@@ -322,20 +322,31 @@ async fn meetings_today(now: DateTime<Local>, refresh: bool) -> (Vec<Meeting>, V
     (all.into_iter().filter(|m| on_day(m, today)).collect(), week, state)
 }
 
+/// Google's meetings are cached for a while; zWork's own are read fresh, so one
+/// the user just saved shows up on Home straight away.
 async fn calendar(now: DateTime<Local>, refresh: bool) -> (Vec<Meeting>, CalendarState) {
     let day = now.format("%Y-%m-%d").to_string();
-    if !refresh {
-        if let Some(c) = CALENDAR.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            if c.day == day && c.at.elapsed() < CALENDAR_TTL {
-                return (c.meetings.clone(), c.state.clone());
-            }
+    let cached = if refresh {
+        None
+    } else {
+        CALENDAR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|c| c.day == day && c.at.elapsed() < CALENDAR_TTL)
+            .map(|c| (c.meetings.clone(), c.state.clone()))
+    };
+    let (mut meetings, state) = match cached {
+        Some(hit) => hit,
+        None => {
+            let (google, state) = google_meetings(now).await;
+            *CALENDAR.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(CalendarCache { day, at: Instant::now(), meetings: google.clone(), state: state.clone() });
+            (google, state)
         }
-    }
-    let (mut meetings, state) = google_meetings(now).await;
+    };
     meetings.extend(local_meetings(now));
     meetings.sort_by(|a, b| (!a.all_day, &a.start).cmp(&(!b.all_day, &b.start)));
-    *CALENDAR.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(CalendarCache { day, at: Instant::now(), meetings: meetings.clone(), state: state.clone() });
     (meetings, state)
 }
 

@@ -66,7 +66,7 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
   const drag = useRef<{ id: string; x: number; y: number; on: boolean; last: string | null } | null>(null);
 
   function onHeadDown(e: ReactPointerEvent<HTMLDivElement>, id: string) {
-    if (e.button !== 0 || (e.target as Element).closest("button, a, input, [role=menu]")) return;
+    if (e.button !== 0 || (e.target as Element).closest("button:not([data-grip]), a, input, [role=menu]")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { id, x: e.clientX, y: e.clientY, on: false, last: null };
   }
@@ -164,7 +164,6 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
       >
         {order.map((id) => {
           const b = byId.get(id)!;
-          const sized = layout.size[id]?.h !== undefined;
           const ink = b.tone === "ink";
           return (
             <motion.section
@@ -174,7 +173,7 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
               data-block={id}
               aria-label={b.title}
               className={cn(
-                "group/block relative flex min-w-0 flex-col rounded-2xl border focus-within:z-10",
+                "group/block relative flex min-h-0 min-w-0 flex-col rounded-2xl border focus-within:z-10",
                 ink ? "border-ink bg-ink text-paper" : "bg-paper-raised",
                 dragging === id ? "z-20 shadow-pop" : "",
                 !ink && (dragging === id ? "border-line-strong" : "border-line"),
@@ -214,7 +213,8 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
                 </button>
                 <OverflowMenu label={`${b.title} options`} items={b.menu} className="w-44" />
               </div>
-              <div className={cn("min-h-0 flex-1 rounded-b-[15px]", sized ? "overflow-y-auto overscroll-contain" : "overflow-hidden")}>
+              {/* A block that fits its content never scrolls; one past the height cap (or sized by hand) does. */}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-b-[15px]">
                 <Measure onRows={(r) => setFit((f) => (f[id] === r ? f : { ...f, [id]: r }))}>{b.children}</Measure>
               </div>
               <div

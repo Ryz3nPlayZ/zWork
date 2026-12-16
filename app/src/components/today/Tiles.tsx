@@ -65,11 +65,11 @@ export function TodayCard({ data, now, jobsToday }: { data: TodayResponse; now: 
             </>
           )}
         </div>
-        <dl className="flex shrink-0 gap-1">
+        <ul className="grid min-w-0 grid-cols-3 gap-1">
           <Count value={left.length} label={left.length === 1 ? "meeting left" : "meetings left"} />
           <Count value={jobsToday} label={jobsToday === 1 ? "job today" : "jobs today"} onClick={() => setView("scheduled")} />
           <Count value={data.inbox_unread} label="in Inbox" onClick={() => setView("inbox")} />
-        </dl>
+        </ul>
       </div>
       <AskBox />
     </div>
@@ -79,16 +79,21 @@ export function TodayCard({ data, now, jobsToday }: { data: TodayResponse; now: 
 function Count({ value, label, onClick }: { value: number; label: string; onClick?: () => void }) {
   const body = (
     <>
-      <dd className="text-[28px] font-semibold leading-none tabular-nums text-paper">{value}</dd>
-      <dt className="mt-1.5 whitespace-nowrap text-[12px] text-paper/80">{label}</dt>
+      <span className="text-[28px] font-semibold leading-none tabular-nums text-paper">{value}</span>
+      <span className="mt-1.5 text-[12px] leading-snug text-paper/80">{label}</span>
     </>
   );
-  const box = "flex min-w-[76px] flex-col-reverse rounded-xl px-3 py-2 text-left";
-  if (!onClick) return <div className={box}>{body}</div>;
+  const box = "flex h-full w-full min-w-0 flex-col rounded-xl px-3 py-2 text-left";
   return (
-    <button type="button" onClick={onClick} className={cn(box, "press ring-focus transition-colors duration-[140ms] ease-out hover:bg-paper/10")}>
-      {body}
-    </button>
+    <li>
+      {onClick ? (
+        <button type="button" onClick={onClick} className={cn(box, "press ring-focus transition-colors duration-[140ms] ease-smooth hover:bg-paper/10")}>
+          {body}
+        </button>
+      ) : (
+        <div className={box}>{body}</div>
+      )}
+    </li>
   );
 }
 
@@ -204,7 +209,7 @@ export function WeekPulse({ tasks, events, now, pick }: { tasks: ScheduledTask[]
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <table className="sr-only">
+      <div className="sr-only">{/* a table ignores width: 1px, so a box clips it */}<table>
         <caption>Meetings and jobs each day</caption>
         <tbody>
           {rows.map((r) => (
@@ -215,7 +220,7 @@ export function WeekPulse({ tasks, events, now, pick }: { tasks: ScheduledTask[]
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </div>
   );
 }
@@ -278,7 +283,7 @@ export function ChatHeatmap({ chats, now, pick }: { chats: ApiChatSummary[]; now
           );
         })}
       </svg>
-      <div className="mt-2 flex items-center justify-end gap-1 text-[11px] text-ink-muted" aria-hidden>
+      <div className="mt-2 flex items-center justify-end gap-1 text-[11px] text-ink-soft" aria-hidden>
         Fewer
         {[0, 1, 2, 3].map((s) => (
           <span key={s} className="h-2 w-2 rounded-[2px]" style={{ backgroundColor: `rgb(var(--ink) / ${s === 0 ? 0.07 : 0.25 + 0.25 * s})` }} />

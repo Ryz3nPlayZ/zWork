@@ -223,8 +223,8 @@ export function TodayPage() {
           value={weekPick}
           onChange={setWeekPick}
           options={[
-            { value: "this", label: "This week" },
-            { value: "next", label: "Next week" },
+            { value: "this", label: "This" },
+            { value: "next", label: "Next" },
           ]}
         />
       ),
@@ -281,8 +281,8 @@ export function TodayPage() {
           value={spanPick}
           onChange={setSpanPick}
           options={[
-            { value: "3m", label: "3 months" },
-            { value: "6m", label: "6 months" },
+            { value: "3m", label: "3 mo" },
+            { value: "6m", label: "6 mo" },
           ]}
         />
       ),
