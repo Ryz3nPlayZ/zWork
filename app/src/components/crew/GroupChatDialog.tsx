@@ -57,7 +57,7 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
       </p>
       <label
         className={cn(
-          "flex cursor-pointer items-center gap-3 rounded-xl border p-2 transition-[background-color,border-color] duration-[140ms] ease-out ring-focus-within",
+          "relative flex cursor-pointer items-center gap-3 rounded-xl border p-2 transition-[background-color,border-color] duration-[140ms] ease-out ring-focus-within",
           invite ? "border-ink bg-paper" : "border-line bg-paper-raised hover:bg-paper",
         )}
       >
@@ -84,7 +84,7 @@ export function GroupChatDialog({ crew, onClose }: { crew: CrewMember[]; onClose
             <li key={member.id}>
               <label
                 className={cn(
-                  "flex cursor-pointer items-center gap-3 rounded-xl border p-2 transition-[background-color,border-color] duration-[140ms] ease-out ring-focus-within",
+                  "relative flex cursor-pointer items-center gap-3 rounded-xl border p-2 transition-[background-color,border-color] duration-[140ms] ease-out ring-focus-within",
                   on ? "border-ink bg-paper" : "border-line bg-paper-raised hover:bg-paper",
                   full && "cursor-not-allowed opacity-40 hover:bg-paper-raised",
                 )}
