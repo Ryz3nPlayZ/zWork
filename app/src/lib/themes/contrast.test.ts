@@ -110,6 +110,24 @@ describe("theme colors", () => {
     expect(fixed, "These are fixed now. Run with UPDATE_BASELINE=1 to shrink the baseline.").toEqual([]);
   });
 
+  it("keeps danger buttons readable: ink on the red tint (Page.tsx Button variant danger)", () => {
+    // bg-error/10 at rest, bg-error/15 on hover, on any surface a button sits on.
+    const mix = (fg: Rgb, bg: Rgb, k: number) => fg.map((v, i) => Math.round(v * k + bg[i]! * (1 - k))) as Rgb;
+    const low: string[] = [];
+    for (const scheme of COLOR_SCHEMES) {
+      for (const [mode, tokens] of Object.entries(scheme.variants) as Array<[string, TokenSet | undefined]>) {
+        if (!tokens) continue;
+        for (const bg of SURFACES) {
+          for (const k of [0.1, 0.15]) {
+            const ratio = contrast(rgb(tokens.ink), mix(rgb(tokens.error), rgb(tokens[bg]), k));
+            if (ratio < TEXT) low.push(`${scheme.id}/${mode} on ${bg} at ${k}: ${ratio.toFixed(2)}:1`);
+          }
+        }
+      }
+    }
+    expect(low).toEqual([]);
+  });
+
   it("keeps the default Parchment theme's main text readable", () => {
     // The default theme is what nearly everyone sees, so its core text pairs
     // are held to AA outright, with no baseline.
