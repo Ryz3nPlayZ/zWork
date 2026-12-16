@@ -147,6 +147,7 @@ export function WeekPulse({ tasks, events, now, pick }: { tasks: ScheduledTask[]
       return {
         day: d.toLocaleDateString([], { weekday: "narrow" }),
         full: d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" }),
+        short: d.toLocaleDateString([], { weekday: "short" }),
         today: d.getTime() <= now && now < d.getTime() + DAY,
         meetings: items.filter((x) => x.kind === "meeting").length,
         jobs: items.filter((x) => x.kind !== "meeting").length,
@@ -161,10 +162,10 @@ export function WeekPulse({ tasks, events, now, pick }: { tasks: ScheduledTask[]
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[36px] font-semibold leading-none tracking-tight tabular-nums text-ink">{meetings + jobs}</p>
-          <p className="mt-1.5 truncate text-[12px] text-ink-soft">
+          <p className="mt-1.5 text-[12px] leading-snug text-ink-soft">
             {meetings + jobs === 0
               ? "Nothing planned yet"
-              : `things planned, most on ${busiest.full.split(",")[0]}`}
+              : `things planned, most on ${busiest.short}`}
           </p>
         </div>
         <ul className="shrink-0 space-y-1 text-[12px] text-ink-soft">
@@ -253,7 +254,7 @@ export function ChatHeatmap({ chats, now, pick }: { chats: ApiChatSummary[]; now
   return (
     <div className="px-4 pb-4">
       <p className="text-[36px] font-semibold leading-none tracking-tight tabular-nums text-ink">{month}</p>
-      <p className="mt-1.5 truncate text-[12px] text-ink-soft">
+      <p className="mt-1.5 text-[12px] leading-snug text-ink-soft">
         {month === 0 ? "No chats in the last 30 days" : month === 1 ? "chat in the last 30 days" : "chats in the last 30 days"}
       </p>
       <svg
