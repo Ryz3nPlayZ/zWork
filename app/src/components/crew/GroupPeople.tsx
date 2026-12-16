@@ -56,7 +56,7 @@ export function GroupPeople({ chatId, startInvite = false }: { chatId: string; s
   const remove = async (userId: string, name: string) => {
     const ok = await askConfirm({
       title: `Remove ${name} from the group?`,
-      body: `${name} stops getting new messages here. The group's key doesn't change yet, so if ${name} kept an invite link that hasn't expired, they could join again and read new messages.`,
+      body: `${name} won't see anything sent here after this. What was said before stays on their computer.`,
       confirmLabel: "Remove",
     });
     if (!ok) return;
