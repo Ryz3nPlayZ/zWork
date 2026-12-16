@@ -92,6 +92,13 @@ async function fakeInbox(page: Page, items: InboxItem[]) {
     calls.push(`${req.method()} ${path}`);
     if (req.method() === "GET") return route.fulfill({ json: reply() });
     if (path.endsWith("/all-read")) items.forEach((i) => (i.read = true));
+    else if (path.endsWith("/done")) {
+      const { ids, done } = req.postDataJSON() as { ids: string[]; done: boolean };
+      for (const i of items.filter((i) => ids.includes(i.id))) {
+        i.done_at = done ? Date.now() : undefined;
+        i.read ||= done;
+      }
+    }
     else if (path.endsWith("/delete")) {
       const ids = new Set<string>(req.postDataJSON().ids);
       items.splice(0, items.length, ...items.filter((i) => !ids.has(i.id)));
@@ -238,4 +245,104 @@ test("An empty inbox says what will show up and where to start", async ({ page }
   await expect(page.getByRole("button", { name: "Schedule a task" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Clear inbox" })).toHaveCount(0);
   await keep(page, testInfo, "inbox-empty-light");
+});
+
+/** The Inbox / Done switch. */
+function tabs(page: Page) {
+  const list = page.getByRole("tablist", { name: "Show" });
+  return { inbox: list.getByRole("tab", { name: "Inbox" }), done: list.getByRole("tab", { name: "Done" }) };
+}
+
+for (const dark of [false, true]) {
+  test(`Handled messages move to Done and can come back (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
+    await page.clock.setSystemTime(NOW);
+    const items = seed(undefined, NOW);
+    const calls = await fakeInbox(page, items);
+    await openApp(page, { dark, waitForModel: false });
+    await openInbox(page);
+    const t = tabs(page);
+    await expect(t.inbox).toHaveAttribute("aria-selected", "true");
+
+    // Done starts empty and says how things get there.
+    await t.done.click();
+    await expect(page.getByText("Nothing done yet")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Clear done" })).toHaveCount(0);
+    await keep(page, testInfo, `inbox-done-empty-${dark ? "dark" : "light"}`);
+    await t.inbox.click();
+
+    // Turning a step down leaves Needs your OK; the other step stays pinned.
+    const ok = page.getByRole("region", { name: "Needs your OK" });
+    await ok.getByRole("listitem").filter({ hasText: "lisbon-fares.xlsx" }).getByRole("button", { name: "Don’t do this" }).click();
+    await expect(ok.getByText("lisbon-fares.xlsx")).toHaveCount(0);
+    await expect(ok.getByRole("button", { name: "Approve" })).toHaveCount(1);
+
+    // A double click on Mark done moves the result once.
+    const result = page.getByRole("listitem").filter({ hasText: "The Lisbon flight dropped" });
+    await result.hover();
+    await result.getByRole("button", { name: "Mark done" }).dblclick();
+    await expect(result).toHaveCount(0);
+
+    // The folded flood moves as one: every copy is done.
+    const late = page.getByRole("listitem").filter({ hasText: "ran late" });
+    await late.hover();
+    await late.getByRole("button", { name: "Mark done" }).click();
+    await expect(late).toHaveCount(0);
+    expect(items.filter((i) => i.id.startsWith("late-") && !i.done_at)).toHaveLength(0);
+    expect(calls.filter((c) => c === "POST /api/inbox/done")).toHaveLength(3);
+
+    // Done lists them, without the choices that were already made.
+    await t.done.click();
+    await expect(page.getByText("The Lisbon flight dropped to €365")).toBeVisible();
+    await expect(page.getByText("Save the fare table to Documents/lisbon-fares.xlsx")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Don’t do this" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Do it in the chat" })).toHaveCount(0);
+    await expect(page.getByRole("listitem").filter({ hasText: "ran late" }).getByText("Posted 300 times", { exact: false })).toBeVisible();
+    await keep(page, testInfo, `inbox-done-${dark ? "dark" : "light"}`);
+
+    // Move back: the step is waiting for an OK again.
+    const declined = page.getByRole("listitem").filter({ hasText: "lisbon-fares.xlsx" });
+    await declined.hover();
+    await declined.getByRole("button", { name: "Move back to Inbox" }).click();
+    await t.inbox.click();
+    await expect(ok.getByRole("button", { name: "Do it in the chat" })).toHaveCount(1);
+
+    // Clear done asks first, then empties only Done.
+    await t.done.click();
+    await page.getByRole("button", { name: "Clear done" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Clear Done?" });
+    await dialog.getByRole("button", { name: "Clear done" }).click();
+    await expect(page.getByText("Nothing done yet")).toBeVisible();
+    expect(items.some((i) => i.done_at)).toBe(false);
+    await t.inbox.click();
+    await expect(page.getByText("3 emails need a reply")).toBeVisible();
+    await expect(ok.getByRole("button", { name: "Approve" })).toHaveCount(1);
+  });
+}
+
+test("Opening the conversation moves the message to Done, and an empty Inbox says you're caught up", async ({ page, request }, testInfo) => {
+  const backend = `http://127.0.0.1:${process.env.E2E_BACKEND_PORT || 8799}`;
+  const headers = { "x-zwork-token": process.env.E2E_TOKEN || "e2e" };
+  const chat = await (await request.post(`${backend}/api/chats`, { headers, data: { title: "Morning emails" } })).json();
+  const items = seed(chat.id).filter((i) => i.id === "res-1");
+  items[0].chat_id = chat.id;
+  await fakeInbox(page, items);
+  await page.setViewportSize({ width: 1100, height: 560 });
+  await openApp(page, { waitForModel: false });
+  await openInbox(page);
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  await expect.poll(() => items[0].done_at).toBeTruthy();
+  expect(items[0].read).toBe(true);
+
+  await openInbox(page);
+  await expect(page.getByText("All caught up")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear inbox" })).toHaveCount(0);
+  await tabs(page).done.click();
+  await expect(page.getByText("3 emails need a reply")).toBeVisible();
+  // Opening it again from Done keeps it there.
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  await openInbox(page);
+  await tabs(page).done.click();
+  await expect(page.getByText("3 emails need a reply")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await keep(page, testInfo, "inbox-done-short-window-light");
 });

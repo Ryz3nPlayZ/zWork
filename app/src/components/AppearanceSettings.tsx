@@ -50,8 +50,8 @@ import {
   useTranslucencyPref,
 } from "../lib/translucency";
 import { Button, Fold, Segmented, Switch } from "./page/Page";
-import { useAppIconPref, type AppIconPref } from "../lib/appIcon";
-import { hasTrafficLights } from "../lib/platform";
+import { appIconSupported, useAppIconPref, type AppIconPref } from "../lib/appIcon";
+import { isWindows } from "../lib/platform";
 
 // ---------------- primitives ----------------
 
@@ -683,8 +683,11 @@ export function AppearanceSettings() {
             />
           </Row>
         )}
-        {hasTrafficLights() && (
-          <Row label="App icon" hint="The icon in your Dock. Match system follows your Mac's light or dark appearance.">
+        {appIconSupported() && (
+          <Row
+            label="App icon"
+            hint={isWindows() ? "The icon on your taskbar. Match system keeps zWork's usual icon." : "The icon in your Dock. Match system follows your Mac's light or dark appearance."}
+          >
             <Segmented<AppIconPref>
               label="App icon"
               value={appIcon}

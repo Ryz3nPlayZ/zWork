@@ -113,12 +113,21 @@ pub fn estimate_context_tokens(messages: &[AgentMessage]) -> ContextUsageEstimat
     }
 }
 
-/// `shouldCompact`.
+/// Compact once a chat passes this many tokens, however big the model's
+/// window is. Without it a 1M-token model would carry ~980K tokens on every
+/// call before summarising: slow, costly, and models get worse at using a
+/// very long context. Threshold from claude-rolling-context
+/// (NodeNestor/claude-rolling-context, `ROLLING_CONTEXT_TRIGGER` = 100000,
+/// MIT, Copyright (c) 2026 NodeNestor; see THIRD_PARTY_NOTICES.md).
+pub const ROLLING_TRIGGER_TOKENS: u64 = 100_000;
+
+/// `shouldCompact`, with claude-rolling-context's absolute trigger: compact
+/// at the window minus the reserve, or at [`ROLLING_TRIGGER_TOKENS`], whichever comes first.
 pub fn should_compact(context_tokens: u64, context_window: u64, settings: &CompactionSettings) -> bool {
     if !settings.enabled {
         return false;
     }
-    context_tokens > context_window.saturating_sub(settings.reserve_tokens)
+    context_tokens > context_window.saturating_sub(settings.reserve_tokens).min(ROLLING_TRIGGER_TOKENS)
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,6 +1022,9 @@ mod tests {
         assert!(!should_compact(100_000 - 16384, 100_000, &s));
         let off = CompactionSettings { enabled: false, ..s };
         assert!(!should_compact(1_000_000, 100_000, &off));
+        // A 1M window still compacts at the rolling trigger, not near 1M.
+        assert!(!should_compact(ROLLING_TRIGGER_TOKENS, 1_000_000, &s));
+        assert!(should_compact(ROLLING_TRIGGER_TOKENS + 1, 1_000_000, &s));
     }
 
     #[test]

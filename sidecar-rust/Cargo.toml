@@ -35,11 +35,25 @@ quick-xml = "0.41"
 sha2 = "0.11.0"
 encoding_rs = "0.8"
 chacha20poly1305 = "0.10"
+# Offline meeting transcription (whisper.cpp, CPU; Accelerate on macOS).
+whisper-rs = "0.16"
 
 # NOTE: no security-framework here, deliberately. The binary must not be able
 # to touch the macOS Keychain at all — see src/secretstore.rs for why, and do
 # not re-add it without a stable Developer ID signature and a re-test for
 # password-prompt storms.
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The meeting recorder's system-audio tap (src/meetings/macos_tap.rs).
+objc2 = "0.6"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
+
+# Meetings: what the computer plays on Windows (WASAPI loopback), see src/meetings/windows_loopback.rs
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
 [dev-dependencies]
 # Paused clock, so the scheduled-run time cap can be tested without waiting.

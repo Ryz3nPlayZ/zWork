@@ -679,6 +679,8 @@ pub struct SettingsPatch {
     pub telemetry_enabled: Option<bool>,
     pub error_reports_enabled: Option<bool>,
     pub learn_from_runs: Option<bool>,
+    /// Settings → Memory: remember between chats.
+    pub memory_enabled: Option<bool>,
     pub privacy_mask: Option<bool>,
     pub telegram_chat_id: Option<String>,
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
@@ -728,6 +730,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(on) = patch.learn_from_runs {
         s.learn_from_runs = on;
     }
+    if let Some(on) = patch.memory_enabled {
+        s.memory_off = !on;
+    }
     if let Some(on) = patch.privacy_mask {
         s.privacy_mask = on;
     }
@@ -773,7 +778,7 @@ pub struct SettingsPublic {
     pub monthly_limit_usd: f64,
     /// The name zWork calls the user right now (profile, onboarding, or OS user).
     pub display_name: String,
-    /// `memory::ENABLED`: the UI hides its memory screens when false.
+    /// Remember between chats (Settings → Memory). Off: nothing is read or saved.
     pub memory_enabled: bool,
 }
 
@@ -835,7 +840,15 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::
     Json(chat).into_response()
 }
 
-pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
+#[derive(Deserialize, Default)]
+pub struct GetChatQuery {
+    /// Only messages from this index on (a group chat's poll already has the rest).
+    from: Option<usize>,
+}
+
+pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>) -> impl IntoResponse {
+    // Read before the chat: a member no longer marked as replying has already saved their last words.
+    let replying = crate::crewgroup::replying(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -845,13 +858,24 @@ pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
         _ => chatstore::get(&chat_id),
     };
     match chat {
-        Some(chat) => {
+        Some(mut chat) => {
+            // Past the end means messages were removed: send them all so the app starts over.
+            let from = q.from.filter(|&f| f <= chat.messages.len()).unwrap_or(0);
+            let count = chat.messages.len();
+            chat.messages.drain(..from);
             let mut body = json!(chat);
+            body["from"] = json!(from);
+            body["count"] = json!(count);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
             // Group chat: which members are replying now (the app shows it and keeps asking).
-            body["replying"] = json!(crate::crewgroup::replying(&chat_id));
+            // ...and after it, in case a member started in between (the union only makes the app ask for more).
+            let mut replying = replying;
+            for m in crate::crewgroup::replying(&chat_id) {
+                if !replying.contains(&m) { replying.push(m); }
+            }
+            body["replying"] = json!(replying);
             body["group_busy"] = json!(crate::crewgroup::busy(&chat_id));
             // Where in the live stream the saved text ends (-1: before the first
             // event): the app follows the run after that, so no piece is lost or shown twice.
@@ -1924,26 +1948,56 @@ pub struct TelegramSendBody {
     pub text: String,
 }
 
+/// Settings → Memory: everything zWork remembers, newest first, and where the files are.
 pub async fn get_memory() -> impl IntoResponse {
-    // The agent reads `memories/MEMORY.md`, so the UI must too — otherwise
-    // edits land in a file the agent never consults. Fall back to the legacy
-    // `memory.md` for users upgrading from the Python backend.
-    let path = crate::paths::memory_md_path();
-    let content = std::fs::read_to_string(&path)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| std::fs::read_to_string(crate::paths::memory_path()).unwrap_or_default());
-    Json(json!({ "content": content }))
+    let entries = tokio::task::spawn_blocking(crate::memory::store::all).await.unwrap_or_default();
+    Json(json!({
+        "enabled": crate::memory::enabled(),
+        "folder": crate::memory::store::dir().display().to_string(),
+        "entries": entries,
+    }))
 }
 
-pub async fn put_memory(Json(body): Json<ContentBody>) -> impl IntoResponse {
-    // Write to `memories/MEMORY.md` — the file the agent actually loads.
-    let p = crate::paths::memory_md_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
+#[derive(Deserialize)]
+pub struct MemoryBody {
+    #[serde(default)]
+    pub id: String,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub kind: Option<String>,
+}
+
+fn memory_result(r: Result<crate::memory::store::Entry, String>) -> axum::response::Response {
+    match r {
+        Ok(e) => Json(json!({ "entry": e })).into_response(),
+        Err(e) => (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
-    let _ = std::fs::write(&p, &body.content);
-    Json(json!({ "ok": true }))
+}
+
+/// Add a memory by hand.
+pub async fn add_memory(Json(b): Json<MemoryBody>) -> impl IntoResponse {
+    let kind = b.kind.unwrap_or_default();
+    let kind = if kind.trim().is_empty() { "fact".to_string() } else { kind };
+    memory_result(crate::memory::store::create(&b.title.unwrap_or_default(), &b.body.unwrap_or_default(), &kind, "you"))
+}
+
+/// Change a memory's title, text or kind.
+pub async fn update_memory(Json(b): Json<MemoryBody>) -> impl IntoResponse {
+    memory_result(crate::memory::store::update(&b.id, b.title.as_deref(), b.body.as_deref(), b.kind.as_deref()))
+}
+
+/// Forget one memory (`?id=`), or everything when no id is given.
+pub async fn delete_memory(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    match q.get("id").map(|s| s.as_str()) {
+        Some(id) if crate::memory::store::delete(id) => Json(json!({ "ok": true })).into_response(),
+        Some(_) => (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": "No such memory." }))).into_response(),
+        None => match crate::memory::store::delete_all() {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        },
+    }
 }
 
 pub async fn get_user_md() -> impl IntoResponse {
@@ -2183,7 +2237,7 @@ pub async fn get_project_memory(Path(project_id): Path<String>) -> impl IntoResp
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("project_memory.md");
     // Empty content hides the project page's "What zWork remembers" panel.
-    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
+    let content = if crate::memory::enabled() { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -2200,7 +2254,7 @@ pub async fn put_project_memory(
 pub async fn get_project_timeline(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("timeline.md");
-    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
+    let content = if crate::memory::enabled() { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -3327,6 +3381,18 @@ pub struct InboxIds {
     ids: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct InboxDone {
+    ids: Vec<String>,
+    done: bool,
+}
+
+/// Move messages to Done, or back to the Inbox.
+pub async fn set_inbox_done(Json(body): Json<InboxDone>) -> impl IntoResponse {
+    let changed = crate::inboxstore::set_done(&body.ids, body.done);
+    Json(json!({ "success": true, "changed": changed }))
+}
+
 pub async fn delete_inbox_items(Json(body): Json<InboxIds>) -> impl IntoResponse {
     let removed = crate::inboxstore::delete_many(&body.ids);
     Json(json!({ "success": true, "removed": removed }))
@@ -3561,7 +3627,13 @@ fn store_result(r: Result<serde_json::Value, String>) -> axum::response::Respons
 }
 
 pub async fn skills_store_shelf() -> impl IntoResponse {
-    Json(crate::skills_store::office_shelf())
+    Json(crate::skills_store::shelf())
+}
+
+pub async fn skills_store_browse(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    store_result(crate::skills_store::browse(q.get("category").map(String::as_str).unwrap_or("popular")).await)
 }
 
 pub async fn skills_store_pack_progress() -> impl IntoResponse {

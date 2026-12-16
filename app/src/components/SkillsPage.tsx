@@ -10,6 +10,7 @@ import {
   Search,
 } from "lucide-react";
 import { useApp } from "../lib/store";
+import { cn } from "../lib/cn";
 import { api, type PackResult, type SkillMeta, type StorePack, type StoreSkill, type StoreSkillDetail } from "../lib/api";
 import { IconButton } from "./IconButton";
 import { SkillDoc } from "./SkillDoc";
@@ -22,7 +23,6 @@ import {
   ListGroup,
   ListRow,
   PageShell,
-  SearchField,
   SectionHeading,
   useConfirm,
 } from "./page/Page";
@@ -94,19 +94,32 @@ function plural(n: number, one: string, many = `${one}s`) {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }
 
-let shelfCache: StoreSkill[] | null = null;
+type Category = { key: string; title: string };
+type Browse = { skills: StoreSkill[]; more: StoreSkill[]; offline: boolean };
+
+// Kept while the app runs, so coming back to Skills doesn't wait on skills.sh again.
+let categoriesCache: Category[] | null = null;
 let packCache: StorePack | null = null;
+const browseCache = new Map<string, Browse>();
+let lastCategory = "popular";
+const SMALL_BUSINESS = "small-business";
 
 /** An added skill as the store knows it, so its page can open. */
 function storeSkillOf(s: SkillMeta): StoreSkill {
   const id = s.store_id ?? "";
-  return shelfCache?.find((x) => x.id === id) ?? { id, name: s.name, source: id.split("/").slice(0, 2).join("/") };
+  for (const b of browseCache.values()) {
+    const hit = [...b.skills, ...b.more].find((x) => x.id === id);
+    if (hit) return hit;
+  }
+  return { id, name: s.name, source: id.split("/").slice(0, 2).join("/") };
 }
 
 export function SkillsPage() {
   const openLanding = useApp((s) => s.openLanding);
   const [installed, setInstalled] = useState<SkillMeta[] | null>(null);
-  const [shelf, setShelf] = useState<StoreSkill[] | null>(shelfCache);
+  const [categories, setCategories] = useState<Category[] | null>(categoriesCache);
+  const [category, setCategory] = useState(lastCategory);
+  const [browse, setBrowse] = useState<Browse | null>(browseCache.get(lastCategory) ?? null);
   const [pack, setPack] = useState<StorePack | null>(packCache);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<StoreSkill[] | null>(null);
@@ -129,19 +142,38 @@ export function SkillsPage() {
 
   async function loadShelf() {
     try {
-      const { skills, pack } = await api.skillStoreShelf();
-      shelfCache = skills;
+      const { categories, pack } = await api.skillStoreShelf();
+      categoriesCache = categories;
       packCache = pack ?? null;
-      setShelf(skills);
+      setCategories(categories);
       setPack(packCache);
     } catch {
-      setShelf([]);
+      setCategories([]);
     }
+  }
+
+  async function loadCategory(key: string) {
+    try {
+      const b = await api.skillStoreBrowse(key);
+      // Offline answers aren't kept, so the next visit tries skills.sh again.
+      if (!b.offline) browseCache.set(key, b);
+      if (lastCategory === key) setBrowse(b);
+    } catch {
+      if (lastCategory === key) setBrowse({ skills: [], more: [], offline: true });
+    }
+  }
+
+  function pickCategory(key: string) {
+    lastCategory = key;
+    setCategory(key);
+    setBrowse(browseCache.get(key) ?? null);
+    if (!browseCache.has(key)) void loadCategory(key);
   }
 
   useEffect(() => {
     void loadInstalled();
-    if (!shelfCache) void loadShelf();
+    if (!categoriesCache) void loadShelf();
+    if (!browseCache.has(lastCategory)) void loadCategory(lastCategory);
   }, []);
 
   // Search skills.sh as you type, after a short pause.
@@ -210,7 +242,8 @@ export function SkillsPage() {
   async function refresh() {
     setRefreshing(true);
     try {
-      await Promise.all([loadInstalled(), loadShelf()]);
+      browseCache.clear();
+      await Promise.all([loadInstalled(), loadShelf(), loadCategory(lastCategory)]);
     } finally {
       setRefreshing(false);
     }
@@ -248,12 +281,23 @@ export function SkillsPage() {
         icon={<SkillTile name={s.name} />}
         title={s.title ?? humanize(s.name)}
         description={s.description ?? `From ${s.source}`}
-        footer={s.installs ? <span>{plural(s.installs, "install")}</span> : undefined}
+        footer={s.installs ? <span className="text-ink">{plural(s.installs, "install")}</span> : undefined}
         corner={have ? <Badge tone="success">{have.source === "user" ? "Added" : "Already here"}</Badge> : undefined}
         onClick={() => setOpenId(s)}
       />
     );
   };
+
+  const packSection = pack ? (
+    <PackSection
+      pack={pack}
+      added={packAdded}
+      onOpen={(s) => setOpenId({ id: s.id, name: s.name, title: packTitle(s.name), source: s.id.split("/").slice(0, 2).join("/") })}
+      onChanged={loadInstalled}
+      askFirst={confirm}
+    />
+  ) : null;
+  const categoryTitle = categories?.find((c) => c.key === category)?.title ?? "Popular";
 
   // The sidecar already keeps the results named for what you typed.
   const shown = results ?? [];
@@ -322,29 +366,45 @@ export function SkillsPage() {
           </section>
         )}
 
-        {pack && installed && (
-          <PackSection
-            pack={pack}
-            added={packAdded}
-            onOpen={(s) => setOpenId({ id: s.id, name: s.name, title: packTitle(s.name), source: s.id.split("/").slice(0, 2).join("/") })}
-            onChanged={loadInstalled}
-            askFirst={confirm}
-          />
-        )}
+        {/* The pack leads Small business, and stays in view once any of it is added. */}
+        {pack && installed && (packAdded.length > 0 || category === SMALL_BUSINESS) && packSection}
 
         <section className="mb-8">
           <SectionHeading
-            title="Popular for office work"
-            description="Picked from skills.sh. Each one teaches zWork a task it does the same way every time."
+            title={categoryTitle}
+            description={
+              category === "popular"
+                ? "Picked from skills.sh for everyday tasks, most installed first."
+                : "Picked from skills.sh, most installed first."
+            }
           />
-          {shelf === null ? (
+          {browse?.offline && (
+            <p role="status" className="mb-3 flex items-start gap-2 rounded-xl border border-line bg-paper px-3.5 py-2.5 text-[12.5px] text-ink-muted">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+              <span>
+                Couldn't reach skills.sh, so install counts and more skills aren't showing. You can still open these
+                picks; adding one needs the connection back.
+              </span>
+            </p>
+          )}
+          {browse === null ? (
             <div className="flex h-24 items-center justify-center text-ink-muted">
               <Loader2 className="h-4 w-4 animate-spin" />
             </div>
           ) : (
-            <CardGrid>{shelf.map(storeCard)}</CardGrid>
+            <CardGrid>{browse.skills.map(storeCard)}</CardGrid>
           )}
         </section>
+
+        {browse && browse.more.length > 0 && (
+          <section className="mb-8">
+            <SectionHeading
+              title="More on skills.sh"
+              description="Shared by other people and not checked by zWork. Open one to see what it tells zWork to do before you add it."
+            />
+            <CardGrid>{browse.more.map(storeCard)}</CardGrid>
+          </section>
+        )}
 
         {included.length > 0 && (
           <section className="mb-8">
@@ -396,7 +456,7 @@ export function SkillsPage() {
   return (
     <PageShell
       title="Skills"
-      subtitle="Skills teach zWork how to do a kind of task your way, like chasing invoices or writing minutes."
+      subtitle="Skills teach zWork how to do a kind of task your way, like proofreading an essay, planning a trip or tidying a budget."
       actions={
         <IconButton
           icon={refreshing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
@@ -405,7 +465,41 @@ export function SkillsPage() {
           onClick={() => void refresh()}
         />
       }
-      toolbar={<SearchField value={query} onChange={setQuery} placeholder="Search skills" />}
+      toolbar={
+        <div className="flex w-full flex-col gap-3">
+          <label className="relative block w-full">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search thousands of skills on skills.sh"
+              aria-label="Search skills"
+              className="h-11 w-full rounded-xl border border-line bg-paper-raised pl-10 pr-3.5 text-[14px] text-ink placeholder:text-ink-faint transition-colors duration-150 ease-smooth focus:border-line-strong focus:outline-none"
+            />
+          </label>
+          {q.length < 2 && categories && categories.length > 0 && (
+            <div role="group" aria-label="Kinds of skills" className="flex flex-wrap gap-1.5">
+              {categories.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  aria-pressed={c.key === category}
+                  onClick={() => pickCategory(c.key)}
+                  className={cn(
+                    "press ring-focus h-8 rounded-full border px-3 text-[12.5px] font-medium transition-colors duration-150 ease-smooth",
+                    c.key === category
+                      ? "border-ink bg-ink text-paper"
+                      : "border-line text-ink-muted hover:bg-state-hover hover:text-ink",
+                  )}
+                >
+                  {c.title}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      }
     >
       <div ref={topRef} />
       {error && (

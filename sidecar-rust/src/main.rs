@@ -147,6 +147,7 @@ mod fileopen;
 mod logs_report;
 mod error_reports;
 mod mail;
+mod meetings;
 mod notes;
 mod widgets;
 mod today;
@@ -263,6 +264,7 @@ async fn run() {
         .route("/api/custom-models/:model_id", delete(server::delete_custom_model))
         .route("/api/skills", get(server::list_skills))
         .route("/api/skills/store/shelf", get(server::skills_store_shelf))
+        .route("/api/skills/store/browse", get(server::skills_store_browse))
         .route("/api/skills/store/search", get(server::skills_store_search))
         .route("/api/skills/store/detail", get(server::skills_store_detail))
         .route("/api/skills/store/install", post(server::skills_store_install))
@@ -287,7 +289,7 @@ async fn run() {
         .route("/api/composio/catalog", get(server::composio_catalog))
         .route("/api/ollama/models", post(server::ollama_models))
         .route("/api/ollama/pull", post(server::ollama_pull))
-        .route("/api/memory", get(server::get_memory).put(server::put_memory))
+        .route("/api/memory", get(server::get_memory).post(server::add_memory).put(server::update_memory).delete(server::delete_memory))
         .route("/api/user-md", get(server::get_user_md).put(server::put_user_md))
         .route("/api/telemetry/event", post(server::telemetry_event))
         .route("/api/activity-logs", get(server::activity_logs))
@@ -335,6 +337,7 @@ async fn run() {
         .route("/api/inbox", get(server::list_inbox))
         .route("/api/inbox/all-read", post(server::mark_all_inbox_read))
         .route("/api/inbox/delete", post(server::delete_inbox_items))
+        .route("/api/inbox/done", post(server::set_inbox_done))
         .route(
             "/api/inbox/:item_id",
             patch(server::mark_inbox_read).delete(server::delete_inbox_item),
@@ -358,6 +361,14 @@ async fn run() {
             "/api/notes/:note_id",
             get(notes::get_handler).put(notes::update_handler).delete(notes::delete_handler),
         )
+        .route("/api/meetings", get(meetings::list_handler))
+        .route("/api/meetings/status", get(meetings::status_handler))
+        .route("/api/meetings/start", post(meetings::start_handler))
+        .route("/api/meetings/model", post(meetings::model_handler))
+        .route("/api/meetings/:meeting_id", get(meetings::get_handler).delete(meetings::delete_handler))
+        .route("/api/meetings/:meeting_id/audio", post(meetings::audio_handler))
+        .route("/api/meetings/:meeting_id/stop", post(meetings::stop_handler))
+        .route("/api/meetings/:meeting_id/process", post(meetings::process_handler))
         .route("/api/widgets", get(widgets::list_handler))
         .route("/api/widgets/:widget_id", axum::routing::delete(widgets::delete_handler))
         .route("/api/widgets/:widget_id/page", get(widgets::page_handler))

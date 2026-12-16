@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, CalendarClock, Check, CheckCheck, FileText, RotateCw, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, CalendarClock, Check, CheckCheck, FileText, RotateCw, Trash2, Undo2, X } from "lucide-react";
 import { useApp } from "../lib/store";
 import { api, type CrewMember } from "../lib/api";
 import { asksOk, collapseRepeats, isLong, isToday, normalizeBody, okNote, shortTime, stepOf, type InboxEntry } from "../lib/inbox";
 import { AssistantMarkdown } from "./Message";
 import { CrewAvatar } from "./crew/CrewAvatar";
 import { Logo } from "./Logo";
-import { Button, EmptyState, ListGroup, PageShell, RowIconButton, SectionHeading, useConfirm } from "./page/Page";
+import { Button, EmptyState, ListGroup, PageShell, RowIconButton, SectionHeading, Segmented, useConfirm } from "./page/Page";
 
 /** How long a dismissed message can be brought back before it is deleted. */
 const UNDO_MS = 5000;
@@ -23,6 +23,7 @@ export function InboxPage() {
   const markRead = useApp((s) => s.markInboxRead);
   const markAllRead = useApp((s) => s.markAllInboxRead);
   const deleteItems = useApp((s) => s.deleteInboxItems);
+  const setDone = useApp((s) => s.setInboxDone);
   const runScheduleNow = useApp((s) => s.runScheduleNow);
   const openChat = useApp((s) => s.openChat);
   const setView = useApp((s) => s.setView);
@@ -32,6 +33,7 @@ export function InboxPage() {
   const [rerun, setRerun] = useState<Set<string>>(new Set());
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
   const [shown, setShown] = useState(PAGE);
+  const [tab, setTab] = useState<"inbox" | "done">("inbox");
   const [confirmNode, ask] = useConfirm();
   const timers = useRef(new Map<string, { handle: number; ids: string[] }>());
 
@@ -55,12 +57,22 @@ export function InboxPage() {
     };
   }, [deleteItems]);
 
-  const entries = useMemo(() => collapseRepeats(inboxItems), [inboxItems]);
+  const entries = useMemo(() => collapseRepeats(inboxItems.filter((i) => !i.done_at)), [inboxItems]);
+  // Most recently handled first.
+  const doneEntries = useMemo(
+    () => collapseRepeats(inboxItems.filter((i) => i.done_at).sort((a, b) => b.done_at! - a.done_at!)),
+    [inboxItems],
+  );
   const taskById = useMemo(() => new Map(scheduledTasks.map((t) => [t.id, t])), [scheduledTasks]);
   const chatCrew = useMemo(() => new Map(chatSummaries.map((c) => [c.id, c.crew_id])), [chatSummaries]);
 
   function read(entry: InboxEntry) {
     for (const id of entry.unreadIds) void markRead(id);
+  }
+
+  /** Acted on or marked done: every copy leaves the Inbox for Done. */
+  function finish(entry: InboxEntry) {
+    if (!entry.item.done_at) void setDone(entry.ids, true);
   }
 
   function dismiss(entry: InboxEntry) {
@@ -109,27 +121,43 @@ export function InboxPage() {
   }
 
   async function clearAll() {
-    const ok = await ask({
-      title: "Clear your inbox?",
-      body: "Every message here is deleted, including steps waiting for your OK. The conversations they came from stay in your chats.",
-      confirmLabel: "Clear inbox",
-      variant: "danger",
-    });
+    const inDone = tab === "done";
+    const ok = await ask(
+      inDone
+        ? {
+            title: "Clear Done?",
+            body: "Every message under Done is deleted. The conversations they came from stay in your chats.",
+            confirmLabel: "Clear done",
+            variant: "danger",
+          }
+        : {
+            title: "Clear your inbox?",
+            body: "Every message here is deleted, including steps waiting for your OK. Done and the conversations these came from stay as they are.",
+            confirmLabel: "Clear inbox",
+            variant: "danger",
+          },
+    );
     if (!ok) return;
-    for (const { handle } of timers.current.values()) window.clearTimeout(handle);
-    timers.current.clear();
-    setDismissed(new Set());
-    await deleteItems(inboxItems.map((i) => i.id));
+    const ids = (inDone ? doneEntries : entries).flatMap((e) => e.ids);
+    for (const [key, { handle, ids: pending }] of timers.current) {
+      if (!pending.some((id) => ids.includes(id))) continue;
+      window.clearTimeout(handle);
+      timers.current.delete(key);
+    }
+    await deleteItems(ids);
   }
 
   const now = Date.now();
-  const waiting = entries.filter((e) => asksOk(e.item));
-  const rest = entries.filter((e) => !asksOk(e.item));
+  const inDone = tab === "done";
+  const waiting = inDone ? [] : entries.filter((e) => asksOk(e.item));
+  const rest = inDone ? doneEntries : entries.filter((e) => !asksOk(e.item));
   const visible = rest.slice(0, shown);
+  const when = (e: InboxEntry) => (inDone ? e.item.done_at! : e.item.created_at);
   const groups = [
-    { label: "Today", entries: visible.filter((e) => isToday(e.item.created_at, now)) },
-    { label: "Earlier", entries: visible.filter((e) => !isToday(e.item.created_at, now)) },
+    { label: "Today", entries: visible.filter((e) => isToday(when(e), now)) },
+    { label: "Earlier", entries: visible.filter((e) => !isToday(when(e), now)) },
   ].filter((g) => g.entries.length > 0);
+  const shownList = inDone ? doneEntries : entries;
   const unread = entries.filter((e) => e.unread).length;
 
   function row(entry: InboxEntry) {
@@ -138,7 +166,7 @@ export function InboxPage() {
       return (
         <li key={item.id} className="flex items-center justify-between gap-3 px-5 py-3 text-[13px] text-ink-muted">
           <span className="min-w-0 truncate">
-            {asksOk(item) ? "Skipped" : "Dismissed"} &ldquo;{asksOk(item) ? stepOf(item) : item.title}&rdquo;
+            {asksOk(item) && !item.done_at ? "Skipped" : "Dismissed"} &ldquo;{asksOk(item) ? stepOf(item) : item.title}&rdquo;
           </span>
           <button
             type="button"
@@ -162,12 +190,15 @@ export function InboxPage() {
         busy={busy === item.id}
         rerun={rerun.has(item.id)}
         error={rowError?.id === item.id ? rowError.message : undefined}
+        done={!!item.done_at}
         onRead={() => read(entry)}
+        onDone={() => finish(entry)}
+        onMoveBack={() => void setDone(entry.ids, false)}
         onDismiss={() => dismiss(entry)}
         onApprove={() => void approve(entry)}
         onRunAgain={() => void runAgain(entry)}
         onOpenChat={(draft) => {
-          read(entry);
+          finish(entry);
           void openChat(item.chat_id!);
           // Filled in, not sent: the user reads it and presses Send, and the step asks for its OK as usual.
           if (draft) useApp.setState({ draftInject: { chatId: item.chat_id!, text: draft, nonce: Date.now() } });
@@ -180,29 +211,59 @@ export function InboxPage() {
     <PageShell
       title="Inbox"
       subtitle={
-        waiting.length > 0
+        inDone
+          ? "What you've handled. Move a message back if it needs another look."
+          : waiting.length > 0
           ? `${waiting.length === 1 ? "One step is" : `${waiting.length} steps are`} waiting for your OK.`
           : unread > 0
             ? `${unread} new ${unread === 1 ? "message" : "messages"} from zWork.`
             : "What zWork has to tell you: results from scheduled tasks and steps that need your OK."
       }
       actions={
-        entries.length > 0 ? (
+        shownList.length > 0 ? (
           <>
-            {unread > 0 && (
+            {!inDone && unread > 0 && (
               <Button icon={<CheckCheck />} onClick={() => void markAllRead()}>
                 Mark all read
               </Button>
             )}
             <Button icon={<Trash2 />} onClick={() => void clearAll()}>
-              Clear inbox
+              {inDone ? "Clear done" : "Clear inbox"}
             </Button>
           </>
         ) : undefined
       }
     >
       {confirmNode}
-      {entries.length === 0 ? (
+      {inboxItems.length > 0 && (
+        <div className="mb-5">
+          <Segmented
+            label="Show"
+            value={tab}
+            onChange={(t) => {
+              setTab(t);
+              setShown(PAGE);
+            }}
+            options={[
+              { value: "inbox", label: "Inbox" },
+              { value: "done", label: "Done" },
+            ]}
+          />
+        </div>
+      )}
+      {inDone && doneEntries.length === 0 ? (
+        <EmptyState
+          icon={<Check />}
+          title="Nothing done yet"
+          body="A message moves here once you approve it, turn it down, open its conversation or mark it done."
+        />
+      ) : !inDone && entries.length === 0 && doneEntries.length > 0 ? (
+        <EmptyState
+          icon={<CheckCheck />}
+          title="All caught up"
+          body="Everything zWork sent you is handled. It stays under Done if you need it again."
+        />
+      ) : shownList.length === 0 ? (
         <EmptyState
           icon={<Logo size={22} muted />}
           title="Nothing new"
@@ -251,7 +312,10 @@ function Message({
   busy,
   rerun,
   error,
+  done,
   onRead,
+  onDone,
+  onMoveBack,
   onDismiss,
   onApprove,
   onRunAgain,
@@ -264,7 +328,11 @@ function Message({
   busy: boolean;
   rerun: boolean;
   error?: string;
+  /** Shown under Done: no decisions left to make, and it can move back. */
+  done: boolean;
   onRead: () => void;
+  onDone: () => void;
+  onMoveBack: () => void;
   onDismiss: () => void;
   onApprove: () => void;
   onRunAgain: () => void;
@@ -272,11 +340,11 @@ function Message({
 }) {
   const { item, unread } = entry;
   const [open, setOpen] = useState(false);
-  const asks = asksOk(item);
-  const pending = !!item.pending_action;
+  const asks = asksOk(item) && !done;
+  const pending = !!item.pending_action && !done;
   const skipped = asks && !pending;
-  const title = asks ? stepOf(item) : item.title;
-  const body = useMemo(() => normalizeBody((skipped ? okNote(item) : item.body).trim()), [item, skipped]);
+  const title = asksOk(item) ? stepOf(item) : item.title;
+  const body = useMemo(() => normalizeBody((asksOk(item) && !item.pending_action ? okNote(item) : item.body).trim()), [item]);
   const long = isLong(body);
   const repeats = entry.ids.length;
   const bodyId = `msg-${item.id}`;
@@ -319,8 +387,12 @@ function Message({
           <div className="flex shrink-0 items-center">
             {!asks && (
               <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-out focus-within:opacity-100 group-hover/msg:opacity-100">
-                {unread && (
-                  <RowIconButton label="Mark read" onClick={onRead}>
+                {done ? (
+                  <RowIconButton label="Move back to Inbox" onClick={onMoveBack}>
+                    <Undo2 />
+                  </RowIconButton>
+                ) : (
+                  <RowIconButton label="Mark done" onClick={onDone}>
                     <Check />
                   </RowIconButton>
                 )}
@@ -384,8 +456,8 @@ function Message({
               Do it in the chat
             </Button>
           )}
-          {asks && <Button onClick={onDismiss}>Don&rsquo;t do this</Button>}
-          {item.kind === "error" && item.task_id && (
+          {asks && <Button onClick={onDone}>Don&rsquo;t do this</Button>}
+          {item.kind === "error" && item.task_id && !done && (
             <Button variant="primary" icon={<RotateCw />} disabled={rerun} onClick={onRunAgain}>
               {rerun ? "Started again" : "Try again"}
             </Button>

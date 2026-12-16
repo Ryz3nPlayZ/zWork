@@ -681,6 +681,8 @@ function status() {
       { name: "Provider: OllamaCloud_1", configured: true, detail: "gemma4:31b" },
       { name: "Provider: OllamaCloud_2", configured: false, detail: "gemma4:31b" },
     ],
+    // Low on purpose so the mock shows the credit warning.
+    provider_credit: { provider: "OpenRouter", remaining_usd: 18.4, source: "account", error: null },
   };
 }
 

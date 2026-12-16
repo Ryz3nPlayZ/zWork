@@ -424,11 +424,42 @@ pub fn router_failures(text: &str) -> Option<Vec<Option<u16>>> {
 /// True when every provider behind the router refused the request with a 4xx
 /// that waiting won't fix (model gone, out of credit, bad key, bad request).
 /// The envelope itself is a 502, which otherwise reads as worth retrying.
+/// Also true when zWork's own provider account is the problem: the router
+/// says so (`router_out_of_credit`, `router_key_rejected`), or, from a cloud
+/// that doesn't yet, any provider answered 401 or 402. Every candidate shares
+/// that one account, so the others failing differently changes nothing.
 pub fn router_refused_for_good(text: &str) -> bool {
-    router_failures(text).is_some_and(|all| {
-        !all.is_empty()
-            && all.iter().all(|s| matches!(s, Some(c) if (400..500).contains(c) && !matches!(c, 408 | 409 | 429)))
-    })
+    router_account_problem(text).is_some()
+        || router_failures(text).is_some_and(|all| {
+            !all.is_empty()
+                && all.iter().all(|s| matches!(s, Some(c) if (400..500).contains(c) && !matches!(c, 408 | 409 | 429)))
+        })
+}
+
+/// zWork's provider account is out of credit (`Credit`) or its key was refused (`Key`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum RouterAccountProblem {
+    Credit,
+    Key,
+}
+
+pub fn router_account_problem(text: &str) -> Option<RouterAccountProblem> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("router_out_of_credit") {
+        return Some(RouterAccountProblem::Credit);
+    }
+    if lower.contains("router_key_rejected") {
+        return Some(RouterAccountProblem::Key);
+    }
+    let codes = router_failures(text)?;
+    if codes.contains(&Some(402)) {
+        Some(RouterAccountProblem::Credit)
+    } else if codes.contains(&Some(401)) || (!codes.is_empty() && codes.iter().all(|c| *c == Some(403)) && !lower.contains("flagged")) {
+        // A moderation 403 ("your input was flagged") is about the request, not the key.
+        Some(RouterAccountProblem::Key)
+    } else {
+        None
+    }
 }
 
 /// Transient provider load, transport, and premature-stream failures.
@@ -580,6 +611,23 @@ mod assistant_error_tests {
         assert!(!is_retryable_assistant_error(&errored(&err.format())));
         let throttle = ProviderError { body: Some(r#"{"error":{"message":"Rate limit reached"}}"#.into()), ..err };
         assert!(is_retryable(&throttle));
+    }
+
+    #[test]
+    fn zworks_own_account_problem_is_never_retried() {
+        // A newer cloud names it up front.
+        let credit = "upstream HTTP 502 Bad Gateway {\"error\":\"router_out_of_credit; router_upstreams_failed: OpenRouter:a 402 {}\"}";
+        assert!(router_refused_for_good(credit));
+        assert_eq!(router_account_problem(credit), Some(RouterAccountProblem::Credit));
+        assert_eq!(router_account_problem("router_key_rejected; router_upstreams_failed: x"), Some(RouterAccountProblem::Key));
+        // An older cloud: one 402 or 401 among transient failures still settles it.
+        let mixed = "router_upstreams_failed: OpenRouter:a 402 Payment Required {} | OpenRouter:b unreachable: timeout";
+        assert!(router_refused_for_good(mixed));
+        assert_eq!(router_account_problem("router_upstreams_failed: A:a 401 {} | B:b 429 {}"), Some(RouterAccountProblem::Key));
+        assert_eq!(router_account_problem("router_upstreams_failed: A:a 403 {} | B:b 404 {}"), None);
+        let err = ProviderError { status: Some(502), message: "Bad Gateway".into(), headers: Vec::new(), body: Some(mixed.into()) };
+        assert!(!is_retryable(&err));
+        assert!(!is_retryable_assistant_error(&errored(&err.format())));
     }
 }
 

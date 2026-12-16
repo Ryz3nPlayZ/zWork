@@ -628,7 +628,7 @@ function loadFinancePref(): boolean | null {
   return null;
 }
 
-export type View = "today" | "notes" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "inbox" | "scheduled" | "crew" | "finance";
+export type View = "today" | "notes" | "meetings" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "inbox" | "scheduled" | "crew" | "finance";
 
 const SETTINGS_PAGES: Partial<Record<View, SettingsSection>> = {
   analytics: "usage",
@@ -847,11 +847,8 @@ interface AppState {
   /** Its chats move to the main list unless deleteChats is set. */
   deleteProject: (id: string, opts?: { deleteChats?: boolean }) => Promise<void>;
 
-  // Memory / user-md content (cached for settings editor)
-  memoryContent: string;
+  // user-md content (cached for settings editor)
   userMdContent: string;
-  refreshMemory: () => Promise<void>;
-  saveMemory: (content: string) => Promise<void>;
   refreshUserMd: () => Promise<void>;
   saveUserMd: (content: string) => Promise<void>;
 
@@ -1046,6 +1043,8 @@ interface AppState {
   markAllInboxRead: () => Promise<void>;
   deleteInboxItem: (id: string) => Promise<void>;
   deleteInboxItems: (ids: string[]) => Promise<void>;
+  /** Move messages to Done (which also reads them), or back to the Inbox. */
+  setInboxDone: (ids: string[], done: boolean) => Promise<void>;
 }
 
 const uid = () =>
@@ -1137,19 +1136,28 @@ function startGroupPoll(id: string) {
   if (groupPolls.has(id)) return;
   groupPolls.add(id);
   void (async () => {
+    let resync = false;
+    let liveFrom = Infinity;
     try {
       for (;;) {
-        const full = await api.getChat(id);
+        const held = (useApp.getState().chats[id]?.messages ?? []).filter((m) => !m.id.startsWith("tmp_"));
+        // Rows still being written (a member replying last time) can change, and so can the last one; ask from the earliest.
+        const from = resync ? 0 : Math.max(0, Math.min(held.length - 1, liveFrom));
+        const full = await api.getChat(id, from);
+        // The first message sent must be the one asked from; anything else means the chat changed under us.
+        resync = !!full.from && full.messages[0]?.id !== held[full.from]?.id;
+        if (resync) continue;
         const keep = (useApp.getState().chats[id]?.messages ?? []).filter((m) => m.id.startsWith("tmp_"));
         useApp.setState((s) => {
           const c = s.chats[id];
           if (!c) return s;
           // Messages that haven't changed keep their object, so their bubbles don't draw again every poll.
           const before = new Map(c.messages.map((m) => [m.id, m]));
-          const rows = rowsToMessages(full.messages, true).map((r) => {
+          const head = c.messages.filter((m) => !m.id.startsWith("tmp_")).slice(0, full.from ?? 0);
+          const rows = [...head, ...rowsToMessages(full.messages, true).map((r) => {
             const old = before.get(r.id);
             return old && JSON.stringify(old) === JSON.stringify(r) ? old : r;
-          });
+          })];
           // A message still being saved stays at the end until the server has its row.
           const pending = keep.filter((k) => !rows.some((r) => r.role === "user" && r.content === k.content));
           return {
@@ -1168,6 +1176,14 @@ function startGroupPoll(id: string) {
             },
           };
         });
+        // The reply of each member still writing is that member's last row; the next ask starts at the earliest.
+        const rowsNow = (useApp.getState().chats[id]?.messages ?? []).filter((m) => !m.id.startsWith("tmp_"));
+        liveFrom = Infinity;
+        const waiting = new Set(full.replying ?? []);
+        for (let i = rowsNow.length - 1; i >= 0 && waiting.size; i--) {
+          const m = rowsNow[i];
+          if (m.role === "assistant" && waiting.delete(m.speaker ?? "")) liveFrom = i;
+        }
         const st = useApp.getState();
         // A join, leave or removal shows as a new line, and someone new may simply start writing
         // (an older app says nothing when it joins); the member list is behind either, so ask again.
@@ -1364,7 +1380,6 @@ export const useApp = create<AppState>((set, get) => ({
     } catch {}
     set({ showFinance: v });
   },
-  memoryContent: "",
   userMdContent: "",
 
   // Chat harness options
@@ -1462,18 +1477,6 @@ export const useApp = create<AppState>((set, get) => ({
       sidebarProjectId: s.sidebarProjectId === id ? null : s.sidebarProjectId,
     }));
     await get().refreshChats();
-  },
-
-  refreshMemory: async () => {
-    try {
-      const { content } = await api.getMemory();
-      set({ memoryContent: content });
-    } catch (e) { console.warn("refreshMemory failed:", e) }
-  },
-
-  saveMemory: async (content) => {
-    await api.putMemory(content);
-    set({ memoryContent: content });
   },
 
   refreshUserMd: async () => {
@@ -1831,6 +1834,21 @@ export const useApp = create<AppState>((set, get) => ({
       await api.deleteInboxItem(id);
       set((s) => ({ inboxItems: s.inboxItems.filter((i) => i.id !== id) }));
     } catch (e) { console.warn("deleteInboxItem failed:", e); }
+  },
+
+  setInboxDone: async (ids, done) => {
+    // Moves at once; the next fetch corrects it if the save failed.
+    const these = new Set(ids);
+    const at = Date.now();
+    set((s) => {
+      const inboxItems = s.inboxItems.map((i) =>
+        these.has(i.id) ? { ...i, done_at: done ? at : undefined, read: done || i.read } : i,
+      );
+      return { inboxItems, inboxUnreadCount: unreadMessages(inboxItems) };
+    });
+    try {
+      await api.setInboxDone(ids, done);
+    } catch (e) { console.warn("setInboxDone failed:", e); }
   },
 
   deleteInboxItems: async (ids) => {

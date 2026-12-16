@@ -101,8 +101,11 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Privacy Policy", keywords: "policy legal data" },
     { label: "Terms of Service", keywords: "terms legal" },
   ],
-  // Memory is switched off until it is rebuilt (sidecar `memory::ENABLED`), so nothing points there.
-  memory: [],
+  memory: [
+    { label: "Remember things between chats", keywords: "memory remember forget turn off on recall learn about me" },
+    { label: "Saved memories", keywords: "memories edit delete add preferences people decisions facts" },
+    { label: "Forget everything", keywords: "delete all memories clear wipe reset memory" },
+  ],
   models: [
     { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol advanced own" },
     { label: "Use your ChatGPT subscription", keywords: "chatgpt subscription plan sign in codex openai account" },

@@ -329,6 +329,7 @@ fn plan_rank(plan: &str) -> u8 {
 
 const DEEPSEEK_FLASH: &str = "deepseek/deepseek-v4.1-flash:floor";
 const DEEPSEEK_1017: &str = "deepseek/deepseek-v4.1-flash-1017:floor";
+const DEEPSEEK_1214: &str = "deepseek/deepseek-v4.1-flash-1214:floor";
 const MIMO_PRO: &str = "xiaomi/mimo-v2.6-pro:floor";
 const GEMINI_FLASH: &str = "google/gemini-3.8-flash:floor";
 const GPT_SOL: &str = "openai/gpt-6.2-sol:floor";
@@ -414,7 +415,7 @@ fn nvidia_provider(gw: &GatewayConfig, openrouter: &GatewayProvider) -> GatewayP
 /// show up, to `Escalated` when the run struggles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    /// GLM Flash, then the DeepSeek Flashes: the default for everything.
+    /// DeepSeek V4.1 Flash 1214, then GLM Flash and 1017: the default for everything.
     Flash,
     /// Gemini Flash: runs with images in them.
     Vision,
@@ -462,7 +463,7 @@ impl Route {
     /// OpenRouter ids to try, preferred first; later ones are failover.
     fn candidates(self) -> &'static [&'static str] {
         match self {
-            Route::Flash => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
+            Route::Flash => &[DEEPSEEK_1214, GLM_FLASH, DEEPSEEK_1017],
             Route::Vision => &[GEMINI_FLASH, MIMO_PRO],
             Route::Escalated => &[MIMO_PRO, DEEPSEEK_FLASH],
             Route::AbLuna => &[GPT_LUNA, DEEPSEEK_FLASH],
@@ -470,7 +471,7 @@ impl Route {
             Route::AbGlm => &[GLM_FLASH, DEEPSEEK_FLASH],
             Route::Apex => &[GPT_SOL],
             // The paid fallback; `route_models` puts the free models first.
-            Route::Free => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
+            Route::Free => &[DEEPSEEK_1214, GLM_FLASH, DEEPSEEK_1017],
         }
     }
 }
@@ -964,10 +965,33 @@ fn route_models(free_list: &[String], route: Route, tier: &HostedTier) -> Vec<St
 /// The error when every candidate failed. On `zwork-free` that means the
 /// free models are busy or rate-limited, which the app says in plain words.
 fn upstreams_failed(tier: &HostedTier, failures: &[String]) -> (StatusCode, String) {
+    let detail = format!("router_upstreams_failed: {}", failures.join(" | "));
+    // Lead with why, so the app can say it's zWork's account (not the person's)
+    // without parsing the rest. Even on zwork-free: "busy, wait" would be wrong.
+    if let Some(reason) = router_failure_reason(failures) {
+        return (StatusCode::BAD_GATEWAY, format!("{reason}; {detail}"));
+    }
     if tier.alias == "zwork-free" {
         return (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string());
     }
-    (StatusCode::BAD_GATEWAY, format!("router_upstreams_failed: {}", failures.join(" | ")))
+    (StatusCode::BAD_GATEWAY, detail)
+}
+
+/// Why every candidate failed, when it's zWork's provider account and not the
+/// request: out of credit (any 402), or the key was refused (any 401, or every
+/// candidate 403). A failure reads `<provider>:<model> <status> <body>`.
+fn router_failure_reason(failures: &[String]) -> Option<&'static str> {
+    let codes: Vec<Option<u16>> = failures.iter().map(|f| f.split_whitespace().nth(1).and_then(|t| t.parse().ok())).collect();
+    if codes.contains(&Some(402)) {
+        Some("router_out_of_credit")
+    } else if codes.contains(&Some(401))
+        // A moderation 403 ("your input was flagged") is about the request, not the key.
+        || (!codes.is_empty() && codes.iter().all(|c| *c == Some(403)) && !failures.iter().any(|f| f.contains("flagged")))
+    {
+        Some("router_key_rejected")
+    } else {
+        None
+    }
 }
 
 /// NVIDIA rejects OpenRouter's own request fields with a 400.
@@ -3009,6 +3033,7 @@ fn estimate_cost(model: &str, input: Option<i64>, output: Option<i64>) -> Option
         "z-ai/glm-5.3-flash" => (0.075, 0.25),
         "deepseek/deepseek-v4.1-flash" => (0.0348, 0.1392),
         "deepseek/deepseek-v4.1-flash-1017" => (0.15, 0.6),
+        "deepseek/deepseek-v4.1-flash-1214" => (0.30, 1.20),
         "xiaomi/mimo-v2.6-pro" => (0.435, 0.87),
         "z-ai/glm-5.3" => (0.5625, 2.5),
         "google/gemini-3.8-flash" => (0.375, 1.875),
@@ -9481,6 +9506,23 @@ mod router_tests {
     }
 
     #[test]
+    fn router_says_when_its_own_account_is_the_problem() {
+        let auto = hosted_tier("zwork-auto").unwrap();
+        let f = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let credit = f(&[r#"OpenRouter:a 402 {"error":{"code":402}}"#, "OpenRouter:b unreachable: timeout"]);
+        let (status, body) = upstreams_failed(auto, &credit);
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.starts_with("router_out_of_credit; router_upstreams_failed: OpenRouter:a 402"), "{body}");
+        assert!(upstreams_failed(auto, &f(&["OpenRouter:a 401 {}", "OpenRouter:b 404 {}"])).1.starts_with("router_key_rejected; "));
+        assert!(upstreams_failed(auto, &f(&["OpenRouter:a 403 {}", "OpenRouter:b 403 {}"])).1.starts_with("router_key_rejected; "));
+        // One moderation 403 among others is about the request, not the key.
+        assert!(upstreams_failed(auto, &f(&["OpenRouter:a 403 {}", "OpenRouter:b 404 {}"])).1.starts_with("router_upstreams_failed: "));
+        // Out of credit beats "free models busy" on zwork-free.
+        let free = hosted_tier("zwork-free").unwrap();
+        assert_eq!(upstreams_failed(free, &f(&["OpenRouter:a:free 402 {}"])).0, StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
     fn tiers_resolve_aliases_and_legacy_ids() {
         for old in ["zwork-flash", "zwork-pro", "zwork-ultra", "zwork-ultimate", "z-ai/glm-5.3-flash"] {
             assert_eq!(hosted_tier(old).unwrap().alias, "zwork-auto");
@@ -9495,7 +9537,7 @@ mod router_tests {
         // spent free quota never fails the request.
         assert_eq!(Route::parse("free"), Some(Route::Free));
         assert_eq!(Route::Free.candidates(), Route::Flash.candidates());
-        assert_eq!(Route::Flash.candidates(), [GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH]);
+        assert_eq!(Route::Flash.candidates(), [DEEPSEEK_1214, GLM_FLASH, DEEPSEEK_1017]);
         assert_eq!(Route::AbHaiku.candidates()[0], CLAUDE_HAIKU);
         assert_eq!(Route::Escalated.candidates()[0], MIMO_PRO);
         assert_eq!(Route::Vision.candidates()[0], GEMINI_FLASH);

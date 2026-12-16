@@ -878,7 +878,21 @@ fn set_app_icon(app: tauri::AppHandle, variant: String) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "macos"))]
+    // Windows: the taskbar and title icon come from the main window's icon.
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        let icon = match variant.as_str() {
+            "light" => Some(tauri::include_image!("./icons/window-light.png")),
+            "dark" => Some(tauri::include_image!("./icons/window-dark.png")),
+            _ => app.default_window_icon().cloned(),
+        };
+        match (app.get_webview_window("main"), icon) {
+            (Some(w), Some(icon)) => w.set_icon(icon).map_err(|e| e.to_string()),
+            _ => Ok(()),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, variant);
         Ok(())

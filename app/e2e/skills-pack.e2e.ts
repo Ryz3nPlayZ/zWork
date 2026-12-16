@@ -75,6 +75,8 @@ async function fakeStore(page: Page, opts: { taken?: string; holdMs?: number } =
 async function openSkills(page: Page) {
   await openSettings(page);
   await page.getByRole("button", { name: "Skills", exact: true }).first().click();
+  // The pack sits under the Small business kind of skills.
+  await page.getByRole("button", { name: "Small business", exact: true }).click();
 }
 
 for (const dark of [false, true]) {
@@ -92,6 +94,8 @@ for (const dark of [false, true]) {
     expect(total).toBeGreaterThanOrEqual(10);
     await expect(pack.getByText("Each skill adds a one-line note to every chat")).toBeVisible();
     const add = pack.getByRole("button", { name: `Add all ${total}` });
+    // Below the kinds of skills in a short window; it scrolls fully into view.
+    await add.scrollIntoViewIfNeeded();
     await expectInsideViewport(page, add, "Add all");
     await shot(page, testInfo, "pack before");
 

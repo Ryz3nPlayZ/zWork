@@ -75,6 +75,8 @@ const backend = spawn(bin, [], {
     ZWORK_HOST: "127.0.0.1",
     ZWORK_SIDECAR_TOKEN: token,
     ZWORK_DISABLE_MODELS_FETCH: "1",
+    // Meetings: skip the 190 MB speech model; any recorded sound "says" this.
+    ZWORK_FAKE_TRANSCRIPT: "We agreed to move the launch to Friday. Sam will send the deck by Wednesday.",
     // Skip the first-launch download of Python and Node (hundreds of MB).
     ZWORK_NO_RUNTIME: "1",
     // Small hourly cap on group chat replies so the cap message is testable.

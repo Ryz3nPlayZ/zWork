@@ -67,8 +67,6 @@ export function SearchModal() {
   const listRef = useRef<HTMLDivElement>(null);
 
   // Build the actions list (recreated per render so closures are fresh)
-  const memoryOn = useApp((s) => !!s.settings?.memory_enabled);
-
   const actions: ActionCmd[] = useMemo(() => [
     {
       id: "new-chat",
@@ -93,13 +91,13 @@ export function SearchModal() {
       run: () => { openSettings("models"); setOpen(false); },
       keywords: "models api keys provider anthropic openai",
     },
-    ...(memoryOn ? [{
+    {
       id: "settings-memory",
-      label: "Edit Memory (zwork.md)",
+      label: "See what zWork remembers",
       icon: <Brain className="h-4 w-4" />,
       run: () => { openSettings("memory"); setOpen(false); },
-      keywords: "memory personalization zwork.md",
-    }] : []),
+      keywords: "memory memories remember forget personalization",
+    },
     {
       id: "view-analytics",
       label: "View usage",
@@ -135,7 +133,7 @@ export function SearchModal() {
       run: () => { setView("projects"); setOpen(false); },
       keywords: "projects folders",
     },
-  ], [openLanding, openSettings, setOpen, setView, memoryOn]);
+  ], [openLanding, openSettings, setOpen, setView]);
 
   const results: Result[] = useMemo(() => {
     const q = query.trim().toLowerCase();
