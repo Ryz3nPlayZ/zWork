@@ -964,10 +964,33 @@ fn route_models(free_list: &[String], route: Route, tier: &HostedTier) -> Vec<St
 /// The error when every candidate failed. On `zwork-free` that means the
 /// free models are busy or rate-limited, which the app says in plain words.
 fn upstreams_failed(tier: &HostedTier, failures: &[String]) -> (StatusCode, String) {
+    let detail = format!("router_upstreams_failed: {}", failures.join(" | "));
+    // Lead with why, so the app can say it's zWork's account (not the person's)
+    // without parsing the rest. Even on zwork-free: "busy, wait" would be wrong.
+    if let Some(reason) = router_failure_reason(failures) {
+        return (StatusCode::BAD_GATEWAY, format!("{reason}; {detail}"));
+    }
     if tier.alias == "zwork-free" {
         return (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy".to_string());
     }
-    (StatusCode::BAD_GATEWAY, format!("router_upstreams_failed: {}", failures.join(" | ")))
+    (StatusCode::BAD_GATEWAY, detail)
+}
+
+/// Why every candidate failed, when it's zWork's provider account and not the
+/// request: out of credit (any 402), or the key was refused (any 401, or every
+/// candidate 403). A failure reads `<provider>:<model> <status> <body>`.
+fn router_failure_reason(failures: &[String]) -> Option<&'static str> {
+    let codes: Vec<Option<u16>> = failures.iter().map(|f| f.split_whitespace().nth(1).and_then(|t| t.parse().ok())).collect();
+    if codes.contains(&Some(402)) {
+        Some("router_out_of_credit")
+    } else if codes.contains(&Some(401))
+        // A moderation 403 ("your input was flagged") is about the request, not the key.
+        || (!codes.is_empty() && codes.iter().all(|c| *c == Some(403)) && !failures.iter().any(|f| f.contains("flagged")))
+    {
+        Some("router_key_rejected")
+    } else {
+        None
+    }
 }
 
 /// NVIDIA rejects OpenRouter's own request fields with a 400.
@@ -9478,6 +9501,23 @@ mod router_tests {
         let (status, code) = upstreams_failed(free_tier, &["x".into()]);
         assert_eq!((status, code.as_str()), (StatusCode::SERVICE_UNAVAILABLE, "free_models_busy"));
         assert_eq!(upstreams_failed(auto, &["x".into()]).0, StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
+    fn router_says_when_its_own_account_is_the_problem() {
+        let auto = hosted_tier("zwork-auto").unwrap();
+        let f = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let credit = f(&[r#"OpenRouter:a 402 {"error":{"code":402}}"#, "OpenRouter:b unreachable: timeout"]);
+        let (status, body) = upstreams_failed(auto, &credit);
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.starts_with("router_out_of_credit; router_upstreams_failed: OpenRouter:a 402"), "{body}");
+        assert!(upstreams_failed(auto, &f(&["OpenRouter:a 401 {}", "OpenRouter:b 404 {}"])).1.starts_with("router_key_rejected; "));
+        assert!(upstreams_failed(auto, &f(&["OpenRouter:a 403 {}", "OpenRouter:b 403 {}"])).1.starts_with("router_key_rejected; "));
+        // One moderation 403 among others is about the request, not the key.
+        assert!(upstreams_failed(auto, &f(&["OpenRouter:a 403 {}", "OpenRouter:b 404 {}"])).1.starts_with("router_upstreams_failed: "));
+        // Out of credit beats "free models busy" on zwork-free.
+        let free = hosted_tier("zwork-free").unwrap();
+        assert_eq!(upstreams_failed(free, &f(&["OpenRouter:a:free 402 {}"])).0, StatusCode::BAD_GATEWAY);
     }
 
     #[test]

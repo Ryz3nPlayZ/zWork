@@ -1,7 +1,7 @@
 import { CheckCircle2, CircleDashed, Database, ExternalLink, Globe, Plug, Server, XCircle } from "lucide-react";
 import { Badge } from "../page/Page";
 import { DataTable, Section, StatCard, StatGrid, TabStatus, type ApiFetch, useAdminData } from "./shared";
-import { formatDate, formatMs, formatNumber } from "./format";
+import { formatDate, formatMs, formatNumber, formatUsd } from "./format";
 
 export interface Surface {
   name: string;
@@ -26,7 +26,21 @@ export interface StatusOverview {
     tables: { name: string; rows: number; bytes: number }[];
   };
   integrations: { name: string; configured: boolean; detail: string | null }[];
+  /** OpenRouter balance, read on the server (the key never reaches the browser). Absent on older APIs. */
+  provider_credit?: ProviderCredit | null;
 }
+
+export interface ProviderCredit {
+  provider: string;
+  remaining_usd: number | null;
+  /** "account": purchased minus used. "key": the key's own spending limit. */
+  source: string;
+  error: string | null;
+}
+
+/** Below these, the router is close to failing every paid request. */
+export const CREDIT_WARN_USD = 25;
+export const CREDIT_ERROR_USD = 5;
 
 function bytes(n: number | null | undefined): string {
   if (n === null || n === undefined) return "—";
@@ -152,6 +166,7 @@ export function StatusTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refres
         <div className="lg:col-span-2">
           <Section title="Integrations" sub="Whether the server has the keys for each service.">
             <ul className="divide-y divide-line/60 rounded-2xl border border-line bg-paper-raised">
+              {data.provider_credit && <CreditRow c={data.provider_credit} />}
               {data.integrations.map((i) => (
                 <li key={i.name} className="flex items-start gap-2.5 px-4 py-2.5">
                   {i.configured ? (
@@ -173,5 +188,27 @@ export function StatusTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refres
         </div>
       </div>
     </div>
+  );
+}
+
+function CreditRow({ c }: { c: ProviderCredit }) {
+  const left = c.remaining_usd;
+  const tone = left === null ? "warn" : left < CREDIT_ERROR_USD ? "error" : left < CREDIT_WARN_USD ? "warn" : "ok";
+  return (
+    <li className="flex items-start gap-2.5 px-4 py-2.5">
+      {tone === "ok" ? (
+        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
+      ) : (
+        <XCircle className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${tone === "error" ? "text-error" : "text-warning"}`} />
+      )}
+      <div className="min-w-0">
+        <div className="text-[12.5px] font-medium text-ink">{c.provider} credit</div>
+        <div className="truncate text-[11.5px] text-ink-muted" title={c.error ?? undefined}>
+          {left === null
+            ? `couldn't read the balance${c.error ? ` (${c.error})` : ""}`
+            : `${formatUsd(left)} left${c.source === "key" ? " on the key's limit" : ""}`}
+        </div>
+      </div>
+    </li>
   );
 }
