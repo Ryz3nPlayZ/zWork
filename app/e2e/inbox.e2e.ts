@@ -9,6 +9,9 @@ import type { InboxItem, ScheduledTask } from "../src/lib/api";
 import { openApp, shot } from "./helpers";
 
 const HOUR = 3_600_000;
+// A fixed mid-afternoon "now", so items from a few hours ago are always
+// "Today" (with the real clock this test failed every night after midnight).
+const NOW = new Date(2026, 5, 17, 15, 0).getTime();
 const MAIL_TASK = "e2e-task-mail";
 const PRICE_TASK = "e2e-task-price";
 
@@ -130,7 +133,8 @@ async function openInbox(page: Page) {
 
 for (const dark of [false, true]) {
   test(`Inbox reads like messages, with the flood folded into one (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
-    const items = seed();
+    await page.clock.setSystemTime(NOW);
+    const items = seed(undefined, NOW);
     await fakeInbox(page, items);
     await openApp(page, { dark, waitForModel: false });
     await openInbox(page);
