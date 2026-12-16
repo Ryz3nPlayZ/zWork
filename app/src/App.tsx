@@ -48,6 +48,7 @@ const AdminPage = lazy(() => import("./components/AdminPage").then((m) => ({ def
 const InboxPage = page(() => import("./components/InboxPage").then((m) => ({ default: m.InboxPage })));
 const TodayPage = page(() => import("./components/today/TodayPage").then((m) => ({ default: m.TodayPage })));
 const NotesPage = page(() => import("./components/notes/NotesPage").then((m) => ({ default: m.NotesPage })));
+const MeetingsPage = page(() => import("./components/meetings/MeetingsPage").then((m) => ({ default: m.MeetingsPage })));
 const ScheduledTasksPage = page(() => import("./components/scheduled/ScheduledTasksPage").then((m) => ({ default: m.ScheduledTasksPage })));
 const FinancePage = page(() => import("./components/finance/FinancePage").then((m) => ({ default: m.FinancePage })));
 const CrewPage = page(() => import("./components/crew/CrewPage").then((m) => ({ default: m.CrewPage })));
@@ -58,6 +59,8 @@ import { isDesktopBillingReturn, isPlanPath, opensPlanPage, readBillingReturn, t
 import { KeybindingsModal } from "./components/KeybindingsModal";
 import { PermissionPrompt } from "./components/PermissionPrompt";
 import { BootProgress } from "./components/BootProgress";
+import { RecordingIndicator } from "./components/meetings/Recording";
+import { resumeIfRecording } from "./lib/meetingRecorder";
 import { EarlyScreenChrome, WindowControls } from "./components/TitleBar";
 
 
@@ -294,6 +297,11 @@ export default function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // A meeting was being recorded when the window reloaded: pick the microphone back up.
+  useEffect(() => {
+    if (!IS_WEB && !previewMode) void resumeIfRecording();
+  }, [previewMode]);
 
   // Tell the desktop companion when chats here start and finish.
   useEffect(() => (COMPANION_ENABLED && IS_TAURI && !IS_WEB ? startCompanionBridge() : undefined), []);
@@ -761,6 +769,10 @@ export default function App() {
             <Suspense fallback={panelFallback}>
               <NotesPage />
             </Suspense>
+          ) : view === "meetings" ? (
+            <Suspense fallback={panelFallback}>
+              <MeetingsPage />
+            </Suspense>
           ) : view === "scheduled" ? (
             <Suspense fallback={panelFallback}>
               <ScheduledTasksPage />
@@ -855,6 +867,7 @@ export default function App() {
               ),
         )}
       >
+        {!sidebarOpen && <RecordingIndicator compact />}
         <IconButton
           icon={<Search />}
           label="Search"

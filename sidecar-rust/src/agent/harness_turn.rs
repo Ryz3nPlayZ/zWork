@@ -1070,6 +1070,7 @@ fn cached_prefix(
         + mcp_block
         + &crate::mail::prompt_block()
         + &crate::notes::prompt_block()
+        + &crate::meetings::prompt_block()
         + &crate::widgets::prompt_block();
 
     let mut schemas = get_tool_schemas(plan_mode);
