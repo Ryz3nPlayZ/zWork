@@ -1,5 +1,7 @@
 # Memory for zWork: what to build next
 
+> Line references to `memory.rs` describe the old single-file memory at commit 7541954. It is now the `sidecar-rust/src/memory/` folder (see [docs/MEMORY.md](../MEMORY.md)).
+
 Date: 2026-12-06. This note covers what zWork remembers today, how other products do memory, and what zWork should build. It is research only; no code changed.
 
 **Update, 2026-12-07:** the owner decided to build on an open-source memory project rather than write one. [Section 4](#4-pick-build-on-ai-memory) names it. The half-built memory is switched off in [pull request 210](https://github.com/Ryz3nPlayZ/zWork/pull/210), so section 1 describes the code before that.
@@ -23,13 +25,13 @@ Paths are under `sidecar-rust/src` unless they start with `app/`. Read at `ab750
 | Past chats | The app | None | Only if the model calls `search_chats` | The chat list |
 | Profile (`site/redesign` only) | The user | 80 chars for the name, 1,500 for each of three other fields | Every request | Settings → Profile |
 
-Sources: caps and format [`memory.rs:6-11`](../../sidecar-rust/src/memory.rs); Settings route [`server.rs:1511-1530`](../../sidecar-rust/src/server.rs); onboarding writes `zwork.md` [`server.rs:1066-1144`](../../sidecar-rust/src/server.rs); the app has `getUserMd`/`putUserMd` in `app/src/lib/api.ts` and no component that calls them; project files [`agent/harness_turn.rs:1912-1945`](../../sidecar-rust/src/agent/harness_turn.rs), [`server.rs:1738-1760`](../../sidecar-rust/src/server.rs); the project panel is `app/src/components/ProjectView.tsx:689`; Profile is commit `baea54e`.
+Sources: caps and format `memory.rs:6-11`; Settings route [`server.rs:1511-1530`](../../sidecar-rust/src/server.rs); onboarding writes `zwork.md` [`server.rs:1066-1144`](../../sidecar-rust/src/server.rs); the app has `getUserMd`/`putUserMd` in `app/src/lib/api.ts` and no component that calls them; project files [`agent/harness_turn.rs:1912-1945`](../../sidecar-rust/src/agent/harness_turn.rs), [`server.rs:1738-1760`](../../sidecar-rust/src/server.rs); the project panel is `app/src/components/ProjectView.tsx:689`; Profile is commit `baea54e`.
 
 ### How facts get written
 
 - **In a normal chat, only on request.** The prompt says "Save only what the user asked you to keep" ([`settings.rs:271-285`](../../sidecar-rust/src/settings.rs)). Settings tells the user the same.
 - **In a scheduled run, automatically.** The run brief tells the model to save durable findings to the task's notes ([`scheduler.rs:269-280`](../../sidecar-rust/src/scheduler.rs)). Those notes can quote mail and web pages, so they are given back as data, not instructions ([`scheduler.rs:249-258`](../../sidecar-rust/src/scheduler.rs)). The user cannot read or delete them, short of deleting the task.
-- **Edits.** `save_memory` takes `add`, `replace` and `remove`. `replace` and `remove` need a piece of text that matches exactly one entry ([`memory.rs:203-266`](../../sidecar-rust/src/memory.rs)).
+- **Edits.** `save_memory` takes `add`, `replace` and `remove`. `replace` and `remove` need a piece of text that matches exactly one entry (`memory.rs:203-266`).
 - **Task notes** can only be written from the task's latest run chat, matched by `last_chat_id` ([`tools/mod.rs:919-940`](../../sidecar-rust/src/tools/mod.rs)).
 - **Nothing records** when a fact was saved, from which chat, or what it replaced. Writes overwrite the file, with no undo.
 
@@ -58,7 +60,7 @@ The system prompt is otherwise identical all day, so a prompt cache can reuse it
 1. **Facts about the user are invisible.** The prompt sends "job, preferences, habits, goals" to `USER.md`, and no screen shows that file. The redesigned Memory section shows only `MEMORY.md` too.
 2. **Projects have no memory.** `save_memory` has no project target, so a fact learned in one client's project goes into global memory and shows up in every other project. The project page has a "What zWork remembers" panel that nothing fills.
 3. **Editing in Settings can break forgetting.** Entries are separated by a `§` line. Text a user types without it counts as one entry, so a later `remove` that matches one line deletes all of it. The redesign's hint says "One per line", which is not how the file is read.
-4. **Old memory can disappear.** Entries from the old `~/.zwork/memory.md` are read only while `MEMORY.md` is empty ([`memory.rs:83-96`](../../sidecar-rust/src/memory.rs)). The first new save hides them all.
+4. **Old memory can disappear.** Entries from the old `~/.zwork/memory.md` are read only while `MEMORY.md` is empty (`memory.rs:83-96`). The first new save hides them all.
 5. **Three places describe the user** once the redesign lands: `zwork.md`, the Profile and `USER.md`. Nothing keeps them in step.
 6. **Failed saves look like successes** to the app: the tool returns `Ok("Could not save memory: …")`.
 7. **A full file is a dead end** for the user: saves fail until something is removed, and the user may not be able to see what is in it (`USER.md`).
@@ -154,7 +156,7 @@ These are developer tools. They are here for how their memory works, not as a mo
 - **Codex CLI.** Writes after the fact, redacts secrets, can skip chats that used the web, and prefers writing nothing ([docs](https://developers.openai.com/codex/memories), [pipeline](https://github.com/openai/codex/blob/main/codex-rs/memories/README.md)). Reported: heavy quota use by the background work ([#18699](https://github.com/openai/codex/issues/18699), title only).
 - **Goose.** Tagged text entries, all loaded into every prompt; past-chat search is separate and off by default ([memory](https://github.com/aaif-goose/goose/blob/main/documentation/docs/mcp/memory-mcp.md), [chat recall](https://github.com/aaif-goose/goose/blob/main/documentation/docs/mcp/chatrecall-mcp.md)). Reported: entries shuffle order and defeat prompt caching ([#12507](https://github.com/aaif-goose/goose/issues/12507), title only).
 - **OpenClaw.** Markdown files with provenance labels; memory it distrusts is left out of the prompt ([overview](https://docs.openclaw.ai/concepts/memory)). That check once dropped users' main memory file silently after ordinary web searches ([#153426](https://github.com/openclaw/openclaw/issues/153426)).
-- **Hermes Agent.** zWork's limits (2,200 and 1,375 characters) and `§` separator are the same as Hermes's. Hermes has since dropped `replace` for a narrower `patch`, because models used `replace` to swap a few words and wiped the other facts in the entry; when a file is full the error tells the model to merge and retry; and its docs warn that models, small ones most, may say "saved" without calling the tool ([docs](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/memory.md)). zWork's `replace` still overwrites the whole entry ([`memory.rs`](../../sidecar-rust/src/memory.rs)).
+- **Hermes Agent.** zWork's limits (2,200 and 1,375 characters) and `§` separator are the same as Hermes's. Hermes has since dropped `replace` for a narrower `patch`, because models used `replace` to swap a few words and wiped the other facts in the entry; when a file is full the error tells the model to merge and retry; and its docs warn that models, small ones most, may say "saved" without calling the tool ([docs](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/features/memory.md)). zWork's `replace` still overwrites the whole entry (`memory.rs`).
 
 Since the [November note](agent-memory-and-token-efficiency.md): mem0 stopped updating and deleting, Letta changed which files it always loads, Graphiti gained an embedded store, and opencode added the experimental memory above.
 

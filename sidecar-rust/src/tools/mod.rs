@@ -82,7 +82,7 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
 pub fn email_run_may_use(name: &str) -> bool {
     const READ_ONLY: &[&str] = &[
         "read", "ls", "find", "grep", "search_mail", "read_mail", "search_notes", "read_note",
-        "search_chats", "read_skill", "extract_document", "web_search", "update_todos", "post_to_inbox",
+        "search_chats", "read_skill", "extract_document", "recall_memory", "web_search", "update_todos", "post_to_inbox",
         // Only switches tools on; the tools it finds stay gated.
         "find_tools",
     ];
@@ -95,14 +95,15 @@ pub fn email_run_may_use(name: &str) -> bool {
 /// waits for the user, if it does. Lighter than the email rule: local work
 /// (reading, writing files, local commands) still runs on its own. What waits
 /// is what outlives the run or reaches outside the computer: a new or changed
-/// job, a memory or skill, the desktop, a browser action, or a shell command
+/// job, a skill, the desktop, a browser action, or a shell command
 /// that looks like it uses the network. That last check is a speed bump, not a
 /// security boundary: it guesses from the command's words and leans toward
 /// asking, and a program that goes online by itself isn't caught.
 pub fn clock_run_must_ask(name: &str, params: &Value) -> Option<&'static str> {
     match name {
         "manage_schedules" => Some("a timed job can't make or change jobs on its own"),
-        "save_memory" | "save_skill" => Some("a timed job can't save memories or skills on its own"),
+        // Memory is the person's own, visible and undoable in Settings > Memory, so a job may keep it up to date.
+        "save_skill" => Some("a timed job can't save skills on its own"),
         "spawn_agent" => Some("a timed job can't hand off work on its own"),
         n if n.starts_with("desktop_") => Some("a timed job can't use the desktop on its own"),
         "browser_snapshot" | "browser_screenshot" | "browser_tabs" | "browser_scroll" => None,
@@ -739,37 +740,34 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
                 "required": ["prompt"]
             }
         }));
-        schemas.push(if crate::memory::ENABLED {
-        json!({
+        schemas.push(json!({
             "name": "save_memory",
-            "description": "Save, fix or forget a fact in the agent's persistent memory. Use target='user' for facts about the user (preferences, style, goals, habits, job, family, constraints) and target='memory' for everything else (project facts, conventions, deadlines, things learned). Use target='task' ONLY inside a scheduled-task run to save findings for future runs of that task; its saved notes can be fixed and forgotten the same way. When a saved fact is out of date, replace it instead of adding a second one that contradicts it.",
+            "description": "Save, fix or forget something zWork remembers between chats. Each memory is a short note with a title, kept as a file the user can read and edit. Use it when the user asks you to remember or forget something, or a saved memory is wrong. When one is out of date, replace it instead of adding a second that contradicts it. target='task' is ONLY for a scheduled job's own notes for its future runs.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["add", "replace", "remove"], "description": "add (default): save a new fact. replace: swap the saved fact containing old_text for content. remove: delete the saved fact containing old_text (when it's wrong, or the user asks you to forget it)." },
-                    "content": { "type": "string", "description": "The fact to remember (for add and replace)" },
-                    "old_text": { "type": "string", "description": "For replace and remove: a short piece of the saved fact, unique enough to match only that one." },
-                    "target": { "type": "string", "description": "Which memory file to write to. Use 'memory' (default), 'user', or 'task' (scheduled tasks only)." }
+                    "action": { "type": "string", "enum": ["add", "replace", "remove"], "description": "add (default): save a new memory. replace: change the memory matching old_text to content (and title if given). remove: forget the memory matching old_text." },
+                    "content": { "type": "string", "description": "What to remember, in one or two plain sentences (for add and replace)." },
+                    "title": { "type": "string", "description": "A short title, under 8 words (\"Prefers UK spelling\")." },
+                    "kind": { "type": "string", "enum": ["preference", "person", "decision", "fact"], "description": "preference: how the user likes things done. person: about them or people they work with. decision: a choice they made. fact: anything else (default)." },
+                    "old_text": { "type": "string", "description": "For replace and remove: the memory's title or a short piece of it, unique enough to match only that one." },
+                    "target": { "type": "string", "enum": ["memory", "task"], "description": "memory (default), or task inside a scheduled job for that job's own notes." }
                 },
                 "required": []
             }
-        })
-        } else {
-        json!({
-            "name": "save_memory",
-            "description": "Save, fix or forget a note for later runs of this scheduled job.",
+        }));
+        schemas.push(json!({
+            "name": "recall_memory",
+            "description": "Read what zWork remembers in full. Pass query to search saved memories (best matches first), or id to open one by its id or exact title. With neither, lists the newest.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["add", "replace", "remove"], "description": "add (default): save a note. replace: swap the saved note containing old_text for content. remove: delete the note containing old_text." },
-                    "content": { "type": "string", "description": "The note (for add and replace)" },
-                    "old_text": { "type": "string", "description": "For replace and remove: a short piece of the saved note, unique enough to match only that one." },
-                    "target": { "type": "string", "enum": ["task"] }
+                    "query": { "type": "string", "description": "Words to search for" },
+                    "id": { "type": "string", "description": "A memory's id or exact title" }
                 },
-                "required": ["target"]
+                "required": []
             }
-        })
-        });
+        }));
         schemas.push(json!({
             "name": "send_telegram_message",
             "description": "Send a plain text message to the user's Telegram. Use for reminders, updates, or anything the user should be notified about when they are away from zWork. Requires Telegram bot token and chat ID to be configured in settings.",
@@ -1317,23 +1315,15 @@ pub fn execute_tool(
                         }
                         None => Err("Nothing was saved: task memory only works inside a scheduled-task run.".to_string()),
                     }
-                } else if !crate::memory::ENABLED {
-                    Err("Nothing was saved: zWork can't save memories between chats right now. Tell the user.".to_string())
                 } else {
-                    let target = target_str
-                        .parse::<crate::memory::MemoryTarget>()
-                        .unwrap_or(crate::memory::MemoryTarget::Memory);
-                    let old_text = params.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
-                    let done = match action {
-                        "replace" => crate::memory::replace(target, old_text, content),
-                        "remove" => crate::memory::remove(target, old_text),
-                        _ => crate::memory::append(target, content),
-                    };
-                    match done {
-                        Ok(msg) => Ok(msg),
-                        Err(e) => Err(format!("Could not save memory: {}", e)),
-                    }
+                    let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("");
+                    let source = if crate::schedulestore::task_for_chat(&chat_id).is_some() { "scheduled job" } else { "chat" };
+                    crate::memory::save(action, content, arg("title"), arg("kind"), arg("old_text"), source)
                 }
+            }
+            "recall_memory" => {
+                let arg = |k: &str| params.get(k).and_then(|v| v.as_str()).unwrap_or("");
+                Ok(crate::memory::recall(arg("query"), arg("id")))
             }
             "send_telegram_message" => {
                 let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");

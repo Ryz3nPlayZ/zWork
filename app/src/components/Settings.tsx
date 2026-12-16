@@ -32,6 +32,7 @@ import {
   Mic,
   BookOpen,
   LifeBuoy,
+  Pencil,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { useApp, type SettingsSection } from "../lib/store";
@@ -49,13 +50,13 @@ import {
   type PromptTemplate,
 } from "../lib/templates";
 import { IconButton } from "./IconButton";
-import { api, IS_WEB, type CatalogModel, type CatalogProvider, type Integration, type RuntimeStatus, type SettingsProfile } from "../lib/api";
+import { api, IS_WEB, type CatalogModel, type MemoryEntry, type CatalogProvider, type Integration, type RuntimeStatus, type SettingsProfile } from "../lib/api";
 import { KeybindRecorder } from "./KeybindRecorder";
 import { ChatGptPlan } from "./ChatGptPlan";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
-import { Badge, Button, EmbeddedPage, EmptyState, Fold, Switch, useConfirm } from "./page/Page";
+import { Badge, Button, EmbeddedPage, EmptyState, Fold, RowIconButton, SearchField, Switch, useConfirm } from "./page/Page";
 import { AnalyticsPage } from "./AnalyticsPage";
 import { ConnectorsPage } from "./ConnectorsPage";
 import { SkillsPage } from "./SkillsPage";
@@ -160,9 +161,7 @@ export function SettingsPage() {
     if (!hasModels && !IS_WEB) setSection("models");
   }, [hasModels]);
 
-  // Memory is switched off for now; its page shows only when the backend says so.
-  const memoryOn = !!settings?.memory_enabled;
-  const sections = useMemo(() => VISIBLE_SECTIONS.filter((id) => id !== "memory" || memoryOn), [memoryOn]);
+  const sections = VISIBLE_SECTIONS;
 
   // A link from elsewhere (account menu, search, an old page name) can ask for
   // a section while Settings is already open, so this runs on every request.
@@ -307,7 +306,7 @@ export function SettingsPage() {
           {/* Content area — only this scrolls */}
           <div ref={contentRef} className="min-w-0 min-h-0 flex-1 w-full px-5 lg:px-0 py-5 overflow-y-auto" style={{ scrollbarGutter: "stable" }}>
             <div className="mx-auto flex max-w-[720px] flex-col gap-7 pb-10 lg:mx-0">
-              {section === "profile" && <ProfilePanel onOpenMemory={memoryOn ? () => setSection("memory") : undefined} />}
+              {section === "profile" && <ProfilePanel onOpenMemory={() => setSection("memory")} />}
               {section === "account" && <AccountPanel />}
               {section === "usage" && (
                 <EmbeddedPage.Provider value={{ title: "Usage & plan", subtitle: "How much of your plan you've used, what you use it for, and what your own keys cost." }}>
@@ -332,7 +331,9 @@ export function SettingsPage() {
               {section === "help" && <HelpPanel />}
               {section === "computer" && <ComputerPanel />}
               {section === "privacy" && <PrivacyPanel settings={settings} onSave={saveSettings} />}
-              {section === "memory" && memoryOn && <MemoryPanel onOpenProfile={() => setSection("profile")} />}
+              {section === "memory" && (
+                <MemoryPanel settings={settings} onSave={saveSettings} onOpenProfile={() => setSection("profile")} />
+              )}
               {section === "models" && (
                 <>
                   <ModelsPanel
@@ -1282,6 +1283,7 @@ type SaveSettings = (patch: {
   error_reports_enabled?: boolean;
   learn_from_runs?: boolean;
   privacy_mask?: boolean;
+  memory_enabled?: boolean;
 }) => Promise<void>;
 
 type SettingsValue = ReturnType<typeof useApp.getState>["settings"];
@@ -2319,56 +2321,343 @@ function GlobalShortcutRow() {
 
 // ---------------- Memory ----------------
 
-function MemoryPanel({ onOpenProfile }: { onOpenProfile: () => void }) {
-  const memoryContent = useApp((s) => s.memoryContent);
-  const refreshMemory = useApp((s) => s.refreshMemory);
-  const saveMemory = useApp((s) => s.saveMemory);
-  const [draft, setDraft] = useState(memoryContent);
-  const [dirty, setDirty] = useState(false);
+const MEMORY_KINDS = [
+  { id: "preference", label: "Preference" },
+  { id: "person", label: "Person" },
+  { id: "decision", label: "Decision" },
+  { id: "plan", label: "Plan" },
+  { id: "fact", label: "Fact" },
+] as const;
+
+function memoryKindLabel(kind: string) {
+  const known = MEMORY_KINDS.find((k) => k.id === kind);
+  if (known) return known.label;
+  return kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Fact";
+}
+
+function memorySourceLabel(source: string) {
+  switch (source) {
+    case "you": return "Added by you";
+    case "chat": return "From a chat";
+    case "scheduled job": return "From a scheduled job";
+    case "meeting": return "From a meeting";
+    case "earlier memory": return "From before";
+    default: return source ? `From ${source}` : "";
+  }
+}
+
+function memoryDate(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** The note as plain text for the list: no headings, list marks, [category] tags or [[link]] brackets. */
+function memoryPreview(body: string) {
+  return body
+    .split("\n")
+    .filter((l) => !/^\s*#/.test(l))
+    .map((l) => l.replace(/^\s*[-*]\s+(\[[^\]]*\]\s+)?/, "").replace(/\[\[([^\]]+)\]\]/g, "$1").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** Title, kind and text of one memory; used to add one and to edit one in place. */
+function MemoryForm({
+  initial,
+  saveLabel,
+  onSave,
+  onCancel,
+}: {
+  initial: { title: string; body: string; kind: string };
+  saveLabel: string;
+  onSave: (m: { title: string; body: string; kind: string }) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(initial.title);
+  const [body, setBody] = useState(initial.body);
+  const [kind, setKind] = useState(initial.kind || "fact");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const kinds = MEMORY_KINDS.some((k) => k.id === kind) ? MEMORY_KINDS : [...MEMORY_KINDS, { id: kind, label: memoryKindLabel(kind) }];
 
-  useEffect(() => { void refreshMemory(); }, [refreshMemory]);
-  useEffect(() => { setDraft(memoryContent); setDirty(false); }, [memoryContent]);
-
-  const save = async () => {
+  const submit = async () => {
+    if (!title.trim() && !body.trim()) return;
     setSaving(true);
-    try { await saveMemory(draft); setDirty(false); }
-    finally { setSaving(false); }
+    setError(null);
+    try {
+      await onSave({ title: title.trim() || body.trim().slice(0, 80), body: body.trim(), kind });
+    } catch {
+      setError("Couldn't save it. Try again.");
+      setSaving(false);
+    }
   };
+
+  return (
+    <form
+      className="space-y-2.5 py-3.5"
+      onSubmit={(e) => { e.preventDefault(); void submit(); }}
+      onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onCancel(); } }}
+    >
+      <div className="flex gap-2">
+        <input
+          autoFocus
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="What to remember, in a few words"
+          aria-label="Title"
+          maxLength={200}
+          className={cn(inputClass, "ring-focus min-w-0 flex-1")}
+        />
+        <select
+          value={kind}
+          onChange={(e) => setKind(e.target.value)}
+          aria-label="Kind"
+          className={cn(inputClass, "ring-focus w-auto shrink-0 pr-7")}
+        >
+          {kinds.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+        </select>
+      </div>
+      <textarea
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        rows={3}
+        placeholder="Details (optional)"
+        aria-label="Details"
+        className={cn(inputClass, "ring-focus resize-y leading-5")}
+      />
+      <div className="flex items-center justify-end gap-2">
+        {error && <p role="alert" className="mr-auto text-[11.5px] text-error">{error}</p>}
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={saving || (!title.trim() && !body.trim())}>
+          {saving ? "Saving…" : saveLabel}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function MemoryPanel({
+  settings,
+  onSave,
+  onOpenProfile,
+}: {
+  settings: SettingsValue;
+  onSave: SaveSettings;
+  onOpenProfile: () => void;
+}) {
+  const [entries, setEntries] = useState<MemoryEntry[] | null>(null);
+  const [folder, setFolder] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [on, setOn] = useState(settings?.memory_enabled !== false);
+  useEffect(() => setOn(settings?.memory_enabled !== false), [settings?.memory_enabled]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmDialog, confirm] = useConfirm();
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.getMemory();
+      setEntries(r.entries);
+      setFolder(r.folder);
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const toggle = () => {
+    const next = !on;
+    setOn(next);
+    void onSave({ memory_enabled: next }).catch(() => setOn(!next));
+  };
+
+  const remove = async (e: MemoryEntry) => {
+    const ok = await confirm({
+      title: "Forget this memory?",
+      body: `zWork will stop using “${e.title}” in your chats. This can't be undone.`,
+      confirmLabel: "Forget",
+    });
+    if (!ok) return;
+    try {
+      await api.deleteMemory(e.id);
+      setEntries((list) => list?.filter((x) => x.id !== e.id) ?? null);
+      setActionError(null);
+    } catch {
+      setActionError("Couldn't forget that memory. Try again.");
+    }
+  };
+
+  const forgetAll = async () => {
+    const ok = await confirm({
+      title: "Forget everything?",
+      body: "Every saved memory is deleted from this computer. Your chats stay. This can't be undone.",
+      confirmLabel: "Forget everything",
+    });
+    if (!ok) return;
+    try {
+      await api.deleteMemory();
+      setEntries([]);
+      setEditing(null);
+      setActionError(null);
+    } catch {
+      setActionError("Couldn't forget your memories. Try again.");
+    }
+  };
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!entries || !q) return entries ?? [];
+    return entries.filter((e) => `${e.title}\n${e.body}\n${e.kind}\n${e.tags.join(" ")}`.toLowerCase().includes(q));
+  }, [entries, query]);
+  const count = entries?.length ?? 0;
 
   return (
     <>
       <PanelHeader
         title="Memory"
-        description="Things zWork remembers about you and your work, in every chat. It only adds to this when you ask it to remember something."
+        description="What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It stays on this computer and only goes to the AI model you picked."
       />
 
-      <Group title="Saved memories" hint="One per line. Edit or remove anything you don't want zWork to keep.">
-        <div className="py-3">
-          <textarea
-            value={draft}
-            onChange={(e) => { setDraft(e.target.value); setDirty(true); }}
-            rows={12}
-            aria-label="Saved memories"
-            className="ring-focus block w-full resize-y rounded-lg border border-line bg-paper px-3 py-2.5 font-mono text-[12.5px] leading-5 text-ink placeholder:text-ink-faint focus:border-line-strong focus:outline-none"
-            placeholder="- No memories saved yet"
-          />
-          <div className="mt-3 flex items-center justify-between">
-            <p className="text-[11.5px] text-ink-faint">{dirty ? "Unsaved changes" : "Saved"}</p>
-            <Button variant="primary" disabled={!dirty || saving} onClick={save}>
-              {saving ? "Saving…" : "Save"}
-            </Button>
-          </div>
-        </div>
+      <Group>
+        <Row
+          label="Remember things between chats"
+          hint={
+            on
+              ? "After each reply, zWork notes anything worth keeping. You can also say “remember that…” in a chat."
+              : "Off. zWork won't save anything new or use what it saved. Your saved memories stay below until you delete them."
+          }
+        >
+          <Switch checked={on} onChange={toggle} label="Remember things between chats" />
+        </Row>
       </Group>
+
+      <Group
+        title="Saved memories"
+        hint={entries && count > 0 ? `${count} saved` : undefined}
+        action={
+          !adding && entries ? (
+            <Button icon={<Plus />} onClick={() => { setAdding(true); setEditing(null); }}>Add memory</Button>
+          ) : undefined
+        }
+        className={cn(!adding && entries?.length === 0 && "hidden")}
+      >
+        {adding && (
+          <MemoryForm
+            initial={{ title: "", body: "", kind: "preference" }}
+            saveLabel="Add"
+            onCancel={() => setAdding(false)}
+            onSave={async (m) => {
+              const { entry } = await api.addMemory(m);
+              setEntries((list) => [entry, ...(list ?? [])]);
+              setAdding(false);
+            }}
+          />
+        )}
+        {count > 6 && (
+          <div className="py-2.5">
+            <SearchField value={query} onChange={setQuery} placeholder="Search memories" />
+          </div>
+        )}
+        {shown.map((e) =>
+          editing === e.id ? (
+            <MemoryForm
+              key={e.id}
+              initial={{ title: e.title, body: e.body, kind: e.kind }}
+              saveLabel="Save"
+              onCancel={() => setEditing(null)}
+              onSave={async (m) => {
+                const { entry } = await api.updateMemory({ id: e.id, ...m });
+                setEntries((list) => list?.map((x) => (x.id === e.id ? entry : x)) ?? null);
+                setEditing(null);
+              }}
+            />
+          ) : (
+            <div key={e.id} className="group flex items-start gap-3 py-3" data-memory-id={e.id}>
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-[13px] font-medium text-ink" title={e.title}>{e.title}</span>
+                  <Badge>{memoryKindLabel(e.kind)}</Badge>
+                </div>
+                {memoryPreview(e.body) && memoryPreview(e.body) !== e.title && (
+                  <p className="mt-0.5 line-clamp-2 break-words text-[12px] leading-relaxed text-ink-muted">{memoryPreview(e.body)}</p>
+                )}
+                <p className="mt-1 text-[11.5px] tabular-nums text-ink-muted">
+                  {[memorySourceLabel(e.source), memoryDate(e.updated)].filter(Boolean).join(" · ")}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <RowIconButton label={`Edit “${e.title}”`} className="text-ink-muted" onClick={() => { setEditing(e.id); setAdding(false); }}>
+                  <Pencil />
+                </RowIconButton>
+                <RowIconButton label={`Forget “${e.title}”`} className="text-ink-muted hover:text-error" onClick={() => void remove(e)}>
+                  <Trash2 />
+                </RowIconButton>
+              </div>
+            </div>
+          ),
+        )}
+        {entries && count > 0 && shown.length === 0 && (
+          <p className="py-4 text-[12.5px] text-ink-muted">No memories match “{query.trim()}”.</p>
+        )}
+      </Group>
+
+      {loadFailed && !entries && (
+        <div className={cn(settingsCard, "flex items-center justify-between gap-4 px-4 py-3.5")}>
+          <p className="text-[12.5px] text-ink-muted">Couldn't load your memories. Check that zWork is running, then try again.</p>
+          <Button onClick={() => void load()}>Try again</Button>
+        </div>
+      )}
+
+      {entries?.length === 0 && !adding && (
+        <EmptyState
+          compact
+          icon={<Brain />}
+          title="Nothing remembered yet"
+          body="Tell zWork “remember that…” in any chat, or add something yourself."
+          action={<Button icon={<Plus />} onClick={() => setAdding(true)}>Add memory</Button>}
+        />
+      )}
+
+      {actionError && <p role="alert" className="text-[12px] text-error">{actionError}</p>}
+
+      {entries && (
+        <Group title="Your memory files">
+          <Row
+            label="Kept as notes on this computer"
+            hint={
+              <>
+                One text file per memory, in <span className="break-all font-mono text-[11px]">{folder}</span>. Edits you make
+                there show up here.
+              </>
+            }
+          >
+            {IS_TAURI && folder && (
+              <Button onClick={() => void api.openFile(folder, true).catch(() => setActionError("Couldn't open the folder."))}>
+                Show folder
+              </Button>
+            )}
+          </Row>
+          {count > 0 && (
+            <Row label="Forget everything" hint="Deletes every saved memory. Your chats stay.">
+              <Button variant="danger" onClick={() => void forgetAll()}>Forget everything</Button>
+            </Row>
+          )}
+        </Group>
+      )}
 
       <p className="text-[12px] leading-relaxed text-ink-muted">
         To change your name or how zWork replies,{" "}
-        <button type="button" onClick={onOpenProfile} className="font-medium text-ink underline-offset-2 hover:underline">
+        <button type="button" onClick={onOpenProfile} className="ring-focus rounded font-medium text-ink underline-offset-2 hover:underline">
           edit your profile
         </button>
         .
       </p>
+      {confirmDialog}
     </>
   );
 }
