@@ -55,6 +55,9 @@ pub struct Settings {
     /// Learn from chats that went well (Settings → Privacy, `lessons.rs`).
     #[serde(default)]
     pub learn_from_runs: bool,
+    /// The person turned off remembering between chats (Settings → Memory, `memory/`).
+    #[serde(default)]
+    pub memory_off: bool,
     /// Hide keys, card numbers and ID numbers from AI providers
     /// (Settings → Privacy, `harness/privacy_mask.rs`).
     #[serde(default = "default_true")]
@@ -180,6 +183,7 @@ impl Default for Settings {
             telemetry_install_id: String::new(),
             error_reports_enabled: true,
             learn_from_runs: false,
+            memory_off: false,
             privacy_mask: true,
             custom_models: Vec::new(),
             backup_models: Vec::new(),
@@ -301,7 +305,7 @@ pub fn public_view(s: &Settings) -> crate::server::SettingsPublic {
         profile: s.profile.clone(),
         monthly_limit_usd: s.monthly_limit_usd,
         display_name: crate::server::display_name(),
-        memory_enabled: memory::ENABLED,
+        memory_enabled: !s.memory_off,
     }
 }
 
@@ -361,15 +365,14 @@ const BUILDING_APPS_BLOCK: &str = "## When building apps
 ";
 
 const MEMORY_RULES: &str = "Rules for memory:
-- `save_memory` keeps facts across chats: `target=\"user\"` for facts about the user (job, preferences, habits, goals), `target=\"memory\"` for everything else (deadlines, conventions, things learned).
-- If a saved fact is out of date, fix it with `action=\"replace\"` instead of saving a second one that contradicts it. When the user asks you to forget something, use `action=\"remove\"`.
-- When the user refers to an earlier conversation (\"like last time\", \"what did we decide about…\"), look it up with `search_chats` instead of guessing.
-- When the user asks you to remember something (\"remember this\", \"note this down\", \"don't forget\"), call `save_memory` right away, then say in a few words what you saved. Saying \"I'll remember that\" without the call saves nothing.
-- Save only what the user asked you to keep.
-- Apply memories quietly where they matter. Don't announce \"from my memory\", and don't mention memory that is empty.";
+- zWork saves preferences and decisions from chats on its own. Call `save_memory` only when the user asks you to remember, fix or forget something (\"remember this\", \"don't forget\"), then say in a few words what you saved. \"I'll remember that\" without the call saves nothing.
+- Titles above are a summary; open one with `recall_memory` before relying on it. What the user says now beats a saved memory: fix stale ones with `action=\"replace\"`, forget with `action=\"remove\"`.
+- Never save passwords, keys or card numbers.
+- For \"like last time\" or \"what did we decide\", check memory, then `search_chats`, instead of guessing.
+- Apply memories quietly; don't announce them or mention an empty memory.";
 
-/// Used while `memory::ENABLED` is off.
-const MEMORY_OFF_RULES: &str = "- zWork can't save memories between chats right now. If the user asks you to remember or forget something, say that plainly; never answer \"I'll remember that\". Don't write files to stand in for memory unless they ask.\n\
+/// Used while the person has memory turned off.
+const MEMORY_OFF_RULES: &str = "- The user turned memory off, so zWork doesn't remember between chats. If they ask you to remember something, say it's off and that they can turn it on in Settings > Memory; never answer \"I'll remember that\". Don't write files to stand in for memory unless they ask.\n\
 - When the user refers to an earlier conversation (\"like last time\", \"what did we decide about…\"), look it up with `search_chats` instead of guessing.";
 
 const SYSTEM_PROMPT_TEMPLATE: &str = "\
@@ -655,6 +658,7 @@ pub fn build_system_prompt(
         Err(_) => "No personalization preferences set yet. Operate with sensible defaults.".to_string(),
     };
 
+    let memory_on = memory::enabled();
     let (user_memory_block, general_memory_block) = memory::load_snapshot();
     let timeline_block = memory::build_timeline_block();
 
@@ -705,7 +709,8 @@ pub fn build_system_prompt(
             "- `web_fetch(url, format?)` — fetch a web page or file by URL and read it as markdown/text.",
             "- `web_search(query?, max_results?)` — search the web; returns each result's title, URL, date and relevant page excerpts. Excerpts can be partial — to read a whole page, open its URL with `web_fetch`. Cite the URLs you rely on.",
             "- `search_chats(query?, chat_id?)` — find what was said or decided in past chats; pass a result's chat_id to read it in full.",
-            "- `save_memory(content, target?, action?, old_text?)` — save, fix (`replace`) or forget (`remove`) a fact across sessions.",
+            "- `save_memory(content, title?, kind?, action?, old_text?)` — save, fix (`replace`) or forget (`remove`) a memory across chats.",
+            "- `recall_memory(query?, id?)` — read saved memories in full: search them, or open one by title.",
             "- `generate_image(prompt, aspect?, exact?)` — make one picture from a description into outputs/; the user sees it in the chat. Uses their plan allowance. Not for data charts.",
             "- `ask_user(question, options)` — ask a multiple-choice question when preferences are unclear.",
             "- `read_skill(slug)` — load a skill's playbook.",
@@ -728,8 +733,8 @@ pub fn build_system_prompt(
         }
 
         // With memory off, save_memory is only for scheduled jobs, whose brief explains it.
-        if !memory::ENABLED {
-            list.retain(|l| !l.contains("`save_memory("));
+        if !memory_on {
+            list.retain(|l| !l.contains("`save_memory(") && !l.contains("`recall_memory("));
         }
 
         let mut out = list.join("\n");
@@ -743,7 +748,7 @@ pub fn build_system_prompt(
         let mut generated: Vec<String> = Vec::new();
         for schema in crate::tools::get_tool_schemas(false) {
             let name = schema.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if name.is_empty() || (name == "save_memory" && !memory::ENABLED) {
+            if name.is_empty() || ((name == "save_memory" || name == "recall_memory") && !memory_on) {
                 continue;
             }
             let already_listed = list.iter().any(|l| l.contains(&format!("`{}(", name)));
@@ -845,7 +850,7 @@ pub fn build_system_prompt(
         .replace("{user_memory_block}", &user_memory_block)
         .replace("{general_memory_block}", &general_memory_block)
         .replace("{project_block}", &project_block)
-        .replace("{memory_rules}", if memory::ENABLED { MEMORY_RULES } else { MEMORY_OFF_RULES })
+        .replace("{memory_rules}", if memory_on { MEMORY_RULES } else { MEMORY_OFF_RULES })
         .replace("{plan_mode_block}", plan_mode_block)
         .replace("{permission_block}", permission_block)
         .replace("{workspace_root}", &workspace_root().display().to_string())
@@ -926,9 +931,10 @@ mod size_tests {
         assert!(!prompt.contains("search_papers") && !prompt.contains("deploy_web_app"));
         assert!(prompt.contains("extract_document"));
         assert!(prompt.contains(&model_identity("m", "p")), "a backup swaps this line");
-        assert!(memory::ENABLED || !prompt.contains("save_memory"));
+        assert!(memory::enabled() || !prompt.contains("save_memory"));
         assert!(!prompt.contains("{memory_rules}"));
-        assert!(prompt.len() < 18_000, "paperwork prompt grew to {} chars", prompt.len());
+        // Memory on adds about 550 characters (rules, two tool lines); it was off before.
+        assert!(prompt.len() < 18_800, "paperwork prompt grew to {} chars", prompt.len());
     }
 }
 

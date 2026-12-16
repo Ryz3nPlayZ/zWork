@@ -67,7 +67,7 @@ A Rust port of pi (pi-agent-core + pi-ai). Specs: `harness/SPEC*.md`.
 |------|------|
 | `paths.rs` | Every file path, rooted at `ZWORK_HOME` |
 | `settings.rs`, `secretstore.rs` | Settings and API keys |
-| `chatstore.rs`, `taskstore.rs`, `inboxstore.rs`, `memory.rs` | Chats, tasks, agent-to-user inbox, memory files |
+| `chatstore.rs`, `taskstore.rs`, `inboxstore.rs`, `memory/` | Chats, tasks, agent-to-user inbox, memory (notes, search index, capture after chats; see `docs/MEMORY.md`) |
 | `schedulestore.rs`, `scheduler.rs` | Scheduled tasks and the 60-second loop that fires them |
 | `watchdog.rs` | Per-chat turn handles, so Stop can abort a run |
 

@@ -395,6 +395,11 @@ export function AssistantMarkdown({
         hr() {
           return <hr className="my-4 border-line" />;
         },
+        // GFM task-list boxes ("- [ ] ...") are read-only; name them so screen readers say what they mean.
+        input({ type, checked }) {
+          if (type !== "checkbox") return null;
+          return <input type="checkbox" checked={!!checked} disabled readOnly aria-label={checked ? "Done" : "To do"} className="mr-1.5 align-[-0.125em] accent-accent" />;
+        },
         img({ src, alt }) {
           return typeof src === "string" ? <MarkdownImage src={src} alt={alt ?? ""} /> : null;
         },

@@ -62,7 +62,7 @@ pub struct NoteSummary {
 }
 
 impl Note {
-    fn summary(&self) -> NoteSummary {
+    pub(crate) fn summary(&self) -> NoteSummary {
         let excerpt: String = self
             .body
             .lines()
@@ -103,7 +103,7 @@ fn note_path(id: &str) -> Option<PathBuf> {
     crate::paths::is_safe_id(id).then(|| notes_dir().join(format!("{id}.md")))
 }
 
-fn render(note: &Note) -> String {
+pub(crate) fn render(note: &Note) -> String {
     let front = FrontMatter {
         id: note.id.clone(),
         title: note.title.clone(),
@@ -115,7 +115,7 @@ fn render(note: &Note) -> String {
     format!("---\n{}\n---\n\n{}\n", serde_json::to_string(&front).unwrap_or_default(), note.body.trim_end())
 }
 
-fn parse(text: &str) -> Option<Note> {
+pub(crate) fn parse(text: &str) -> Option<Note> {
     let rest = text.strip_prefix("---\n")?;
     let end = rest.find("\n---")?;
     let front: FrontMatter = serde_json::from_str(rest[..end].trim()).ok()?;
@@ -216,8 +216,13 @@ fn words(text: &str) -> Vec<String> {
 
 /// Notes containing every word of the query, best title matches first.
 pub fn search(query: &str, limit: usize) -> Vec<Note> {
+    rank(all(), query, limit)
+}
+
+/// `notes` containing every word of the query, best title matches first.
+pub(crate) fn rank(notes: Vec<Note>, query: &str, limit: usize) -> Vec<Note> {
     let q = words(query);
-    let mut scored: Vec<(usize, Note)> = all()
+    let mut scored: Vec<(usize, Note)> = notes
         .into_iter()
         .filter_map(|n| {
             if q.is_empty() {

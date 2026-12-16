@@ -88,6 +88,22 @@ function u(path: string): string {
   return API_BASE + path;
 }
 
+/** One saved memory: a Markdown file in the memory folder (docs/MEMORY.md). */
+export interface MemoryEntry {
+  /** Path inside the memory folder without `.md`, e.g. `meetings/weekly-sync`. */
+  id: string;
+  title: string;
+  /** fact, preference, person, decision, plan, meeting… */
+  kind: string;
+  tags: string[];
+  /** Who saved it: you, chat, scheduled job, meeting, earlier memory. */
+  source: string;
+  created: string;
+  updated: string;
+  body: string;
+  links: string[];
+}
+
 export interface ApiMessage {
   id: string;
   role: "user" | "assistant" | "system";
@@ -341,7 +357,7 @@ export interface SettingsPublic {
   profile?: SettingsProfile;
   /** The name zWork uses for the user: the profile name, else the onboarding name, else the computer's. */
   display_name?: string;
-  /** False while zWork's memory is switched off (sidecar `memory::ENABLED`). */
+  /** False while the person has turned memory off (Settings > Memory). */
   memory_enabled?: boolean;
   /** Settings → Usage: monthly spending limit in US dollars, 0 = off. */
   monthly_limit_usd?: number;
@@ -605,6 +621,22 @@ export interface Note {
   updated_at: number;
   meeting: MeetingRef | null;
   tags: string[];
+}
+
+/** A recording that is stopped but not yet a note: being transcribed, written up, or failed. */
+export interface PendingMeeting {
+  id: string;
+  started_at: number;
+  /** null: interrupted (zWork closed while it was being processed) */
+  stage: "downloading" | "transcribing" | "writing" | "failed" | null;
+  progress: number | null;
+  error: string | null;
+}
+
+export interface MeetingsStatus {
+  recording: { id: string; started_at: number; system_audio: boolean } | null;
+  pending: PendingMeeting[];
+  model: { ready: boolean; bytes: number; download: { active: boolean; done: number; total: number; error: string | null } };
 }
 
 export interface TodayMeeting {
@@ -1389,6 +1421,23 @@ export const api = {
     ),
   deleteNote: (id: string) => localFetch(`/api/notes/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
 
+  // --- Meetings (recorded and transcribed on this computer) ---
+  listMeetings: (q?: string) =>
+    localFetch(`/api/meetings${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => j<{ meetings: NoteSummary[] }>(r)),
+  getMeeting: (id: string) => localFetch(`/api/meetings/${id}`).then((r) => j<{ ok: boolean; meeting?: Note; error?: string }>(r)),
+  deleteMeeting: (id: string) => localFetch(`/api/meetings/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
+  meetingsStatus: () => localFetch("/api/meetings/status").then((r) => j<MeetingsStatus>(r)),
+  startMeeting: () =>
+    localFetch("/api/meetings/start", { method: "POST" }).then((r) =>
+      j<{ ok: boolean; id?: string; started_at?: number; system_audio?: boolean; error?: string }>(r),
+    ),
+  /** 16 kHz mono 16-bit little-endian microphone samples. */
+  sendMeetingAudio: (id: string, pcm: ArrayBuffer) =>
+    localFetch(`/api/meetings/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: pcm }),
+  stopMeeting: (id: string) => localFetch(`/api/meetings/${id}/stop`, { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
+  downloadMeetingModel: () => localFetch("/api/meetings/model", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
+  retryMeeting: (id: string) => localFetch(`/api/meetings/${id}/process`, { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
+
   me: () => localFetch("/api/me").then((r) => j<MeResponse>(r)),
 
   integrations: () =>
@@ -1463,6 +1512,7 @@ export const api = {
     error_reports_enabled: boolean;
     learn_from_runs: boolean;
     privacy_mask: boolean;
+    memory_enabled: boolean;
     profile: SettingsProfile;
     monthly_limit_usd: number;
   }>) =>
@@ -1767,7 +1817,15 @@ export const api = {
   skills: () =>
     localFetch("/api/skills").then((r) => j<{ skills: SkillMeta[] }>(r)),
   skillStoreShelf: () =>
-    localFetch("/api/skills/store/shelf").then((r) => j<{ skills: StoreSkill[]; pack?: StorePack }>(r)),
+    localFetch("/api/skills/store/shelf").then((r) =>
+      j<{ categories: { key: string; title: string }[]; pack?: StorePack }>(r),
+    ),
+  /** One category of skills.sh: hand-picked skills with install counts, plus
+   *  more from skills.sh. `offline` when skills.sh couldn't be reached. */
+  skillStoreBrowse: (category: string) =>
+    localFetch(`/api/skills/store/browse?category=${encodeURIComponent(category)}`).then((r) =>
+      j<{ key: string; skills: StoreSkill[]; more: StoreSkill[]; offline: boolean }>(r),
+    ),
   skillStoreSearch: (q: string) =>
     localFetch(`/api/skills/store/search?q=${encodeURIComponent(q)}`).then((r) => j<{ skills: StoreSkill[] }>(r)),
   skillStoreDetail: (id: string) =>
@@ -1807,16 +1865,29 @@ export const api = {
       j<{ ok: boolean; zwork_md_path: string; preview: string }>(r),
     ),
 
-  // ---- Memory ----
+  // ---- Memory (one Markdown file per memory, sidecar `memory/store.rs`) ----
   getMemory: () =>
-    localFetch("/api/memory").then((r) => j<{ content: string }>(r)),
+    localFetch("/api/memory").then((r) => j<{ enabled: boolean; folder: string; entries: MemoryEntry[] }>(r)),
 
-  putMemory: (content: string) =>
+  addMemory: (m: { title: string; body: string; kind?: string }) =>
+    localFetch("/api/memory", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(m),
+    }).then((r) => j<{ entry: MemoryEntry }>(r)),
+
+  updateMemory: (m: { id: string; title?: string; body?: string; kind?: string }) =>
     localFetch("/api/memory", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content }),
-    }).then((r) => j<{ ok: boolean }>(r)),
+      body: JSON.stringify(m),
+    }).then((r) => j<{ entry: MemoryEntry }>(r)),
+
+  /** Deletes one memory, or every memory when `id` is left out. */
+  deleteMemory: (id?: string) =>
+    localFetch(id ? `/api/memory?id=${encodeURIComponent(id)}` : "/api/memory", { method: "DELETE" }).then((r) =>
+      j<{ ok: boolean }>(r),
+    ),
 
   // ---- User MD (zwork.md) ----
   getUserMd: () =>

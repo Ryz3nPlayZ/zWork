@@ -1,5 +1,7 @@
 # Add-ons other agent harnesses shipped lately, and which ones zWork should ship
 
+> Line references to `memory.rs` describe the old single-file memory at commit 7541954. It is now the `sidecar-rust/src/memory/` folder (see [docs/MEMORY.md](../MEMORY.md)).
+
 Date: 2026-11-29. Method: I read the source at pinned tags of Codex (`rust-v0.172.0`), Hermes Agent (`v0.23.5`), opencode (`v2.4.2`), Goose (`v1.61.1`) and the skills CLI (`v1.9.1`). I also read the Claude Code docs and its changelog at `v2.1.332`, the MCP `2026-07-28` spec at commit `1f91d49`, Composio's docs and first-party engineering posts. Then I compared each finding with zWork's sidecar at `f5f16d2` (`site/redesign`). Nothing I downloaded was run, built or installed. File and line references for other projects point to those tags. zWork references are `path:line` from the repo root.
 
 This note covers add-ons: skills, plugins, MCP servers, tools and memory. Its earlier companions already cover Anthropic's tool search with `defer_loading`, programmatic tool calling, the `memory_20250818` tool, context editing, ACE, Mastra, Letta, Mem0 and observation masking, so this note does not repeat them. See [agent-memory-and-token-efficiency.md](agent-memory-and-token-efficiency.md), [harness-engineering.md](harness-engineering.md) and [opencode-internals.md](opencode-internals.md).
@@ -184,8 +186,8 @@ Numbers that come only from the vendor are marked **self-reported**. Anything I 
 ## 3. Memory as tools and plugins (only what's new)
 
 - **Hermes `memory`** supports `add`, `replace`, `remove` and `patch` ([memory_tool.py:108-115](https://github.com/NousResearch/hermes-agent/blob/v0.23.5/tools/memory_tool.py#L108-L115); [docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory)).
-  - zWork copied Hermes's size limits: 2,200 characters for memory and 1,375 for the user profile ([`memory.rs:7-8`](../../sidecar-rust/src/memory.rs)).
-  - But zWork's `save_memory` only appends ([`tools/mod.rs:418, 873`](../../sidecar-rust/src/tools/mod.rs)). Its `replace` and `remove` functions have no callers ([`memory.rs:200, 235`](../../sidecar-rust/src/memory.rs)). Once a file is full, saves fail (F13 in the context audit).
+  - zWork copied Hermes's size limits: 2,200 characters for memory and 1,375 for the user profile (`memory.rs:7-8`).
+  - But zWork's `save_memory` only appends ([`tools/mod.rs:418, 873`](../../sidecar-rust/src/tools/mod.rs)). Its `replace` and `remove` functions have no callers (`memory.rs:200, 235`). Once a file is full, saves fail (F13 in the context audit).
 - **Hermes `session_search`** uses SQLite FTS5 to search past sessions. It removes duplicates by session lineage and fills in full detail only for the top match. It makes no model calls and returns real stored messages ([session_search_tool.py:1-10](https://github.com/NousResearch/hermes-agent/blob/v0.23.5/tools/session_search_tool.py#L1-L10)).
 - **opencode's `sqlite_fts` flag** builds an SQLite full-text index of session titles and messages in the background. It adds `opencode.session.search` and `opencode.session.read` tools ([flag.ts:31-32](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/schema/src/config/flag.ts#L31-L32); [session-search.ts](https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/tool/plugin/session-search.ts)). It is off in release builds.
 - **Claude Code auto memory** keeps a `MEMORY.md` index with one line per memory, plus one file per topic ([docs](https://code.claude.com/docs/en/memory)).

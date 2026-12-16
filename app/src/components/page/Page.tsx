@@ -174,7 +174,9 @@ export function Button({
         "press ring-focus inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:h-3.5 [&_svg]:w-3.5",
         variant === "primary" && "bg-ink text-paper hover:bg-ink/90",
         variant === "secondary" && "border border-line bg-paper text-ink hover:bg-state-hover",
-        variant === "danger" && "border border-error/30 bg-error/10 text-error hover:bg-error/15",
+        // Ink text on a red tint: red text on it fell to ~2-3:1 in most themes.
+        // contrast.test.ts holds this pair to 4.5:1 in every theme.
+        variant === "danger" && "border border-error/50 bg-error/10 text-ink hover:bg-error/15",
         className,
       )}
       {...rest}
@@ -300,13 +302,15 @@ export function Switch({
       }}
       className={cn(
         "press ring-focus relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50",
-        checked ? "border-transparent bg-accent" : "border-line bg-paper-sunken",
+        // Off state: ink-soft border and knob, so the control reads at 3:1 or
+        // more on every surface in every theme (line and ink-faint didn't).
+        checked ? "border-transparent bg-accent" : "border-ink-soft bg-paper-sunken",
       )}
     >
       <span
         className={cn(
           "pointer-events-none h-3 w-3 rounded-full shadow-sm transition-transform",
-          checked ? "translate-x-[15px] bg-paper" : "translate-x-[2px] bg-ink-faint",
+          checked ? "translate-x-[15px] bg-paper" : "translate-x-[2px] bg-ink-soft",
         )}
       />
     </button>

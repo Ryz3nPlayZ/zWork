@@ -628,7 +628,7 @@ function loadFinancePref(): boolean | null {
   return null;
 }
 
-export type View = "today" | "notes" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "inbox" | "scheduled" | "crew" | "finance";
+export type View = "today" | "notes" | "meetings" | "chat" | "settings" | "projects" | "analytics" | "plan" | "connectors" | "skills" | "admin" | "inbox" | "scheduled" | "crew" | "finance";
 
 const SETTINGS_PAGES: Partial<Record<View, SettingsSection>> = {
   analytics: "usage",
@@ -847,11 +847,8 @@ interface AppState {
   /** Its chats move to the main list unless deleteChats is set. */
   deleteProject: (id: string, opts?: { deleteChats?: boolean }) => Promise<void>;
 
-  // Memory / user-md content (cached for settings editor)
-  memoryContent: string;
+  // user-md content (cached for settings editor)
   userMdContent: string;
-  refreshMemory: () => Promise<void>;
-  saveMemory: (content: string) => Promise<void>;
   refreshUserMd: () => Promise<void>;
   saveUserMd: (content: string) => Promise<void>;
 
@@ -1360,7 +1357,6 @@ export const useApp = create<AppState>((set, get) => ({
     } catch {}
     set({ showFinance: v });
   },
-  memoryContent: "",
   userMdContent: "",
 
   // Chat harness options
@@ -1458,18 +1454,6 @@ export const useApp = create<AppState>((set, get) => ({
       sidebarProjectId: s.sidebarProjectId === id ? null : s.sidebarProjectId,
     }));
     await get().refreshChats();
-  },
-
-  refreshMemory: async () => {
-    try {
-      const { content } = await api.getMemory();
-      set({ memoryContent: content });
-    } catch (e) { console.warn("refreshMemory failed:", e) }
-  },
-
-  saveMemory: async (content) => {
-    await api.putMemory(content);
-    set({ memoryContent: content });
   },
 
   refreshUserMd: async () => {
