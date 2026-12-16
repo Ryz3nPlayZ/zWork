@@ -1003,6 +1003,11 @@ interface AppState {
   /** Joins from a pasted invite link and opens the chat. Returns an error in plain words, or null. */
   joinRoom: (code: string) => Promise<string | null>;
   leaveRoom: (chatId: string) => Promise<string | null>;
+  /** The group's owner takes a person out. Returns an error in plain words, or null. */
+  removePerson: (chatId: string, userId: string, name: string) => Promise<string | null>;
+  /** The group chat whose members sheet is open; `invite` opens it with a fresh invite link. */
+  groupSheet: { chatId: string; invite?: boolean } | null;
+  openGroupSheet: (sheet: { chatId: string; invite?: boolean } | null) => void;
   /** Keeps an open shared chat current: other people's messages arrive without a send. */
   followGroup: (chatId: string) => void;
 
@@ -1125,6 +1130,9 @@ const groupPolls = new Set<string>();
  * A group chat's answers arrive while you type, one member at a time. While anyone is
  * replying or a message is waiting its turn, ask the backend for the chat about twice a second.
  */
+const groupNotes = new Map<string, string>();
+/** The newest row seen in each followed shared chat, so the sidebar row can follow along. */
+const groupLast = new Map<string, string>();
 function startGroupPoll(id: string) {
   if (groupPolls.has(id)) return;
   groupPolls.add(id);
@@ -1152,7 +1160,8 @@ function startGroupPoll(id: string) {
                 title: full.title,
                 updatedAt: full.updated_at,
                 messages: [...rows, ...pending],
-                crewIds: full.crew_ids?.length ? full.crew_ids : c.crewIds,
+                // A shared group can be down to no crew at all; the server leaves an empty list out.
+                crewIds: full.crew_ids ?? [],
                 replying: full.replying?.length ? full.replying : undefined,
                 groupBusy: !!full.group_busy,
               },
@@ -1160,8 +1169,22 @@ function startGroupPoll(id: string) {
           };
         });
         const st = useApp.getState();
+        // A join, leave or removal shows as a new line, and someone new may simply start writing
+        // (an older app says nothing when it joins); the member list is behind either, so ask again.
+        const notes = `${full.messages.filter((m) => m.role === "system").length}|${[...new Set(full.messages.map((m) => m.speaker ?? "").filter((x) => x.startsWith("room:")))].join(",")}`;
+        if (st.rooms[id] && notes !== groupNotes.get(id)) {
+          if (groupNotes.has(id)) {
+            void st.loadRooms();
+            // Someone leaving says goodbye before they're out, so look once more a moment later.
+            window.setTimeout(() => void useApp.getState().loadRooms(), 2500);
+          }
+          groupNotes.set(id, notes);
+        }
         // A shared chat stays followed while it's open: other people write without us sending.
         const following = !!st.rooms[id] && st.activeChatId === id;
+        const newest = full.messages[full.messages.length - 1]?.id ?? "";
+        if (following && groupLast.has(id) && newest !== groupLast.get(id)) void st.refreshChats();
+        groupLast.set(id, newest);
         if (!full.group_busy && keep.length === 0 && !following) {
           // The sidebar row shows the latest words, so it asks again once the answers are in.
           void st.refreshChats();
@@ -1694,8 +1717,18 @@ export const useApp = create<AppState>((set, get) => ({
       delete rooms[chatId];
       return { rooms };
     });
+    startGroupPoll(chatId);
     return null;
   },
+  removePerson: async (chatId, userId, name) => {
+    const res = await api.removeRoomPerson(chatId, userId, name);
+    if (res.error) return res.error;
+    await get().loadRooms();
+    startGroupPoll(chatId);
+    return null;
+  },
+  groupSheet: null,
+  openGroupSheet: (groupSheet) => set({ groupSheet }),
   followGroup: (chatId) => startGroupPoll(chatId),
 
   setChatCrew: async (crewId) => {
@@ -2214,6 +2247,8 @@ export const useApp = create<AppState>((set, get) => ({
     });
     await get().refreshChats();
     void emitChatListChanged();
+    // A group gets a "You renamed the group" line.
+    if (isGroupChat(get(), id)) startGroupPoll(id);
   },
 
   markCardAnswer: (chatId, cardId, answer) => {

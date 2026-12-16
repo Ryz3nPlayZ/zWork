@@ -10,7 +10,7 @@ import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { randomBytes } from "node:crypto";
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
-import { openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
+import { expectInsideViewport, openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
 
 async function shot(page: Page, testInfo: TestInfo, name: string) {
   await saveShot(page, testInfo, name);
@@ -30,8 +30,11 @@ type Stats = { open: number; opened: number; refused: number; fetches: Record<st
 const stats = async (request: APIRequestContext) => (await (await request.get(`${relay}/__e2e/rooms`)).json()) as Stats;
 
 async function kim<T>(request: APIRequestContext, method: "get" | "post", path: string, data?: object): Promise<T> {
-  const res = await request[method](`${relay}/api/rooms${path}`, { headers: as("kim"), data });
-  expect(res.ok(), `Kim: ${method} ${path}`).toBe(true);
+  return person<T>(request, "kim", method, path, data);
+}
+async function person<T>(request: APIRequestContext, who: string, method: "get" | "post" | "delete", path: string, data?: object): Promise<T> {
+  const res = await request[method](`${relay}/api/rooms${path}`, { headers: as(who), data });
+  expect(res.ok(), `${who}: ${method} ${path}`).toBe(true);
   return (await res.json()) as T;
 }
 type Msg = { author_id: string; body: string };
@@ -40,19 +43,35 @@ type Msg = { author_id: string; body: string };
 const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64url");
 const newKey = () => b64(randomBytes(32));
 const keyOf = (link: string) => link.split("#k=")[1] ?? "";
-function seal(key: string, body: string) {
+// A change to the group (joined, left, renamed, added, removed) rides inside as `event`; `body` holds plain words
+// for apps that don't know events yet.
+type GroupEvent = { kind: string; value: string; user?: string };
+function seal(key: string, body: string, event?: GroupEvent) {
   const n = randomBytes(24);
-  const c = xchacha20poly1305(Buffer.from(key, "base64url"), n).encrypt(Buffer.from(JSON.stringify({ body, crew: null })));
+  const c = xchacha20poly1305(Buffer.from(key, "base64url"), n).encrypt(Buffer.from(JSON.stringify({ body, crew: null, event })));
   return JSON.stringify({ v: 1, n: b64(n), c: b64(c) });
 }
-function open(key: string, sealed: string): string | null {
+function openSealed(key: string, sealed: string): { body: string; event?: GroupEvent } | null {
   try {
     const { n, c } = JSON.parse(sealed);
-    return JSON.parse(Buffer.from(xchacha20poly1305(Buffer.from(key, "base64url"), Buffer.from(n, "base64url")).decrypt(Buffer.from(c, "base64url"))).toString()).body;
+    return JSON.parse(Buffer.from(xchacha20poly1305(Buffer.from(key, "base64url"), Buffer.from(n, "base64url")).decrypt(Buffer.from(c, "base64url"))).toString());
   } catch {
     return null;
   }
 }
+const open = (key: string, sealed: string) => openSealed(key, sealed)?.body ?? null;
+/** Someone else's app announcing a change to the group. */
+const announce = (request: APIRequestContext, who: string, roomId: string, key: string, event: GroupEvent, body: string) =>
+  person(request, who, "post", `/${roomId}/messages`, { client_id: `${who}-${event.kind}-${Date.now()}`, body: seal(key, body, event) });
+/** Joins by link and says so, the way the app does. */
+async function joins(request: APIRequestContext, who: string, link: string) {
+  const { room } = await person<{ room: { id: string } }>(request, who, "post", "/join", { code: link.split("#")[0] });
+  await announce(request, who, room.id, keyOf(link), { kind: "joined", value: "" }, "joined");
+  return room.id;
+}
+/** The group changes the relay carried, opened with the key. */
+const eventsSeen = async (request: APIRequestContext, roomId: string, key: string) =>
+  (await kim<{ messages: Msg[] }>(request, "get", `/${roomId}/messages`)).messages.flatMap((m) => openSealed(key, m.body)?.event ?? []);
 const kimSays = (request: APIRequestContext, roomId: string, key: string, body: string) =>
   kim(request, "post", `/${roomId}/messages`, { client_id: `kim-${Date.now()}`, body: seal(key, body) });
 const kimReads = async (request: APIRequestContext, roomId: string, key: string) =>
@@ -261,4 +280,126 @@ test("before the relay is switched on, inviting and joining say so plainly", asy
   await expect(dialog.getByTestId("join-group-error")).toHaveText(/aren't switched on yet/);
 
   await shot(page, testInfo, "join not switched on");
+});
+
+for (const c of [
+  { label: "light", dark: false, size: { width: 1100, height: 760 } },
+  { label: "short dark window", dark: true, size: { width: 900, height: 560 } },
+]) {
+  test(`after it starts: Invite in the header, joins, leaves, renames and crew changes show as lines, the owner removes someone (${c.label})`, async ({ page, request }, testInfo) => {
+    test.setTimeout(120_000);
+    const tag = c.label.replace(/\s+/g, "-");
+    await page.setViewportSize(c.size);
+    await openApp(page, { dark: c.dark });
+    await startGroup(page);
+
+    // Inviting is one click from the header, any time: the group panel opens with a link ready.
+    await page.getByRole("button", { name: "Invite", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Group members" });
+    const linkBox = sheet.getByRole("textbox", { name: "Invite link" });
+    await expect(linkBox).toHaveValue(/#k=/);
+    await expect(linkBox).toBeFocused();
+    const link = await linkBox.inputValue();
+    const key = keyOf(link);
+    await expectInsideViewport(page, sheet, "group panel");
+    await shot(page, testInfo, `panel invite ${tag}`);
+    await sheet.getByRole("button", { name: "Done" }).click();
+
+    // Four people join. Each shows as a line, and the header's faces and member list catch up without a reload.
+    const thread = page.getByTestId("group-thread");
+    const roomId = await joins(request, "kim", link);
+    for (const who of ["lee", "ana", "bo"]) await joins(request, who, link);
+    for (const who of ["Kim", "Lee", "Ana", "Bo"]) await expect(thread.getByTestId("group-note").filter({ hasText: `${who} joined` })).toHaveCount(1, { timeout: 20_000 });
+    const header = page.getByRole("button", { name: /^Group members:/ });
+    await expect(header).toHaveAccessibleName("Group members: Kim, Lee, Ana, Bo, Maxine Ops", { timeout: 20_000 });
+    // Five members, four faces, no count badge.
+    await expect(header.locator(":scope > span")).toHaveCount(4);
+    await kimSays(request, roomId, key, "sure, connecting git");
+    await expect(thread.getByText("sure, connecting git")).toBeVisible({ timeout: 20_000 });
+    await shot(page, testInfo, `thread joins ${tag}`);
+
+    // Rename, with a long name: one line here, and Kim's app gets the change.
+    const long = "Planning the long weekend at the coast with everyone, snacks included";
+    await page.getByRole("button", { name: /^Group info:/ }).click();
+    await sheet.getByRole("textbox", { name: "Group name" }).fill(long);
+    await sheet.getByRole("button", { name: "Save" }).click();
+    await expect(thread.getByText(`You renamed the group to “${long}”`)).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.getByRole("button", { name: `Group info: ${long}` })).toBeVisible();
+    await expect.poll(async () => (await eventsSeen(request, roomId, key)).some((e) => e.kind === "renamed" && e.value === long), { timeout: 20_000 }).toBe(true);
+
+    // Crew: a shared group can go down to people only, and back. Kim hears about both.
+    await sheet.getByRole("button", { name: `Remove ${NAME}` }).click();
+    await expect(sheet.getByText("0 of 4 crew")).toBeVisible();
+    await expect(sheet.getByText("No crew in this group.", { exact: false })).toBeVisible();
+    await sheet.getByRole("button", { name: `Add ${NAME}` }).click();
+    await expect(sheet.getByText("1 of 4 crew")).toBeVisible();
+    await expect(thread.getByText(`You removed ${NAME}`)).toHaveCount(1, { timeout: 10_000 });
+    await expect(thread.getByText(`You added ${NAME}`)).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(async () => (await eventsSeen(request, roomId, key)).map((e) => e.kind).filter((k) => k.endsWith("crew") || k === "added"), { timeout: 20_000 }).toEqual(["removed_crew", "added"]);
+
+    // You started the group, so you can take Bo out. The ask says plainly that the key doesn't change yet.
+    const people = sheet.getByRole("list", { name: "People in this group" });
+    await expect(people.getByRole("listitem")).toHaveCount(5);
+    await shot(page, testInfo, `panel many people ${tag}`);
+    await people.getByRole("button", { name: "Remove Bo" }).click();
+    const ask = page.getByRole("alertdialog", { name: "Remove Bo from the group?" }).or(page.getByRole("dialog", { name: "Remove Bo from the group?" }));
+    await expect(ask).toContainText("The group's key doesn't change yet");
+    await expectInsideViewport(page, ask, "remove ask");
+    await shot(page, testInfo, `remove ask ${tag}`);
+    await ask.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(people.getByRole("listitem")).toHaveCount(4);
+    await expect(thread.getByText("You removed Bo")).toHaveCount(1, { timeout: 10_000 });
+    const bo = await request.get(`${relay}/api/rooms/${roomId}`, { headers: as("bo") });
+    expect(bo.status()).toBe(404);
+    // Kim didn't start the group: the relay refuses her if she tries the same.
+    const refused = await request.delete(`${relay}/api/rooms/${roomId}/members/u-lee`, { headers: as("kim") });
+    expect(refused.status()).toBe(403);
+    await sheet.getByRole("button", { name: "Done" }).click();
+
+    // Kim renames the group from her app, then leaves.
+    await announce(request, "kim", roomId, key, { kind: "renamed", value: "Beach" }, "renamed the group to “Beach”");
+    await expect(thread.getByText("Kim renamed the group to “Beach”")).toHaveCount(1, { timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Group info: Beach" })).toBeVisible({ timeout: 20_000 });
+    await announce(request, "kim", roomId, key, { kind: "left", value: "" }, "left");
+    await person(request, "kim", "delete", `/${roomId}/members/me`);
+    await expect(thread.getByText("Kim left")).toHaveCount(1, { timeout: 20_000 });
+    await expect(header).toHaveAccessibleName("Group members: Lee, Ana, Maxine Ops", { timeout: 20_000 });
+    await shot(page, testInfo, `thread changes ${tag}`);
+  });
+}
+
+test("a new group can start with people only: the panel opens with a link, Kim joins, and nobody's crew answers", async ({ page, request }, testInfo) => {
+  test.setTimeout(90_000);
+  await openApp(page);
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "New group chat" }).click();
+  const dialog = page.getByRole("dialog", { name: "New group chat" });
+  await expect(dialog.getByRole("button", { name: "Start chat" })).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: "Invite people" }).check({ force: true });
+  await shot(page, testInfo, "new group invite option");
+  await dialog.getByRole("button", { name: "Start chat" }).click();
+
+  const sheet = page.getByRole("dialog", { name: "Group members" });
+  const linkBox = sheet.getByRole("textbox", { name: "Invite link" });
+  await expect(linkBox).toHaveValue(/#k=/);
+  await expect(sheet.getByText("0 of 4 crew")).toBeVisible();
+  const link = await linkBox.inputValue();
+  await shot(page, testInfo, "new group panel");
+  await sheet.getByRole("button", { name: "Done" }).click();
+
+  const roomId = await joins(request, "kim", link);
+  const thread = page.getByTestId("group-thread");
+  await expect(thread.getByText("Kim joined")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Group members: Kim" })).toBeVisible({ timeout: 20_000 });
+  await send(page, "Just us two for now");
+  await expect.poll(async () => (await kimReads(request, roomId, keyOf(link))).some((m) => m.text === "Just us two for now"), { timeout: 20_000 }).toBe(true);
+  // No crew in the group: nobody's crew answers, and the sidebar shows it as a group with the last sender.
+  await page.waitForTimeout(1500);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await kimSays(request, roomId, keyOf(link), "sure, connecting git");
+  await expect(thread.getByText("sure, connecting git")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await expect(page.getByTestId("group-row-preview").first()).toHaveText("Kim: sure, connecting git", { timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Group chat Kim: sure, connecting git" })).toBeVisible();
+  await shot(page, testInfo, "sidebar group row");
 });

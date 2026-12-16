@@ -113,7 +113,11 @@ export function roomsFake() {
       return ok("invite", { code, expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString() }), true;
     }
     if (part === "members" && req.method === "DELETE") {
-      room.members.delete(arg === "me" ? me.id : arg);
+      // Like the cloud: you can leave, only the owner can take someone else out, and the next member takes over.
+      const target = arg === "me" ? me.id : arg;
+      if (target !== me.id && room.owner !== me.id) return send(res, 403, { error: "not_allowed" }), true;
+      if (!room.members.delete(target)) return send(res, 404, { error: "room_not_found" }), true;
+      if (room.owner === target) room.owner = room.members.keys().next().value ?? room.owner;
       return ok("ok", true), true;
     }
     if (part === "messages" && req.method === "GET") {
