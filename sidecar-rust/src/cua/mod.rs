@@ -920,6 +920,19 @@ const STATUS_TTL: Duration = Duration::from_millis(1500);
 #[cfg(target_os = "macos")]
 static HELPER_LACKS_SCREEN: AtomicBool = AtomicBool::new(true);
 
+/// Is a standalone CuaDriver.app (what zWork used before it shipped its own
+/// helper) still installed? macOS keeps its grants under that app's identity,
+/// so they don't count for zWork Desktop Control. Only looks; never opens it.
+fn old_driver_installed() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    std::iter::once(std::path::PathBuf::from("/Applications"))
+        .chain(home.map(|h| h.join("Applications")))
+        .any(|dir| dir.join("CuaDriver.app").exists())
+}
+
 fn unavailable(error: impl Into<String>) -> PermissionStatus {
     PermissionStatus {
         driver_ok: false,
@@ -927,6 +940,7 @@ fn unavailable(error: impl Into<String>) -> PermissionStatus {
         screen_recording: false,
         source: String::new(),
         error: error.into(),
+        old_driver: old_driver_installed(),
     }
 }
 
@@ -943,6 +957,7 @@ fn status_from(v: &Value) -> PermissionStatus {
             .unwrap_or_default()
             .to_string(),
         error: String::new(),
+        old_driver: old_driver_installed(),
     }
 }
 

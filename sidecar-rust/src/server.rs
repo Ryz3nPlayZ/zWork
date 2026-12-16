@@ -160,6 +160,7 @@ pub async fn desktop_status() -> impl IntoResponse {
             screen_recording: false,
             source: String::new(),
             error: e,
+            old_driver: false,
         }
     }))
 }
@@ -175,6 +176,7 @@ pub async fn desktop_grant() -> impl IntoResponse {
             screen_recording: false,
             source: String::new(),
             error: e,
+            old_driver: false,
         }
     }))
 }

@@ -101,6 +101,9 @@ export function DesktopControlSteps({
   // The read can fail (helper slow to answer): say so rather than show "Off".
   const unknown = !!status?.error;
   const next = STEPS.find((s) => !on(s.id))?.id ?? null;
+  // Grants made for an old standalone CuaDriver.app don't carry over to the
+  // bundled helper, so say why macOS asks again before anyone wonders.
+  const oldDriver = !!status?.old_driver && next !== null;
 
   const turnOn = async (step: Step) => {
     if (asked[step]) {
@@ -125,53 +128,61 @@ export function DesktopControlSteps({
   };
 
   return (
-    <ol className="divide-y divide-line-soft">
-      {STEPS.map((s, i) => {
-        const done = on(s.id);
-        const current = next === s.id;
-        const waiting = !done && current && !!asked[s.id];
-        return (
-          <li key={s.id} className="flex items-center gap-3 py-3.5" data-step={s.id}>
-            <span
-              aria-hidden
-              className={cn(
-                "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
-                done ? "bg-success/15 text-ink" : "bg-paper-sunken text-ink-muted",
-              )}
-            >
-              {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
-                <span>{s.label}</span>
-                {status && (
-                  <Badge tone={done ? "success" : "neutral"}>
-                    {done ? "On" : unknown ? "Couldn't check" : waiting ? "Waiting for you" : "Off"}
-                  </Badge>
+    <>
+      {oldDriver && (
+        <p className="pt-3.5 text-[12px] leading-relaxed text-ink-muted" data-testid="old-driver-reask">
+          zWork now has its own helper, {HELPER_NAME}, so macOS asks one more time, even if you allowed CuaDriver
+          before.
+        </p>
+      )}
+      <ol className="divide-y divide-line-soft">
+        {STEPS.map((s, i) => {
+          const done = on(s.id);
+          const current = next === s.id;
+          const waiting = !done && current && !!asked[s.id];
+          return (
+            <li key={s.id} className="flex items-center gap-3 py-3.5" data-step={s.id}>
+              <span
+                aria-hidden
+                className={cn(
+                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
+                  done ? "bg-success/15 text-ink" : "bg-paper-sunken text-ink-muted",
                 )}
-              </div>
-              <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-                {waiting
-                  ? `In System Settings, switch on ${HELPER_NAME}, not an older "CuaDriver" entry. zWork notices by itself.`
-                  : s.hint}
-              </div>
-            </div>
-            {status && !done && !current && (
-              <span className="shrink-0 text-[12px] text-ink-muted">After step {i}</span>
-            )}
-            {status && !done && current && (
-              <Button
-                variant="primary"
-                disabled={busy !== null}
-                onClick={() => void turnOn(s.id)}
-                aria-label={asked[s.id] ? `Open System Settings for ${s.label.toLowerCase()}` : `Turn on: ${s.label}`}
               >
-                {busy === s.id ? "Asking…" : asked[s.id] ? "Open System Settings" : "Turn on"}
-              </Button>
-            )}
-          </li>
-        );
-      })}
-    </ol>
+                {done ? <Check className="h-3.5 w-3.5" /> : i + 1}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 text-[13px] font-medium text-ink">
+                  <span>{s.label}</span>
+                  {status && (
+                    <Badge tone={done ? "success" : "neutral"}>
+                      {done ? "On" : unknown ? "Couldn't check" : waiting ? "Waiting for you" : "Off"}
+                    </Badge>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
+                  {waiting
+                    ? `In System Settings, switch on ${HELPER_NAME}, not an older "CuaDriver" entry. zWork notices by itself.`
+                    : s.hint}
+                </div>
+              </div>
+              {status && !done && !current && (
+                <span className="shrink-0 text-[12px] text-ink-muted">After step {i}</span>
+              )}
+              {status && !done && current && (
+                <Button
+                  variant="primary"
+                  disabled={busy !== null}
+                  onClick={() => void turnOn(s.id)}
+                  aria-label={asked[s.id] ? `Open System Settings for ${s.label.toLowerCase()}` : `Turn on: ${s.label}`}
+                >
+                  {busy === s.id ? "Asking…" : asked[s.id] ? "Open System Settings" : "Turn on"}
+                </Button>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </>
   );
 }

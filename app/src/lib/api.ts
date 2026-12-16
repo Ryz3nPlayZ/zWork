@@ -777,6 +777,8 @@ export interface DesktopStatus {
   screen_recording: boolean;
   source?: string;
   error?: string;
+  /** A standalone CuaDriver.app from an earlier zWork is still installed. */
+  old_driver?: boolean;
 }
 
 export interface OnboardingAnswer {

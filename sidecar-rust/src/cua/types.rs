@@ -57,5 +57,9 @@ pub struct PermissionStatus {
     /// Human-readable error if the driver couldn't be reached.
     #[serde(default)]
     pub error: String,
-
+    /// A CuaDriver.app from before zWork had its own helper is still in
+    /// /Applications (or ~/Applications). Its grants don't carry over, so the
+    /// setup explains why macOS asks again.
+    #[serde(default)]
+    pub old_driver: bool,
 }

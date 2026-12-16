@@ -46,6 +46,12 @@ Two details that matter:
   folder name, as Apple requires) and `Resources/en.lproj/InfoPlist.strings`
   supplies **zWork Desktop Control**. That build changes the helper's
   signature, so people who granted the 0.8.x helper are asked once more.
+- **An old standalone CuaDriver.app doesn't count.** Its grants belong to
+  `com.trycua.driver`, not to the helper, so macOS asks again. When
+  `/Applications/CuaDriver.app` or `~/Applications/CuaDriver.app` exists, the
+  status carries `old_driver: true` and the setup says why macOS asks one more
+  time (THE-148). Don't change the raw `CFBundleDisplayName` to fix the name:
+  it must stay the folder name, and any plist change re-prompts everyone.
 - **Why not one "zWork" row?** The grant would then belong to zWork.app. An
   unsigned zWork changes its ad-hoc hash with every update, so people would be
   asked again after each update, and the driver needs to run as its own app

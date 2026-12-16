@@ -5,7 +5,13 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
 import { openApp, openSettings, shot } from "./helpers";
 
-type Status = { driver_ok: boolean; accessibility: boolean; screen_recording: boolean; error?: string };
+type Status = {
+  driver_ok: boolean;
+  accessibility: boolean;
+  screen_recording: boolean;
+  error?: string;
+  old_driver?: boolean;
+};
 
 /** Mocks the status and grant routes; `grant` decides what one ask changes. */
 async function mockDesktop(page: Page, initial: Status, grant: (s: Status) => Status) {
@@ -143,3 +149,43 @@ for (const dark of [false, true]) {
     await shot(page, testInfo, `computer-access-calm-${dark ? "dark" : "light"}`);
   });
 }
+
+// THE-148: a Mac that already gave /Applications/CuaDriver.app both permissions
+// still gets asked, because the grants belong to that app, not to zWork's own
+// helper. The setup says so in one line, and only while something is left to do.
+for (const dark of [false, true]) {
+  test(`explains why macOS asks again when an old CuaDriver app is installed (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
+    const mock = await mockDesktop(
+      page,
+      { driver_ok: true, accessibility: false, screen_recording: false, old_driver: true },
+      (s) => (s.accessibility ? { ...s, screen_recording: true } : { ...s, accessibility: true }),
+    );
+    await openApp(page, { dark });
+    await page.setViewportSize({ width: 1100, height: 560 });
+    const card = await openComputerAccess(page);
+    const note = card.getByTestId("old-driver-reask");
+    await expect(note).toHaveText(
+      "zWork now has its own helper, zWork Desktop Control, so macOS asks one more time, even if you allowed CuaDriver before.",
+    );
+    // Above the steps, so it is read before the first Turn on.
+    const noteBox = (await note.boundingBox())!;
+    const stepBox = (await card.locator('[data-step="accessibility"]').boundingBox())!;
+    expect(noteBox.y).toBeLessThan(stepBox.y);
+    await shot(page, testInfo, `desktop-control-old-driver-${dark ? "dark" : "light"}`);
+
+    // Once both are on, the explanation has done its job and goes away.
+    await card.getByRole("button", { name: "Turn on: Control your apps" }).click();
+    await card.getByRole("button", { name: "Turn on: See your screen" }).click();
+    await expect(card.getByText("Desktop control is on", { exact: true })).toBeVisible();
+    await expect(note).toHaveCount(0);
+    expect(mock.grants).toBe(2);
+  });
+}
+
+test("says nothing about an old CuaDriver app when there is none", async ({ page }) => {
+  await mockDesktop(page, { driver_ok: true, accessibility: false, screen_recording: false, old_driver: false }, (s) => s);
+  await openApp(page);
+  const card = await openComputerAccess(page);
+  await expect(card.locator('[data-step="accessibility"]')).toBeVisible();
+  await expect(card.getByTestId("old-driver-reask")).toHaveCount(0);
+});
