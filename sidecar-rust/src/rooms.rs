@@ -31,7 +31,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 /// How often to look for local messages to post. Local only: the network is used when there's something to send.
@@ -102,6 +102,12 @@ pub struct Link {
     /// Epochs up to this one we stopped waiting for: their messages read "couldn't be opened".
     #[serde(default)]
     pub no_key: u32,
+    /// People the group's starter removed. Back in only with a link made after that.
+    #[serde(default)]
+    pub removed: BTreeSet<String>,
+    /// Removed people who got back in with an old link: the starter takes them out again.
+    #[serde(default)]
+    pub kick: BTreeSet<String>,
 }
 
 fn links_path() -> std::path::PathBuf {
@@ -648,11 +654,21 @@ fn read_one(link: &mut Link, m: &RoomMessage) -> Step {
     }
     let ours = m.author_id == link.me;
     if let (Some(s), false) = (&sealed, ours) {
+        if link.removed.contains(&m.author_id) && !back_in(link, &m.author_id, s, e) {
+            // Removed, and back with a link from before: nothing they send counts.
+            link.kick.insert(m.author_id.clone());
+            if link.waiting == 0 {
+                link.after = m.id;
+            }
+            return Step::Skip;
+        }
+    }
+    if let (Some(s), false) = (&sealed, ours) {
         if let Some(pk) = s.pk.as_ref().filter(|pk| bytes32(pk).is_some()) {
             link.pubs.entry(m.author_id.clone()).or_insert_with(|| pk.clone());
         }
         if let Some(g) = &s.grant {
-            if take_grant(link, &m.author_id, s.pk.as_deref(), g) && link.waiting != 0 {
+            if !link.gone.contains_key(&m.author_id) && take_grant(link, &m.author_id, s.pk.as_deref(), g) && link.waiting != 0 {
                 link.waiting = 0;
                 return Step::Unstuck;
             }
@@ -689,15 +705,23 @@ fn read_one(link: &mut Link, m: &RoomMessage) -> Step {
             }
             "removed" if !ev.user.is_empty() => {
                 link.gone.insert(ev.user.clone(), link.epoch);
+                link.removed.insert(ev.user.clone());
             }
             // Back with a link made after they went: they have the new key, so they're in again.
             "joined" if link.gone.get(&author).is_some_and(|g| e > *g) => {
                 link.gone.remove(&author);
+                link.removed.remove(&author);
             }
             _ => {}
         }
     }
     Step::Show(RoomMessage { body: s.body, crew_name: s.crew, event: s.event, ..m.clone() })
+}
+
+/// A removed person's "joined", sealed with a key made after they were removed: they
+/// were invited again.
+fn back_in(link: &Link, author: &str, s: &Sealed, e: u32) -> bool {
+    s.event.as_ref().is_some_and(|ev| ev.kind == "joined") && link.gone.get(author).is_some_and(|g| e > *g)
 }
 
 /// Add the room's messages to the local chat; ours and ones already here are skipped.
@@ -844,9 +868,33 @@ fn key_for_asker(link: &mut Link, user: &str, has: u32) -> Option<String> {
     seal_at(&their_key, has, &s)
 }
 
+/// The starter takes out again anyone removed who got back in with an old link. Quietly:
+/// they were never given the new key, and the thread already says they were removed.
+async fn kick_out(cloud: &Cloud, link: &mut Link) {
+    let Some((owner, members)) = room_now(cloud, &link.room_id).await else { return };
+    if owner != link.me {
+        link.kick.clear();
+        return;
+    }
+    for user in std::mem::take(&mut link.kick) {
+        if !members.contains(&user) {
+            continue;
+        }
+        match cloud.call(reqwest::Method::DELETE, &format!("/{}/members/{user}", link.room_id), None).await {
+            Ok(_) | Err(CloudError::Refused(404, _)) => {}
+            Err(_) => {
+                link.kick.insert(user); // next round
+            }
+        }
+    }
+}
+
 /// Keys first, each round: change the key if someone went, answer anyone asking for
 /// it, ask for one we're missing, and stop waiting for one that isn't coming.
 async fn keep_keys(cloud: &Cloud, link: &mut Link) {
+    if !link.kick.is_empty() {
+        kick_out(cloud, link).await;
+    }
     if link.rekey {
         change_key(cloud, link).await;
     }
@@ -1185,6 +1233,11 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
     };
     let room_id = v["room"]["id"].as_str().unwrap_or_default().to_string();
     if let Some(l) = load_links().into_iter().find(|l| l.room_id == room_id) {
+        if removed_before(&l, epoch) {
+            // Still holding the chat from before we were removed: keep it, but the old link doesn't let us back in.
+            let _ = cloud.call(reqwest::Method::DELETE, &format!("/{}/members/me", l.room_id), None).await;
+            return cloud_error(refusal(410, "invite_expired".into()));
+        }
         if chatstore::get(&l.chat_id).is_some() {
             return Json(json!({ "chat_id": l.chat_id, "room": v["room"] })).into_response();
         }
@@ -1194,6 +1247,13 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
     update_link(&link);
     // The history arrives now, not on the next tick.
     sync_link(cloud, link).await;
+    if load_links().into_iter().find(|l| l.chat_id == chat.id).is_some_and(|l| removed_before(&l, epoch)) {
+        // We were removed after this link was made: it doesn't let us back in.
+        let _ = cloud.call(reqwest::Method::DELETE, &format!("/{}/members/me", v["room"]["id"].as_str().unwrap_or_default()), None).await;
+        drop_link(&chat.id);
+        chatstore::delete(&chat.id);
+        return cloud_error(refusal(410, "invite_expired".into()));
+    }
     let ev = Event::new("joined", "");
     if let (Some(row), Some(mut link)) = (
         add_row(&chat.id, "system", &event_line("You", &ev, ""), String::new()),
@@ -1203,6 +1263,11 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
         update_link(&link);
     }
     Json(json!({ "chat_id": chat.id, "room": v["room"] })).into_response()
+}
+
+/// The room's history says we were removed, and the link we joined with is from before that.
+fn removed_before(link: &Link, link_epoch: u32) -> bool {
+    link.gone.get(&link.me).is_some_and(|g| link_epoch <= *g)
 }
 
 /// `GET /api/rooms` → `{ rooms: [{ chat_id, room_id, me, room }] }`; `room` (title,
@@ -1279,6 +1344,7 @@ pub async fn remove_with(cloud: &Cloud, chat_id: &str, user_id: &str, name: &str
     let name = if name.trim().is_empty() { "someone" } else { name.trim() };
     let ev = Event { kind: "removed".into(), value: name.into(), user: user_id.into() };
     link.gone.insert(user_id.into(), link.epoch);
+    link.removed.insert(user_id.into());
     link.rekey = true;
     if let Some(row) = add_row(chat_id, "system", &event_line("You", &ev, &link.me), String::new()) {
         announce_with(cloud, &mut link, &row.id, &ev).await;
@@ -1571,8 +1637,9 @@ mod tests {
         bo.no_key = 1;
         bo.waiting = 0;
         assert_eq!(body_of(read_one(&mut bo, &after)), UNREADABLE);
-        // Messages from before still open for those who were there.
-        assert_eq!(body_of(read_one(&mut Link { after: 0, ..kim.clone() }, &kim_hi)), "bo was here");
+        // Messages from before still open for those who were there: the old key is kept.
+        assert_eq!(key_for(&kim, 0), Some(key0.as_str()));
+        assert_eq!(open(&key0, &kim_hi.body).map(|o| o.0), Some("bo was here".into()));
     }
 
     #[test]
@@ -1632,6 +1699,50 @@ mod tests {
         let mut new = person("n", &key1);
         new.epoch = 1;
         assert_eq!(read_one(&mut new, &left), Step::Skip);
+    }
+
+    #[test]
+    fn someone_removed_who_comes_back_with_an_old_link_is_not_let_in() {
+        let key0 = new_key();
+        let (mut sam, mut kim, mut bo) = (person("s", &key0), person("k", &key0), person("b", &key0));
+        let hi = said(&mut bo, 1, text("hi"));
+        body_of(read_one(&mut sam, &hi));
+        body_of(read_one(&mut kim, &hi));
+        // Sam removes Bo (as remove_with does), and says so.
+        sam.gone.insert("b".into(), 0);
+        sam.removed.insert("b".into());
+        let removed = said(&mut sam, 2, event_sealed(&Event { kind: "removed".into(), value: "Bo".into(), user: "b".into() }));
+        body_of(read_one(&mut kim, &removed));
+        assert!(kim.removed.contains("b"));
+        // Bo's own app sees it was removed after the link it has was made, so that link won't do.
+        body_of(read_one(&mut bo, &removed));
+        assert!(removed_before(&bo, 0));
+        assert!(!removed_before(&bo, 1), "a link made after the removal is fine");
+        assert!(!removed_before(&kim, 0));
+
+        // An app that joins anyway: no line, nothing it sends counts, and the starter takes it out.
+        let joined = said(&mut bo, 3, event_sealed(&Event::new("joined", "")));
+        assert_eq!(read_one(&mut sam, &joined), Step::Skip);
+        assert_eq!(read_one(&mut kim, &joined), Step::Skip);
+        assert!(sam.kick.contains("b") && sam.gone.contains_key("b"));
+        assert_eq!(read_one(&mut kim, &said(&mut bo, 4, text("i'm back"))), Step::Skip);
+        assert_eq!(kim.after, 4);
+        // A key Bo makes up and passes to Kim isn't taken.
+        bo.pubs.insert("k".into(), my_public(&mut kim));
+        let grant = make_grant(&mut bo, 5, &new_key(), &["k".into()]);
+        assert_eq!(grant.to.len(), 1);
+        let fake = said(&mut bo, 5, Sealed { grant: Some(grant), ..event_sealed(&Event::new("rekey", "")) });
+        assert_eq!(read_one(&mut kim, &fake), Step::Skip);
+        assert_eq!((kim.epoch, kim.key.as_str()), (0, key0.as_str()));
+        // Asked back in with a new link (a newer key): in again.
+        let key1 = new_key();
+        let mut bo2 = person("b", &key1);
+        bo2.epoch = 1;
+        sam.old_keys.insert(0, std::mem::replace(&mut sam.key, key1.clone()));
+        sam.epoch = 1;
+        let back = said(&mut bo2, 6, event_sealed(&Event::new("joined", "")));
+        assert!(matches!(read_one(&mut sam, &back), Step::Show(_)));
+        assert!(!sam.removed.contains("b") && !sam.gone.contains_key("b"));
     }
 
     #[derive(Default)]

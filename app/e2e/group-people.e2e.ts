@@ -467,6 +467,58 @@ test("removing someone changes the group's key: the people still in read what's 
   await expect(thread.getByText("changed the group")).toHaveCount(0);
   await expect(thread.getByText("couldn't be opened")).toHaveCount(0);
   await shot(page, testInfo, "rekey thread after removal");
+
+  // Bo comes back with the link he still has, from another app that doesn't check, and asks for the key.
+  // Your app takes him out again: no join line, not listed, no key.
+  await person(request, "bo", "post", "/join", { code: link.split("#")[0] });
+  const boSays = (kind: string) =>
+    person(request, "bo", "post", `/${roomId}/messages`, { client_id: `bo-${kind}-again`, body: sealAt(key0, 0, { body: kind, event: { kind, value: "" }, pk: pairs.bo.pk }) });
+  await boSays("joined");
+  await boSays("key");
+  await expect.poll(async () => (await request.get(`${relay}/api/rooms/${roomId}`, { headers: as("bo") })).status(), { timeout: 20_000 }).toBe(404);
+  const header = page.getByRole("button", { name: /^Group members:/ });
+  await expect(header).toHaveAccessibleName("Group members: Kim, Lee", { timeout: 20_000 });
+  await page.waitForTimeout(4000); // a push round or so, for a key that mustn't go out
+  await expect(thread.getByText("Bo joined")).toHaveCount(1);
+  const grants = (await kim<{ messages: Msg[] }>(request, "get", `/${roomId}/messages`)).messages.flatMap((m) => openSealed(key0, m.body)?.grant ?? openSealed(key1!, m.body)?.grant ?? []);
+  expect(grants.length).toBeGreaterThan(0);
+  expect(grants.filter((g) => "u-bo" in g.to)).toEqual([]);
+  await shot(page, testInfo, "rekey removed person back with old link");
+});
+
+test("removed from someone's group: the old link doesn't get you back in", async ({ page, request }, testInfo) => {
+  test.setTimeout(90_000);
+  // Kim starts a group, Sam (you) joins with her link, then Kim removes Sam.
+  const { room } = await kim<{ room: { id: string } }>(request, "post", "", { title: "Book club" });
+  const { invite } = await kim<{ invite: { code: string } }>(request, "post", `/${room.id}/invites`);
+  const key = newKey();
+  const link = `https://tryzwork.app/join/${invite.code}#k=${key}`;
+  await openApp(page);
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "Join a group" }).click();
+  let dialog = page.getByRole("dialog", { name: "Join a group chat" });
+  await dialog.getByRole("textbox", { name: /Paste the invite link/ }).fill(link);
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  const thread = page.getByTestId("group-thread");
+  await expect(thread.getByText("You joined")).toBeVisible({ timeout: 20_000 });
+  // Kim's app says so first, then takes Sam out, the way the app does.
+  await kim(request, "post", `/${room.id}/messages`, { client_id: "kim-removed", body: seal(key, "removed Sam", { kind: "removed", value: "Sam", user: "u-sam" }) });
+  await expect(thread.getByText("Kim removed you")).toBeVisible({ timeout: 20_000 });
+  await person(request, "kim", "delete", `/${room.id}/members/u-sam`);
+  const chatsBefore = ((await (await request.get(`${backend}/api/chats`, { headers })).json()) as { chats: unknown[] }).chats.length;
+
+  // The same link again: it says the invite has expired, and no new chat is left behind.
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "Join a group" }).click();
+  dialog = page.getByRole("dialog", { name: "Join a group chat" });
+  await dialog.getByRole("textbox", { name: /Paste the invite link/ }).fill(link);
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  await expect(dialog.getByTestId("join-group-error")).toHaveText("That invite link has expired or was turned off. Ask for a new one.", { timeout: 20_000 });
+  await shot(page, testInfo, "rejoin after removal refused");
+  expect((await request.get(`${relay}/api/rooms/${room.id}`, { headers: as("sam") })).status()).toBe(404);
+  expect(((await (await request.get(`${backend}/api/chats`, { headers })).json()) as { chats: unknown[] }).chats.length).toBe(chatsBefore);
+  // Kim's group never heard Sam join again.
+  expect((await eventsSeen(request, room.id, key)).filter((e) => e.kind === "joined")).toHaveLength(1);
 });
 
 test("a new group can start with people only: the panel opens with a link, Kim joins, and nobody's crew answers", async ({ page, request }, testInfo) => {
