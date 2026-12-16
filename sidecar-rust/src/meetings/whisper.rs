@@ -4,7 +4,7 @@
 
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Whisper small, 5-bit: good enough for meetings in most languages and quick on a laptop CPU.
@@ -131,8 +131,23 @@ async fn download() -> Result<(), String> {
     std::fs::rename(&part, &dest).map_err(|e| e.to_string())
 }
 
+/// How to listen. Meetings use the default: any language, long audio.
+#[derive(Debug, Clone, Default)]
+pub struct Hints {
+    /// Two-letter language code; `None` lets whisper guess (slower and shakier on short clips).
+    pub language: Option<String>,
+    /// Words to spell the person's way (names, jargon), given to whisper as its prompt.
+    pub vocabulary: Option<String>,
+    /// A short dictation: one pass, no carry-over between windows.
+    pub short: bool,
+}
+
 /// Speech in 16 kHz mono samples, with timings. Blocking: run it off the async threads.
 pub fn transcribe(samples: &[f32], on_progress: impl FnMut(i32) + 'static) -> Result<Vec<Segment>, String> {
+    transcribe_with(samples, &Hints::default(), on_progress)
+}
+
+pub fn transcribe_with(samples: &[f32], hints: &Hints, on_progress: impl FnMut(i32) + 'static) -> Result<Vec<Segment>, String> {
     // under half a second of near silence: nothing to hear (Whisper invents words on silence)
     if samples.len() < 8_000 || samples.iter().all(|s| s.abs() < 0.001) {
         return Ok(Vec::new());
@@ -141,7 +156,7 @@ pub fn transcribe(samples: &[f32], on_progress: impl FnMut(i32) + 'static) -> Re
         let end_ms = samples.len() as i64 * 1000 / super::wav::RATE as i64;
         return Ok(vec![Segment { start_ms: 0, end_ms, text }]);
     }
-    let segments = run_whisper(samples, on_progress)?;
+    let segments = run_whisper(samples, hints, on_progress)?;
     Ok(segments.into_iter().filter(|s| !(is_silence_guess(&s.text) && quiet(samples, s))).collect())
 }
 
@@ -179,16 +194,40 @@ fn quiet(samples: &[f32], seg: &Segment) -> bool {
     rms < 0.01
 }
 
-fn run_whisper(samples: &[f32], on_progress: impl FnMut(i32) + 'static) -> Result<Vec<Segment>, String> {
-    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+/// The loaded model, kept between runs: loading takes about a second, which a
+/// dictation shouldn't pay each time (Hex keeps its model warm the same way).
+static CONTEXT: Mutex<Option<Arc<whisper_rs::WhisperContext>>> = Mutex::new(None);
+
+/// Load the model now, if it's downloaded, so the next transcription starts at once.
+/// Blocking: run it off the async threads.
+pub fn warm() -> Result<Arc<whisper_rs::WhisperContext>, String> {
+    use whisper_rs::{WhisperContext, WhisperContextParameters};
+    let mut slot = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ctx) = slot.as_ref() {
+        return Ok(ctx.clone());
+    }
     // keeps whisper.cpp's chatter off stdout; safe to call every time
     whisper_rs::install_logging_hooks();
-    let path = model_path();
-    let ctx = WhisperContext::new_with_params(&path, WhisperContextParameters::default())
+    let ctx = WhisperContext::new_with_params(model_path(), WhisperContextParameters::default())
+        .map(Arc::new)
         .map_err(|e| format!("Couldn't load the transcription model: {e}"))?;
+    *slot = Some(ctx.clone());
+    Ok(ctx)
+}
+
+fn run_whisper(samples: &[f32], hints: &Hints, on_progress: impl FnMut(i32) + 'static) -> Result<Vec<Segment>, String> {
+    use whisper_rs::{FullParams, SamplingStrategy};
+    let ctx = warm()?;
     let mut state = ctx.create_state().map_err(|e| e.to_string())?;
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_language(Some("auto"));
+    params.set_language(Some(hints.language.as_deref().unwrap_or("auto")));
+    if let Some(words) = hints.vocabulary.as_deref().filter(|w| !w.trim().is_empty()) {
+        params.set_initial_prompt(words);
+    }
+    if hints.short {
+        params.set_no_context(true);
+        params.set_suppress_nst(true);
+    }
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_special(false);

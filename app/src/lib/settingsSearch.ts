@@ -58,6 +58,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   ],
   voice: [
     { label: "Spoken language", keywords: "dictation voice speech talk microphone mic language" },
+    { label: "Word fixes", keywords: "dictation words names spelling corrections replace vocabulary" },
     { label: "Voice glow", keywords: "dictation glow light rainbow microphone" },
   ],
   connectors: [

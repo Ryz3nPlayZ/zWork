@@ -209,7 +209,7 @@ export function ModelPicker() {
         className={cn(MENU_TRIGGER, "min-w-0 shrink", open && "bg-ink/5 text-ink")}
       >
         <span className="max-w-[200px] truncate text-ink">{displayName}</span>
-        <span className="hidden text-ink-faint [@container(min-width:440px)]:inline">{effortLabel}</span>
+        <span className="hidden text-ink-muted [@container(min-width:440px)]:inline">{effortLabel}</span>
         <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform", open && "rotate-180")} />
       </button>
 

@@ -902,7 +902,8 @@ export function ChatInput({
         return;
       }
     }
-    if (voice.listening && (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey))) {
+    // While the model writes, Enter waits for the words rather than sending without them.
+    if ((voice.listening || voice.writing) && (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey))) {
       e.preventDefault();
       voice.stop();
       return;
@@ -1105,29 +1106,60 @@ export function ChatInput({
     </div>
   );
 
-  const micButton = canDictate &&
-    (voice.listening ? (
-      <button
-        type="button"
-        title="Stop listening (Esc). The text stays here to review."
-        onClick={voice.stop}
-        className="press ring-focus inline-flex h-8 items-center rounded-full bg-ink px-3 text-[12.5px] font-medium text-paper hover:bg-ink/90"
-      >
-        Done
-      </button>
-    ) : (
-      <IconButton
-        icon={<Mic className="h-4 w-4" />}
-        label="Dictate"
-        tooltipSide="top"
-        variant="ghost"
-        size="md"
-        onClick={() => {
-          voice.start();
-          areaRef.current?.focus();
-        }}
-      />
-    ));
+  // Hold to talk, or tap to start and stop (Hex's push-to-talk). The press is
+  // handled on pointerdown; the click that follows it is skipped, so only the
+  // keyboard toggles through onClick.
+  const toggleMic = () => {
+    if (voice.listening) return voice.stop();
+    voice.start();
+    areaRef.current?.focus();
+  };
+  const pointerPress = useRef(false);
+  const micPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || voice.writing) return;
+    e.preventDefault(); // keep the caret in the composer
+    pointerPress.current = true;
+    const wasListening = voice.listening;
+    const at = performance.now();
+    toggleMic();
+    const stop = voice.stop;
+    window.addEventListener(
+      "pointerup",
+      () => {
+        if (!wasListening && performance.now() - at >= HOLD_TO_TALK_MS) stop();
+        setTimeout(() => (pointerPress.current = false));
+      },
+      { once: true },
+    );
+  };
+  const micButton = canDictate && (
+    <span
+      className="inline-flex"
+      onPointerDown={micPointerDown}
+      onClick={() => {
+        if (!pointerPress.current && !voice.writing) toggleMic();
+      }}
+    >
+      {voice.listening || voice.writing ? (
+        <button
+          type="button"
+          disabled={voice.writing}
+          title={voice.writing ? undefined : "Stop listening (Esc). The text stays here to review."}
+          className="press ring-focus inline-flex h-8 items-center rounded-full bg-ink px-3 text-[12.5px] font-medium text-paper hover:bg-ink/90 disabled:bg-paper-sunken disabled:text-ink-muted"
+        >
+          {voice.writing ? "Writing…" : "Done"}
+        </button>
+      ) : (
+        <IconButton
+          icon={<Mic className="h-4 w-4" />}
+          label="Dictate: hold to talk, or tap to start and stop"
+          tooltipSide="top"
+          variant="ghost"
+          size="md"
+        />
+      )}
+    </span>
+  );
 
   // Idle send button.
   const sendButton = (
@@ -1475,10 +1507,33 @@ export function ChatInput({
       />
     </div>
     </ComposerGlow>
+    {voice.preparing && (
+      <div role="status" className="mt-2 flex items-center gap-2 px-1 text-[12.5px] text-ink-muted">
+        <span className="min-w-0 flex-1">
+          {voice.preparing.download.error
+            ? "The speech model didn't download. Check your connection, then try the mic again."
+            : `Getting dictation ready to work offline: downloading the speech model, 190 MB, once.${
+                voice.preparing.download.total
+                  ? ` ${Math.floor((voice.preparing.download.done / voice.preparing.download.total) * 100)}% done.`
+                  : ""
+              }`}
+        </span>
+        <button
+          type="button"
+          aria-label="Dismiss"
+          onClick={voice.dismissPreparing}
+          className="press ring-focus shrink-0 rounded-md p-1 text-ink-faint hover:bg-state-hover hover:text-ink"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    )}
     {voice.blocked && (
       <div role="alert" className="mt-2 flex items-center gap-2 px-1 text-[12.5px] text-ink-muted">
         <span className="min-w-0 flex-1">
-          {voice.blocked === "mic"
+          {voice.blocked === "failed"
+            ? "zWork couldn't turn that into text. Try again."
+            : voice.blocked === "mic"
             ? IS_WEB
               ? "zWork can't hear you. Allow the microphone for this site in your browser."
               : isWindows()
@@ -1488,7 +1543,7 @@ export function ChatInput({
               ? "Online speech recognition is off. Turn it on in Windows Settings to dictate."
               : "Speech recognition is off for zWork. Turn it on in System Settings."}
         </span>
-        {!IS_WEB && (
+        {!IS_WEB && voice.blocked !== "failed" && (
           <button
             type="button"
             onClick={() => void openPrivacyPane(voice.blocked === "mic" ? "microphone" : "speech_recognition")}
@@ -1510,6 +1565,9 @@ export function ChatInput({
     </>
   );
 }
+
+/** A press on the mic at least this long is hold-to-talk: letting go stops. */
+const HOLD_TO_TALK_MS = 300;
 
 async function openPrivacyPane(pane: string) {
   const { invoke } = await import("@tauri-apps/api/core");

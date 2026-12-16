@@ -148,6 +148,7 @@ mod logs_report;
 mod error_reports;
 mod mail;
 mod meetings;
+mod dictation;
 mod notes;
 mod widgets;
 mod today;
@@ -369,6 +370,13 @@ async fn run() {
         .route("/api/meetings/:meeting_id/audio", post(meetings::audio_handler))
         .route("/api/meetings/:meeting_id/stop", post(meetings::stop_handler))
         .route("/api/meetings/:meeting_id/process", post(meetings::process_handler))
+        .route("/api/dictation/status", get(dictation::status_handler))
+        .route("/api/dictation/warm", post(dictation::warm_handler))
+        // a long dictation is a few MB of audio; axum's default cap is 2 MB (about a minute)
+        .route(
+            "/api/dictation/transcribe",
+            post(dictation::transcribe_handler).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/api/widgets", get(widgets::list_handler))
         .route("/api/widgets/:widget_id", axum::routing::delete(widgets::delete_handler))
         .route("/api/widgets/:widget_id/page", get(widgets::page_handler))

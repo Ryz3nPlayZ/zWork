@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMicrophone } from "voice-glow";
+import { api, IS_WEB, type SpeechModel } from "./api";
+import { cleanDictation, savedWordFixes } from "./dictationText";
 import { IS_TAURI, isWindows } from "./platform";
 
 type HostEvent = ({ kind: "partial" | "final"; text: string } | { kind: "error"; code: string } | { kind: "end" }) & {
@@ -88,6 +90,108 @@ export class WindowsSpeech {
   }
 }
 
+/** 16 kHz mono 16-bit samples, what the speech model takes. */
+export function toPcm16(chunks: Float32Array[], rate: number): Int16Array {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Float32Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.length;
+  }
+  const step = rate / 16000;
+  const out = new Int16Array(Math.floor((total - 1) / step) + (total ? 1 : 0));
+  for (let k = 0; k < out.length; k++) {
+    const pos = k * step;
+    const i = Math.floor(pos);
+    const v = all[i] + ((all[i + 1] ?? all[i]) - all[i]) * (pos - i);
+    out[k] = Math.max(-1, Math.min(1, v)) * 0x7fff;
+  }
+  return out;
+}
+
+/**
+ * On the computer, the speech model meetings use turns the recording into
+ * text when you stop: offline, and better at names and punctuation than the
+ * browser's recognizer. Same shape as the browser recognizer.
+ */
+export class LocalSpeech {
+  continuous = true;
+  interimResults = true;
+  lang = "";
+  onresult: ((e: { results: { transcript: string }[][] }) => void) | null = null;
+  onerror: ((e: { error: string }) => void) | null = null;
+  onend: (() => void) | null = null;
+  /** Recording is over and the model is writing it down. */
+  onwriting: (() => void) | null = null;
+  private chunks: Float32Array[] = [];
+  private stream: MediaStream | null = null;
+  private ctx: AudioContext | null = null;
+  private stopped = false;
+  private aborted = false;
+  private ended = false;
+
+  start() {
+    void (async () => {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+        });
+      } catch (e: any) {
+        this.onerror?.({ error: e?.name === "NotAllowedError" || e?.name === "SecurityError" ? "not-allowed" : "audio-capture" });
+        return this.end();
+      }
+      if (this.stopped) return this.finish();
+      const ctx = (this.ctx = new AudioContext());
+      const node = ctx.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = (e) => this.chunks.push(e.inputBuffer.getChannelData(0).slice());
+      ctx.createMediaStreamSource(this.stream).connect(node);
+      // A ScriptProcessor only runs while connected to an output; it writes silence.
+      node.connect(ctx.destination);
+    })();
+  }
+
+  stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    // Still waiting for the mic: start() finishes once it has it.
+    if (this.stream) void this.finish();
+  }
+
+  abort() {
+    this.aborted = true;
+    this.stop();
+  }
+
+  private async finish() {
+    const rate = this.ctx?.sampleRate ?? 16000;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    void this.ctx?.close();
+    const pcm = toPcm16(this.chunks, rate);
+    this.chunks = [];
+    // Under a quarter second is a slip of the finger, not speech.
+    if (this.aborted || pcm.length < 4000) return this.end();
+    this.onwriting?.();
+    const fixes = savedWordFixes();
+    try {
+      const words = fixes.map((f) => f.meant).filter(Boolean).join(", ");
+      const r = await api.transcribeDictation(pcm.buffer as ArrayBuffer, this.lang, words);
+      const text = r.ok ? cleanDictation(r.text ?? "", fixes, this.lang) : "";
+      if (!r.ok) this.onerror?.({ error: "failed" });
+      else if (text && !this.aborted) this.onresult?.({ results: [[{ transcript: text }]] });
+    } catch {
+      this.onerror?.({ error: "failed" });
+    }
+    this.end();
+  }
+
+  private end() {
+    if (this.ended) return;
+    this.ended = true;
+    this.onend?.();
+  }
+}
+
 // The Web Speech API has no lib.dom types; WebKit only ships the prefixed name.
 const SpeechCtor: any =
   typeof window !== "undefined"
@@ -97,8 +201,9 @@ const SpeechCtor: any =
       (window as any).webkitSpeechRecognition
     : null;
 
-/** False only in older browsers; the mic button is hidden there. */
-export const dictationSupported = !!SpeechCtor;
+/** False only in older browsers; the mic button is hidden there. The
+ *  desktop app always has the local speech model. */
+export const dictationSupported = !IS_WEB || !!SpeechCtor;
 
 /** The language you speak when dictating; empty = the computer's language. */
 export const DICTATION_LANG_KEY = "zwork.dictation.lang";
@@ -111,8 +216,9 @@ export function dictationLang(): string {
   }
 }
 
-/** "mic" = microphone blocked; "speech" = speech recognition turned off for the app. */
-export type DictationBlock = "mic" | "speech" | null;
+/** "mic" = microphone blocked; "speech" = speech recognition turned off for
+ *  the app; "failed" = the speech model couldn't write it down. */
+export type DictationBlock = "mic" | "speech" | "failed" | null;
 
 /**
  * Speech-to-text into the composer. Words land in the text as they are heard
@@ -122,6 +228,10 @@ export type DictationBlock = "mic" | "speech" | null;
 export function useDictation(getText: () => string, setText: (text: string) => void) {
   const [listening, setListening] = useState(false);
   const [blocked, setBlocked] = useState<DictationBlock>(null);
+  const [writing, setWriting] = useState(false);
+  // The speech model while it downloads, shown when nothing else can listen meanwhile.
+  const [preparing, setPreparing] = useState<SpeechModel | null>(null);
+  const localReady = useRef(false);
   const recRef = useRef<any>(null);
   const mic = useMicrophone();
   const audio = useRef<AudioContext | null>(null);
@@ -164,11 +274,48 @@ export function useDictation(getText: () => string, setText: (text: string) => v
     return Math.min(1, Math.max(rms * 10, heard));
   };
 
+  useEffect(() => {
+    if (IS_WEB) return;
+    api.dictationStatus().then(
+      (s) => (localReady.current = s.ready),
+      () => {},
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!preparing) return;
+    const t = setInterval(() => {
+      api.dictationStatus().then((s) => {
+        localReady.current = s.ready;
+        setPreparing(s.ready ? null : s);
+      }, () => {});
+    }, 1000);
+    return () => clearInterval(t);
+  }, [!!preparing]);
+
   // Must run inside the click (or key) handler: the mic needs a user gesture.
   const start = () => {
-    if (!SpeechCtor || recRef.current) return;
+    if (recRef.current) return;
     setBlocked(null);
-    const rec = new SpeechCtor();
+    const local = !IS_WEB && localReady.current;
+    if (!IS_WEB && !local) {
+      // Fetches the model once (shared with meetings); the browser's
+      // recognizer, where there is one, listens in the meantime.
+      void api.warmDictation().catch(() => {});
+      if (!SpeechCtor) {
+        setPreparing((p) => p ?? { ready: false, bytes: 0, download: { active: true, done: 0, total: 0, error: null } });
+        return;
+      }
+    }
+    const rec = local ? new LocalSpeech() : new SpeechCtor();
+    if (local) {
+      void api.warmDictation().catch(() => {}); // load the model while you talk
+      rec.onwriting = () => {
+        setListening(false);
+        setWriting(true);
+        mic.stop();
+      };
+    }
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = dictationLang();
@@ -185,10 +332,12 @@ export function useDictation(getText: () => string, setText: (text: string) => v
       // "no-speech" and "aborted" just end quietly.
       if (e.error === "not-allowed") setBlocked("mic");
       else if (e.error === "service-not-allowed") setBlocked("speech");
+      else if (e.error === "failed") setBlocked("failed");
     };
     rec.onend = () => {
       recRef.current = null;
       setListening(false);
+      setWriting(false);
       mic.stop();
     };
     recRef.current = rec;
@@ -212,5 +361,15 @@ export function useDictation(getText: () => string, setText: (text: string) => v
     [],
   );
 
-  return { listening, blocked, level, start, stop, dismissBlocked: () => setBlocked(null) };
+  return {
+    listening,
+    writing,
+    preparing,
+    blocked,
+    level,
+    start,
+    stop,
+    dismissBlocked: () => setBlocked(null),
+    dismissPreparing: () => setPreparing(null),
+  };
 }
