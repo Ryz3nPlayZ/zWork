@@ -835,7 +835,13 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::
     Json(chat).into_response()
 }
 
-pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
+#[derive(Deserialize)]
+pub struct GetChatQuery {
+    /// Only messages from this index on (a group chat's poll already has the rest).
+    from: Option<usize>,
+}
+
+pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>) -> impl IntoResponse {
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -845,8 +851,14 @@ pub async fn get_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
         _ => chatstore::get(&chat_id),
     };
     match chat {
-        Some(chat) => {
+        Some(mut chat) => {
+            // Past the end means messages were removed: send them all so the app starts over.
+            let from = q.from.filter(|&f| f <= chat.messages.len()).unwrap_or(0);
+            let count = chat.messages.len();
+            chat.messages.drain(..from);
             let mut body = json!(chat);
+            body["from"] = json!(from);
+            body["count"] = json!(count);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());

@@ -1129,19 +1129,27 @@ function startGroupPoll(id: string) {
   if (groupPolls.has(id)) return;
   groupPolls.add(id);
   void (async () => {
+    let resync = false;
     try {
       for (;;) {
-        const full = await api.getChat(id);
+        const held = (useApp.getState().chats[id]?.messages ?? []).filter((m) => !m.id.startsWith("tmp_"));
+        // Only the last held message can still change (the reply being written), so ask from there on.
+        const from = resync ? 0 : Math.max(0, held.length - 1);
+        const full = await api.getChat(id, from);
+        // The first message sent must be the one asked from; anything else means the chat changed under us.
+        resync = !!full.from && full.messages[0]?.id !== held[full.from]?.id;
+        if (resync) continue;
         const keep = (useApp.getState().chats[id]?.messages ?? []).filter((m) => m.id.startsWith("tmp_"));
         useApp.setState((s) => {
           const c = s.chats[id];
           if (!c) return s;
           // Messages that haven't changed keep their object, so their bubbles don't draw again every poll.
           const before = new Map(c.messages.map((m) => [m.id, m]));
-          const rows = rowsToMessages(full.messages, true).map((r) => {
+          const head = c.messages.filter((m) => !m.id.startsWith("tmp_")).slice(0, full.from ?? 0);
+          const rows = [...head, ...rowsToMessages(full.messages, true).map((r) => {
             const old = before.get(r.id);
             return old && JSON.stringify(old) === JSON.stringify(r) ? old : r;
-          });
+          })];
           // A message still being saved stays at the end until the server has its row.
           const pending = keep.filter((k) => !rows.some((r) => r.role === "user" && r.content === k.content));
           return {

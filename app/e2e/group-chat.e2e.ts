@@ -80,6 +80,12 @@ test("start a group chat, one member answers, @name picks who", async ({ page, r
 });
 
 test("you can type ahead while a member replies; answers come in order", async ({ page, request }, testInfo) => {
+  // THE-209: while answers come in, the app asks only for the newest messages, not the whole chat.
+  const froms: number[] = [];
+  page.on("request", (r) => {
+    const m = /\/api\/chats\/[^/?]+\?from=(\d+)$/.exec(r.url());
+    if (m) froms.push(Number(m[1]));
+  });
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
   await send(page, "[e2e:slow] @Orla count for me");
@@ -97,6 +103,20 @@ test("you can type ahead while a member replies; answers come in order", async (
   const text = await page.locator("main").innerText();
   expect(text.indexOf("part40.")).toBeLessThan(text.indexOf("Maxine Ops here."));
   expect(text.indexOf("Maxine Ops here.")).toBeLessThan(text.indexOf("Orla Notes here."));
+  expect(Math.max(0, ...froms)).toBeGreaterThan(0);
+  // Every message shows exactly once after the partial fetches.
+  await expect(page.getByTestId("group-thread").getByText("[e2e:who] @Maxine you too")).toHaveCount(1);
+  await expect(page.getByTestId("group-thread").getByText("Maxine Ops here.")).toHaveCount(1);
+
+  // The backend sends the tail from `from`, and everything when `from` is past the end.
+  const { id } = await newestGroup(request);
+  const all = await (await request.get(`${backend()}/api/chats/${id}`, { headers: headers() })).json();
+  const tail = await (await request.get(`${backend()}/api/chats/${id}?from=2`, { headers: headers() })).json();
+  expect(tail.from).toBe(2);
+  expect(tail.messages.map((m: { id: string }) => m.id)).toEqual(all.messages.slice(2).map((m: { id: string }) => m.id));
+  const past = await (await request.get(`${backend()}/api/chats/${id}?from=999`, { headers: headers() })).json();
+  expect(past.from).toBe(0);
+  expect(past.messages.length).toBe(all.messages.length);
 });
 
 test("Stop ends the reply being written and the message waiting still gets its answer", async ({ page, request }, testInfo) => {
