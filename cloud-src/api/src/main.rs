@@ -329,6 +329,7 @@ fn plan_rank(plan: &str) -> u8 {
 
 const DEEPSEEK_FLASH: &str = "deepseek/deepseek-v4.1-flash:floor";
 const DEEPSEEK_1017: &str = "deepseek/deepseek-v4.1-flash-1017:floor";
+const DEEPSEEK_1214: &str = "deepseek/deepseek-v4.1-flash-1214:floor";
 const MIMO_PRO: &str = "xiaomi/mimo-v2.6-pro:floor";
 const GEMINI_FLASH: &str = "google/gemini-3.8-flash:floor";
 const GPT_SOL: &str = "openai/gpt-6.2-sol:floor";
@@ -414,7 +415,7 @@ fn nvidia_provider(gw: &GatewayConfig, openrouter: &GatewayProvider) -> GatewayP
 /// show up, to `Escalated` when the run struggles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    /// GLM Flash, then the DeepSeek Flashes: the default for everything.
+    /// DeepSeek V4.1 Flash 1214, then GLM Flash and 1017: the default for everything.
     Flash,
     /// Gemini Flash: runs with images in them.
     Vision,
@@ -462,7 +463,7 @@ impl Route {
     /// OpenRouter ids to try, preferred first; later ones are failover.
     fn candidates(self) -> &'static [&'static str] {
         match self {
-            Route::Flash => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
+            Route::Flash => &[DEEPSEEK_1214, GLM_FLASH, DEEPSEEK_1017],
             Route::Vision => &[GEMINI_FLASH, MIMO_PRO],
             Route::Escalated => &[MIMO_PRO, DEEPSEEK_FLASH],
             Route::AbLuna => &[GPT_LUNA, DEEPSEEK_FLASH],
@@ -470,7 +471,7 @@ impl Route {
             Route::AbGlm => &[GLM_FLASH, DEEPSEEK_FLASH],
             Route::Apex => &[GPT_SOL],
             // The paid fallback; `route_models` puts the free models first.
-            Route::Free => &[GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH],
+            Route::Free => &[DEEPSEEK_1214, GLM_FLASH, DEEPSEEK_1017],
         }
     }
 }
@@ -3009,6 +3010,7 @@ fn estimate_cost(model: &str, input: Option<i64>, output: Option<i64>) -> Option
         "z-ai/glm-5.3-flash" => (0.075, 0.25),
         "deepseek/deepseek-v4.1-flash" => (0.0348, 0.1392),
         "deepseek/deepseek-v4.1-flash-1017" => (0.15, 0.6),
+        "deepseek/deepseek-v4.1-flash-1214" => (0.30, 1.20),
         "xiaomi/mimo-v2.6-pro" => (0.435, 0.87),
         "z-ai/glm-5.3" => (0.5625, 2.5),
         "google/gemini-3.8-flash" => (0.375, 1.875),
@@ -9495,7 +9497,7 @@ mod router_tests {
         // spent free quota never fails the request.
         assert_eq!(Route::parse("free"), Some(Route::Free));
         assert_eq!(Route::Free.candidates(), Route::Flash.candidates());
-        assert_eq!(Route::Flash.candidates(), [GLM_FLASH, DEEPSEEK_1017, DEEPSEEK_FLASH]);
+        assert_eq!(Route::Flash.candidates(), [DEEPSEEK_1214, GLM_FLASH, DEEPSEEK_1017]);
         assert_eq!(Route::AbHaiku.candidates()[0], CLAUDE_HAIKU);
         assert_eq!(Route::Escalated.candidates()[0], MIMO_PRO);
         assert_eq!(Route::Vision.candidates()[0], GEMINI_FLASH);

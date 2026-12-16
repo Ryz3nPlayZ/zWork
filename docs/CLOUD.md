@@ -76,7 +76,7 @@ only moves up, with one exception: the hand-back below.
 
 | Route | Model | When |
 |---|---|---|
-| `flash` | `z-ai/glm-5.3-flash`, then `deepseek/deepseek-v4.1-flash-1017`, then `deepseek/deepseek-v4.1-flash` | the default |
+| `flash` | `deepseek/deepseek-v4.1-flash-1214`, then `z-ai/glm-5.3-flash`, then `deepseek/deepseek-v4.1-flash-1017` | the default |
 | `free` | `nvidia/nemotron-3-ultra-550b-a55b:free`, then `meta/muse-ember-1.1:free`, then `google/gemma-4-31b-it:free`, then the three `flash` models | instead of `flash` for signed-in free-plan users, unless `ROUTER_FREE_MODELS=0` or the user has used `ROUTER_FREE_PER_USER_DAILY` free calls today |
 | `vision` | `google/gemini-3.8-flash` | only with `ROUTER_VISION_FOR_IMAGES=1`: a new image in the latest messages |
 | `escalated` | `xiaomi/mimo-v2.6-pro` | see below |
