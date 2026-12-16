@@ -287,7 +287,7 @@ async fn run() {
         .route("/api/composio/catalog", get(server::composio_catalog))
         .route("/api/ollama/models", post(server::ollama_models))
         .route("/api/ollama/pull", post(server::ollama_pull))
-        .route("/api/memory", get(server::get_memory).put(server::put_memory))
+        .route("/api/memory", get(server::get_memory).post(server::add_memory).put(server::update_memory).delete(server::delete_memory))
         .route("/api/user-md", get(server::get_user_md).put(server::put_user_md))
         .route("/api/telemetry/event", post(server::telemetry_event))
         .route("/api/activity-logs", get(server::activity_logs))

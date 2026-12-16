@@ -679,6 +679,8 @@ pub struct SettingsPatch {
     pub telemetry_enabled: Option<bool>,
     pub error_reports_enabled: Option<bool>,
     pub learn_from_runs: Option<bool>,
+    /// Settings → Memory: remember between chats.
+    pub memory_enabled: Option<bool>,
     pub privacy_mask: Option<bool>,
     pub telegram_chat_id: Option<String>,
     /// Synced from the cloud session (`CloudUser.tier`) by the desktop app.
@@ -728,6 +730,9 @@ pub async fn put_settings(Json(patch): Json<SettingsPatch>) -> impl IntoResponse
     if let Some(on) = patch.learn_from_runs {
         s.learn_from_runs = on;
     }
+    if let Some(on) = patch.memory_enabled {
+        s.memory_off = !on;
+    }
     if let Some(on) = patch.privacy_mask {
         s.privacy_mask = on;
     }
@@ -773,7 +778,7 @@ pub struct SettingsPublic {
     pub monthly_limit_usd: f64,
     /// The name zWork calls the user right now (profile, onboarding, or OS user).
     pub display_name: String,
-    /// `memory::ENABLED`: the UI hides its memory screens when false.
+    /// Remember between chats (Settings → Memory). Off: nothing is read or saved.
     pub memory_enabled: bool,
 }
 
@@ -1906,26 +1911,56 @@ pub struct TelegramSendBody {
     pub text: String,
 }
 
+/// Settings → Memory: everything zWork remembers, newest first, and where the files are.
 pub async fn get_memory() -> impl IntoResponse {
-    // The agent reads `memories/MEMORY.md`, so the UI must too — otherwise
-    // edits land in a file the agent never consults. Fall back to the legacy
-    // `memory.md` for users upgrading from the Python backend.
-    let path = crate::paths::memory_md_path();
-    let content = std::fs::read_to_string(&path)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| std::fs::read_to_string(crate::paths::memory_path()).unwrap_or_default());
-    Json(json!({ "content": content }))
+    let entries = tokio::task::spawn_blocking(crate::memory::store::all).await.unwrap_or_default();
+    Json(json!({
+        "enabled": crate::memory::enabled(),
+        "folder": crate::memory::store::dir().display().to_string(),
+        "entries": entries,
+    }))
 }
 
-pub async fn put_memory(Json(body): Json<ContentBody>) -> impl IntoResponse {
-    // Write to `memories/MEMORY.md` — the file the agent actually loads.
-    let p = crate::paths::memory_md_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
+#[derive(Deserialize)]
+pub struct MemoryBody {
+    #[serde(default)]
+    pub id: String,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub kind: Option<String>,
+}
+
+fn memory_result(r: Result<crate::memory::store::Entry, String>) -> axum::response::Response {
+    match r {
+        Ok(e) => Json(json!({ "entry": e })).into_response(),
+        Err(e) => (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
-    let _ = std::fs::write(&p, &body.content);
-    Json(json!({ "ok": true }))
+}
+
+/// Add a memory by hand.
+pub async fn add_memory(Json(b): Json<MemoryBody>) -> impl IntoResponse {
+    let kind = b.kind.unwrap_or_default();
+    let kind = if kind.trim().is_empty() { "fact".to_string() } else { kind };
+    memory_result(crate::memory::store::create(&b.title.unwrap_or_default(), &b.body.unwrap_or_default(), &kind, "you"))
+}
+
+/// Change a memory's title, text or kind.
+pub async fn update_memory(Json(b): Json<MemoryBody>) -> impl IntoResponse {
+    memory_result(crate::memory::store::update(&b.id, b.title.as_deref(), b.body.as_deref(), b.kind.as_deref()))
+}
+
+/// Forget one memory (`?id=`), or everything when no id is given.
+pub async fn delete_memory(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    match q.get("id").map(|s| s.as_str()) {
+        Some(id) if crate::memory::store::delete(id) => Json(json!({ "ok": true })).into_response(),
+        Some(_) => (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": "No such memory." }))).into_response(),
+        None => match crate::memory::store::delete_all() {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        },
+    }
 }
 
 pub async fn get_user_md() -> impl IntoResponse {
@@ -2165,7 +2200,7 @@ pub async fn get_project_memory(Path(project_id): Path<String>) -> impl IntoResp
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("project_memory.md");
     // Empty content hides the project page's "What zWork remembers" panel.
-    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
+    let content = if crate::memory::enabled() { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 
@@ -2182,7 +2217,7 @@ pub async fn put_project_memory(
 pub async fn get_project_timeline(Path(project_id): Path<String>) -> impl IntoResponse {
     let dir = crate::paths::project_dir(&project_id);
     let p = dir.join("timeline.md");
-    let content = if crate::memory::ENABLED { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
+    let content = if crate::memory::enabled() { std::fs::read_to_string(&p).unwrap_or_default() } else { String::new() };
     Json(json!({ "content": content }))
 }
 

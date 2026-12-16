@@ -102,7 +102,7 @@ fn one_line(text: &str) -> String {
 
 /// The request without the user's saved keys, key-shaped text or a password
 /// typed after the word: notes outlive the chat.
-fn scrub(text: &str) -> String {
+pub(crate) fn scrub(text: &str) -> String {
     use std::sync::OnceLock;
     static SAID: OnceLock<regex::Regex> = OnceLock::new();
     let secrets: Vec<String> = crate::settings::load().api_keys.into_values().collect();
