@@ -49,6 +49,8 @@ for (const dark of [false, true]) {
       await request.post(`${backend}/api/memory`, { headers, data: { title: "Dana runs the Lisbon office", body: "Dana Reyes, ops lead.", kind: "person" } });
 
       await openMemory(page);
+      // The page really is in the theme under test (a dark pass that renders light checks nothing).
+      await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
       const toggle = page.getByRole("switch", { name: "Remember things between chats" });
       await expect(toggle).toHaveAttribute("aria-checked", "true");
       await expect(page.getByText(MEMORY_NOTE)).toBeVisible();
@@ -93,6 +95,20 @@ for (const dark of [false, true]) {
         .poll(async () => (await (await request.get(`${backend}/api/settings`, { headers })).json()).memory_enabled)
         .toBe(false);
       await expect(page.getByText(/^Off\. zWork won't save anything new/)).toBeVisible();
+      // The switch is still visible when off: its border is at least 3:1 against the card it sits on.
+      const offContrast = await toggle.evaluate((el) => {
+        const parse = (c: string) => (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+        const lum = (c: number[]) => {
+          const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        let bg = el.parentElement;
+        while (bg && /rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(bg).backgroundColor)) bg = bg.parentElement;
+        const a = lum(parse(getComputedStyle(el).borderTopColor));
+        const b = lum(parse(getComputedStyle(bg ?? document.body).backgroundColor));
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      });
+      expect(offContrast).toBeGreaterThanOrEqual(3);
 
       // A short window: the list and the switch still fit, nothing scrolls sideways.
       await page.setViewportSize({ width: 900, height: 560 });

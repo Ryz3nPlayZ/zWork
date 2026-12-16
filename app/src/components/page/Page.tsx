@@ -294,13 +294,15 @@ export function Switch({
       }}
       className={cn(
         "press ring-focus relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50",
-        checked ? "border-transparent bg-accent" : "border-line bg-paper-sunken",
+        // Off state: ink-soft border and knob, so the control reads at 3:1 or
+        // more on every surface in every theme (line and ink-faint didn't).
+        checked ? "border-transparent bg-accent" : "border-ink-soft bg-paper-sunken",
       )}
     >
       <span
         className={cn(
           "pointer-events-none h-3 w-3 rounded-full shadow-sm transition-transform",
-          checked ? "translate-x-[15px] bg-paper" : "translate-x-[2px] bg-ink-faint",
+          checked ? "translate-x-[15px] bg-paper" : "translate-x-[2px] bg-ink-soft",
         )}
       />
     </button>
