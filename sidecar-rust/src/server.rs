@@ -3543,7 +3543,13 @@ fn store_result(r: Result<serde_json::Value, String>) -> axum::response::Respons
 }
 
 pub async fn skills_store_shelf() -> impl IntoResponse {
-    Json(crate::skills_store::office_shelf())
+    Json(crate::skills_store::shelf())
+}
+
+pub async fn skills_store_browse(
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    store_result(crate::skills_store::browse(q.get("category").map(String::as_str).unwrap_or("popular")).await)
 }
 
 pub async fn skills_store_pack_progress() -> impl IntoResponse {
