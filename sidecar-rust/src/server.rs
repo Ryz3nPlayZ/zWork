@@ -842,6 +842,8 @@ pub struct GetChatQuery {
 }
 
 pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>) -> impl IntoResponse {
+    // Read before the chat: a member no longer marked as replying has already saved their last words.
+    let replying = crate::crewgroup::replying(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -863,7 +865,7 @@ pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
             // Group chat: which members are replying now (the app shows it and keeps asking).
-            body["replying"] = json!(crate::crewgroup::replying(&chat_id));
+            body["replying"] = json!(replying);
             body["group_busy"] = json!(crate::crewgroup::busy(&chat_id));
             // Where in the live stream the saved text ends (-1: before the first
             // event): the app follows the run after that, so no piece is lost or shown twice.

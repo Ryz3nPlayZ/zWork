@@ -119,6 +119,19 @@ test("you can type ahead while a member replies; answers come in order", async (
   expect(past.messages.length).toBe(all.messages.length);
 });
 
+test("a reply keeps filling in after you type below it", async ({ page, request }) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[0], NAMES[1]]);
+  await send(page, "[e2e:slow] @Orla count for me");
+  const thread = page.getByTestId("group-thread");
+  await expect(thread.getByText(/part3\./).first()).toBeVisible({ timeout: 30_000 });
+  // Typed while Orla's reply is half written: her row is no longer the last one, and must still update.
+  await send(page, "[e2e:who] @Maxine you too");
+  await expect(thread.getByText(/part40\./).first()).toBeVisible({ timeout: 30_000 });
+  await expect(thread.getByText("Maxine Ops here.")).toBeVisible({ timeout: 40_000 });
+  await idle(request);
+});
+
 test("Stop ends the reply being written and the message waiting still gets its answer", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);

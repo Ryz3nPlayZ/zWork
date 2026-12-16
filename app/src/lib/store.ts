@@ -1130,11 +1130,12 @@ function startGroupPoll(id: string) {
   groupPolls.add(id);
   void (async () => {
     let resync = false;
+    let liveFrom = Infinity;
     try {
       for (;;) {
         const held = (useApp.getState().chats[id]?.messages ?? []).filter((m) => !m.id.startsWith("tmp_"));
-        // Only the last held message can still change (the reply being written), so ask from there on.
-        const from = resync ? 0 : Math.max(0, held.length - 1);
+        // Rows still being written (a member replying last time) can change, and so can the last one; ask from the earliest.
+        const from = resync ? 0 : Math.max(0, Math.min(held.length - 1, liveFrom));
         const full = await api.getChat(id, from);
         // The first message sent must be the one asked from; anything else means the chat changed under us.
         resync = !!full.from && full.messages[0]?.id !== held[full.from]?.id;
@@ -1167,6 +1168,14 @@ function startGroupPoll(id: string) {
             },
           };
         });
+        // The reply of each member still writing is that member's last row; the next ask starts at the earliest.
+        const rowsNow = (useApp.getState().chats[id]?.messages ?? []).filter((m) => !m.id.startsWith("tmp_"));
+        liveFrom = Infinity;
+        const waiting = new Set(full.replying ?? []);
+        for (let i = rowsNow.length - 1; i >= 0 && waiting.size; i--) {
+          const m = rowsNow[i];
+          if (m.role === "assistant" && waiting.delete(m.speaker ?? "")) liveFrom = i;
+        }
         const st = useApp.getState();
         // A shared chat stays followed while it's open: other people write without us sending.
         const following = !!st.rooms[id] && st.activeChatId === id;
