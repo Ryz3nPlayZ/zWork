@@ -201,37 +201,89 @@ fn cipher(key: &str) -> Option<XChaCha20Poly1305> {
     XChaCha20Poly1305::new_from_slice(&B64.decode(key).ok()?).ok()
 }
 
-/// What's sealed: the text and, for a crew's reply, the crew member's name.
+/// What's sealed: the text and, for a crew's reply, the crew member's name. A
+/// change to the group (someone joined, a rename) also carries `event`; an app
+/// from before events shows `body`, which says the same in words.
 #[derive(Serialize, Deserialize)]
 struct Sealed {
     body: String,
     crew: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event: Option<Event>,
+}
+
+/// A change to the group, shown as a line in the thread ("Kim joined").
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Event {
+    /// joined, left, renamed, added, removed_crew or removed.
+    pub kind: String,
+    /// The new name, the crew member's name, or the removed person's name.
+    #[serde(default)]
+    pub value: String,
+    /// For `removed`: the removed person's cloud user id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+}
+
+impl Event {
+    pub fn new(kind: &str, value: &str) -> Event {
+        Event { kind: kind.into(), value: value.into(), user: String::new() }
+    }
+}
+
+/// The thread line for an event: "Kim joined", "You added Researcher". `me` is our cloud id.
+pub fn event_line(who: &str, ev: &Event, me: &str) -> String {
+    let what = match ev.kind.as_str() {
+        "joined" => "joined".to_string(),
+        "left" => "left".to_string(),
+        "renamed" => format!("renamed the group to \u{201c}{}\u{201d}", ev.value),
+        "added" => format!("added {}", ev.value),
+        "removed_crew" => format!("removed {}", ev.value),
+        "removed" if !me.is_empty() && ev.user == me => "removed you".to_string(),
+        "removed" => format!("removed {}", ev.value),
+        _ => "changed the group".to_string(),
+    };
+    format!("{who} {what}").trim().to_string()
 }
 
 /// `{"v":1,"n":<24-byte nonce>,"c":<ciphertext>}`, both base64url. `v` lets the key change later.
 pub fn seal(key: &str, body: &str, crew: Option<&str>) -> Option<String> {
+    seal_sealed(key, &Sealed { body: body.into(), crew: crew.map(Into::into), event: None })
+}
+
+fn seal_event(key: &str, ev: &Event) -> Option<String> {
+    seal_sealed(key, &Sealed { body: event_line("", ev, ""), crew: None, event: Some(ev.clone()) })
+}
+
+fn seal_sealed(key: &str, s: &Sealed) -> Option<String> {
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-    let plain = serde_json::to_vec(&Sealed { body: body.into(), crew: crew.map(Into::into) }).ok()?;
+    let plain = serde_json::to_vec(s).ok()?;
     let sealed = cipher(key)?.encrypt(&nonce, plain.as_slice()).ok()?;
     Some(json!({ "v": 1, "n": B64.encode(nonce), "c": B64.encode(sealed) }).to_string())
 }
 
 /// The text and crew name in a sealed body, or None if it doesn't open.
+#[cfg(test)]
 pub fn open(key: &str, sealed: &str) -> Option<(String, Option<String>)> {
+    open_sealed(key, sealed).map(|s| (s.body, s.crew))
+}
+
+fn open_sealed(key: &str, sealed: &str) -> Option<Sealed> {
     let env: Value = serde_json::from_str(sealed).ok()?;
     let nonce = B64.decode(env["n"].as_str()?).ok()?;
     if env["v"] != 1 || nonce.len() != 24 {
         return None;
     }
     let plain = cipher(key)?.decrypt(XNonce::from_slice(&nonce), B64.decode(env["c"].as_str()?).ok()?.as_slice()).ok()?;
-    let s: Sealed = serde_json::from_slice(&plain).ok()?;
-    Some((s.body, s.crew))
+    serde_json::from_slice(&plain).ok()
 }
 
 /// A room message as it reads here: opened, or the "couldn't be opened" line.
 fn opened(key: &str, m: &RoomMessage) -> RoomMessage {
-    let (body, crew_name) = open(key, &m.body).unwrap_or_else(|| (UNREADABLE.into(), None));
-    RoomMessage { body, crew_name, ..m.clone() }
+    match open_sealed(key, &m.body) {
+        Some(s) => RoomMessage { body: s.body, crew_name: s.crew, event: s.event, ..m.clone() },
+        None => RoomMessage { body: UNREADABLE.into(), crew_name: None, event: None, ..m.clone() },
+    }
 }
 
 /// `(code, key)` from an invite link: the key is in the `#k=` part.
@@ -298,6 +350,9 @@ pub struct RoomMessage {
     pub crew_name: Option<String>,
     pub client_id: String,
     pub body: String,
+    /// Set once opened, for a change to the group.
+    #[serde(skip)]
+    pub event: Option<Event>,
 }
 
 /// How a room message lands here: None when it's our own, already in the chat.
@@ -423,6 +478,19 @@ fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomM
         }
         link.after = m.id;
         let m = &opened(&link.key, m);
+        if let Some(ev) = &m.event {
+            if m.author_id == link.me && link.seen.contains(&m.client_id) {
+                continue; // ours, already a line here
+            }
+            let who = if m.author_id == link.me { "You" } else if m.author_name.trim().is_empty() { "Someone" } else { m.author_name.trim() };
+            if ev.kind == "renamed" && !ev.value.trim().is_empty() {
+                chatstore::rename(&link.chat_id, &clip_title(&ev.value));
+            }
+            if let Some(row) = add_row(&link.chat_id, "system", &event_line(who, ev, &link.me), String::new()) {
+                link.seen.insert(row.id);
+            }
+            continue;
+        }
         let Some((role, speaker)) = incoming_row(m, &link.me, &link.seen) else { continue };
         let from_person = role == "user" && !speaker.is_empty();
         if let Some(row) = add_row(&link.chat_id, role, &m.body, speaker) {
@@ -432,6 +500,34 @@ fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomM
             }
         }
     }
+}
+
+fn clip_title(s: &str) -> String {
+    s.trim().chars().take(200).collect()
+}
+
+pub fn is_shared(chat_id: &str) -> bool {
+    load_links().iter().any(|l| l.chat_id == chat_id)
+}
+
+/// Tell the room about a change made here. `row_id` is its line in our thread, so
+/// its echo isn't added twice. Best effort: a group that misses it still works.
+async fn announce_with(cloud: &Cloud, link: &mut Link, row_id: &str, ev: &Event) {
+    let Some(sealed) = seal_event(&link.key, ev) else { return };
+    link.seen.insert(row_id.to_string());
+    let body = json!({ "client_id": row_id, "body": sealed });
+    if let Err(e) = cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
+        tracing::warn!("could not tell the group about a change: {e:?}");
+    }
+}
+
+/// `announce_with` for a shared chat, from outside a sync: takes the gate. Does nothing for a chat that isn't shared.
+pub async fn announce(chat_id: String, row_id: String, ev: Event) {
+    let Ok(cloud) = Cloud::from_settings() else { return };
+    let _g = gate().lock().await;
+    let Some(mut link) = load_links().into_iter().find(|l| l.chat_id == chat_id) else { return };
+    announce_with(&cloud, &mut link, &row_id, &ev).await;
+    update_link(&link);
 }
 
 /// Up: post what we said here that the room hasn't got. Ok, Failed (try again later, in order) or Gone.
@@ -738,6 +834,14 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
     update_link(&link);
     // The history arrives now, not on the next tick.
     sync_link(cloud, link).await;
+    let ev = Event::new("joined", "");
+    if let (Some(row), Some(mut link)) = (
+        add_row(&chat.id, "system", &event_line("You", &ev, ""), String::new()),
+        load_links().into_iter().find(|l| l.chat_id == chat.id),
+    ) {
+        announce_with(cloud, &mut link, &row.id, &ev).await;
+        update_link(&link);
+    }
     Json(json!({ "chat_id": chat.id, "room": v["room"] })).into_response()
 }
 
@@ -762,17 +866,63 @@ pub async fn list() -> Response {
 /// `POST /api/rooms/:chat_id/leave`. The chat stays here, no longer shared.
 pub async fn leave(Path(chat_id): Path<String>) -> Response {
     let cloud = cloud!();
+    leave_with(&cloud, &chat_id).await
+}
+
+pub async fn leave_with(cloud: &Cloud, chat_id: &str) -> Response {
     let _g = gate().lock().await;
-    let Some(link) = load_links().into_iter().find(|l| l.chat_id == chat_id) else {
+    let Some(mut link) = load_links().into_iter().find(|l| l.chat_id == chat_id) else {
         return error(StatusCode::NOT_FOUND, "This chat isn't shared.");
     };
+    // Say goodbye while still in the room; our own line goes in once we're out.
+    announce_with(cloud, &mut link, &uuid::Uuid::new_v4().to_string(), &Event::new("left", "")).await;
     match cloud.call(reqwest::Method::DELETE, &format!("/{}/members/me", link.room_id), None).await {
         Ok(_) | Err(CloudError::Refused(404, _)) => {
-            drop_link(&chat_id);
+            drop_link(chat_id);
+            add_row(chat_id, "system", "You left the group. Earlier messages stay on this computer.", String::new());
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => cloud_error(e),
     }
+}
+
+#[derive(Deserialize)]
+pub struct RemoveBody {
+    user_id: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// `POST /api/rooms/:chat_id/remove {user_id, name}`: the group's owner takes someone out.
+pub async fn remove(Path(chat_id): Path<String>, Json(b): Json<RemoveBody>) -> Response {
+    let cloud = cloud!();
+    remove_with(&cloud, &chat_id, &b.user_id, &b.name).await
+}
+
+pub async fn remove_with(cloud: &Cloud, chat_id: &str, user_id: &str, name: &str) -> Response {
+    let user_id = user_id.trim();
+    if user_id.is_empty() || user_id == "me" {
+        return error(StatusCode::BAD_REQUEST, "Choose who to remove.");
+    }
+    let _g = gate().lock().await;
+    let Some(mut link) = load_links().into_iter().find(|l| l.chat_id == chat_id) else {
+        return error(StatusCode::NOT_FOUND, "This chat isn't shared.");
+    };
+    if user_id == link.me {
+        return error(StatusCode::BAD_REQUEST, "To leave the group yourself, use Leave group.");
+    }
+    match cloud.call(reqwest::Method::DELETE, &format!("/{}/members/{user_id}", link.room_id), None).await {
+        Ok(_) => {}
+        Err(CloudError::Refused(403, _)) => return error(StatusCode::FORBIDDEN, "Only the person who started the group can remove people."),
+        Err(e) => return cloud_error(e),
+    }
+    let name = if name.trim().is_empty() { "someone" } else { name.trim() };
+    let ev = Event { kind: "removed".into(), value: name.into(), user: user_id.into() };
+    if let Some(row) = add_row(chat_id, "system", &event_line("You", &ev, &link.me), String::new()) {
+        announce_with(cloud, &mut link, &row.id, &ev).await;
+        update_link(&link);
+    }
+    Json(json!({ "ok": true })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -809,6 +959,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/api/rooms/share", post(share))
         .route("/api/rooms/join", post(join))
         .route("/api/rooms/:chat_id/leave", post(leave))
+        .route("/api/rooms/:chat_id/remove", post(remove))
         .route("/api/rooms/:chat_id/send", post(send))
 }
 
@@ -868,7 +1019,7 @@ mod tests {
     }
 
     fn rm(author: &str, name: &str, crew: Option<&str>, client: &str) -> RoomMessage {
-        RoomMessage { id: 1, author_id: author.into(), author_name: name.into(), crew_name: crew.map(str::to_string), client_id: client.into(), body: "x".into() }
+        RoomMessage { id: 1, author_id: author.into(), author_name: name.into(), crew_name: crew.map(str::to_string), client_id: client.into(), body: "x".into(), event: None }
     }
 
     #[test]
@@ -896,6 +1047,24 @@ mod tests {
         assert_eq!(incoming_row(&rm("kim", "Kim", None, "mine"), "me", &seen), Some(("user", "room:Kim".into())));
         assert_eq!(incoming_row(&rm("kim", "Kim", Some("Bo"), "k1"), "me", &seen), Some(("assistant", "room:Bo (Kim's crew)".into())));
         assert_eq!(incoming_row(&rm("kim", " ", None, "k2"), "me", &seen), Some(("user", "room:Someone".into())));
+    }
+
+    #[test]
+    fn group_changes_read_as_lines_and_old_apps_still_get_words() {
+        let removed = Event { kind: "removed".into(), value: "Kim".into(), user: "k".into() };
+        assert_eq!(event_line("Kim", &Event::new("joined", ""), "s"), "Kim joined");
+        assert_eq!(event_line("You", &Event::new("added", "Researcher"), ""), "You added Researcher");
+        assert_eq!(event_line("Sam", &Event::new("removed_crew", "Max"), "k"), "Sam removed Max");
+        assert_eq!(event_line("Sam", &removed, "s"), "Sam removed Kim");
+        assert_eq!(event_line("Sam", &removed, "k"), "Sam removed you");
+        assert_eq!(event_line("Kim", &Event::new("left", ""), "s"), "Kim left");
+        // An app from before events reads the body as a message from that person.
+        let key = new_key();
+        let sealed = seal_event(&key, &Event::new("renamed", "Trip")).unwrap();
+        assert_eq!(open(&key, &sealed), Some(("renamed the group to \u{201c}Trip\u{201d}".into(), None)));
+        assert_eq!(opened(&key, &RoomMessage { body: sealed, ..rm("k", "Kim", None, "c") }).event, Some(Event::new("renamed", "Trip")));
+        // A plain message has no event.
+        assert_eq!(opened(&key, &RoomMessage { body: seal(&key, "hi", None).unwrap(), ..rm("k", "Kim", None, "c") }).event, None);
     }
 
     #[test]
@@ -1036,7 +1205,10 @@ mod tests {
         let chat = chatstore::get(&chat_id).unwrap();
         assert_eq!(chat.title, "Trip");
         let got: Vec<(&str, String, &str)> = chat.messages.iter().map(|m| (m.role.as_str(), chatstore::content_to_text(&m.content), m.speaker.as_str())).collect();
-        assert_eq!(got, vec![("user", "welcome".into(), "room:Sam"), ("assistant", "hi kim".into(), "room:Ada (Sam's crew)")]);
+        assert_eq!(got, vec![("user", "welcome".into(), "room:Sam"), ("assistant", "hi kim".into(), "room:Ada (Sam's crew)"), ("system", "You joined".into(), "")]);
+        // The others hear that Kim joined, sealed like any message.
+        let joined = state.lock().unwrap().messages[2].clone();
+        assert_eq!(open(&key, joined["body"].as_str().unwrap()), Some(("joined".into(), None)));
 
         // Joining again with the same link opens the same chat.
         let again = join_with(&cloud, &link).await;
@@ -1051,41 +1223,52 @@ mod tests {
         let link = load_links().into_iter().next().unwrap();
         assert_eq!(sync_link(&cloud, link).await, Synced::Ok);
         let room = state.lock().unwrap().messages.clone();
-        assert_eq!(room.len(), 3);
-        assert!(room[2]["crew_name"].is_null() && !room[2]["body"].as_str().unwrap().contains("thanks"));
-        assert_eq!(open(&key, room[2]["body"].as_str().unwrap()), Some(("thanks!".into(), None)));
-        assert_eq!(chatstore::get(&chat_id).unwrap().messages.len(), 3);
+        assert_eq!(room.len(), 4);
+        assert!(room[3]["crew_name"].is_null() && !room[3]["body"].as_str().unwrap().contains("thanks"));
+        assert_eq!(open(&key, room[3]["body"].as_str().unwrap()), Some(("thanks!".into(), None)));
+        assert_eq!(chatstore::get(&chat_id).unwrap().messages.len(), 4);
 
         // Sam answers; it arrives on the next round.
-        sam(4, "see you", None);
+        sam(5, "see you", None);
         sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
         let last = chatstore::get(&chat_id).unwrap().messages.last().cloned().unwrap();
         assert_eq!((chatstore::content_to_text(&last.content), last.speaker), ("see you".into(), "room:Sam".into()));
 
         // Sam again, while we listen: it comes over the stream, with no fetch.
-        sam(5, "on my way", None);
+        sam(6, "on my way", None);
         let fetches = state.lock().unwrap().fetches;
-        let mut since = 3;
+        let mut since = 4;
         assert!(listen(&cloud, &mut since).await);
         assert_eq!(state.lock().unwrap().fetches, fetches);
         let texts = |id: &str| chatstore::get(id).unwrap().messages.iter().map(|m| chatstore::content_to_text(&m.content)).collect::<Vec<_>>();
         assert_eq!(texts(&chat_id).last().map(String::as_str), Some("on my way"));
-        assert_eq!(texts(&chat_id).len(), 5, "the replayed id 4 isn't added twice");
-        assert_eq!(since, 5);
+        assert_eq!(texts(&chat_id).len(), 6, "the replayed id 5 isn't added twice");
+        assert_eq!(since, 6);
 
         // Reconnecting asks only for what came after the last one we got.
-        sam(6, "missed it?", None);
+        sam(7, "missed it?", None);
         assert!(listen(&cloud, &mut since).await);
-        assert_eq!(state.lock().unwrap().streams, vec![3, 5]);
-        assert_eq!(texts(&chat_id)[4..], ["on my way".to_string(), "missed it?".to_string()]);
+        assert_eq!(state.lock().unwrap().streams, vec![4, 6]);
+        assert_eq!(texts(&chat_id)[5..], ["on my way".to_string(), "missed it?".to_string()]);
         assert_eq!(state.lock().unwrap().fetches, fetches);
 
         // One sealed with another key: it says so in place, and the thread goes on.
         let other = new_key();
-        state.lock().unwrap().messages.push(json!({ "id": 7, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x7", "body": seal(&other, "?", None).unwrap() }));
-        sam(8, "still here", None);
+        state.lock().unwrap().messages.push(json!({ "id": 8, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": "x8", "body": seal(&other, "?", None).unwrap() }));
+        sam(9, "still here", None);
         sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
-        assert_eq!(texts(&chat_id)[6..], [UNREADABLE.to_string(), "still here".to_string()]);
+        assert_eq!(texts(&chat_id)[7..], [UNREADABLE.to_string(), "still here".to_string()]);
+
+        // Sam renames the group and adds a crew member: lines in the thread, and the new name here too.
+        for (id, ev) in [(10, Event::new("renamed", "Road trip")), (11, Event::new("added", "Researcher"))] {
+            let m = json!({ "id": id, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": format!("x{id}"), "body": seal_event(&key, &ev).unwrap() });
+            state.lock().unwrap().messages.push(m);
+        }
+        sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
+        let chat = chatstore::get(&chat_id).unwrap();
+        assert_eq!(chat.title, "Road trip");
+        let tail: Vec<(&str, String)> = chat.messages[9..].iter().map(|m| (m.role.as_str(), chatstore::content_to_text(&m.content))).collect();
+        assert_eq!(tail, vec![("system", "Sam renamed the group to \u{201c}Road trip\u{201d}".into()), ("system", "Sam added Researcher".into())]);
 
         // The key never went to the relay.
         let received = state.lock().unwrap().received.clone();

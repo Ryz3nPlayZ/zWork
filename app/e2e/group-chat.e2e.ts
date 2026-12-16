@@ -184,22 +184,32 @@ test("members can be added and removed after the chat starts", async ({ page, re
   await expect(sheet.getByText("1 of 4")).toBeVisible();
   await shot(page, testInfo, "members");
   await sheet.getByRole("button", { name: "Done" }).click();
-  // The thread says who joined and left, and the group answers with who is left.
-  await expect(page.getByTestId("group-thread").getByText("Orla Notes joined")).toBeVisible();
-  await expect(page.getByTestId("group-thread").getByText("Maxine Ops left")).toBeVisible();
+  // The thread says who you added and removed, and the group answers with who is left.
+  await expect(page.getByTestId("group-thread").getByText("You added Orla Notes")).toBeVisible();
+  await expect(page.getByTestId("group-thread").getByText("You removed Maxine Ops")).toBeVisible();
   await send(page, "[e2e:who] hello");
   await expect(page.getByTestId("group-thread").getByText("Orla Notes here.")).toBeVisible({ timeout: 30_000 });
   await idle(request);
   expect((await newestGroup(request)).crew_ids).toHaveLength(1);
 });
 
-test("the group can be renamed from its header", async ({ page }) => {
+test("the group is renamed in its group panel, and the thread says so", async ({ page }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
-  await page.getByTitle("Rename chat").click();
-  await page.getByRole("textbox").first().fill("Weekend planning");
-  await page.getByRole("textbox").first().press("Enter");
-  await expect(page.getByRole("heading", { name: "Weekend planning" }).or(page.getByText("Weekend planning").first())).toBeVisible();
+  // The name in the header opens the group panel, where the name lives with everything else about the group.
+  await page.getByRole("button", { name: /^Group info:/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Group members" });
+  const name = sheet.getByRole("textbox", { name: "Group name" });
+  // Blank isn't a name: nothing to save.
+  await name.fill("   ");
+  await expect(sheet.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await name.fill("Weekend planning");
+  await name.press("Enter");
+  await expect(sheet.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("button", { name: "Group info: Weekend planning" })).toBeVisible();
+  await expect(page.getByTestId("group-thread").getByText("You renamed the group to “Weekend planning”")).toHaveCount(1);
+  await shot(page, testInfo, "renamed");
 });
 
 test("a regenerated group reply is answered again in turn", async ({ page, request }) => {

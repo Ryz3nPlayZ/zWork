@@ -921,23 +921,41 @@ pub async fn patch_chat(
     Path(chat_id): Path<String>,
     Json(req): Json<PatchChatRequest>,
 ) -> impl IntoResponse {
-    let _lock = chatstore::chat_lock();
-    let mut chat = match chatstore::get(&chat_id) {
-        Some(c) => c,
-        None => return Json(json!({ "error": "Chat not found" })),
+    let shared = crate::rooms::is_shared(&chat_id);
+    let mut renamed = None;
+    let chat = {
+        let _lock = chatstore::chat_lock();
+        let mut chat = match chatstore::get(&chat_id) {
+            Some(c) => c,
+            None => return Json(json!({ "error": "Chat not found" })),
+        };
+
+        if let Some(ref title) = req.title {
+            if *title != chat.title && !title.trim().is_empty() && (shared || !chat.crew_ids.is_empty()) {
+                renamed = Some(title.trim().to_string());
+            }
+            chat.title = title.clone();
+        }
+        if let Some(ref proj) = req.project_id {
+            chat.project_id = proj.clone();
+        }
+        if let Some(crew_id) = req.crew_id {
+            chat.crew_id = crew_id;
+        }
+
+        chatstore::save(&chat);
+        chat
     };
-    
-    if let Some(ref title) = req.title {
-        chat.title = title.clone();
+    // A group's new name is a line in its thread, and reaches the people in it.
+    if let Some(title) = renamed {
+        let ev = crate::rooms::Event::new("renamed", &title);
+        if let Some(row) = chatstore::append_message(&chat_id, "system", json!(crate::rooms::event_line("You", &ev, ""))) {
+            if shared {
+                tokio::spawn(crate::rooms::announce(chat_id.clone(), row.id, ev));
+            }
+        }
+        return Json(json!(chatstore::get(&chat_id).unwrap_or(chat)));
     }
-    if let Some(ref proj) = req.project_id {
-        chat.project_id = proj.clone();
-    }
-    if let Some(crew_id) = req.crew_id {
-        chat.crew_id = crew_id;
-    }
-    
-    chatstore::save(&chat);
     Json(json!(chat))
 }
 

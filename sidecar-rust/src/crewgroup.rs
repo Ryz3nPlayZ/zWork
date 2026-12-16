@@ -283,12 +283,13 @@ pub fn added(ids: &[String], crew_id: &str) -> Result<Vec<String>, String> {
     Ok(ids.iter().cloned().chain(std::iter::once(crew_id.to_string())).collect())
 }
 
-/// The members after removing `crew_id`, or what to tell the user.
-pub fn removed(ids: &[String], crew_id: &str) -> Result<Vec<String>, String> {
+/// The members after removing `crew_id`, or what to tell the user. A group shared
+/// with people can go down to no crew: the people are still in it.
+pub fn removed(ids: &[String], crew_id: &str, shared: bool) -> Result<Vec<String>, String> {
     if !ids.iter().any(|i| i == crew_id) {
         return Err("That member isn't in this group.".into());
     }
-    if ids.len() == 1 {
+    if ids.len() == 1 && !shared {
         return Err("A group chat needs at least one member. Add someone else first, or delete the chat.".into());
     }
     Ok(ids.iter().filter(|i| *i != crew_id).cloned().collect())
@@ -298,25 +299,40 @@ fn name_of(crew_id: &str) -> String {
     crate::crewstore::get(crew_id).map_or_else(|| "A member".to_string(), |m| m.name)
 }
 
-/// Add a member and note it in the thread ("Sam joined").
+/// A crew group, or a group shared with people (which may have no crew).
+fn group(chat_id: &str) -> Result<(crate::chatstore::Chat, bool), String> {
+    let shared = crate::rooms::is_shared(chat_id);
+    let chat = crate::chatstore::get(chat_id).filter(|c| shared || !c.crew_ids.is_empty()).ok_or("This isn't a group chat.")?;
+    Ok((chat, shared))
+}
+
+/// Note a change in the thread ("You added Max") and, in a shared group, tell the people in it.
+fn note_change(chat_id: &str, shared: bool, ev: crate::rooms::Event) {
+    let Some(row) = crate::chatstore::append_message(chat_id, "system", json!(crate::rooms::event_line("You", &ev, ""))) else { return };
+    if shared {
+        tokio::spawn(crate::rooms::announce(chat_id.to_string(), row.id, ev));
+    }
+}
+
+/// Add a member and note it in the thread ("You added Sam").
 pub fn add_member(chat_id: &str, crew_id: &str) -> Result<crate::chatstore::Chat, String> {
-    let chat = crate::chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty()).ok_or("This isn't a group chat.")?;
+    let (chat, shared) = group(chat_id)?;
     if crate::crewstore::get(crew_id).is_none() {
         return Err("That crew member no longer exists.".into());
     }
     let ids = added(&chat.crew_ids, crew_id)?;
     let chat = crate::chatstore::set_members(chat_id, ids).ok_or("Chat not found")?;
-    crate::chatstore::append_message(chat_id, "system", json!(format!("{} joined", name_of(crew_id))));
+    note_change(chat_id, shared, crate::rooms::Event::new("added", &name_of(crew_id)));
     Ok(crate::chatstore::get(chat_id).unwrap_or(chat))
 }
 
-/// Remove a member and note it in the thread ("Max left").
+/// Remove a member and note it in the thread ("You removed Max").
 pub fn remove_member(chat_id: &str, crew_id: &str) -> Result<crate::chatstore::Chat, String> {
-    let chat = crate::chatstore::get(chat_id).filter(|c| !c.crew_ids.is_empty()).ok_or("This isn't a group chat.")?;
-    let ids = removed(&chat.crew_ids, crew_id)?;
+    let (chat, shared) = group(chat_id)?;
+    let ids = removed(&chat.crew_ids, crew_id, shared)?;
     let name = name_of(crew_id);
     let chat = crate::chatstore::set_members(chat_id, ids).ok_or("Chat not found")?;
-    crate::chatstore::append_message(chat_id, "system", json!(format!("{name} left")));
+    note_change(chat_id, shared, crate::rooms::Event::new("removed_crew", &name));
     Ok(crate::chatstore::get(chat_id).unwrap_or(chat))
 }
 
@@ -670,10 +686,11 @@ mod tests {
         assert!(added(&ids, "a").unwrap_err().contains("already"));
         let full: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
         assert!(added(&full, "e").unwrap_err().contains("up to 4"));
-        assert_eq!(removed(&ids, "a").unwrap(), vec!["b"]);
-        assert!(removed(&ids, "z").is_err());
+        assert_eq!(removed(&ids, "a", false).unwrap(), vec!["b"]);
+        assert!(removed(&ids, "z", false).is_err());
         let one: Vec<String> = vec!["a".into()];
-        assert!(removed(&one, "a").unwrap_err().contains("at least one member"));
+        assert!(removed(&one, "a", false).unwrap_err().contains("at least one member"));
+        assert_eq!(removed(&one, "a", true).unwrap(), Vec::<String>::new(), "a group shared with people can drop its last crew member");
     }
 
     #[test]

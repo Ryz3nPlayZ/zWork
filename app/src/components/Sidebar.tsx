@@ -47,7 +47,7 @@ import { nativeVibrancySupported, useTranslucencyPref } from "../lib/translucenc
 import { Logo } from "./Logo";
 import { IconButton } from "./IconButton";
 import { CrewAvatar } from "./crew/CrewAvatar";
-import { memberInk, plainPreview } from "./crew/groupChat";
+import { memberInk, plainPreview, ROOM_PREFIX, roomMember } from "./crew/groupChat";
 import { useResolvedTheme } from "../lib/theme";
 import { friendlyPath } from "./ProjectView";
 import { useApp, bucketFor, type ChatBucket } from "../lib/store";
@@ -702,9 +702,13 @@ function ProjectPane({ project }: { project: Project }) {
 /** A group chat's row: the members' stacked avatars, the title and "Max: the latest words". */
 function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map<string, CrewMember> }) {
   const theme = useResolvedTheme();
-  const members = (chat.crew_ids ?? []).flatMap((id) => crewById.get(id) ?? []);
+  const room = useApp((s) => s.rooms[chat.id]);
+  // The other people first, then the crew, like the chat's header.
+  const people = (room?.room?.members ?? []).filter((p) => p.user_id !== room?.me).map((p) => roomMember(ROOM_PREFIX + p.name));
+  const members = [...people, ...(chat.crew_ids ?? []).flatMap((id) => crewById.get(id) ?? [])];
   const shown = members.slice(0, 3);
-  const speaker = chat.last_speaker ? crewById.get(chat.last_speaker) : undefined;
+  const last = chat.last_speaker ?? "";
+  const speaker = last.startsWith(ROOM_PREFIX) ? roomMember(last) : last ? crewById.get(last) : undefined;
   const text = plainPreview(chat.last_preview || chat.preview || "");
   const who = chat.last_speaker === "" ? "You" : speaker?.name.split(/\s+/)[0];
   const sidebar = useMemo(() => getComputedStyle(document.documentElement).getPropertyValue("--paper-sidebar").trim(), [theme]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -733,6 +737,7 @@ function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map
 function ChatList({ chats, showProjectTag = false }: { chats: ApiChatSummary[]; showProjectTag?: boolean }) {
   const crew = useApp((s) => s.crew);
   const crewById = useMemo(() => new Map(crew.map((m) => [m.id, m])), [crew]);
+  const rooms = useApp((s) => s.rooms);
   const projects = useApp((s) => s.projects);
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const active = useApp((s) => s.activeChatId);
@@ -773,7 +778,7 @@ function ChatList({ chats, showProjectTag = false }: { chats: ApiChatSummary[]; 
                 isActive && "font-semibold text-ink",
               )}
             >
-              {c.crew_ids?.length ? (
+              {c.crew_ids?.length || rooms[c.id] ? (
                 <GroupRowLabel chat={c} crewById={crewById} />
               ) : (
                 <>

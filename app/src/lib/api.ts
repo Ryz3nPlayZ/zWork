@@ -1644,7 +1644,8 @@ export const api = {
     localFetch("/api/chats", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ crew_ids: crewIds }),
+      // A group of people only has no crew names to title it with yet.
+      body: JSON.stringify(crewIds.length ? { crew_ids: crewIds } : { title: "Group chat" }),
     }).then((r) => j<ApiChat>(r)),
 
   /** Sends a message in a group chat: saved at once, answered in turn. */
@@ -1662,6 +1663,8 @@ export const api = {
   /** Joins with a pasted invite link (or its code); the chat is made here. */
   joinRoom: (code: string) => roomCall<{ chat_id?: string }>("/join", { code }),
   leaveRoom: (chatId: string) => roomCall<{ ok?: boolean }>(`/${chatId}/leave`, {}),
+  /** The group's owner takes someone out of a shared chat. */
+  removeRoomPerson: (chatId: string, userId: string, name: string) => roomCall<{ ok?: boolean }>(`/${chatId}/remove`, { user_id: userId, name }),
   /** Says something in a shared chat; your crew answers as in any group chat. */
   roomSend: (chatId: string, text: string) => roomCall<{ message?: ApiMessage }>(`/${chatId}/send`, { text }),
 

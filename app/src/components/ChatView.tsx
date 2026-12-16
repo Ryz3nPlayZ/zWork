@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pencil, Check, X, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ChevronRight, NotebookPen, History, Gauge } from "lucide-react";
+import { Pencil, Check, X, UserPlus, AlertCircle, Settings as SettingsIcon, RefreshCcw, Download, ChevronDown, ChevronRight, NotebookPen, History, Gauge } from "lucide-react";
 import { GlideGroup } from "./Glide";
 import { useApp } from "../lib/store";
 
@@ -112,7 +112,13 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
       ? "permission"
       : "default";
 
-  const [membersOpen, setMembersOpen] = useState(false);
+  const groupSheet = useApp((s) => s.groupSheet);
+  const openGroupSheet = useApp((s) => s.openGroupSheet);
+  // The group panel belongs to one chat; moving to another closes it.
+  useEffect(() => {
+    const open = useApp.getState().groupSheet;
+    if (open && open.chatId !== chat?.id) openGroupSheet(null);
+  }, [chat?.id, openGroupSheet]);
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
@@ -253,7 +259,7 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-faint" aria-hidden />
               </span>
             )}
-            {isGroup && !embedded && chat && <GroupHeaderStrip chatId={chat.id} onOpen={() => setMembersOpen(true)} />}
+            {isGroup && !embedded && chat && <GroupHeaderStrip chatId={chat.id} onOpen={() => openGroupSheet({ chatId: chat.id })} />}
             {crewMember && !embedded && (
               <span data-no-drag title={`Crew member: ${crewMember.name}`} className="inline-flex shrink-0">
                 <CrewAvatar member={crewMember} size={28} />
@@ -285,6 +291,19 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                 </button>
               </div>
             ) : (
+              isGroup && !embedded ? (
+                // A group's name, people and crew all live in its group panel.
+                <button
+                  type="button"
+                  data-no-drag
+                  onClick={() => openGroupSheet({ chatId: chat.id })}
+                  className="press flex min-w-0 items-center rounded-md px-1.5 py-1 hover:bg-state-hover"
+                  title={chat.title}
+                  aria-label={`Group info: ${chat.title}`}
+                >
+                  <span className="truncate text-[13px] font-medium text-ink">{chat.title}</span>
+                </button>
+              ) : (
               <button
                 type="button"
                 onClick={() => {
@@ -298,6 +317,18 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                   {chat.title}
                 </span>
                 <Pencil className="h-3 w-3 opacity-0 text-ink-faint transition-opacity group-hover:opacity-100" />
+              </button>
+              )
+            )}
+            {isGroup && !embedded && (
+              <button
+                type="button"
+                data-no-drag
+                onClick={() => openGroupSheet({ chatId: chat.id, invite: true })}
+                className="press ring-focus inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-paper px-2 py-1 text-[11px] font-medium text-ink transition-colors duration-[140ms] ease-out hover:bg-state-hover"
+              >
+                <UserPlus className="h-3 w-3" aria-hidden />
+                <span>Invite</span>
               </button>
             )}
           </div>
@@ -554,7 +585,10 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </div>
       </div>
-      {membersOpen && chat && isGroup && <GroupMembersSheet chatId={chat.id} onClose={() => setMembersOpen(false)} />}
+      {/* A new group with only people isn't shared until its first link, so Invite opens the panel either way. */}
+      {groupSheet && chat && (isGroup || groupSheet.invite) && groupSheet.chatId === chat.id && (
+        <GroupMembersSheet key={chat.id} chatId={chat.id} startInvite={!!groupSheet.invite} onClose={() => openGroupSheet(null)} />
+      )}
     </div>
   );
 }

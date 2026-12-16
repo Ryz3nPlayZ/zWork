@@ -159,6 +159,7 @@ pub fn create_kind(title: &str, model: &str, project_id: &str, kind: &str) -> Ch
 pub fn list_all() -> Vec<Value> {
     let mut out = Vec::new();
     let dir = chats_dir();
+    let shared: std::collections::HashSet<String> = crate::rooms::load_links().into_iter().map(|l| l.chat_id).collect();
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -181,7 +182,7 @@ pub fn list_all() -> Vec<Value> {
                             .unwrap_or_default();
 
                         // A group chat's row shows whoever spoke last: (speaker crew id or "" for the user, snippet).
-                        let (last_speaker, last_preview) = if crew_ids.as_array().is_some_and(|a| !a.is_empty()) {
+                        let (last_speaker, last_preview) = if crew_ids.as_array().is_some_and(|a| !a.is_empty()) || shared.contains(&id) {
                             last_say(messages.map(|a| a.as_slice()).unwrap_or(&[]))
                         } else {
                             (String::new(), String::new())
@@ -218,7 +219,8 @@ pub fn list_all() -> Vec<Value> {
 /// Build a short (~140 char) plaintext preview for the chat list. Prefers the
 /// most recent user message; falls back to the most recent assistant message.
 /// Used by SearchModal to match against message content, not just titles.
-/// The latest user or assistant message of a group chat as (speaker crew id, or "" for the user; snippet).
+/// The latest user or assistant message of a group chat as (speaker crew id, "room:Kim" for
+/// someone in a shared group, or "" for the user; snippet).
 fn last_say(messages: &[Value]) -> (String, String) {
     for m in messages.iter().rev() {
         let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
@@ -231,7 +233,14 @@ fn last_say(messages: &[Value]) -> (String, String) {
             continue;
         }
         // "" means you wrote it; a reply with no known speaker is "?" so the row never says "You".
-        let speaker = if role == "assistant" { m.get("speaker").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("?").to_string() } else { String::new() };
+        let said = m.get("speaker").and_then(|v| v.as_str()).unwrap_or("");
+        let speaker = if role == "assistant" {
+            if said.is_empty() { "?" } else { said }.to_string()
+        } else if said.starts_with(crate::rooms::SPEAKER_PREFIX) {
+            said.to_string()
+        } else {
+            String::new()
+        };
         let cut: String = text.chars().take(140).collect();
         return (speaker, if text.chars().count() > 140 { format!("{cut}…") } else { cut });
     }
@@ -335,7 +344,6 @@ pub fn delete(chat_id: &str) -> bool {
     }
 }
 
-#[allow(dead_code)]
 pub fn rename(chat_id: &str, title: &str) -> Option<Chat> {
     let _lock = chat_lock();
     let mut c = get(chat_id)?;
@@ -1321,5 +1329,8 @@ mod tests {
         assert_eq!(last_say(&rows), ("max".to_string(), "hey there".to_string()));
         assert_eq!(last_say(&rows[..1]), (String::new(), "hi".to_string()));
         assert_eq!(last_say(&[]), (String::new(), String::new()));
+        // Someone in a shared group: their name, never "You".
+        let kim = vec![serde_json::json!({"role": "user", "speaker": "room:Kim", "content": "sure, connecting git"})];
+        assert_eq!(last_say(&kim), ("room:Kim".to_string(), "sure, connecting git".to_string()));
     }
 }
