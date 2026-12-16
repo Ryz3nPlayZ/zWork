@@ -5227,7 +5227,7 @@ mod tests {
         assert_eq!(disk_text(&shared), "a");
 
         // Opening the chat mid-reply saves the rest first.
-        let res = crate::server::get_chat(axum::extract::Path(shared.chat_id.clone())).await.into_response();
+        let res = crate::server::get_chat(axum::extract::Path(shared.chat_id.clone()), axum::extract::Query(Default::default())).await.into_response();
         let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let chat: Value = serde_json::from_slice(&body).unwrap();
         let row = chat["messages"].as_array().unwrap().iter().find(|m| m["id"] == shared.assistant_row()).unwrap();
@@ -5403,7 +5403,7 @@ mod tests {
         let _home = TempHome::new();
         let run = real_run(true).await;
         let fetch = |id: String| async move {
-            let res = crate::server::get_chat(axum::extract::Path(id)).await.into_response();
+            let res = crate::server::get_chat(axum::extract::Path(id), axum::extract::Query(Default::default())).await.into_response();
             let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
             serde_json::from_slice::<Value>(&body).unwrap()
         };

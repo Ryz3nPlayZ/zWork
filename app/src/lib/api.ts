@@ -121,6 +121,8 @@ export interface ApiChat {
   group_busy?: boolean;
   /** With `running`: the live stream position the saved reply is up to date with (-1: before the first event). */
   live_after?: number;
+  /** Index of the first message sent (asked for with `from`); older ones were left out. */
+  from?: number;
 }
 
 export interface ApiChatSummary {
@@ -1545,9 +1547,9 @@ export const api = {
     return localFetch(base).then((r) => j<{ chats: ApiChatSummary[] }>(r));
   },
 
-  getChat: (id: string) => {
+  getChat: (id: string, from?: number) => {
     const base = IS_WEB ? `/api/web/chats/${id}` : `/api/chats/${id}`;
-    return localFetch(base).then((r) => j<ApiChat>(r));
+    return localFetch(from ? `${base}?from=${from}` : base).then((r) => j<ApiChat>(r));
   },
 
   deleteChat: (id: string) => {
