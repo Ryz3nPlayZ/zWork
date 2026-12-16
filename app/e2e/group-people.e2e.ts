@@ -7,7 +7,7 @@
 // Messages are end-to-end encrypted: the relay only ever gets sealed text, and the key (in the link's #k= part)
 // never reaches it. Kim seals and opens hers here with the same cipher the app uses.
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { randomBytes } from "node:crypto";
+import { createHash, createPublicKey, diffieHellman, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./test";
 import { expectInsideViewport, openApp, removeCrew, send, shot as saveShot, waitForTurnEnd } from "./helpers";
@@ -51,7 +51,35 @@ function seal(key: string, body: string, event?: GroupEvent) {
   const c = xchacha20poly1305(Buffer.from(key, "base64url"), n).encrypt(Buffer.from(JSON.stringify({ body, crew: null, event })));
   return JSON.stringify({ v: 1, n: b64(n), c: b64(c) });
 }
-function openSealed(key: string, sealed: string): { body: string; event?: GroupEvent } | null {
+// After someone is removed or leaves, the group gets a new key. Each person's app has its own key pair for the
+// group (X25519) and puts the public half, `pk`, in what it seals; the new group key goes out in a silent `rekey`
+// message, sealed with the old group key, with the new one wrapped separately for each person still in.
+type Person = { pk: string; secret: KeyObject };
+function keyPair(): Person {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  return { pk: publicKey.export({ format: "jwk" }).x as string, secret: privateKey };
+}
+type Grant = { e: number; to: Record<string, string> };
+type Opened = { body: string; event?: GroupEvent; pk?: string; grant?: Grant };
+function sealAt(key: string, epoch: number, inner: object) {
+  const n = randomBytes(24);
+  const c = xchacha20poly1305(Buffer.from(key, "base64url"), n).encrypt(Buffer.from(JSON.stringify({ crew: null, ...inner })));
+  return JSON.stringify({ v: 1, ...(epoch ? { e: epoch } : {}), n: b64(n), c: b64(c) });
+}
+/** The group key wrapped for `me` by `from` (their pk), for room `roomId` at `epoch`. */
+function unwrap(me: Person, fromPk: string, roomId: string, epoch: number, wrapped: string): string | null {
+  const shared = diffieHellman({ privateKey: me.secret, publicKey: createPublicKey({ key: { kty: "OKP", crv: "X25519", x: fromPk }, format: "jwk" }) });
+  const e = Buffer.alloc(4);
+  e.writeUInt32LE(epoch);
+  const pair = createHash("sha256").update(Buffer.concat([Buffer.from("zwork group key v1\0"), shared, Buffer.from(roomId), e])).digest();
+  const [n, c] = wrapped.split(".");
+  try {
+    return b64(xchacha20poly1305(pair, Buffer.from(n, "base64url")).decrypt(Buffer.from(c, "base64url")));
+  } catch {
+    return null;
+  }
+}
+function openSealed(key: string, sealed: string): Opened | null {
   try {
     const { n, c } = JSON.parse(sealed);
     return JSON.parse(Buffer.from(xchacha20poly1305(Buffer.from(key, "base64url"), Buffer.from(n, "base64url")).decrypt(Buffer.from(c, "base64url"))).toString());
@@ -337,13 +365,13 @@ for (const c of [
     await expect(thread.getByText(`You added ${NAME}`)).toHaveCount(1, { timeout: 10_000 });
     await expect.poll(async () => (await eventsSeen(request, roomId, key)).map((e) => e.kind).filter((k) => k.endsWith("crew") || k === "added"), { timeout: 20_000 }).toEqual(["removed_crew", "added"]);
 
-    // You started the group, so you can take Bo out. The ask says plainly that the key doesn't change yet.
+    // You started the group, so you can take Bo out. The ask says plainly what Bo stops seeing.
     const people = sheet.getByRole("list", { name: "People in this group" });
     await expect(people.getByRole("listitem")).toHaveCount(5);
     await shot(page, testInfo, `panel many people ${tag}`);
     await people.getByRole("button", { name: "Remove Bo" }).click();
     const ask = page.getByRole("alertdialog", { name: "Remove Bo from the group?" }).or(page.getByRole("dialog", { name: "Remove Bo from the group?" }));
-    await expect(ask).toContainText("The group's key doesn't change yet");
+    await expect(ask).toContainText("Bo won't see anything sent here after this.");
     await expectInsideViewport(page, ask, "remove ask");
     await shot(page, testInfo, `remove ask ${tag}`);
     await ask.getByRole("button", { name: "Remove", exact: true }).click();
@@ -367,6 +395,79 @@ for (const c of [
     await shot(page, testInfo, `thread changes ${tag}`);
   });
 }
+
+test("removing someone changes the group's key: the people still in read what's sent next, the removed person can't", async ({ page, request }, testInfo) => {
+  test.setTimeout(120_000);
+  await openApp(page);
+  await page.getByRole("button", { name: "Crew", exact: true }).click();
+  await page.getByRole("button", { name: "New group chat" }).click();
+  const dialog = page.getByRole("dialog", { name: "New group chat" });
+  await dialog.getByRole("checkbox", { name: "Invite people" }).check({ force: true });
+  await dialog.getByRole("button", { name: "Start chat" }).click();
+  const sheet = page.getByRole("dialog", { name: "Group members" });
+  const linkBox = sheet.getByRole("textbox", { name: "Invite link" });
+  await expect(linkBox).toHaveValue(/#k=/);
+  const link = await linkBox.inputValue();
+  const key0 = keyOf(link);
+  await sheet.getByRole("button", { name: "Done" }).click();
+
+  // Kim, Lee and Bo join; each app says so with its public key in the sealed message.
+  const pairs = { kim: keyPair(), lee: keyPair(), bo: keyPair() };
+  let roomId = "";
+  for (const who of ["kim", "lee", "bo"] as const) {
+    const { room } = await person<{ room: { id: string } }>(request, who, "post", "/join", { code: link.split("#")[0] });
+    roomId = room.id;
+    const body = sealAt(key0, 0, { body: "joined", event: { kind: "joined", value: "" }, pk: pairs[who].pk });
+    await person(request, who, "post", `/${roomId}/messages`, { client_id: `${who}-joined`, body });
+  }
+  const thread = page.getByTestId("group-thread");
+  for (const who of ["Kim", "Lee", "Bo"]) await expect(thread.getByText(`${who} joined`)).toHaveCount(1, { timeout: 20_000 });
+  await send(page, "before Bo goes");
+  await expect.poll(async () => (await kimReads(request, roomId, key0)).some((m) => m.text === "before Bo goes"), { timeout: 20_000 }).toBe(true);
+
+  // Remove Bo. The ask says what changes for Bo; the thread gets only the usual line.
+  await page.getByRole("button", { name: /^Group members:/ }).click();
+  await sheet.getByRole("list", { name: "People in this group" }).getByRole("button", { name: "Remove Bo" }).click();
+  const ask = page.getByRole("alertdialog", { name: "Remove Bo from the group?" }).or(page.getByRole("dialog", { name: "Remove Bo from the group?" }));
+  await expect(ask).toContainText("Bo won't see anything sent here after this. What was said before stays on their computer.");
+  await expectInsideViewport(page, ask, "remove ask");
+  await shot(page, testInfo, "rekey remove ask");
+  await ask.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(thread.getByText("You removed Bo")).toHaveCount(1, { timeout: 10_000 });
+  await sheet.getByRole("button", { name: "Done" }).click();
+
+  // The new key went out sealed with the old one, wrapped for Kim and Lee only.
+  const rekeyMsg = async () =>
+    (await kim<{ messages: Msg[] }>(request, "get", `/${roomId}/messages`)).messages.map((m) => openSealed(key0, m.body)).find((o) => o?.event?.kind === "rekey") ?? null;
+  await expect.poll(async () => (await rekeyMsg()) !== null, { timeout: 20_000 }).toBe(true);
+  const rekey = (await rekeyMsg())!;
+  const grant = rekey.grant!;
+  const samPk = rekey.pk!;
+  expect(grant.e).toBe(1);
+  expect(Object.keys(grant.to).sort()).toEqual(["u-kim", "u-lee"]);
+  const key1 = unwrap(pairs.kim, samPk, roomId, 1, grant.to["u-kim"]);
+  expect(key1).toBeTruthy();
+  expect(key1).not.toBe(key0);
+  expect(unwrap(pairs.lee, samPk, roomId, 1, grant.to["u-lee"])).toBe(key1);
+  expect(unwrap(pairs.bo, samPk, roomId, 1, grant.to["u-kim"]), "Bo can't open Kim's copy").toBeNull();
+
+  // What you send now: Kim and Lee open it with the new key; Bo's key (the old one) doesn't.
+  await send(page, "plans without Bo");
+  const sent = async () => (await kim<{ messages: Msg[] }>(request, "get", `/${roomId}/messages`)).messages.find((m) => openSealed(key1!, m.body)?.body === "plans without Bo");
+  await expect.poll(async () => (await sent()) !== undefined, { timeout: 20_000 }).toBe(true);
+  const msg = (await sent())!;
+  expect(JSON.parse(msg.body).e).toBe(1);
+  expect(openSealed(key0, msg.body), "Bo's key doesn't open it").toBeNull();
+  // Earlier messages still open with the key everyone had then.
+  expect((await kimReads(request, roomId, key0)).some((m) => m.text === "before Bo goes")).toBe(true);
+
+  // Kim answers with the new key, and it shows. No line about the key in the thread.
+  await kim(request, "post", `/${roomId}/messages`, { client_id: "kim-after", body: sealAt(key1!, 1, { body: "count me in", pk: pairs.kim.pk }) });
+  await expect(thread.getByText("count me in")).toBeVisible({ timeout: 20_000 });
+  await expect(thread.getByText("changed the group")).toHaveCount(0);
+  await expect(thread.getByText("couldn't be opened")).toHaveCount(0);
+  await shot(page, testInfo, "rekey thread after removal");
+});
 
 test("a new group can start with people only: the panel opens with a link, Kim joins, and nobody's crew answers", async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);

@@ -3,7 +3,12 @@
 //!
 //! Messages are end-to-end encrypted: each room has a random key, made here by
 //! whoever shared it and passed on in the invite link's `#k=` part, which never
-//! reaches the server. The cloud relays and stores only sealed text. This module keeps each linked chat in step with
+//! reaches the server. The cloud relays and stores only sealed text. When someone
+//! leaves or is removed, the group's owner makes a new key and passes it to each
+//! person still in the group, sealed to that person's own key (X25519, made here per
+//! group; the public half rides inside every sealed message). New messages use the new
+//! key; earlier keys are kept, so earlier messages still open for those who had them.
+//! This module keeps each linked chat in step with
 //! its room. Up: every few seconds it checks, locally, for messages the room
 //! hasn't got (yours, and your crew's finished replies) and posts them. Down: one
 //! open stream from the cloud, for all your rooms, brings everyone else's messages
@@ -26,7 +31,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 /// How often to look for local messages to post. Local only: the network is used when there's something to send.
@@ -38,6 +43,8 @@ const CATCH_UP_EVERY: Duration = Duration::from_secs(60);
 /// The cloud sends a heartbeat every 25 s; this long without one means the connection is dead.
 const STREAM_SILENCE: Duration = Duration::from_secs(60);
 const PAGE: usize = 200;
+/// How long to hold back messages whose key hasn't come before showing them as unopenable.
+const WAIT_FOR_KEY: Duration = Duration::from_secs(120);
 pub const MAX_CHARS: usize = 4_000;
 pub const SPEAKER_PREFIX: &str = "room:";
 
@@ -60,6 +67,41 @@ pub struct Link {
     /// The room's key (base64url, 32 bytes). Empty for a room shared before encryption.
     #[serde(default)]
     pub key: String,
+    /// Which key `key` is: 0 at first, one more each time the key changes.
+    #[serde(default)]
+    pub epoch: u32,
+    /// Earlier keys, by epoch, so earlier messages still open.
+    #[serde(default)]
+    pub old_keys: BTreeMap<u32, String>,
+    /// Our private key for this group (X25519, base64url), made on first use. Never leaves this computer.
+    #[serde(default)]
+    pub secret: String,
+    /// Other people's public keys, by cloud user id, as their sealed messages first gave them.
+    #[serde(default)]
+    pub pubs: HashMap<String, String>,
+    /// People who left or were removed, with the last epoch they had: never given a newer key.
+    #[serde(default)]
+    pub gone: HashMap<String, u32>,
+    /// Someone left or was removed and the key hasn't changed since.
+    #[serde(default)]
+    pub rekey: bool,
+    /// People asking for the current key, with the epoch they have.
+    #[serde(default)]
+    pub asks: BTreeMap<String, u32>,
+    /// The first room message held back because its key hasn't come yet (0: none).
+    #[serde(default)]
+    pub waiting: i64,
+    /// The newest epoch seen in the room; above `epoch` means we need a key.
+    #[serde(default)]
+    pub want: u32,
+    /// The epoch we last asked for, and when (unix ms).
+    #[serde(default)]
+    pub asked: u32,
+    #[serde(default)]
+    pub asked_at: u64,
+    /// Epochs up to this one we stopped waiting for: their messages read "couldn't be opened".
+    #[serde(default)]
+    pub no_key: u32,
 }
 
 fn links_path() -> std::path::PathBuf {
@@ -204,18 +246,32 @@ fn cipher(key: &str) -> Option<XChaCha20Poly1305> {
 /// What's sealed: the text and, for a crew's reply, the crew member's name. A
 /// change to the group (someone joined, a rename) also carries `event`; an app
 /// from before events shows `body`, which says the same in words.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct Sealed {
     body: String,
     crew: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     event: Option<Event>,
+    /// The sender's public key for this group, so a new key can be sealed to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pk: Option<String>,
+    /// With a `rekey` event: a new key, sealed to each person it's for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<Grant>,
+}
+
+/// A new group key `e`, sealed separately to each person (cloud user id → `nonce.ciphertext`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+struct Grant {
+    e: u32,
+    to: BTreeMap<String, String>,
 }
 
 /// A change to the group, shown as a line in the thread ("Kim joined").
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Event {
-    /// joined, left, renamed, added, removed_crew or removed.
+    /// joined, left, renamed, added, removed_crew or removed; or, never shown, `key` (asking
+    /// for the current key) and `rekey` (a new key, in the sealed message's `grant`).
     pub kind: String,
     /// The new name, the crew member's name, or the removed person's name.
     #[serde(default)]
@@ -246,20 +302,120 @@ pub fn event_line(who: &str, ev: &Event, me: &str) -> String {
     format!("{who} {what}").trim().to_string()
 }
 
-/// `{"v":1,"n":<24-byte nonce>,"c":<ciphertext>}`, both base64url. `v` lets the key change later.
+/// `{"v":1,"e":<epoch>,"n":<24-byte nonce>,"c":<ciphertext>}`, both base64url; `e` is left out for the first key.
+#[cfg(test)]
 pub fn seal(key: &str, body: &str, crew: Option<&str>) -> Option<String> {
-    seal_sealed(key, &Sealed { body: body.into(), crew: crew.map(Into::into), event: None })
+    seal_at(key, 0, &Sealed { body: body.into(), crew: crew.map(Into::into), ..Default::default() })
 }
 
-fn seal_event(key: &str, ev: &Event) -> Option<String> {
-    seal_sealed(key, &Sealed { body: event_line("", ev, ""), crew: None, event: Some(ev.clone()) })
-}
-
-fn seal_sealed(key: &str, s: &Sealed) -> Option<String> {
+fn seal_at(key: &str, epoch: u32, s: &Sealed) -> Option<String> {
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
     let plain = serde_json::to_vec(s).ok()?;
     let sealed = cipher(key)?.encrypt(&nonce, plain.as_slice()).ok()?;
-    Some(json!({ "v": 1, "n": B64.encode(nonce), "c": B64.encode(sealed) }).to_string())
+    let mut env = json!({ "v": 1, "n": B64.encode(nonce), "c": B64.encode(sealed) });
+    if epoch > 0 {
+        env["e"] = json!(epoch);
+    }
+    Some(env.to_string())
+}
+
+/// Seal with the group's current key, carrying our public key.
+fn seal_link(link: &mut Link, mut s: Sealed) -> Option<String> {
+    s.pk = Some(my_public(link));
+    seal_at(&link.key, link.epoch, &s)
+}
+
+fn event_sealed(ev: &Event) -> Sealed {
+    Sealed { body: event_line("", ev, ""), event: Some(ev.clone()), ..Default::default() }
+}
+
+/// Which key a sealed body says it used.
+fn epoch_of(sealed: &str) -> u32 {
+    serde_json::from_str::<Value>(sealed).ok().and_then(|v| v["e"].as_u64()).map(|e| e as u32).unwrap_or(0)
+}
+
+/// The key for an epoch, if we have it.
+fn key_for(link: &Link, epoch: u32) -> Option<&str> {
+    if epoch == link.epoch { Some(&link.key) } else { link.old_keys.get(&epoch).map(String::as_str) }
+}
+
+// ── Each person's own key, for passing on a new group key ─────────────────
+
+use x25519_dalek::{PublicKey, StaticSecret};
+
+fn bytes32(b64: &str) -> Option<[u8; 32]> {
+    B64.decode(b64).ok()?.try_into().ok()
+}
+
+fn secret_of(link: &mut Link) -> StaticSecret {
+    if let Some(b) = bytes32(&link.secret) {
+        return StaticSecret::from(b);
+    }
+    let s = StaticSecret::from(<[u8; 32]>::from(XChaCha20Poly1305::generate_key(&mut OsRng)));
+    link.secret = B64.encode(s.to_bytes());
+    s
+}
+
+fn my_public(link: &mut Link) -> String {
+    B64.encode(PublicKey::from(&secret_of(link)).as_bytes())
+}
+
+/// The key that seals a group key between two people: both sides get the same one.
+/// Tied to the room and epoch, so a sealed key can't be replayed elsewhere.
+fn pair_cipher(mine: &StaticSecret, theirs: &str, room_id: &str, epoch: u32) -> Option<XChaCha20Poly1305> {
+    use sha2::{Digest, Sha256};
+    let shared = mine.diffie_hellman(&PublicKey::from(bytes32(theirs)?));
+    if !shared.was_contributory() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    h.update(b"zwork group key v1\0");
+    h.update(shared.as_bytes());
+    h.update(room_id.as_bytes());
+    h.update(epoch.to_le_bytes());
+    XChaCha20Poly1305::new_from_slice(h.finalize().as_slice()).ok()
+}
+
+fn wrap_key(mine: &StaticSecret, theirs: &str, room_id: &str, epoch: u32, key: &str) -> Option<String> {
+    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let c = pair_cipher(mine, theirs, room_id, epoch)?.encrypt(&nonce, B64.decode(key).ok()?.as_slice()).ok()?;
+    Some(format!("{}.{}", B64.encode(nonce), B64.encode(c)))
+}
+
+fn unwrap_key(mine: &StaticSecret, theirs: &str, room_id: &str, epoch: u32, wrapped: &str) -> Option<String> {
+    let (n, c) = wrapped.split_once('.')?;
+    let n = B64.decode(n).ok().filter(|n| n.len() == 24)?;
+    let key = pair_cipher(mine, theirs, room_id, epoch)?.decrypt(XNonce::from_slice(&n), B64.decode(c).ok()?.as_slice()).ok()?;
+    (key.len() == 32).then(|| B64.encode(key))
+}
+
+/// A new key for everyone listed (whose public key we know), sealed to each.
+fn make_grant(link: &mut Link, epoch: u32, key: &str, people: &[String]) -> Grant {
+    let mine = secret_of(link);
+    let to = people
+        .iter()
+        .filter(|u| **u != link.me)
+        .filter_map(|u| Some((u.clone(), wrap_key(&mine, link.pubs.get(u)?, &link.room_id, epoch, key)?)))
+        .collect();
+    Grant { e: epoch, to }
+}
+
+/// Take a key passed to us in a grant from `author`. True if it's one we didn't have.
+fn take_grant(link: &mut Link, author: &str, author_pk: Option<&str>, g: &Grant) -> bool {
+    if key_for(link, g.e).is_some() {
+        return false;
+    }
+    let Some(wrapped) = g.to.get(&link.me) else { return false };
+    // The sender's key as we first learned it; their message carries it if this is the first.
+    let Some(theirs) = link.pubs.get(author).cloned().or(author_pk.map(String::from)) else { return false };
+    let Some(key) = unwrap_key(&secret_of(link), &theirs, &link.room_id, g.e, wrapped) else { return false };
+    if g.e > link.epoch {
+        link.old_keys.insert(link.epoch, std::mem::replace(&mut link.key, key));
+        link.epoch = g.e;
+    } else {
+        link.old_keys.insert(g.e, key);
+    }
+    true
 }
 
 /// The text and crew name in a sealed body, or None if it doesn't open.
@@ -278,18 +434,12 @@ fn open_sealed(key: &str, sealed: &str) -> Option<Sealed> {
     serde_json::from_slice(&plain).ok()
 }
 
-/// A room message as it reads here: opened, or the "couldn't be opened" line.
-fn opened(key: &str, m: &RoomMessage) -> RoomMessage {
-    match open_sealed(key, &m.body) {
-        Some(s) => RoomMessage { body: s.body, crew_name: s.crew, event: s.event, ..m.clone() },
-        None => RoomMessage { body: UNREADABLE.into(), crew_name: None, event: None, ..m.clone() },
-    }
-}
-
-/// `(code, key)` from an invite link: the key is in the `#k=` part.
-pub fn split_invite(link: &str) -> (&str, Option<&str>) {
+/// `(code, key, epoch)` from an invite link: the key and its epoch are in the `#k=…&e=…` part.
+pub fn split_invite(link: &str) -> (&str, Option<&str>, u32) {
     let (code, frag) = link.trim().split_once('#').unwrap_or((link.trim(), ""));
-    (code, frag.split('&').find_map(|p| p.strip_prefix("k=")).filter(|k| cipher(k).is_some()))
+    let key = frag.split('&').find_map(|p| p.strip_prefix("k=")).filter(|k| cipher(k).is_some());
+    let epoch = frag.split('&').find_map(|p| p.strip_prefix("e=")).and_then(|e| e.parse().ok()).unwrap_or(0);
+    (code, key, epoch)
 }
 
 // ── What to send and what to add (pure, tested) ───────────────────────────
@@ -460,24 +610,108 @@ pub async fn sync_link(cloud: &Cloud, mut link: Link) -> Synced {
             link.me = me.to_string();
         }
         let msgs: Vec<RoomMessage> = serde_json::from_value(page.get("messages").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-        take(&mut link, &chat, &names, &msgs);
+        let unstuck = take(&mut link, &chat, &names, &msgs);
         // Save as we go, so a crash never adds a message twice.
         update_link(&link);
-        if msgs.len() < PAGE {
+        // A held message stops the page; a key that just came means read on from it.
+        if !unstuck && (msgs.len() < PAGE || link.waiting != 0) {
             break;
         }
     }
     result
 }
 
+/// What to do with one room message once its key is sorted out.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Hold it, and everything after it: its key hasn't come yet.
+    Hold,
+    /// Nothing to show: a key passed on, or a message from before we had any key.
+    Skip,
+    /// The key we were waiting for came: fetch again from `after`.
+    Unstuck,
+    Show(RoomMessage),
+}
+
+/// Open one room message and keep the key bookkeeping: people's public keys, new
+/// keys passed to us, who's gone, who's asking for the key. Moves `after` past it
+/// unless it's held. No disk or network (tested).
+fn read_one(link: &mut Link, m: &RoomMessage) -> Step {
+    let e = epoch_of(&m.body);
+    let mut sealed = key_for(link, e).and_then(|k| open_sealed(k, &m.body));
+    if sealed.is_none() && e > link.epoch {
+        // Joined by a link without its epoch: our key may be this newer one.
+        if let Some(s) = open_sealed(&link.key, &m.body) {
+            link.epoch = e;
+            sealed = Some(s);
+        }
+    }
+    let ours = m.author_id == link.me;
+    if let (Some(s), false) = (&sealed, ours) {
+        if let Some(pk) = s.pk.as_ref().filter(|pk| bytes32(pk).is_some()) {
+            link.pubs.entry(m.author_id.clone()).or_insert_with(|| pk.clone());
+        }
+        if let Some(g) = &s.grant {
+            if take_grant(link, &m.author_id, s.pk.as_deref(), g) && link.waiting != 0 {
+                link.waiting = 0;
+                return Step::Unstuck;
+            }
+        }
+    }
+    if link.waiting != 0 {
+        return Step::Hold;
+    }
+    let Some(s) = sealed else {
+        if e > link.epoch && e > link.no_key {
+            link.waiting = m.id;
+            link.want = link.want.max(e);
+            return Step::Hold;
+        }
+        link.after = m.id;
+        if e < link.old_keys.keys().next().copied().unwrap_or(link.epoch) {
+            return Step::Skip; // sent before we were given any key
+        }
+        return Step::Show(RoomMessage { body: UNREADABLE.into(), crew_name: None, event: None, ..m.clone() });
+    };
+    link.after = m.id;
+    if let Some(ev) = &s.event {
+        let author = m.author_id.clone();
+        match ev.kind.as_str() {
+            "key" | "rekey" => {
+                if ev.kind == "key" && !ours {
+                    link.asks.insert(author, e);
+                }
+                return Step::Skip;
+            }
+            "left" if !ours => {
+                link.gone.insert(author, link.epoch);
+                link.rekey = true;
+            }
+            "removed" if !ev.user.is_empty() => {
+                link.gone.insert(ev.user.clone(), link.epoch);
+            }
+            // Back with a link made after they went: they have the new key, so they're in again.
+            "joined" if link.gone.get(&author).is_some_and(|g| e > *g) => {
+                link.gone.remove(&author);
+            }
+            _ => {}
+        }
+    }
+    Step::Show(RoomMessage { body: s.body, crew_name: s.crew, event: s.event, ..m.clone() })
+}
+
 /// Add the room's messages to the local chat; ours and ones already here are skipped.
-fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomMessage]) {
+/// True when a key we were waiting for came: the caller fetches again from `after`.
+fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomMessage]) -> bool {
     for m in msgs {
         if m.id <= link.after {
             continue;
         }
-        link.after = m.id;
-        let m = &opened(&link.key, m);
+        let m = &match read_one(link, m) {
+            Step::Hold | Step::Skip => continue,
+            Step::Unstuck => return true,
+            Step::Show(m) => m,
+        };
         if let Some(ev) = &m.event {
             if m.author_id == link.me && link.seen.contains(&m.client_id) {
                 continue; // ours, already a line here
@@ -500,6 +734,7 @@ fn take(link: &mut Link, chat: &chatstore::Chat, names: &[String], msgs: &[RoomM
             }
         }
     }
+    false
 }
 
 fn clip_title(s: &str) -> String {
@@ -513,11 +748,124 @@ pub fn is_shared(chat_id: &str) -> bool {
 /// Tell the room about a change made here. `row_id` is its line in our thread, so
 /// its echo isn't added twice. Best effort: a group that misses it still works.
 async fn announce_with(cloud: &Cloud, link: &mut Link, row_id: &str, ev: &Event) {
-    let Some(sealed) = seal_event(&link.key, ev) else { return };
+    let Some(sealed) = seal_link(link, event_sealed(ev)) else { return };
     link.seen.insert(row_id.to_string());
-    let body = json!({ "client_id": row_id, "body": sealed });
-    if let Err(e) = cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
+    if let Err(e) = post_sealed(cloud, link, row_id, sealed).await {
         tracing::warn!("could not tell the group about a change: {e:?}");
+    }
+}
+
+async fn post_sealed(cloud: &Cloud, link: &Link, client_id: &str, sealed: String) -> Result<Value, CloudError> {
+    let body = json!({ "client_id": client_id, "body": sealed });
+    cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// The room as the cloud has it now: its owner and its members' ids.
+async fn room_now(cloud: &Cloud, room_id: &str) -> Option<(String, Vec<String>)> {
+    let v = cloud.call(reqwest::Method::GET, &format!("/{room_id}"), None).await.ok()?;
+    let members = v["room"]["members"].as_array()?.iter().filter_map(|m| m["user_id"].as_str().map(String::from)).collect();
+    Some((v["room"]["owner_id"].as_str()?.to_string(), members))
+}
+
+/// After someone leaves or is removed, the group's owner makes a new key and passes
+/// it to everyone still in, sealed to each. Others leave it to the owner. Tried each
+/// round until it's done; offline, it waits.
+async fn change_key(cloud: &Cloud, link: &mut Link) {
+    let Some((owner, members)) = room_now(cloud, &link.room_id).await else { return };
+    if link.gone.contains_key(&owner) {
+        return; // the owner is on their way out; the next person in takes over
+    }
+    if owner != link.me {
+        link.rekey = false;
+        return;
+    }
+    let Some((sealed, key)) = new_key_message(link, &members) else { return };
+    let id = uuid::Uuid::new_v4().to_string();
+    if post_sealed(cloud, link, &id, sealed).await.is_ok() {
+        link.seen.insert(id);
+        use_key(link, key);
+    }
+}
+
+/// A new key, and the message that passes it to the members not gone, sealed with
+/// the key they all have now; only they can open the new key inside.
+fn new_key_message(link: &mut Link, members: &[String]) -> Option<(String, String)> {
+    let people: Vec<String> = members.iter().filter(|u| !link.gone.contains_key(*u)).cloned().collect();
+    let (epoch, key) = (link.epoch + 1, new_key());
+    let grant = make_grant(link, epoch, &key, &people);
+    let sealed = seal_link(link, Sealed { grant: Some(grant), ..event_sealed(&Event::new("rekey", "")) })?;
+    Some((sealed, key))
+}
+
+/// Start sending with the next key; the old one is kept for earlier messages.
+fn use_key(link: &mut Link, key: String) {
+    link.old_keys.insert(link.epoch, std::mem::replace(&mut link.key, key));
+    link.epoch += 1;
+    link.rekey = false;
+}
+
+/// The owner passes the current key to people still in the group who ask for it
+/// (they missed the change, or joined with an older link). Never to anyone who went.
+async fn answer_asks(cloud: &Cloud, link: &mut Link) {
+    let Some((owner, members)) = room_now(cloud, &link.room_id).await else { return };
+    let asks = std::mem::take(&mut link.asks);
+    if owner != link.me {
+        return;
+    }
+    for (user, has) in asks {
+        if !members.contains(&user) {
+            continue;
+        }
+        let Some(sealed) = key_for_asker(link, &user, has) else { continue };
+        let id = uuid::Uuid::new_v4().to_string();
+        if post_sealed(cloud, link, &id, sealed).await.is_ok() {
+            link.seen.insert(id);
+        }
+    }
+}
+
+/// The current key for someone who has epoch `has`, sealed to them and wrapped in the
+/// key they have. None if they went, already have it, or we don't know their key.
+fn key_for_asker(link: &mut Link, user: &str, has: u32) -> Option<String> {
+    if has >= link.epoch || link.gone.contains_key(user) {
+        return None;
+    }
+    let their_key = key_for(link, has)?.to_string();
+    let (epoch, key) = (link.epoch, link.key.clone());
+    let grant = make_grant(link, epoch, &key, &[user.to_string()]);
+    if grant.to.is_empty() {
+        return None;
+    }
+    let s = Sealed { grant: Some(grant), pk: Some(my_public(link)), ..event_sealed(&Event::new("rekey", "")) };
+    seal_at(&their_key, has, &s)
+}
+
+/// Keys first, each round: change the key if someone went, answer anyone asking for
+/// it, ask for one we're missing, and stop waiting for one that isn't coming.
+async fn keep_keys(cloud: &Cloud, link: &mut Link) {
+    if link.rekey {
+        change_key(cloud, link).await;
+    }
+    if !link.asks.is_empty() {
+        answer_asks(cloud, link).await;
+    }
+    if link.want > link.epoch && link.asked < link.want {
+        let id = uuid::Uuid::new_v4().to_string();
+        if let Some(sealed) = seal_link(link, event_sealed(&Event::new("key", ""))) {
+            if post_sealed(cloud, link, &id, sealed).await.is_ok() {
+                link.seen.insert(id);
+                link.asked = link.want;
+                link.asked_at = now_ms();
+            }
+        }
+    }
+    if link.waiting != 0 && link.asked >= link.want && now_ms().saturating_sub(link.asked_at) > WAIT_FOR_KEY.as_millis() as u64 {
+        link.no_key = link.want;
+        link.waiting = 0;
     }
 }
 
@@ -539,6 +887,7 @@ async fn push(cloud: &Cloud, chat: &chatstore::Chat, link: &mut Link) -> Synced 
         add_row(&link.chat_id, "system", "This group was shared before messages were end-to-end encrypted, so it's no longer shared. Invite people again to start an encrypted group.", String::new());
         return Synced::Gone;
     }
+    keep_keys(cloud, link).await;
     let answering = crate::crewgroup::busy(&chat.id);
     let (send, skip) = plan_push(&chat.messages, &link.seen, answering, |speaker| {
         chat.crew_ids.iter().any(|id| id == speaker).then(|| crate::crewstore::get(speaker).map(|m| m.name)).flatten()
@@ -546,9 +895,9 @@ async fn push(cloud: &Cloud, chat: &chatstore::Chat, link: &mut Link) -> Synced 
     link.seen.extend(skip);
     for out in send {
         // Only the sealed text goes to the cloud; the crew name is inside it.
-        let Some(sealed) = seal(&link.key, &out.body, out.crew_name.as_deref()) else { return Synced::Failed(CloudError::Offline) };
-        let body = json!({ "client_id": out.id, "body": sealed });
-        match cloud.call(reqwest::Method::POST, &format!("/{}/messages", link.room_id), Some(body)).await {
+        let s = Sealed { body: out.body.clone(), crew: out.crew_name.clone(), ..Default::default() };
+        let Some(sealed) = seal_link(link, s) else { return Synced::Failed(CloudError::Offline) };
+        match post_sealed(cloud, link, &out.id, sealed).await {
             Ok(v) => {
                 if let Some(me) = v.get("me").and_then(Value::as_str) {
                     link.me = me.to_string();
@@ -583,10 +932,14 @@ async fn push_all() {
             sync_link(&cloud, link).await; // leaves the room
             continue;
         };
-        let before = link.seen.len();
+        let before = link.clone();
         let result = push(&cloud, &chat, &mut link).await;
-        if result != Synced::Gone && link.seen.len() != before {
+        if result != Synced::Gone && link != before {
             update_link(&link);
+        }
+        if before.waiting != 0 && link.waiting == 0 && result == Synced::Ok {
+            // Stopped waiting for a key: show what was held back.
+            sync_link(&cloud, link).await;
         }
         if let Synced::Failed(CloudError::Offline | CloudError::SignedOut) = result {
             return; // the rest would fail the same way
@@ -718,10 +1071,16 @@ async fn take_event(ev: StreamEvent) {
     let Some(mut link) = load_links().into_iter().find(|l| l.room_id == ev.room_id) else { return };
     // A deleted chat is handled by the next push round, which leaves the room.
     let Some(chat) = chatstore::get(&link.chat_id) else { return };
-    let after = link.after;
-    take(&mut link, &chat, &crew_names(&chat), std::slice::from_ref(&ev.message));
-    if link.after != after {
+    let before = link.clone();
+    let unstuck = take(&mut link, &chat, &crew_names(&chat), std::slice::from_ref(&ev.message));
+    if link != before {
         update_link(&link);
+    }
+    if unstuck {
+        // The key for what was held back came: fetch it now.
+        if let Ok(cloud) = Cloud::from_settings() {
+            sync_link(&cloud, link).await;
+        }
     }
 }
 
@@ -751,8 +1110,8 @@ macro_rules! cloud {
 }
 
 /// The key rides in the `#` part, which browsers and servers never send on.
-pub fn invite_link(code: &str, key: &str) -> String {
-    format!("https://tryzwork.app/join/{code}#k={key}")
+pub fn invite_link(code: &str, key: &str, epoch: u32) -> String {
+    if epoch == 0 { format!("https://tryzwork.app/join/{code}#k={key}") } else { format!("https://tryzwork.app/join/{code}#k={key}&e={epoch}") }
 }
 
 #[derive(Deserialize)]
@@ -786,6 +1145,7 @@ pub async fn share_with(cloud: &Cloud, chat_id: &str) -> Response {
                 // What was said before sharing stays private.
                 seen: chat.messages.iter().map(|m| m.id.clone()).collect(),
                 key: new_key(),
+                ..Default::default()
             };
             update_link(&link);
             link
@@ -794,7 +1154,7 @@ pub async fn share_with(cloud: &Cloud, chat_id: &str) -> Response {
     match cloud.call(reqwest::Method::POST, &format!("/{}/invites", link.room_id), None).await {
         Ok(v) => {
             let code = v["invite"]["code"].as_str().unwrap_or_default();
-            Json(json!({ "room_id": link.room_id, "code": code, "link": invite_link(code, &link.key), "expires_at": v["invite"]["expires_at"] })).into_response()
+            Json(json!({ "room_id": link.room_id, "code": code, "link": invite_link(code, &link.key, link.epoch), "expires_at": v["invite"]["expires_at"] })).into_response()
         }
         Err(e) => cloud_error(e),
     }
@@ -815,7 +1175,7 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
     if code.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "Paste the invite link you were sent.");
     }
-    let (code, Some(key)) = split_invite(code) else {
+    let (code, Some(key), epoch) = split_invite(code) else {
         return error(StatusCode::BAD_REQUEST, "This invite link is missing its last part, the key that opens the messages. Ask for the whole link again.");
     };
     let _g = gate().lock().await;
@@ -830,7 +1190,7 @@ pub async fn join_with(cloud: &Cloud, code: &str) -> Response {
         }
     }
     let chat = chatstore::create(v["room"]["title"].as_str().unwrap_or("Group chat"), "", "");
-    let link = Link { chat_id: chat.id.clone(), room_id, me: v["me"].as_str().unwrap_or_default().into(), key: key.into(), ..Default::default() };
+    let link = Link { chat_id: chat.id.clone(), room_id, me: v["me"].as_str().unwrap_or_default().into(), key: key.into(), epoch, ..Default::default() };
     update_link(&link);
     // The history arrives now, not on the next tick.
     sync_link(cloud, link).await;
@@ -918,10 +1278,14 @@ pub async fn remove_with(cloud: &Cloud, chat_id: &str, user_id: &str, name: &str
     }
     let name = if name.trim().is_empty() { "someone" } else { name.trim() };
     let ev = Event { kind: "removed".into(), value: name.into(), user: user_id.into() };
+    link.gone.insert(user_id.into(), link.epoch);
+    link.rekey = true;
     if let Some(row) = add_row(chat_id, "system", &event_line("You", &ev, &link.me), String::new()) {
         announce_with(cloud, &mut link, &row.id, &ev).await;
-        update_link(&link);
     }
+    // A new key for everyone still in; if it can't go now, the next round tries again.
+    change_key(cloud, &mut link).await;
+    update_link(&link);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -1060,11 +1424,15 @@ mod tests {
         assert_eq!(event_line("Kim", &Event::new("left", ""), "s"), "Kim left");
         // An app from before events reads the body as a message from that person.
         let key = new_key();
-        let sealed = seal_event(&key, &Event::new("renamed", "Trip")).unwrap();
+        let sealed = seal_at(&key, 0, &event_sealed(&Event::new("renamed", "Trip"))).unwrap();
         assert_eq!(open(&key, &sealed), Some(("renamed the group to \u{201c}Trip\u{201d}".into(), None)));
-        assert_eq!(opened(&key, &RoomMessage { body: sealed, ..rm("k", "Kim", None, "c") }).event, Some(Event::new("renamed", "Trip")));
+        let shown = |body: String| match read_one(&mut Link { key: key.clone(), ..Default::default() }, &RoomMessage { body, ..rm("k", "Kim", None, "c") }) {
+            Step::Show(m) => m.event,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(sealed), Some(Event::new("renamed", "Trip")));
         // A plain message has no event.
-        assert_eq!(opened(&key, &RoomMessage { body: seal(&key, "hi", None).unwrap(), ..rm("k", "Kim", None, "c") }).event, None);
+        assert_eq!(shown(seal(&key, "hi", None).unwrap()), None);
     }
 
     #[test]
@@ -1097,16 +1465,173 @@ mod tests {
         assert_eq!(open(&key, "hello"), None);
         assert_eq!(open(&key, &sealed.replace("\"v\":1", "\"v\":2")), None);
         let m = RoomMessage { body: seal(&new_key(), "secret", None).unwrap(), ..rm("s", "Sam", None, "x") };
-        assert_eq!(opened(&key, &m).body, UNREADABLE);
+        let Step::Show(shown) = read_one(&mut Link { key: key.clone(), ..Default::default() }, &m) else { panic!() };
+        assert_eq!(shown.body, UNREADABLE);
     }
 
     #[test]
     fn invite_links_carry_the_key_after_the_hash() {
         let key = new_key();
-        let link = invite_link("abc", &key);
-        assert_eq!(split_invite(&format!(" {link} ")), ("https://tryzwork.app/join/abc", Some(key.as_str())));
-        assert_eq!(split_invite("https://tryzwork.app/join/abc"), ("https://tryzwork.app/join/abc", None));
-        assert_eq!(split_invite("https://tryzwork.app/join/abc#k=short"), ("https://tryzwork.app/join/abc", None));
+        let link = invite_link("abc", &key, 0);
+        assert!(!link.contains("e="));
+        assert_eq!(split_invite(&format!(" {link} ")), ("https://tryzwork.app/join/abc", Some(key.as_str()), 0));
+        assert_eq!(split_invite("https://tryzwork.app/join/abc"), ("https://tryzwork.app/join/abc", None, 0));
+        assert_eq!(split_invite("https://tryzwork.app/join/abc#k=short"), ("https://tryzwork.app/join/abc", None, 0));
+        // After the key changed, the link says which one it is.
+        let link = invite_link("abc", &key, 3);
+        assert_eq!(split_invite(&link), ("https://tryzwork.app/join/abc", Some(key.as_str()), 3));
+    }
+
+    // ── Changing the key when someone goes ────────────────────────────────
+
+    /// One person's side of a group: their link, with the group key and their own key.
+    fn person(me: &str, key: &str) -> Link {
+        let mut l = Link { room_id: "R1".into(), me: me.into(), key: key.into(), ..Default::default() };
+        my_public(&mut l);
+        l
+    }
+
+    /// A room message from `from`, sealed with their current key and carrying their public key.
+    fn said(from: &mut Link, id: i64, s: Sealed) -> RoomMessage {
+        let body = seal_link(from, s).unwrap();
+        RoomMessage { id, author_id: from.me.clone(), author_name: from.me.clone(), crew_name: None, client_id: format!("c{id}"), body, event: None }
+    }
+
+    fn text(t: &str) -> Sealed {
+        Sealed { body: t.into(), ..Default::default() }
+    }
+
+    fn body_of(step: Step) -> String {
+        match step {
+            Step::Show(m) => m.body,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_key_sealed_to_one_person_opens_only_for_them() {
+        let (mut sam, mut kim, mut bo) = (person("s", ""), person("k", ""), person("b", ""));
+        let (sam_pk, kim_pk) = (my_public(&mut sam), my_public(&mut kim));
+        let key = new_key();
+        let wrapped = wrap_key(&secret_of(&mut sam), &kim_pk, "R1", 1, &key).unwrap();
+        assert!(!wrapped.contains(&key));
+        assert_eq!(unwrap_key(&secret_of(&mut kim), &sam_pk, "R1", 1, &wrapped), Some(key));
+        // Someone else, another room, another epoch: nothing.
+        assert_eq!(unwrap_key(&secret_of(&mut bo), &sam_pk, "R1", 1, &wrapped), None);
+        assert_eq!(unwrap_key(&secret_of(&mut kim), &sam_pk, "R2", 1, &wrapped), None);
+        assert_eq!(unwrap_key(&secret_of(&mut kim), &sam_pk, "R1", 2, &wrapped), None);
+        // A public key of all zeros would make the shared secret known to anyone.
+        assert_eq!(wrap_key(&secret_of(&mut sam), &B64.encode([0u8; 32]), "R1", 1, "k"), None);
+        // Our private key stays put once made.
+        let before = sam.secret.clone();
+        my_public(&mut sam);
+        assert_eq!(sam.secret, before);
+    }
+
+    #[test]
+    fn after_a_removal_the_new_key_reaches_everyone_but_the_removed_person() {
+        let key0 = new_key();
+        let (mut sam, mut kim, mut bo) = (person("s", &key0), person("k", &key0), person("b", &key0));
+        // Everyone has said something, so everyone's public key is known.
+        for (id, who) in [(1, &mut kim), (2, &mut bo)] {
+            let m = said(who, id, text("hi"));
+            assert_eq!(body_of(read_one(&mut sam, &m)), "hi");
+        }
+        for m in [said(&mut sam, 3, text("hey all"))] {
+            body_of(read_one(&mut kim, &m));
+            body_of(read_one(&mut bo, &m));
+        }
+        let kim_hi = said(&mut bo, 4, text("bo was here"));
+        body_of(read_one(&mut kim, &kim_hi));
+
+        // Sam removes Bo: Bo is gone, and the next key goes to the rest.
+        let removed = said(&mut sam, 5, event_sealed(&Event { kind: "removed".into(), value: "Bo".into(), user: "b".into() }));
+        assert!(matches!(read_one(&mut kim, &removed), Step::Show(_)));
+        assert!(kim.gone.contains_key("b"));
+        sam.gone.insert("b".into(), 0);
+        let (rekey, key1) = new_key_message(&mut sam, &["s".into(), "k".into(), "b".into()]).unwrap();
+        assert!(!rekey.contains(&key1));
+        use_key(&mut sam, key1.clone());
+        assert_eq!((sam.epoch, sam.key.as_str(), sam.old_keys.get(&0).map(String::as_str)), (1, key1.as_str(), Some(key0.as_str())));
+        let rekey = RoomMessage { id: 6, author_id: "s".into(), author_name: "Sam".into(), crew_name: None, client_id: "c6".into(), body: rekey, event: None };
+        assert_eq!(read_one(&mut kim, &rekey), Step::Skip, "nothing shows for it");
+        assert_eq!((kim.epoch, kim.key.as_str()), (1, key1.as_str()));
+        // Bo could still open the message that carried it, but the key inside isn't for Bo.
+        assert_eq!(read_one(&mut bo, &rekey), Step::Skip);
+        assert_eq!((bo.epoch, bo.key.as_str()), (0, key0.as_str()));
+
+        // What Sam sends now: Kim reads it, Bo's old key doesn't open it.
+        let after = said(&mut sam, 7, text("plans without bo"));
+        assert!(after.body.contains("\"e\":1"));
+        assert_eq!(body_of(read_one(&mut kim, &after)), "plans without bo");
+        assert_eq!(open(&key0, &after.body), None);
+        // Bo hasn't the key, waits for it, asks, and after a while gives up: it reads as unopened.
+        assert_eq!(read_one(&mut bo, &after), Step::Hold);
+        assert_eq!((bo.waiting, bo.want), (7, 1));
+        bo.no_key = 1;
+        bo.waiting = 0;
+        assert_eq!(body_of(read_one(&mut bo, &after)), UNREADABLE);
+        // Messages from before still open for those who were there.
+        assert_eq!(body_of(read_one(&mut Link { after: 0, ..kim.clone() }, &kim_hi)), "bo was here");
+    }
+
+    #[test]
+    fn someone_who_missed_the_new_key_asks_and_the_owner_passes_it_on() {
+        let key0 = new_key();
+        let (mut sam, mut lee) = (person("s", &key0), person("l", &key0));
+        let hi = said(&mut lee, 1, text("hi"));
+        body_of(read_one(&mut sam, &hi));
+        body_of(read_one(&mut lee, &hi));
+        // The key changed and the grant didn't name Lee (say Lee's key wasn't known yet).
+        let key1 = new_key();
+        use_key(&mut sam, key1.clone());
+        let new = said(&mut sam, 2, text("new key now"));
+        assert_eq!(read_one(&mut lee, &new), Step::Hold);
+        assert_eq!(read_one(&mut lee, &said(&mut sam, 3, text("and this"))), Step::Hold, "everything after waits too");
+        assert_eq!(lee.after, 1);
+        // Lee asks; Sam sees the ask (nothing shows) and answers under Lee's key.
+        let ask = said(&mut lee, 4, event_sealed(&Event::new("key", "")));
+        assert_eq!(read_one(&mut sam, &ask), Step::Skip);
+        assert_eq!(sam.asks.get("l"), Some(&0));
+        let answer = key_for_asker(&mut sam, "l", 0).unwrap();
+        assert_eq!(epoch_of(&answer), 0);
+        // Not for someone who's gone, or who already has it.
+        sam.gone.insert("x".into(), 0);
+        assert_eq!(key_for_asker(&mut sam, "x", 0), None);
+        assert_eq!(key_for_asker(&mut sam, "l", 1), None);
+        let answer = RoomMessage { id: 5, author_id: "s".into(), author_name: "Sam".into(), crew_name: None, client_id: "c5".into(), body: answer, event: None };
+        assert_eq!(read_one(&mut lee, &answer), Step::Unstuck);
+        assert_eq!((lee.epoch, lee.key.as_str(), lee.waiting), (1, key1.as_str(), 0));
+        assert_eq!(body_of(read_one(&mut lee, &new)), "new key now");
+    }
+
+    #[test]
+    fn who_is_gone_and_who_is_back() {
+        let key0 = new_key();
+        let (mut sam, mut kim) = (person("s", &key0), person("k", &key0));
+        let left = said(&mut kim, 1, event_sealed(&Event::new("left", "")));
+        assert!(matches!(read_one(&mut sam, &left), Step::Show(_)));
+        assert!(sam.rekey && sam.gone.contains_key("k"));
+        // Our own "left" doesn't mark us gone.
+        assert!(!kim.gone.contains_key("k"));
+        // Gone people get no new key.
+        let (msg, key1) = new_key_message(&mut sam, &["s".into(), "k".into()]).unwrap();
+        use_key(&mut sam, key1.clone());
+        assert!(!sam.rekey);
+        let mut kim_after = kim.clone();
+        let msg = RoomMessage { id: 2, author_id: "s".into(), author_name: "Sam".into(), crew_name: None, client_id: "c2".into(), body: msg, event: None };
+        assert_eq!(read_one(&mut kim_after, &msg), Step::Skip);
+        assert_eq!(kim_after.epoch, 0, "the new key wasn't sealed to Kim");
+        // Kim comes back with a new invite (at the new key): in again.
+        let mut kim2 = person("k", &key1);
+        kim2.epoch = 1;
+        let joined = said(&mut kim2, 3, event_sealed(&Event::new("joined", "")));
+        assert!(matches!(read_one(&mut sam, &joined), Step::Show(_)));
+        assert!(!sam.gone.contains_key("k"));
+        // A newcomer at the new key skips what came before it, without an error line.
+        let mut new = person("n", &key1);
+        new.epoch = 1;
+        assert_eq!(read_one(&mut new, &left), Step::Skip);
     }
 
     #[derive(Default)]
@@ -1198,7 +1723,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         assert!(state.lock().unwrap().received.is_empty());
 
-        let link = invite_link("abc", &key);
+        let link = invite_link("abc", &key, 0);
         let res = join_with(&cloud, &link).await;
         let body: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
         let chat_id = body["chat_id"].as_str().unwrap().to_string();
@@ -1261,7 +1786,7 @@ mod tests {
 
         // Sam renames the group and adds a crew member: lines in the thread, and the new name here too.
         for (id, ev) in [(10, Event::new("renamed", "Road trip")), (11, Event::new("added", "Researcher"))] {
-            let m = json!({ "id": id, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": format!("x{id}"), "body": seal_event(&key, &ev).unwrap() });
+            let m = json!({ "id": id, "author_id": "s", "author_name": "Sam", "crew_name": null, "client_id": format!("x{id}"), "body": seal_at(&key, 0, &event_sealed(&ev)).unwrap() });
             state.lock().unwrap().messages.push(m);
         }
         sync_link(&cloud, load_links().into_iter().next().unwrap()).await;
