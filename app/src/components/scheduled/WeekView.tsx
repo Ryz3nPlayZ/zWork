@@ -189,7 +189,11 @@ function Item({ item, onOpenTask }: { item: WeekItem; onOpenTask: (t: ScheduledT
       </span>
     </>
   );
-  const box = "flex w-full min-w-0 flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left";
+  // Meetings blue, jobs terracotta: the same marks as Home's week chart. Text stays ink.
+  const box = cn(
+    "flex w-full min-w-0 flex-col gap-0.5 rounded-lg border-l-2 px-2 py-1.5 text-left",
+    item.kind === "meeting" ? "border-chart-1 bg-chart-1/10" : "border-chart-2 bg-chart-2/10",
+  );
   if (item.kind === "meeting") {
     return (
       <div className={box} title={title}>
@@ -202,7 +206,7 @@ function Item({ item, onOpenTask }: { item: WeekItem; onOpenTask: (t: ScheduledT
       type="button"
       title={title}
       onClick={() => onOpenTask(item.task)}
-      className={cn(box, "press ring-focus transition-colors duration-[140ms] ease-out hover:bg-state-hover")}
+      className={cn(box, "press ring-focus transition-colors duration-[140ms] ease-out hover:bg-chart-2/15")}
     >
       {body}
     </button>

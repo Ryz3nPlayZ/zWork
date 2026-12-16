@@ -71,7 +71,7 @@ const PARCHMENT_LIGHT: TokenSet = {
   paperSidebar: "236 234 226",
   ink: "48 46 40",
   inkSoft: "80 76 68",
-  inkMuted: "110 106 96",
+  inkMuted: "106 102 93",
   inkFaint: "155 150 138",
   line: "218 214 202",
   lineSoft: "228 224 212",
@@ -179,7 +179,7 @@ const CATPPUCCIN_FRAPPE: TokenSet = {
   paperSidebar: "44 47 65",
   ink: "198 208 245", // text       #c6d0f5
   inkSoft: "181 191 226", // subtext1   #b5bfe2
-  inkMuted: "165 172 201", // subtext0   #a5adce
+  inkMuted: "172 180 210", // subtext0   #a5adce
   inkFaint: "148 153 187", // overlay1   #9499bb
   line: "115 121 153", // overlay0   #737994
   lineSoft: "65 69 89", // surface0
@@ -204,7 +204,7 @@ const CATPPUCCIN_LATTE: TokenSet = {
   paperSidebar: "230 233 239",
   ink: "76 79 105", // text       #4c4f69
   inkSoft: "88 91 114", // subtext1 #5c5f77, darkened for 4.5:1 on menus
-  inkMuted: "108 111 133", // subtext0   #6c6f85
+  inkMuted: "93 96 120", // subtext0   #6c6f85
   inkFaint: "140 143 161", // overlay1   #8c8fa1
   line: "156 160 176", // overlay0   #9ca0b0
   lineSoft: "230 233 239",
@@ -232,7 +232,7 @@ const DRACULA: TokenSet = {
   paperSidebar: "36 38 49",
   ink: "248 248 242", // foreground      #f8f8f2
   inkSoft: "230 219 173", // comment+        #e6dead (lighter than comment)
-  inkMuted: "132 148 184", // comment+light   (was identical to inkFaint)
+  inkMuted: "160 172 198", // comment+light   (was identical to inkFaint)
   inkFaint: "98 114 164", // comment         #6272a4
   line: "60 62 80",
   lineSoft: "68 71 90",
@@ -285,7 +285,7 @@ const GITHUB_LIGHT: TokenSet = {
   paperSidebar: "246 248 250",
   ink: "36 41 47", // fg.default       #24292f
   inkSoft: "87 96 106", // fg.muted        #57606a
-  inkMuted: "100 109 117", // between muted/subtle (was identical to inkSoft)
+  inkMuted: "98 107 115", // between muted/subtle (was identical to inkSoft)
   inkFaint: "110 118 129", // fg.subtle       #6e7681
   line: "208 215 222", // border.default   #d0d7de
   lineSoft: "233 237 241",
@@ -313,7 +313,7 @@ const ONE_DARK: TokenSet = {
   paperSidebar: "35 38 45", // #23232d
   ink: "190 196 207", // #abb3bf lifted, so inkSoft can pass on menus and stay below it
   inkSoft: "165 172 183", // derived, 4.5:1 on menus
-  inkMuted: "110 118 130", // split (was identical to inkFaint at #5c6470)
+  inkMuted: "156 162 174", // split (was identical to inkFaint at #5c6470)
   inkFaint: "92 100 112", // #5c6470
   line: "56 62 72", // tightened (was same as paperRaised)
   lineSoft: "50 56 66",
@@ -338,7 +338,7 @@ const ONE_LIGHT: TokenSet = {
   paperSidebar: "234 235 237", // #eaeaec
   ink: "56 58 66", // #383a42
   inkSoft: "92 97 102", // derived
-  inkMuted: "110 115 122", // split (was too close to inkSoft)
+  inkMuted: "101 105 112", // split (was too close to inkSoft)
   inkFaint: "155 160 165",
   line: "226 227 229", // #e2e3e5 (derived)
   lineSoft: "234 235 237",
@@ -366,7 +366,7 @@ const TOKYO_NIGHT: TokenSet = {
   paperSidebar: "23 25 35",
   ink: "192 202 245", // fg            #c0caf5
   inkSoft: "169 177 214", // derived
-  inkMuted: "125 133 166", // #7d85a6
+  inkMuted: "136 144 179", // #7d85a6
   inkFaint: "89 95 122", // #565f89
   line: "55 60 82", // #374052 (derived)
   lineSoft: "36 40 59",
@@ -394,7 +394,7 @@ const GRUVBOX_DARK: TokenSet = {
   paperSidebar: "34 31 30",
   ink: "235 219 178", // fg        #ebdbb2
   inkSoft: "214 197 142", // fg4-ish
-  inkMuted: "168 153 132", // gray      #a89984
+  inkMuted: "177 162 138", // gray      #a89984
   inkFaint: "146 131 116",
   line: "60 56 54", // bg1
   lineSoft: "50 46 44",
@@ -419,7 +419,7 @@ const GRUVBOX_LIGHT: TokenSet = {
   paperSidebar: "237 224 183", // bg0 soft-ish
   ink: "60 56 54", // fg        #3c3836
   inkSoft: "80 73 69", // fg-ish
-  inkMuted: "124 111 100", // gray      #7c6f64
+  inkMuted: "101 91 83", // gray      #7c6f64
   inkFaint: "146 131 116",
   line: "205 188 143", // derived
   lineSoft: "221 206 166",
@@ -475,7 +475,7 @@ const SOLARIZED_DARK: TokenSet = {
   paperSidebar: "7 54 66",
   ink: "187 197 197", // base1 #93a1a1 lifted for 4.5:1 on raised surfaces
   inkSoft: "171 182 184", // base00 #839496 lifted for 4.5:1 on menus
-  inkMuted: "119 137 137", // split (was identical to inkSoft)
+  inkMuted: "160 173 173", // split (was identical to inkSoft)
   inkFaint: "101 123 131", // base01   #657b83
   line: "7 54 66", // base02
   lineSoft: "20 67 86",
@@ -500,7 +500,7 @@ const SOLARIZED_LIGHT: TokenSet = {
   paperSidebar: "238 232 213",
   ink: "40 70 80", // between base02 #073642 and base01 #586e75: base01 failed 4.5:1 even on paper
   inkSoft: "74 92 98", // base00 #586e75 darkened for 4.5:1 on menus
-  inkMuted: "131 148 150", // base1    #93a1a1
+  inkMuted: "73 98 105", // base1    #93a1a1
   inkFaint: "147 161 161",
   line: "238 232 213", // base2
   lineSoft: "224 218 198",
@@ -556,7 +556,7 @@ const MONOKAI: TokenSet = {
   paperSidebar: "34 35 30",
   ink: "248 248 242", // foreground  #f8f8f2
   inkSoft: "213 213 197",
-  inkMuted: "150 146 117", // split (was identical to inkFaint)
+  inkMuted: "170 166 142", // split (was identical to inkFaint)
   inkFaint: "117 113 94", // #75715e
   line: "57 59 49",
   lineSoft: "73 76 64",

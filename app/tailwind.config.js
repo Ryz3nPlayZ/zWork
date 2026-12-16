@@ -46,6 +46,15 @@ export default {
           hover: "rgb(var(--ink) / 0.06)",
           selected: "rgb(var(--ink) / 0.1)",
         },
+        // Series colours for charts and calendar blocks (index.css). Marks only,
+        // never text: text on or beside them stays ink.
+        chart: {
+          1: "rgb(var(--chart-1) / <alpha-value>)",
+          2: "rgb(var(--chart-2) / <alpha-value>)",
+          3: "rgb(var(--chart-3) / <alpha-value>)",
+          4: "rgb(var(--chart-4) / <alpha-value>)",
+          5: "rgb(var(--chart-5) / <alpha-value>)",
+        },
         success: {
           DEFAULT: "rgb(var(--success) / <alpha-value>)",
           fg: "rgb(var(--success-fg) / <alpha-value>)",

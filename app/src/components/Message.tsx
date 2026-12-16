@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   GitFork,
   BookmarkPlus,
+  LayoutDashboard,
   ArrowRightLeft,
   Gauge,
 } from "lucide-react";
@@ -784,6 +785,7 @@ function MessageView({
   onBadResponse,
   onFork,
   onSaveSkill,
+  onAddToHome,
   streaming,
   activities,
   status,
@@ -796,6 +798,8 @@ function MessageView({
   onFork?: (messageId: string) => void;
   /** Only passed for a finished task's reply: asks zWork to save the steps as a skill. */
   onSaveSkill?: () => void;
+  /** Only on the last finished reply: asks zWork to turn it into a Home widget. */
+  onAddToHome?: () => void;
   streaming?: boolean;
   activities?: Activity[];
   status?: string;
@@ -843,6 +847,7 @@ function MessageView({
         onBadResponse={onBadResponse}
         onFork={onFork}
         onSaveSkill={onSaveSkill}
+        onAddToHome={onAddToHome}
         copied={copied}
         onCopied={() => {
           setCopied(true);
@@ -960,6 +965,7 @@ function MessageView({
               onClick={onSaveSkill}
             />
           )}
+          {onAddToHome && <IconButton icon={<LayoutDashboard className="h-3.5 w-3.5" />} label="Add to Home" size="sm" onClick={onAddToHome} />}
           <IconButton
             icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
             label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
@@ -1253,6 +1259,7 @@ function GroupMessage({
   onBadResponse,
   onFork,
   onSaveSkill,
+  onAddToHome,
   copied,
   onCopied,
 }: {
@@ -1264,6 +1271,7 @@ function GroupMessage({
   onBadResponse?: (id: string) => void;
   onFork?: (id: string) => void;
   onSaveSkill?: () => void;
+  onAddToHome?: () => void;
   copied: boolean;
   onCopied: () => void;
 }) {
@@ -1374,6 +1382,7 @@ function GroupMessage({
                 {onRetry && <IconButton icon={<RefreshCcw />} label="Regenerate" size="sm" onClick={() => onRetry(message.id)} />}
                 <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
                 {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
+                {onAddToHome && <IconButton icon={<LayoutDashboard className="h-3.5 w-3.5" />} label="Add to Home" size="sm" onClick={onAddToHome} />}
                 <IconButton
                   icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
                   label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}

@@ -5,6 +5,7 @@ import { useApp } from "../lib/store";
 
 /** What "Save as a skill" under a finished task sends (the e2e fake model matches it). */
 const SAVE_SKILL_ASK = "Save what you just did as a skill, so you can do it the same way next time.";
+const ADD_TO_HOME_ASK = "Add this to my Home as a widget.";
 import { api } from "../lib/api";
 import { ChatInput } from "./ChatInput";
 import { Message } from "./Message";
@@ -53,6 +54,9 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
   // Stable so the memoised Message doesn't re-render on every streamed event.
   const saveAsSkill = useCallback(() => {
     void useApp.getState().send(SAVE_SKILL_ASK);
+  }, []);
+  const addToHome = useCallback(() => {
+    void useApp.getState().send(ADD_TO_HOME_ASK);
   }, []);
   const sidebarOpen = useApp((s) => s.sidebarOpen);
   const resolveGate = useApp((s) => s.resolveGate);
@@ -490,6 +494,13 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
                       isLast && !chat.working && !planMode && m.role === "assistant" && m.activities?.length &&
                       chat.messages[idx - 1]?.content !== SAVE_SKILL_ASK
                         ? saveAsSkill
+                        : undefined
+                    }
+                    // Any finished answer can become a Home widget; the reply to that ask is the widget itself.
+                    onAddToHome={
+                      isLast && !chat.working && !planMode && m.role === "assistant" && !!m.content.trim() &&
+                      chat.messages[idx - 1]?.content !== ADD_TO_HOME_ASK
+                        ? addToHome
                         : undefined
                     }
                   />

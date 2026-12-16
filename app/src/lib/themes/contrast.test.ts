@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { COLOR_SCHEMES, type TokenSet } from "./presets";
-import { contrast } from "./custom";
+import { contrast, tokensFromColors } from "./custom";
 
 type Rgb = [number, number, number];
 const rgb = (t: string): Rgb => t.trim().split(/\s+/).map(Number) as Rgb;
@@ -126,6 +126,37 @@ describe("theme colors", () => {
       }
     }
     expect(low).toEqual([]);
+  });
+
+  it("keeps secondary text (ink-muted) readable on every surface in every theme", () => {
+    // Card blurbs, list subtitles and settings hints are ink-muted on paper-raised
+    // and the other surfaces; held to AA outright, with no baseline.
+    const low: string[] = [];
+    for (const scheme of COLOR_SCHEMES) {
+      for (const [mode, tokens] of Object.entries(scheme.variants) as Array<[string, TokenSet | undefined]>) {
+        if (!tokens) continue;
+        for (const bg of SURFACES) {
+          const ratio = contrast(rgb(tokens.inkMuted), rgb(tokens[bg]));
+          if (ratio < TEXT) low.push(`${scheme.id}/${mode} inkMuted on ${bg}: ${ratio.toFixed(2)}:1`);
+        }
+      }
+    }
+    expect(low).toEqual([]);
+  });
+
+  it("keeps secondary text readable in custom themes", () => {
+    const picks = [
+      { accent: "#2f6fde", surface: "#ffffff", text: "#767676" },
+      { accent: "#2f6fde", surface: "#f4efe2", text: "#3a3a3a" },
+      { accent: "#e0a030", surface: "#1e1e1e", text: "#8a8a8a" },
+      { accent: "#e0a030", surface: "#20242c", text: "#e6e6e6" },
+    ];
+    for (const colors of picks) {
+      const tokens = tokensFromColors(colors);
+      for (const bg of SURFACES) {
+        expect(contrast(rgb(tokens.inkMuted), rgb(tokens[bg])), `${colors.surface} ${bg}`).toBeGreaterThanOrEqual(TEXT);
+      }
+    }
   });
 
   it("keeps the default Parchment theme's main text readable", () => {

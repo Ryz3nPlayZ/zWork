@@ -65,7 +65,7 @@ export function useWidgets() {
     [load],
   );
 
-  return { widgets, remove };
+  return { widgets, remove, reload: load };
 }
 
 /** One widget page, sandboxed, sized by what it reports and dressed in the app's theme. */

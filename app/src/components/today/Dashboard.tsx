@@ -13,6 +13,8 @@ export interface Block {
   /** Buttons in the header, before the menu. */
   actions?: ReactNode;
   menu: MenuItem[];
+  /** "ink": the one inverted card that leads the page. */
+  tone?: "ink";
   children: ReactNode;
 }
 
@@ -64,7 +66,7 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
   const drag = useRef<{ id: string; x: number; y: number; on: boolean; last: string | null } | null>(null);
 
   function onHeadDown(e: ReactPointerEvent<HTMLDivElement>, id: string) {
-    if (e.button !== 0 || (e.target as Element).closest("button, a, input, [role=menu]")) return;
+    if (e.button !== 0 || (e.target as Element).closest("button:not([data-grip]), a, input, [role=menu]")) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { id, x: e.clientX, y: e.clientY, on: false, last: null };
   }
@@ -162,7 +164,7 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
       >
         {order.map((id) => {
           const b = byId.get(id)!;
-          const sized = layout.size[id]?.h !== undefined;
+          const ink = b.tone === "ink";
           return (
             <motion.section
               key={id}
@@ -171,23 +173,31 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
               data-block={id}
               aria-label={b.title}
               className={cn(
-                "group/block relative flex min-w-0 flex-col rounded-2xl border bg-paper-raised focus-within:z-10",
-                dragging === id ? "z-20 border-line-strong shadow-pop" : "border-line",
+                "group/block relative flex min-h-0 min-w-0 flex-col rounded-2xl border focus-within:z-10",
+                ink ? "border-ink bg-ink text-paper" : "bg-paper-raised",
+                dragging === id ? "z-20 shadow-pop" : "",
+                !ink && (dragging === id ? "border-line-strong" : "border-line"),
               )}
               style={{ gridColumn: `span ${span(width(id), cols)}`, gridRow: `span ${rows(id)}` }}
             >
               <div
-                className={cn("flex shrink-0 items-center gap-1 pl-3.5 pr-1.5", dragging === id ? "cursor-grabbing" : "cursor-grab")}
+                className={cn(
+                  "flex shrink-0 items-center gap-1 pl-3.5 pr-1.5",
+                  dragging === id ? "cursor-grabbing" : "cursor-grab",
+                  // The header's icon buttons are drawn for paper; on ink they turn paper-coloured.
+                  // (Direct children and the menu's trigger only: the open menu itself stays paper.)
+                  ink && "[&>button:hover]:bg-paper/10 [&>button:hover]:text-paper [&>button]:text-paper/80 [&>div>button:hover]:bg-paper/10 [&>div>button:hover]:text-paper [&>div>button]:text-paper/80",
+                )}
                 style={{ height: HEAD }}
                 onPointerDown={(e) => onHeadDown(e, id)}
                 onPointerMove={onHeadMove}
                 onPointerUp={onHeadUp}
                 onPointerCancel={onHeadUp}
               >
-                <h2 className="min-w-0 truncate text-[12.5px] font-semibold text-ink" title={b.title}>
+                <h2 className={cn("min-w-0 truncate text-[12.5px] font-semibold", ink ? "text-paper" : "text-ink")} title={b.title}>
                   {b.title}
                 </h2>
-                {b.meta !== undefined && <span className="shrink-0 text-[12px] tabular-nums text-ink-soft">{b.meta}</span>}
+                {b.meta !== undefined && <span className={cn("shrink-0 text-[12px] tabular-nums", ink ? "text-paper/80" : "text-ink-soft")}>{b.meta}</span>}
                 <div className="flex-1" />
                 {b.actions}
                 <button
@@ -197,19 +207,23 @@ export function Dashboard({ blocks, layout, onLayout }: { blocks: Block[]; layou
                   aria-describedby="home-grip-help"
                   title="Drag to move. Arrow keys move, Shift + arrows resize."
                   onKeyDown={(e) => onGripKey(e, id)}
-                  className="press ring-focus inline-flex h-7 w-6 shrink-0 cursor-grab opacity-0 focus-visible:opacity-100 group-hover/block:opacity-100 items-center justify-center rounded-md text-ink-muted transition-[color,background-color,opacity] duration-[140ms] ease-smooth hover:bg-state-hover hover:text-ink [&_svg]:h-3.5 [&_svg]:w-3.5"
+                  className="press ring-focus inline-flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-muted transition-[color,background-color] duration-[140ms] ease-out hover:bg-state-hover hover:text-ink [&_svg]:h-3.5 [&_svg]:w-3.5"
                 >
                   <GripVertical />
                 </button>
                 <OverflowMenu label={`${b.title} options`} items={b.menu} className="w-44" />
               </div>
-              <div className={cn("min-h-0 flex-1 rounded-b-[15px]", sized ? "overflow-y-auto overscroll-contain" : "overflow-hidden")}>
+              {/* A block that fits its content never scrolls; one past the height cap (or sized by hand) does. */}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-b-[15px]">
                 <Measure onRows={(r) => setFit((f) => (f[id] === r ? f : { ...f, [id]: r }))}>{b.children}</Measure>
               </div>
               <div
                 aria-hidden
                 onPointerDown={(e) => onCornerDown(e, id)}
-                className="absolute bottom-0 right-0 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 text-ink-faint opacity-0 transition-opacity duration-150 ease-smooth group-hover/block:opacity-100"
+                className={cn(
+                  "absolute bottom-0 right-0 flex h-5 w-5 cursor-nwse-resize items-end justify-end p-1 opacity-0 transition-opacity duration-150 ease-smooth group-hover/block:opacity-100",
+                  ink ? "text-paper/60" : "text-ink-faint",
+                )}
               >
                 <svg viewBox="0 0 8 8" className="h-2 w-2" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
                   <path d="M7 1 1 7M7 4.5 4.5 7" />

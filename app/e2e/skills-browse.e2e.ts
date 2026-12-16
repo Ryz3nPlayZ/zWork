@@ -85,9 +85,6 @@ for (const size of sizes) {
     // The Skills content only (the app behind Settings has its own checks); after the cards settle.
     await page.waitForTimeout(600);
     const axe = await new AxeBuilder({ page }).include('[aria-label="Kinds of skills"]').include("section").include('[role="status"]')
-      // Card blurbs (shared Card component) sit at 4.39:1 on paper-raised in the base theme: a token issue
-      // outside this change, reported separately.
-      .exclude("button > p.line-clamp-2")
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     expect(axe.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")} ${n.any[0]?.message ?? ""}`))).toEqual([]);
 
@@ -136,9 +133,6 @@ for (const dark of [false, true]) {
     // The Skills content only (the app behind Settings has its own checks); after the cards settle.
     await page.waitForTimeout(600);
     const axe = await new AxeBuilder({ page }).include('[aria-label="Kinds of skills"]').include("section").include('[role="status"]')
-      // Card blurbs (shared Card component) sit at 4.39:1 on paper-raised in the base theme: a token issue
-      // outside this change, reported separately.
-      .exclude("button > p.line-clamp-2")
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     expect(axe.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")} ${n.any[0]?.message ?? ""}`))).toEqual([]);
 
