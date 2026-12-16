@@ -281,7 +281,7 @@ pub fn prompt_block() -> String {
     )
 }
 
-/// How to write `ui`, with zWork's widget library. Keep in step with WIDGET_LIBRARY in app/src/components/today/GenUI.tsx (genui.test.ts checks).
+/// How to write `ui`, with zWork's widget library. Keep in step with WIDGET_LIBRARY in app/src/components/today/GenUI.tsx (genuiSpec.test.ts checks).
 const SPEC_GUIDE: &str = "- `ui` (prefer it for numbers, lists, tables and charts): a short program in OpenUI Lang, one `name = value` statement per line. \
 Arguments are positional in the order below; leave optional ones off the end, or write null to skip one. Names can be used before they're defined. \
 The page starts at `root`. Values are strings, numbers, true/false/null, [lists] and {objects}. Components:\n\

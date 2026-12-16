@@ -1,4 +1,4 @@
-// zWork's widget library: the components a widget spec (genui.ts) may call,
+// zWork's widget library: the components a widget spec (genuiSpec.ts) may call,
 // drawn with the app's own tokens so a spec widget looks like the rest of Home.
 // Arguments are positional, in the order listed in WIDGET_LIBRARY. Keep that
 // order: stored widgets have no prop names, so add new props only at the end.
@@ -10,9 +10,9 @@ import { openExternal } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { Button as PageButton } from "../page/Page";
 import { ChartTooltip, axisProps, barCursor, gridProps, useChartMotion } from "../charts/mono";
-import { isCall, parse, resolve, type Call, type Value } from "./genui";
+import { isCall, parse, resolve, type Call, type Value } from "./genuiSpec";
 
-/** Name and positional props of every component; the sidecar's prompt lists the same (genui.test.ts checks). */
+/** Name and positional props of every component; the sidecar's prompt lists the same (genuiSpec.test.ts checks). */
 export const WIDGET_LIBRARY: Record<string, string[]> = {
   Stack: ["children", "direction"],
   Header: ["title", "subtitle"],

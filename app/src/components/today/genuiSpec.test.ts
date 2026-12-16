@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isCall, parse, resolve, type Value } from "./genui";
+import { isCall, parse, resolve, type Value } from "./genuiSpec";
 import { WIDGET_LIBRARY } from "./GenUI";
 
 const names = (v: Value): string[] => (Array.isArray(v) ? v.flatMap(names) : isCall(v) ? [v.$call, ...v.args.flatMap(names)] : []);
