@@ -174,6 +174,23 @@ const VISUALS = [
   "Rent is most of it; eating out is falling month by month.",
 ].join("\n");
 
+const MEETING_NOTE = [
+  "# Launch moves to Friday",
+  "",
+  "## Summary",
+  "The team agreed to move the launch to Friday so the deck can be finished first.",
+  "",
+  "## People",
+  "- You",
+  "- Others",
+  "",
+  "## Decisions",
+  "- Launch on Friday instead of Wednesday.",
+  "",
+  "## Action items",
+  "- [ ] **Sam:** send the deck, by Wednesday",
+].join("\n");
+
 function lastUserText(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
@@ -307,6 +324,8 @@ function plan(req) {
     const w = E2E_WIDGETS[toolResultsSinceLastUser(messages)];
     return w ? { text: `Adding ${w.title}.`, tool: { name: "save_widget", args: w } } : { text: REPLIES.widgetsDone };
   }
+  // Meeting notes (sidecar meetings::write_up): the transcript comes in, a note goes out.
+  if (text.startsWith("Recorded ") && text.includes("Transcript:")) return { text: MEETING_NOTE };
   if (text.includes("[e2e:long]")) return { text: LONG };
   // A reply big enough to cost real money on a priced model (spend.e2e.ts).
   if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };

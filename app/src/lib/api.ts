@@ -603,6 +603,22 @@ export interface Note {
   tags: string[];
 }
 
+/** A recording that is stopped but not yet a note: being transcribed, written up, or failed. */
+export interface PendingMeeting {
+  id: string;
+  started_at: number;
+  /** null: interrupted (zWork closed while it was being processed) */
+  stage: "downloading" | "transcribing" | "writing" | "failed" | null;
+  progress: number | null;
+  error: string | null;
+}
+
+export interface MeetingsStatus {
+  recording: { id: string; started_at: number; system_audio: boolean } | null;
+  pending: PendingMeeting[];
+  model: { ready: boolean; bytes: number; download: { active: boolean; done: number; total: number; error: string | null } };
+}
+
 export interface TodayMeeting {
   id: string;
   title: string;
@@ -1373,6 +1389,23 @@ export const api = {
       j<{ ok: boolean; note?: Note; error?: string }>(r),
     ),
   deleteNote: (id: string) => localFetch(`/api/notes/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
+
+  // --- Meetings (recorded and transcribed on this computer) ---
+  listMeetings: (q?: string) =>
+    localFetch(`/api/meetings${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => j<{ meetings: NoteSummary[] }>(r)),
+  getMeeting: (id: string) => localFetch(`/api/meetings/${id}`).then((r) => j<{ ok: boolean; meeting?: Note; error?: string }>(r)),
+  deleteMeeting: (id: string) => localFetch(`/api/meetings/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
+  meetingsStatus: () => localFetch("/api/meetings/status").then((r) => j<MeetingsStatus>(r)),
+  startMeeting: () =>
+    localFetch("/api/meetings/start", { method: "POST" }).then((r) =>
+      j<{ ok: boolean; id?: string; started_at?: number; system_audio?: boolean; error?: string }>(r),
+    ),
+  /** 16 kHz mono 16-bit little-endian microphone samples. */
+  sendMeetingAudio: (id: string, pcm: ArrayBuffer) =>
+    localFetch(`/api/meetings/${id}/audio`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: pcm }),
+  stopMeeting: (id: string) => localFetch(`/api/meetings/${id}/stop`, { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
+  downloadMeetingModel: () => localFetch("/api/meetings/model", { method: "POST" }).then((r) => j<{ ok: boolean }>(r)),
+  retryMeeting: (id: string) => localFetch(`/api/meetings/${id}/process`, { method: "POST" }).then((r) => j<{ ok: boolean; error?: string }>(r)),
 
   me: () => localFetch("/api/me").then((r) => j<MeResponse>(r)),
 

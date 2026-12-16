@@ -36,6 +36,7 @@ import {
   Keyboard,
   LifeBuoy,
   LogOut,
+  AudioLines,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { GlideGroup } from "./Glide";
@@ -50,6 +51,7 @@ import { memberInk, plainPreview } from "./crew/groupChat";
 import { useResolvedTheme } from "../lib/theme";
 import { friendlyPath } from "./ProjectView";
 import { useApp, bucketFor, type ChatBucket } from "../lib/store";
+import { RecordingIndicator } from "./meetings/Recording";
 
 /** Width of one pane. The sidebar is a window onto a two-pane track: home, then a project. */
 const PANE = 248;
@@ -412,6 +414,7 @@ function HomePane() {
   const active = useApp((s) => s.activeChatId);
   const openLanding = useApp((s) => s.openLanding);
   const view = useApp((s) => s.view);
+  const sidebarOpen = useApp((s) => s.sidebarOpen);
   const setView = useApp((s) => s.setView);
   const setActiveProject = useApp((s) => s.setActiveProject);
   const activeProjectId = useApp((s) => s.activeProjectId);
@@ -468,6 +471,14 @@ function HomePane() {
         )}
         {!demo && (
           <SidebarButton
+            icon={<AudioLines />}
+            label="Meetings"
+            onClick={() => setView("meetings")}
+            active={view === "meetings"}
+          />
+        )}
+        {!demo && (
+          <SidebarButton
             icon={<Clock />}
             label="Scheduled"
             onClick={() => setView("scheduled")}
@@ -491,6 +502,11 @@ function HomePane() {
           />
         )}
       </GlideGroup>
+      {!demo && sidebarOpen && (
+        <div className="px-2 pt-1.5 empty:hidden">
+          <RecordingIndicator />
+        </div>
+      )}
 
       <div className="scrollbar-none mt-2 flex-1 overflow-x-hidden overflow-y-auto pb-3">
         {!demo && (

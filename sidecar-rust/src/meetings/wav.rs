@@ -34,6 +34,8 @@ pub fn append_pcm16(path: &Path, pcm: &[u8]) -> std::io::Result<()> {
     f.write_all(&pcm[..pcm.len() & !1])
 }
 
+// used by system-audio capture, which Linux doesn't have
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn append_f32(path: &Path, samples: &[f32]) -> std::io::Result<()> {
     let bytes: Vec<u8> = samples
         .iter()
@@ -51,6 +53,7 @@ pub fn read(path: &Path) -> std::io::Result<Vec<f32>> {
 }
 
 /// Linear resampling to 16 kHz.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 // shortcut: no low-pass before downsampling, fine for speech going to Whisper; upgrade if music matters
 pub fn to_16k(samples: &[f32], rate: f64) -> Vec<f32> {
     if samples.is_empty() || rate <= 0.0 || (rate - RATE as f64).abs() < 1.0 {

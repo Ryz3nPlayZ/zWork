@@ -13,7 +13,10 @@
     <key>NSDownloadsFolderUsageDescription</key>
     <string>zWork opens and saves files in Downloads when you ask it to.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>zWork listens while you dictate a message.</string>
+    <string>zWork listens while you dictate a message or record a meeting.</string>
+    <!-- Asked when the first meeting recording starts: the other people on a call come through the computer's sound. -->
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>zWork records what your computer plays during a meeting, so the other people on a call are in your notes. It's turned into text on this computer.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>zWork turns what you say into text in the message box.</string>
 </dict>
