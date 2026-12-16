@@ -865,6 +865,11 @@ pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>
             // that ended without any text (a failed run).
             body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
             // Group chat: which members are replying now (the app shows it and keeps asking).
+            // ...and after it, in case a member started in between (the union only makes the app ask for more).
+            let mut replying = replying;
+            for m in crate::crewgroup::replying(&chat_id) {
+                if !replying.contains(&m) { replying.push(m); }
+            }
             body["replying"] = json!(replying);
             body["group_busy"] = json!(crate::crewgroup::busy(&chat_id));
             // Where in the live stream the saved text ends (-1: before the first
