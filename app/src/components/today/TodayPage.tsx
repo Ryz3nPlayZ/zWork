@@ -30,13 +30,15 @@ import { openExternal, timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
 import { IconButton } from "../IconButton";
-import { Badge, Button, EmptyState, IconTile, OverflowMenu, RowIconButton, Switch, useConfirm, type MenuItem } from "../page/Page";
+import { Badge, Button, EmptyState, IconTile, OverflowMenu, RowIconButton, Segmented, Switch, useConfirm, type MenuItem } from "../page/Page";
 import { WeekView } from "../scheduled/WeekView";
 import { addDays, startOfWeek, weekItems } from "../scheduled/week";
 import { DraftReply } from "./DraftReply";
 import { Dashboard, type Block } from "./Dashboard";
 import { loadLayout, saveLayout, type Layout } from "./layout";
 import { NEW_WIDGET, TEMPLATES, WidgetFrame, startChat, useWidgets } from "./Widgets";
+import { SpecWidget } from "./GenUI";
+import { ChatHeatmap, TodayCard, WeekPulse, type SpanPick, type WeekPick } from "./Tiles";
 
 function greeting(hour: number): string {
   if (hour < 5) return "Good evening";
@@ -86,7 +88,15 @@ function withoutMail(d: TodayResponse): TodayResponse {
 }
 
 /** Built-in blocks the user can take off Home and put back. */
-const BUILT_IN: Record<string, string> = { meetings: "Today's meetings", overnight: "Overnight", week: "This week", starter: "Add a widget" };
+const BUILT_IN: Record<string, string> = {
+  today: "Today",
+  pulse: "Week at a glance",
+  meetings: "Today's meetings",
+  overnight: "Overnight",
+  week: "This week",
+  activity: "Your chats",
+  starter: "Add a widget",
+};
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const hhmm = (s: string) => {
@@ -94,7 +104,7 @@ const hhmm = (s: string) => {
   return Number.isNaN(d.getTime()) ? null : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-/** Today's Google meetings, in the shape the week reads (meetings saved in zWork are already in `events`). */
+/** Google meetings around this week, in the shape the week reads (meetings saved in zWork are already in `events`). */
 function googleEvents(meetings: TodayMeeting[]): CalendarEvent[] {
   return meetings
     .filter((m) => m.source === "google")
@@ -135,7 +145,10 @@ export function TodayPage() {
   const [data, setData] = useState<TodayResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { widgets, remove } = useWidgets();
+  const chats = useApp((s) => s.chatSummaries);
+  const { widgets, remove, reload: reloadWidgets } = useWidgets();
+  const [weekPick, setWeekPick] = useState<WeekPick>("this");
+  const [spanPick, setSpanPick] = useState<SpanPick>("3m");
   const [layout, setLayout] = useState(loadLayout);
   const [confirmDialog, askConfirm] = useConfirm();
 
@@ -158,8 +171,20 @@ export function TodayPage() {
     void fetchEvents();
     // Pick up new meetings and finished runs while the page is open.
     const id = setInterval(() => void load(), 60_000);
-    return () => clearInterval(id);
-  }, [load]);
+    // Coming back to the window refreshes at once instead of waiting for the next tick.
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      void load();
+      reloadWidgets();
+    };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [load, reloadWidgets]);
 
   const update = (l: Layout) => {
     setLayout(l);
@@ -177,10 +202,35 @@ export function TodayPage() {
   const hour = new Date(now).getHours();
   const firstName = (data?.name ?? "").split(" ")[0];
   const title = firstName ? `${greeting(hour)}, ${firstName}` : greeting(hour);
-  const events = data ? [...savedEvents, ...googleEvents(data.meetings)] : savedEvents;
+  const events = data ? [...savedEvents, ...googleEvents(data.week_meetings ?? data.meetings)] : savedEvents;
 
   const blocks: Block[] = [];
   if (data) {
+    const todayItems = weekItems(tasks, events, startOfWeek(new Date(now)), now)[(new Date(now).getDay() + 6) % 7] ?? [];
+    blocks.push({
+      id: "today",
+      title: BUILT_IN.today,
+      tone: "ink",
+      menu: [...fitItem("today"), hideItem("today")],
+      children: <TodayCard data={data} now={now} jobsToday={todayItems.filter((x) => x.kind !== "meeting").length} />,
+    });
+    blocks.push({
+      id: "pulse",
+      title: BUILT_IN.pulse,
+      actions: (
+        <Segmented
+          label="Which week"
+          value={weekPick}
+          onChange={setWeekPick}
+          options={[
+            { value: "this", label: "This week" },
+            { value: "next", label: "Next week" },
+          ]}
+        />
+      ),
+      menu: [...fitItem("pulse"), hideItem("pulse")],
+      children: <WeekPulse tasks={tasks} events={events} now={now} pick={weekPick} />,
+    });
     const upcoming = data.meetings.filter((m) => meetingPhase(m, now) !== "past");
     blocks.push({
       id: "meetings",
@@ -222,11 +272,31 @@ export function TodayPage() {
         </div>
       ),
     });
+    blocks.push({
+      id: "activity",
+      title: BUILT_IN.activity,
+      actions: (
+        <Segmented
+          label="How far back"
+          value={spanPick}
+          onChange={setSpanPick}
+          options={[
+            { value: "3m", label: "3 months" },
+            { value: "6m", label: "6 months" },
+          ]}
+        />
+      ),
+      menu: [...fitItem("activity"), hideItem("activity")],
+      children: <ChatHeatmap chats={chats} now={now} pick={spanPick} />,
+    });
   }
   for (const w of widgets ?? []) {
     blocks.push({
       id: `widget:${w.id}`,
       title: w.title,
+      actions: (
+        <IconButton size="sm" label={`Change ${w.title}`} icon={<Pencil />} onClick={() => startChat(`Change my "${w.title}" widget (id ${w.id}): `)} />
+      ),
       menu: [
         { label: "Change in chat", icon: <Pencil />, onSelect: () => startChat(`Change my "${w.title}" widget (id ${w.id}): `) },
         ...fitItem(`widget:${w.id}`),
@@ -241,7 +311,7 @@ export function TodayPage() {
           },
         },
       ],
-      children: <WidgetFrame widget={w} />,
+      children: w.ui ? <SpecWidget spec={w.ui} /> : <WidgetFrame widget={w} />,
     });
   }
   if (widgets && widgets.length === 0) {

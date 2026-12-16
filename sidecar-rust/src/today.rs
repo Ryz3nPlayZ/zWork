@@ -201,6 +201,7 @@ pub struct CalendarState {
 struct CalendarCache {
     day: String,
     at: Instant,
+    /// Google meetings from a week back to two weeks ahead, plus today's zWork ones.
     meetings: Vec<Meeting>,
     state: CalendarState,
 }
@@ -214,18 +215,41 @@ fn day_bounds(now: DateTime<Local>) -> (DateTime<Local>, DateTime<Local>) {
     (start, start + chrono::Duration::days(1))
 }
 
+/// The span Home reads from Google: the week behind (whatever day the week
+/// starts on) through two weeks ahead, so the week calendar can page forward.
+fn calendar_span(now: DateTime<Local>) -> (DateTime<Local>, DateTime<Local>) {
+    let (today, _) = day_bounds(now);
+    (today - chrono::Duration::days(7), today + chrono::Duration::days(15))
+}
+
+/// Whether a meeting falls on `day` (local time). All-day events run up to,
+/// not including, their end date.
+fn on_day(m: &Meeting, day: chrono::NaiveDate) -> bool {
+    if m.all_day {
+        let parse = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+        let Some(start) = parse(&m.start) else { return false };
+        let end = parse(&m.end).filter(|e| *e > start).unwrap_or(start + chrono::Duration::days(1));
+        return start <= day && day < end;
+    }
+    // zWork meetings have no offset ("2026-12-16T09:00:00"); Google's do.
+    DateTime::parse_from_rfc3339(&m.start)
+        .map(|d| d.with_timezone(&Local).date_naive())
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&m.start, "%Y-%m-%dT%H:%M:%S").map(|d| d.date()))
+        .is_ok_and(|d| d == day)
+}
+
 async fn google_meetings(now: DateTime<Local>) -> (Vec<Meeting>, CalendarState) {
     let apps = crate::connectors::composio::connected_apps().await;
     if !apps.iter().any(|a| a.eq_ignore_ascii_case("googlecalendar")) {
         return (Vec::new(), CalendarState { state: "not_connected", error: None });
     }
-    let (start, end) = day_bounds(now);
+    let (start, end) = calendar_span(now);
     let (time_min, time_max) = (start.to_rfc3339(), end.to_rfc3339());
     let primary = crate::connectors::composio::execute_raw(
         "GOOGLECALENDAR_EVENTS_LIST",
         json!({
             "calendarId": "primary", "timeMin": time_min, "timeMax": time_max,
-            "singleEvents": true, "orderBy": "startTime", "maxResults": 50
+            "singleEvents": true, "orderBy": "startTime", "maxResults": 250
         }),
     )
     .await;
@@ -236,7 +260,7 @@ async fn google_meetings(now: DateTime<Local>) -> (Vec<Meeting>, CalendarState) 
             "GOOGLECALENDAR_FIND_EVENT",
             json!({
                 "calendar_id": "primary", "timeMin": time_min, "timeMax": time_max,
-                "single_events": true, "order_by": "startTime", "max_results": 50
+                "single_events": true, "order_by": "startTime", "max_results": 250
             }),
         )
         .await
@@ -255,7 +279,7 @@ async fn google_meetings(now: DateTime<Local>) -> (Vec<Meeting>, CalendarState) 
                 let keys: Vec<String> = v.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
                 tracing::info!("today: {tool} answered without an event list; top-level keys: {keys:?}");
             } else {
-                tracing::info!("today: {tool} read {} meetings for today", meetings.len());
+                tracing::info!("today: {tool} read {} meetings around this week", meetings.len());
             }
             (meetings, CalendarState { state: "connected", error: None })
         }
@@ -289,7 +313,16 @@ fn local_meetings(now: DateTime<Local>) -> Vec<Meeting> {
         .collect()
 }
 
-async fn meetings_today(now: DateTime<Local>, refresh: bool) -> (Vec<Meeting>, CalendarState) {
+/// Today's meetings (Google and zWork), then Google's around this week for the
+/// week calendar (zWork's own are already there).
+async fn meetings_today(now: DateTime<Local>, refresh: bool) -> (Vec<Meeting>, Vec<Meeting>, CalendarState) {
+    let (all, state) = calendar(now, refresh).await;
+    let today = now.date_naive();
+    let week = all.iter().filter(|m| m.source == "google").cloned().collect();
+    (all.into_iter().filter(|m| on_day(m, today)).collect(), week, state)
+}
+
+async fn calendar(now: DateTime<Local>, refresh: bool) -> (Vec<Meeting>, CalendarState) {
     let day = now.format("%Y-%m-%d").to_string();
     if !refresh {
         if let Some(c) = CALENDAR.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -668,7 +701,7 @@ pub async fn today_handler(Query(q): Query<TodayQuery>) -> impl IntoResponse {
     let now = Local::now();
     let now_ms = now.timestamp_millis();
     let refresh = q.refresh.as_deref().is_some_and(|v| v == "1" || v == "true");
-    let (meetings, calendar) = meetings_today(now, refresh).await;
+    let (meetings, week, calendar) = meetings_today(now, refresh).await;
     let me = crate::mail::account_email();
     let meetings: Vec<Value> = meetings
         .iter()
@@ -687,6 +720,7 @@ pub async fn today_handler(Query(q): Query<TodayQuery>) -> impl IntoResponse {
         "now_ms": now_ms,
         "name": crate::server::display_name(),
         "meetings": meetings,
+        "week_meetings": week,
         "calendar": calendar,
         "waiting": waiting_now(now_ms),
         "can_send": gmail_app,
@@ -837,6 +871,26 @@ mod tests {
         assert_eq!(m[0].attendees, vec![Person { email: "ana@acme.com".into(), name: "Ana".into() }, Person { email: "me@example.com".into(), name: String::new() }]);
         assert_eq!(m[0].link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
         assert!(m[1].all_day && m[1].title == "(No title)" && m[1].link.is_none());
+    }
+
+    #[test]
+    fn sorts_meetings_onto_their_day() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let m = |start: &str, end: &str, all_day: bool| Meeting {
+            id: String::new(), title: String::new(), start: start.into(), end: end.into(), all_day,
+            location: String::new(), link: None, attendees: Vec::new(), source: "google",
+        };
+        // All day: the end date is exclusive; a missing end means one day.
+        assert!(on_day(&m("2026-12-16", "2026-12-17", true), day));
+        assert!(on_day(&m("2026-12-15", "2026-12-18", true), day));
+        assert!(!on_day(&m("2026-12-15", "2026-12-16", true), day));
+        assert!(on_day(&m("2026-12-16", "", true), day));
+        // Timed: read in local time, with or without an offset.
+        let noon = Local.from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap()).unwrap();
+        assert!(on_day(&m(&noon.to_rfc3339(), "", false), day));
+        assert!(!on_day(&m(&(noon + chrono::Duration::days(1)).to_rfc3339(), "", false), day));
+        assert!(on_day(&m("2026-12-16T09:00:00", "", false), day));
+        assert!(!on_day(&m("nonsense", "", false), day));
     }
 
     #[test]

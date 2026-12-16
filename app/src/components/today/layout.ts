@@ -29,9 +29,11 @@ const KEY = "zwork.home.layout.v1";
 
 /** Default width of a block nobody has sized yet. */
 export function defaultWidth(id: string): number {
-  if (id === "week" || id === "starter") return 6;
+  if (id === "week") return 6;
+  // The lead card and the starter sit beside a 2-wide tile, filling the row.
+  if (id === "today" || id === "starter") return 4;
   if (id === "meetings" || id === "overnight" || id === "waiting") return 3;
-  return 2; // a widget: three to a row
+  return 2; // the stat tiles and widgets: three to a row
 }
 
 export function loadLayout(): Layout {
