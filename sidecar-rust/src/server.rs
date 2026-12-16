@@ -835,7 +835,7 @@ pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::
     Json(chat).into_response()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct GetChatQuery {
     /// Only messages from this index on (a group chat's poll already has the rest).
     from: Option<usize>,
