@@ -263,6 +263,7 @@ async fn run() {
         .route("/api/custom-models/:model_id", delete(server::delete_custom_model))
         .route("/api/skills", get(server::list_skills))
         .route("/api/skills/store/shelf", get(server::skills_store_shelf))
+        .route("/api/skills/store/browse", get(server::skills_store_browse))
         .route("/api/skills/store/search", get(server::skills_store_search))
         .route("/api/skills/store/detail", get(server::skills_store_detail))
         .route("/api/skills/store/install", post(server::skills_store_install))

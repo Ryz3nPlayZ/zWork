@@ -1763,7 +1763,15 @@ export const api = {
   skills: () =>
     localFetch("/api/skills").then((r) => j<{ skills: SkillMeta[] }>(r)),
   skillStoreShelf: () =>
-    localFetch("/api/skills/store/shelf").then((r) => j<{ skills: StoreSkill[]; pack?: StorePack }>(r)),
+    localFetch("/api/skills/store/shelf").then((r) =>
+      j<{ categories: { key: string; title: string }[]; pack?: StorePack }>(r),
+    ),
+  /** One category of skills.sh: hand-picked skills with install counts, plus
+   *  more from skills.sh. `offline` when skills.sh couldn't be reached. */
+  skillStoreBrowse: (category: string) =>
+    localFetch(`/api/skills/store/browse?category=${encodeURIComponent(category)}`).then((r) =>
+      j<{ key: string; skills: StoreSkill[]; more: StoreSkill[]; offline: boolean }>(r),
+    ),
   skillStoreSearch: (q: string) =>
     localFetch(`/api/skills/store/search?q=${encodeURIComponent(q)}`).then((r) => j<{ skills: StoreSkill[] }>(r)),
   skillStoreDetail: (id: string) =>

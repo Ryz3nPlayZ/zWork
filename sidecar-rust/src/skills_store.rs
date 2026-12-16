@@ -33,21 +33,195 @@ const MAX_DOWNLOAD_BYTES: usize = 2 * MAX_TOTAL_BYTES;
 const SEARCH_SHOWN: usize = 18;
 pub const SOURCE_FILE: &str = ".zwork-source.json";
 
-/// Hand-picked skills for office work, with descriptions in plain words
-/// (search results carry no descriptions). Checked against skills.sh on
-/// 2026-11-21: each id downloads and has a SKILL.md at its root.
-const OFFICE_SHELF: &[(&str, &str, &str)] = &[
-    ("anthropics/knowledge-work-plugins/invoice-chase", "Chase unpaid invoices", "Writes reminder emails for overdue invoices, from a gentle nudge to a firm final notice, in your tone."),
-    ("composiohq/awesome-claude-skills/invoice-organizer", "File your receipts", "Reads messy invoice and receipt files, renames them the same way and sorts them into folders for tax time."),
-    ("claude-office-skills/skills/expense-report", "Expense reports", "Turns receipts and notes into a tidy expense report with categories and totals."),
-    ("claude-office-skills/skills/meeting-notes", "Meeting notes", "Turns a transcript or rough notes into clear meeting notes with decisions and next steps."),
-    ("github/awesome-copilot/meeting-minutes", "Meeting minutes", "Writes short, actionable minutes: attendees, decisions, and action items with owners and dates."),
-    ("claude-office-skills/skills/proposal-writer", "Business proposals", "Drafts a persuasive proposal for a client, partner or funder from your notes."),
-    ("paramchoudhary/resumeskills/cover-letter-generator", "Cover letters", "Writes a cover letter that matches your CV to a job description."),
-    ("paramchoudhary/resumeskills/resume-tailor", "Tailor your CV", "Adjusts your CV for a specific job posting without making anything up."),
-    ("anthropics/k12-teacher-skills/k12-lesson-plan-creation", "Lesson plans", "Builds a structured lesson plan for a subject and grade, with activities and checks for understanding."),
-    ("k-dense-ai/scientific-agent-skills/research-grants", "Research grant proposals", "Helps prepare grant applications for NSF, NIH and similar funders: aims, budgets and review criteria."),
+/// One shelf of the storefront: hand-picked skills with descriptions in plain
+/// words (search results carry none), plus the skills.sh searches that fill
+/// "More on skills.sh" below them. `stems` keep only results named for the
+/// category; skills.sh pads its answers with developer tools.
+struct Category {
+    key: &'static str,
+    title: &'static str,
+    picks: &'static [(&'static str, &'static str, &'static str)],
+    queries: &'static [&'static str],
+    stems: &'static [&'static str],
+}
+
+/// skills.sh's leaderboard and curated lists need a Vercel-issued token, so
+/// browsing is built from these picks and its public search. Every pick was
+/// checked against skills.sh on 2026-12-16: it downloads and has a SKILL.md
+/// at its root.
+const CATEGORIES: &[Category] = &[
+    Category {
+        key: "popular",
+        title: "Popular",
+        picks: &[
+            ("coreyhaines31/marketingskills/copywriting", "Copywriting", "Writes and rewrites web pages, headlines and pitches so they say one clear thing."),
+            ("blader/humanizer/humanizer", "Sound like you", "Takes the stiff, AI-sounding edges off a draft so it reads like a person wrote it."),
+            ("jimliu/baoyu-skills/baoyu-infographic", "Infographics", "Turns an article or notes into an infographic, with a choice of layouts and styles."),
+            ("jimliu/baoyu-skills/baoyu-translate", "Translate well", "Translates documents and articles in steps, checking the result reads naturally."),
+            ("paramchoudhary/resumeskills/cover-letter-generator", "Cover letters", "Writes a cover letter that matches your CV to a job description."),
+            ("composiohq/awesome-claude-skills/invoice-organizer", "File your receipts", "Reads messy invoice and receipt files, renames them the same way and sorts them for tax time."),
+            ("affaan-m/ecc/literature-review", "Literature reviews", "Plans a search, screens sources and writes up what the research says, with citations."),
+            ("szeyu/vibe-study-skills/flashcard-creator", "Flashcards", "Makes flashcards from your notes for spaced repetition, ready to import into Anki."),
+        ],
+        queries: &[],
+        stems: &[],
+    },
+    Category {
+        key: "writing",
+        title: "Writing",
+        picks: &[
+            ("blader/humanizer/humanizer", "Sound like you", "Takes the stiff, AI-sounding edges off a draft so it reads like a person wrote it."),
+            ("coreyhaines31/marketingskills/copy-editing", "Copy editing", "Tightens and proofreads text you already have, line by line, without rewriting it."),
+            ("phuryn/pm-skills/grammar-check", "Grammar check", "Finds grammar, logic and flow problems and suggests small fixes."),
+            ("affaan-m/ecc/article-writing", "Articles and newsletters", "Writes blog posts, guides and newsletter issues in a voice learned from your examples."),
+            ("sickn33/agentic-awesome-skills/professional-proofreader", "Proofreading", "A careful proofread for spelling, punctuation, consistency and tone."),
+            ("coreyhaines31/marketingskills/copywriting", "Copywriting", "Writes and rewrites web pages, headlines and pitches so they say one clear thing."),
+            ("jimliu/baoyu-skills/baoyu-translate", "Translate well", "Translates documents and articles in steps, checking the result reads naturally."),
+        ],
+        queries: &["proofread", "humanizer", "writing", "grammar"],
+        stems: &["proof", "human", "writ", "gramm", "edit", "essay", "story"],
+    },
+    Category {
+        key: "research",
+        title: "Research",
+        picks: &[
+            ("affaan-m/ecc/literature-review", "Literature reviews", "Plans a search, screens sources and writes up what the research says, with citations."),
+            ("k-dense-ai/scientific-agent-skills/literature-review", "Systematic reviews", "Systematic and narrative reviews drawing on PubMed, arXiv and Semantic Scholar."),
+            ("shubhamsaboo/awesome-llm-apps/fact-checker", "Fact checking", "Checks the claims in a text against sources and says which hold up."),
+            ("k-dense-ai/scientific-agent-skills/citation-management", "Citations", "Finds papers, checks their details and formats your references."),
+            ("bytedance/deer-flow/academic-paper-review", "Read a paper", "Summarises and critiques an academic paper: what it claims, how, and how well."),
+        ],
+        queries: &["literature review", "fact check", "citation", "research"],
+        stems: &["litera", "fact", "citat", "research", "paper"],
+    },
+    Category {
+        key: "documents",
+        title: "Documents and slides",
+        picks: &[
+            ("anthropics/skills/pdf", "PDF files", "Read, fill in, merge and split PDFs."),
+            ("anthropics/skills/docx", "Word documents", "Write and edit Word documents, tracked changes included."),
+            ("anthropics/skills/pptx", "Slide decks", "Make and edit PowerPoint presentations."),
+            ("claude-office-skills/skills/contract-review", "Contract review", "Reads a contract, flags the risky parts and says what's missing."),
+            ("claude-office-skills/skills/pdf-to-docx", "PDF to Word", "Turns a PDF into a Word document you can edit."),
+        ],
+        queries: &["pdf", "docx", "presentation", "contract"],
+        stems: &["pdf", "docx", "word", "slide", "present", "contract", "pptx"],
+    },
+    Category {
+        key: "spreadsheets",
+        title: "Spreadsheets",
+        picks: &[
+            ("anthropics/skills/xlsx", "Spreadsheets", "Build and fix Excel sheets with formulas and charts."),
+            ("claude-office-skills/skills/data-analysis", "Make sense of data", "Finds the story in a spreadsheet or CSV and builds charts and a short report."),
+            ("claude-office-skills/skills/excel-automation", "Excel chores", "Cleans, merges and reshapes Excel files that would take an afternoon by hand."),
+        ],
+        queries: &["spreadsheet", "excel", "data analysis"],
+        stems: &["sheet", "excel", "xlsx", "csv"],
+    },
+    Category {
+        key: "design",
+        title: "Design",
+        picks: &[
+            ("anthropics/skills/canvas-design", "Posters and visuals", "Design posters and simple visuals as images or PDFs."),
+            ("jimliu/baoyu-skills/baoyu-infographic", "Infographics", "Turns an article or notes into an infographic, with a choice of layouts and styles."),
+            ("claude-office-skills/skills/infographic", "Plan an infographic", "Works out what an infographic should say and how to lay it out."),
+            ("rknall/claude-skills/svg-logo-designer", "Logos", "Draws a few logo options from a short description, as files you can scale."),
+        ],
+        queries: &["infographic", "poster", "logo"],
+        stems: &["infog", "poster", "logo", "flyer"],
+    },
+    Category {
+        key: "study",
+        title: "Study",
+        picks: &[
+            ("szeyu/vibe-study-skills/flashcard-creator", "Flashcards", "Makes flashcards from your notes for spaced repetition, ready to import into Anki."),
+            ("jackjin1997/clawforge/language-learning", "Learn a language", "A patient tutor for any language: conversation, vocabulary and grammar drills."),
+            ("lyndonkl/claude/memory-retrieval-learning", "Remember what you learn", "Builds a study plan around spaced repetition and practice testing."),
+            ("anthropics/k12-teacher-skills/k12-lesson-plan-creation", "Lesson plans", "Builds a lesson plan for a subject and grade, with activities and checks for understanding."),
+        ],
+        queries: &["flashcard", "language learning", "lesson plan", "study"],
+        stems: &["flash", "langu", "lesson", "study", "tutor", "learn"],
+    },
+    Category {
+        key: "money",
+        title: "Personal finance",
+        picks: &[
+            ("ailabs-393/ai-labs-claude-skills/finance-manager", "Where your money goes", "Reads your bank exports and shows where the money went, with charts and tips."),
+            ("curiositech/some_claude_skills/personal-finance-coach", "Money coach", "Talks through saving, investing and retirement with the maths shown."),
+            ("joellewis/finance_skills/debt-management", "Pay off debt", "Compares ways to pay down debt, like snowball and avalanche, for your numbers."),
+            ("composiohq/awesome-claude-skills/invoice-organizer", "File your receipts", "Reads messy invoice and receipt files, renames them the same way and sorts them for tax time."),
+            ("claude-office-skills/skills/expense-report", "Expense reports", "Turns receipts and notes into a tidy expense report with categories and totals."),
+        ],
+        queries: &["personal finance", "budget", "expense"],
+        stems: &["financ", "budget", "expens", "debt", "saving", "money"],
+    },
+    Category {
+        key: "travel",
+        title: "Travel",
+        picks: &[
+            ("onewave-ai/claude-skills/itinerary-optimizer", "Plan the route", "Orders a multi-stop trip sensibly, with travel times, bookings and some slack."),
+            ("moonlight-lupin/agent-skills/travel-itinerary", "Trip itinerary", "Keeps a trip's flights, hotels and plans in one itinerary you can share."),
+            ("affaan-m/ecc/visa-doc-translate", "Visa paperwork", "Translates bank, job and income certificates for a visa application into English."),
+        ],
+        queries: &["itinerary", "travel", "trip planner"],
+        stems: &["itiner", "travel", "trip", "vacat"],
+    },
+    Category {
+        key: "health",
+        title: "Health",
+        picks: &[
+            ("onewave-ai/claude-skills/workout-program-designer", "Workout plans", "A training plan for your goal, at home or at the gym, that builds week by week."),
+            ("mary4data/clawbee/meal-planner", "Meal planning", "Plans a week of dinners from what's in the fridge and your budget, with a shopping list."),
+            ("ailabs-393/ai-labs-claude-skills/nutritional-specialist", "Food and nutrition", "Answers food questions and suggests meals and recipes that fit your diet."),
+            ("h1an1/health-coach/health-coach", "Health coach", "Keeps track of meals, exercise and body measurements and spots trends."),
+        ],
+        queries: &["workout", "meal plan", "nutrition", "fitness"],
+        stems: &["workout", "meal", "nutri", "fitnes", "health", "diet"],
+    },
+    Category {
+        key: "work",
+        title: "Work",
+        picks: &[
+            ("github/awesome-copilot/meeting-minutes", "Meeting minutes", "Writes short, actionable minutes: decisions, and action items with owners and dates."),
+            ("refoundai/lenny-skills/personal-productivity", "Get on top of things", "Helps when there's too much on: priorities, focus and a plan for the week."),
+            ("paramchoudhary/resumeskills/resume-tailor", "Tailor your CV", "Adjusts your CV for a specific job posting without making anything up."),
+            ("paramchoudhary/resumeskills/cover-letter-generator", "Cover letters", "Writes a cover letter that matches your CV to a job description."),
+            ("paramchoudhary/resumeskills/interview-prep-generator", "Interview prep", "Turns your CV into stories, likely questions and talking points for an interview."),
+            ("claude-office-skills/skills/proposal-writer", "Proposals", "Drafts a persuasive proposal for a client, partner or funder from your notes."),
+        ],
+        queries: &["meeting notes", "resume", "cover letter", "productivity"],
+        stems: &["meeting", "minute", "resume", "cover", "interv", "product", "propos"],
+    },
+    Category {
+        key: "small-business",
+        title: "Small business",
+        picks: &[
+            ("anthropics/knowledge-work-plugins/invoice-chase", "Chase unpaid invoices", "Writes reminder emails for overdue invoices, from a gentle nudge to a firm final notice, in your tone."),
+            ("claude-office-skills/skills/invoice-generator", "Invoices", "Makes a proper invoice in any currency, with tax worked out."),
+            ("onewave-ai/claude-skills/cash-flow-forecaster", "Cash flow forecast", "A 13-week cash forecast from your bank exports, bills and payroll."),
+            ("onewave-ai/claude-skills/employee-handbook-builder", "Employee handbook", "Writes an employee handbook from how you actually run things."),
+        ],
+        queries: &["invoice", "small business", "bookkeeping"],
+        stems: &["invoic", "business", "bookkee", "payroll", "cash"],
+    },
 ];
+
+/// Names and sources that mark a skill for software developers. "More on
+/// skills.sh" leaves these out; search still finds them.
+const DEV_WORDS: &[&str] = &[
+    "api", "cli", "sdk", "mcp", "code", "dev", "git", "react", "agent", "debug", "test", "deploy",
+    "azure", "aws", "lark", "feishu", "wecom", "supabase", "vercel", "golang", "python", "swift",
+    "ios", "flutter", "dart", "expo", "sql", "docker", "kube", "helm", "typescript", "frontend",
+    "backend", "engineer", "prompt", "llm", "seo", "schema", "workspace", "notion", "jira",
+    "develop", "devrel", "devops", "web", "app", "plugin", "token", "context", "ad",
+    "trading", "stock", "animation", "technical", "changelog", "runbook", "firecrawl", "copilot",
+    "gmgn", "crypto", "slidev", "hyperframes", "ux", "waf", "blueprint", "axiom", "rigorpilot",
+];
+/// Collections written for people who write software, whatever the skill is
+/// called ("writing-plans" there means planning code).
+const DEV_SOURCES: &[&str] = &["mattpocock/skills", "obra/superpowers", "affaan-m/ecc"];
+/// "More on skills.sh" under a shelf.
+const MORE_SHOWN: usize = 6;
 
 /// Anthropic's Small Business plugin (Apache-2.0), as one pack: the skills
 /// that chain into each other for money and paperwork. Left out: its router
@@ -152,22 +326,10 @@ fn valid_name(name: &str) -> bool {
         && !name.contains("--")
 }
 
-/// The curated shelf, for the storefront's first screen.
-pub fn office_shelf() -> Value {
-    let skills: Vec<Value> = OFFICE_SHELF
-        .iter()
-        .map(|(id, title, blurb)| {
-            json!({
-                "id": id,
-                "name": id.rsplit('/').next().unwrap_or(id),
-                "title": title,
-                "description": blurb,
-                "source": id.rsplitn(2, '/').nth(1).unwrap_or(""),
-            })
-        })
-        .collect();
+/// The storefront's first screen: its shelves and the small business pack.
+pub fn shelf() -> Value {
     json!({
-        "skills": skills,
+        "categories": CATEGORIES.iter().map(|c| json!({ "key": c.key, "title": c.title })).collect::<Vec<_>>(),
         "pack": {
             "title": "Small business pack",
             "source": format!("{PACK_REPO}/small-business"),
@@ -175,6 +337,92 @@ pub fn office_shelf() -> Value {
             "skills": OFFICE_PACK.iter().map(|n| json!({ "id": pack_id(n), "name": n })).collect::<Vec<_>>(),
         },
     })
+}
+
+fn pick_json((id, title, blurb): &(&str, &str, &str)) -> Value {
+    json!({
+        "id": id,
+        "name": id.rsplit('/').next().unwrap_or(id),
+        "title": title,
+        "description": blurb,
+        "source": id.rsplitn(2, '/').nth(1).unwrap_or(""),
+    })
+}
+
+/// A word of the name or the source says it's a tool for developers.
+fn dev_ish(name: &str, source: &str) -> bool {
+    // Skills about making skills ("writing-skills") are for builders too.
+    if DEV_SOURCES.iter().any(|d| source.eq_ignore_ascii_case(d)) || name.to_lowercase().contains("skill") {
+        return true;
+    }
+    let text = format!("{name}/{source}").to_lowercase();
+    text.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| {
+        DEV_WORDS.iter().any(|w| if w.len() <= 3 { t == *w } else { t.starts_with(w) })
+    })
+}
+
+/// One shelf: its picks with how many people installed each, most installed
+/// first, and up to six more skills from skills.sh named for the category.
+/// When skills.sh can't be reached the picks still show, without counts,
+/// and the answer says it's offline.
+pub async fn browse(key: &str) -> Result<Value, String> {
+    use futures_util::stream::{self, StreamExt};
+    let cat = CATEGORIES.iter().find(|c| c.key == key).ok_or("category_unknown")?;
+    let queries: Vec<String> = cat.queries.iter().map(|q| q.to_string()).collect();
+    let found: Vec<Result<Vec<Value>, String>> =
+        stream::iter(queries).map(|q| async move { search_raw(&q).await }).buffered(4).collect().await;
+    let mut seen: Vec<Value> = found.iter().flatten().flatten().cloned().collect();
+    let installs_of = |seen: &[Value], id: &str| seen.iter().find(|s| s["id"] == id).and_then(|s| s["installs"].as_u64());
+
+    // Picks the category's searches didn't turn up: look each up by name.
+    let missing: Vec<String> = cat
+        .picks
+        .iter()
+        .filter(|p| installs_of(&seen, p.0).is_none())
+        .map(|p| p.0.rsplit('/').next().unwrap_or(p.0).to_string())
+        .collect();
+    let by_name: Vec<Result<Vec<Value>, String>> =
+        stream::iter(missing).map(|name| async move { search_raw(&name).await }).buffered(4).collect().await;
+    let online = found.iter().chain(&by_name).any(|r| r.is_ok());
+    seen.extend(by_name.into_iter().flatten().flatten());
+
+    let mut picks: Vec<Value> = cat.picks.iter().map(pick_json).collect();
+    for p in &mut picks {
+        if let Some(n) = installs_of(&seen, p["id"].as_str().unwrap_or_default()) {
+            p["installs"] = json!(n);
+        }
+    }
+    picks.sort_by_key(|p| std::cmp::Reverse(p["installs"].as_u64().unwrap_or(0)));
+
+    let more = if online { more_for(cat, found.into_iter().flatten().flatten().collect()).await } else { Vec::new() };
+    Ok(json!({ "key": cat.key, "skills": picks, "more": more, "offline": !online }))
+}
+
+/// Search results named for the category, not for developers and not already
+/// picked, one per name (forks share names), most installed first.
+async fn more_for(cat: &Category, results: Vec<Value>) -> Vec<Value> {
+    let named = |s: &Value| {
+        let name = s["name"].as_str().unwrap_or_default().to_lowercase();
+        cat.stems.iter().any(|w| name.contains(w))
+    };
+    let mut best: HashMap<String, Value> = HashMap::new();
+    for s in results {
+        let (id, name, source) = (s["id"].as_str().unwrap_or_default(), s["name"].as_str().unwrap_or_default(), s["source"].as_str().unwrap_or_default());
+        if !named(&s) || dev_ish(name, source) || cat.picks.iter().any(|p| p.0 == id || p.0.ends_with(&format!("/{name}"))) {
+            continue;
+        }
+        let installs = s["installs"].as_u64().unwrap_or(0);
+        if best.get(name).is_none_or(|b| b["installs"].as_u64().unwrap_or(0) < installs) {
+            best.insert(name.to_string(), s);
+        }
+    }
+    let mut more: Vec<Value> = best.into_values().collect();
+    more.sort_by_key(|s| std::cmp::Reverse(s["installs"].as_u64().unwrap_or(0)));
+    more.truncate(MORE_SHOWN + 3);
+    // Only skills that download and read as a skill; they're what can be added.
+    let mut more: Vec<Value> = with_descriptions(more).await.into_iter().filter(|s| s.get("description").is_some()).collect();
+    more.truncate(MORE_SHOWN);
+    more
 }
 
 /// One shared note, size-capped.
@@ -329,6 +577,18 @@ pub async fn search(q: &str) -> Result<Value, String> {
     if let Some(v) = cached(&SEARCH_CACHE, &key, SEARCH_TTL) {
         return Ok(v);
     }
+    let skills = with_descriptions(relevant(search_raw(q).await?, &key)).await;
+    let v = json!({ "skills": skills });
+    remember(&SEARCH_CACHE, &key, &v);
+    Ok(v)
+}
+
+/// skills.sh's own answer to a search: id, name, source and installs, cached.
+async fn search_raw(q: &str) -> Result<Vec<Value>, String> {
+    let key = format!("raw:{}", q.to_lowercase());
+    if let Some(v) = cached(&SEARCH_CACHE, &key, SEARCH_TTL) {
+        return Ok(serde_json::from_value(v).unwrap_or_default());
+    }
     let resp = client()
         .get(format!("{BASE}/api/search"))
         .query(&[("q", q), ("limit", "40")])
@@ -359,10 +619,8 @@ pub async fn search(q: &str) -> Result<Value, String> {
                 .collect()
         })
         .unwrap_or_default();
-    let skills = with_descriptions(relevant(skills, &key)).await;
-    let v = json!({ "skills": skills });
-    remember(&SEARCH_CACHE, &key, &v);
-    Ok(v)
+    remember(&SEARCH_CACHE, &key, &json!(skills));
+    Ok(skills)
 }
 
 /// Search results worth showing. skills.sh pads its answer with loose
@@ -1006,9 +1264,26 @@ mod tests {
     }
 
     #[test]
+    fn developer_tools_are_kept_off_the_shelves() {
+        assert!(dev_ish("lark-sheets", "larksuite/cli"));
+        assert!(dev_ish("react-best-practices", "vercel-labs/agent-skills"));
+        assert!(dev_ish("engineering-blog-post", "samber/developer-relations-skills"));
+        assert!(!dev_ish("client-proposal", "someone/office-skills"));
+        assert!(!dev_ish("meal-planner", "mary4data/clawbee"));
+        assert!(!dev_ish("contest-entry", "someone/writing"));
+        assert!(dev_ish("writing-plans", "obra/superpowers"));
+        assert!(dev_ish("writing-great-skills", "someone/writing"));
+        assert!(dev_ish("token-budget-advisor", "someone/money"));
+        assert!(!dev_ish("expense-tracker", "claude-office-skills/skills"));
+    }
+
+    #[test]
     fn shelf_ids_are_downloadable_shapes() {
-        for (id, _, _) in OFFICE_SHELF {
-            assert!(valid_id(id), "{id}");
+        for c in CATEGORIES {
+            assert!(!c.picks.is_empty(), "{}", c.key);
+            for (id, _, _) in c.picks {
+                assert!(valid_id(id), "{id}");
+            }
         }
         for name in OFFICE_PACK {
             assert!(valid_id(&pack_id(name)) && valid_name(name), "{name}");

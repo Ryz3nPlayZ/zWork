@@ -21,6 +21,8 @@ async function fakeDetail(page: Page, scan: { scripts: number; flags: string[]; 
 async function openInvoiceChase(page: Page) {
   await openSettings(page);
   await page.getByRole("button", { name: "Skills", exact: true }).first().click();
+  // The pack sits under the Small business kind of skills.
+  await page.getByRole("button", { name: "Small business", exact: true }).click();
   const pack = page.locator("section").filter({ has: page.getByRole("heading", { name: "Small business pack" }) });
   await pack.getByRole("button", { name: "Invoice chase" }).click();
   await expect(page.getByRole("heading", { name: "Invoice chase", level: 1 })).toBeVisible();
