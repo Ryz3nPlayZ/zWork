@@ -528,6 +528,8 @@ export interface InboxItem {
   pending_action?: { tool: string; params: unknown };
   /** Finished files this item is about. */
   files?: string[];
+  /** When it was acted on or marked done; it then shows under Done. */
+  done_at?: number;
 }
 
 // --- Mail cache, Today and Notes ---
@@ -1303,6 +1305,13 @@ export const api = {
     localFetch(`/api/inbox/${id}`, { method: "DELETE" }).then((r) =>
       j<{ success: boolean }>(r),
     ),
+
+  setInboxDone: (ids: string[], done: boolean) =>
+    localFetch("/api/inbox/done", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, done }),
+    }).then((r) => j<{ success: boolean; changed: number }>(r)),
 
   deleteInboxItems: (ids: string[]) =>
     localFetch("/api/inbox/delete", {
