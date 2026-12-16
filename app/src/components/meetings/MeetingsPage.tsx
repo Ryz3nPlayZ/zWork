@@ -43,7 +43,7 @@ export function MeetingsPage() {
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
-  const [confirmDialog, confirm] = useConfirm();
+  const [confirmDialog, askFirst] = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -90,7 +90,7 @@ export function MeetingsPage() {
   }, [pendingCount, load]);
 
   async function remove(id: string, title: string) {
-    const ok = await confirm({
+    const ok = await askFirst({
       title: `Delete "${title}"?`,
       body: "The notes and the recording are removed from this computer.",
       confirmLabel: "Delete",
