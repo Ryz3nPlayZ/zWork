@@ -40,6 +40,8 @@
 //   [e2e:mask]  with a card number in the message: says whether the request
 //                carried the real number; when it got a stand-in like
 //                [[card-1]] instead, echoes it with bash and names it back
+//   [e2e:remember]  only in the background memory call (its prompt ends
+//                "MEMORY NOTES START"): notes one preference, MEMORY_NOTE
 //   anything else: a short streamed greeting
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
@@ -71,6 +73,9 @@ const E2E_STYLED_PAGE = `<!doctype html>
 <body><h1>Styled by a sibling file</h1><div id="box">The border comes from the style sheet.</div></body></html>
 `;
 const E2E_STYLE = "body { font-family: sans-serif; margin: 24px } h1 { color: rgb(0, 128, 0) } #box { border: 2px dashed rgb(0, 128, 0); padding: 12px }\n";
+
+/** What the memory observer saves for a turn marked [e2e:remember]. */
+export const MEMORY_NOTE = "Writes dates day first";
 
 export const REPLIES = {
   hello: "Hello from the test model. Everything is working.",
@@ -198,6 +203,13 @@ function plan(req) {
   const text = lastUserText(messages);
   const done = toolResultsSinceLastUser(messages) > 0;
   const hasTools = Array.isArray(req.tools) && req.tools.length > 0;
+  // The memory observer after a turn (sidecar memory/capture.rs).
+  if (text.includes("MEMORY NOTES START")) {
+    if (!text.includes("[e2e:remember]")) return { text: '<skip_summary reason="noise" />' };
+    return {
+      text: `<observation><type>preference</type><title>${MEMORY_NOTE}</title><subtitle>Use dd/mm/yyyy in documents.</subtitle><facts><fact>Asked for day-first dates</fact></facts><concepts><concept>dates</concept></concepts></observation>`,
+    };
+  }
   // Group chat: answer with the name of the crew member who was asked.
   // A relay: each member answers and @mentions the next one, so a hand-off chain can be tested.
   if (text.includes("[e2e:chain]") || (text.includes("mentioned you in the group chat") && text.includes("baton"))) {
@@ -370,8 +382,10 @@ export function startFakeModel(port = 0) {
       try { parsed = JSON.parse(body || "{}"); } catch {}
       const p = plan(parsed);
       if (!parsed.stream) {
+        // Chat titles get "E2E chat"; the memory observer gets its planned reply.
+        const content = lastUserText(parsed.messages || []).includes("MEMORY NOTES START") ? p.text : "E2E chat";
         return json(200, { id: "e2e", object: "chat.completion", choices: [
-          { index: 0, message: { role: "assistant", content: "E2E chat" }, finish_reason: "stop" }],
+          { index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
           usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
       }
       if (lastUserText(parsed.messages || []).includes("[e2e:bad-request]")) {

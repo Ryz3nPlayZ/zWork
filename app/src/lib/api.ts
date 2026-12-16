@@ -88,6 +88,22 @@ function u(path: string): string {
   return API_BASE + path;
 }
 
+/** One saved memory: a Markdown file in the memory folder (docs/MEMORY.md). */
+export interface MemoryEntry {
+  /** Path inside the memory folder without `.md`, e.g. `meetings/weekly-sync`. */
+  id: string;
+  title: string;
+  /** fact, preference, person, decision, plan, meeting… */
+  kind: string;
+  tags: string[];
+  /** Who saved it: you, chat, scheduled job, meeting, earlier memory. */
+  source: string;
+  created: string;
+  updated: string;
+  body: string;
+  links: string[];
+}
+
 export interface ApiMessage {
   id: string;
   role: "user" | "assistant" | "system";
@@ -339,7 +355,7 @@ export interface SettingsPublic {
   profile?: SettingsProfile;
   /** The name zWork uses for the user: the profile name, else the onboarding name, else the computer's. */
   display_name?: string;
-  /** False while zWork's memory is switched off (sidecar `memory::ENABLED`). */
+  /** False while the person has turned memory off (Settings > Memory). */
   memory_enabled?: boolean;
   /** Settings → Usage: monthly spending limit in US dollars, 0 = off. */
   monthly_limit_usd?: number;
@@ -1448,6 +1464,7 @@ export const api = {
     error_reports_enabled: boolean;
     learn_from_runs: boolean;
     privacy_mask: boolean;
+    memory_enabled: boolean;
     profile: SettingsProfile;
     monthly_limit_usd: number;
   }>) =>
@@ -1792,16 +1809,29 @@ export const api = {
       j<{ ok: boolean; zwork_md_path: string; preview: string }>(r),
     ),
 
-  // ---- Memory ----
+  // ---- Memory (one Markdown file per memory, sidecar `memory/store.rs`) ----
   getMemory: () =>
-    localFetch("/api/memory").then((r) => j<{ content: string }>(r)),
+    localFetch("/api/memory").then((r) => j<{ enabled: boolean; folder: string; entries: MemoryEntry[] }>(r)),
 
-  putMemory: (content: string) =>
+  addMemory: (m: { title: string; body: string; kind?: string }) =>
+    localFetch("/api/memory", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(m),
+    }).then((r) => j<{ entry: MemoryEntry }>(r)),
+
+  updateMemory: (m: { id: string; title?: string; body?: string; kind?: string }) =>
     localFetch("/api/memory", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content }),
-    }).then((r) => j<{ ok: boolean }>(r)),
+      body: JSON.stringify(m),
+    }).then((r) => j<{ entry: MemoryEntry }>(r)),
+
+  /** Deletes one memory, or every memory when `id` is left out. */
+  deleteMemory: (id?: string) =>
+    localFetch(id ? `/api/memory?id=${encodeURIComponent(id)}` : "/api/memory", { method: "DELETE" }).then((r) =>
+      j<{ ok: boolean }>(r),
+    ),
 
   // ---- User MD (zwork.md) ----
   getUserMd: () =>
