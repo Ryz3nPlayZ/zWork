@@ -21,6 +21,8 @@
 //                from the owner's screenshot (two subgraphs, math-ish labels),
 //                a bar, a donut and a two-series line chart, and one broken chart
 //   [e2e:visuals-slow]  the same reply streamed slowly, to see the placeholders
+//   [e2e:ui]  a reply with a ```ui block: a card, stat tiles, a table, a list
+//                and two choices; [e2e:ui-slow] streams it slowly
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:pause]  waits 2.5 s before its first word, then a one-line answer
@@ -179,6 +181,26 @@ const VISUALS = [
   "```",
   "",
   "Rent is most of it; eating out is falling month by month.",
+].join("\n");
+
+const UI_REPLY = [
+  "Two plans fit what you use.",
+  "",
+  "```ui",
+  '{"type":"stat","label":"You spent","value":"$1,240","note":"this month"}',
+  '{"type":"stat","label":"Budget left","value":"$310"}',
+  '{"type":"stat","label":"Subscriptions","value":"6"}',
+  '{"type":"card","title":"Switch to the yearly plan","text":"Paying yearly saves two months, and you can still cancel any time before it renews."}',
+  '{"type":"table","columns":["Plan","Price","Seats"]}',
+  '{"type":"row","cells":["Monthly","$19","1"]}',
+  '{"type":"row","cells":["Yearly","$190","1"]}',
+  '{"type":"item","text":"Streaming music","note":"$11"}',
+  '{"type":"item","text":"Cloud storage, the plan with a very long name that wraps on a narrow window","note":"$3"}',
+  '{"type":"choice","text":"Keep monthly"}',
+  '{"type":"choice","text":"Switch to yearly"}',
+  "```",
+  "",
+  "Which one should I set up?",
 ].join("\n");
 
 const MEETING_NOTE = [
@@ -347,6 +369,9 @@ function plan(req) {
   if (text.includes("[e2e:long]")) return { text: LONG };
   // A reply big enough to cost real money on a priced model (spend.e2e.ts).
   if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };
+  if (text.includes("[e2e:ui-slow]")) return { text: UI_REPLY, everyMs: 30 };
+  if (text.includes("[e2e:ui]")) return { text: UI_REPLY };
+  if (text.includes("Switch to yearly") && !text.includes("[e2e:")) return { text: "Done: you're on the yearly plan." };
   if (text.includes("[e2e:visuals-slow]")) return { text: VISUALS, everyMs: 25 };
   if (text.includes("[e2e:visuals]")) return { text: VISUALS };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };

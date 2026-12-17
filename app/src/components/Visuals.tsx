@@ -3,15 +3,17 @@ import { Check, Code2, Copy, Loader2, Workflow } from "lucide-react";
 import { IconButton } from "./IconButton";
 import { parseChartSpec } from "./finance/chartSpec";
 import { useResolvedTheme } from "../lib/theme";
+import { UiBlock } from "./UiBlock";
 
 // recharts is heavy; load it only when a reply actually contains a chart.
 const ChartBlock = lazy(() => import("./finance/ChartBlock").then((m) => ({ default: m.ChartBlock })));
 
-export type VisualLang = "chart" | "mermaid";
-export const isVisualLang = (l: string): l is VisualLang => l === "chart" || l === "mermaid";
+export type VisualLang = "chart" | "mermaid" | "ui";
+export const isVisualLang = (l: string): l is VisualLang => l === "chart" || l === "mermaid" || l === "ui";
 
-/** A ```chart or ```mermaid block in a reply. `open` means its closing fence hasn't streamed in yet. */
+/** A ```chart, ```mermaid or ```ui block in a reply. `open` means its closing fence hasn't streamed in yet. */
 export function Visual({ lang, code, open }: { lang: VisualLang; code: string; open?: boolean }) {
+  if (lang === "ui") return <UiBlock code={code} open={open} />; // draws line by line, so no placeholder
   if (open) return <VisualPlaceholder lang={lang} />;
   if (lang === "mermaid") return <Diagram code={code} />;
   const spec = parseChartSpec(code);
@@ -23,7 +25,7 @@ export function Visual({ lang, code, open }: { lang: VisualLang; code: string; o
   );
 }
 
-export function VisualPlaceholder({ lang }: { lang: VisualLang }) {
+export function VisualPlaceholder({ lang }: { lang: "chart" | "mermaid" }) {
   return (
     <div data-kind="visual-placeholder" className="my-3 flex h-24 items-center justify-center gap-2 rounded-xl border border-dashed border-line text-[12.5px] text-ink-muted">
       <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
@@ -42,11 +44,11 @@ function VisualError({ what, code }: { what: "chart" | "diagram"; code: string }
   );
 }
 
-/** Splits streamed text so ```chart and ```mermaid blocks can be drawn (or held behind a placeholder) mid-stream. */
+/** Splits streamed text so ```chart, ```mermaid and ```ui blocks can be drawn (or held behind a placeholder) mid-stream. */
 export type Segment = { kind: "text"; text: string } | { kind: "visual"; lang: VisualLang; code: string; open: boolean };
 export function splitVisuals(text: string): Segment[] {
   const out: Segment[] = [];
-  const re = /^ {0,3}```(chart|mermaid)[ \t]*\n([\s\S]*?)(?:^ {0,3}```[ \t]*$|(?![\s\S]))/gm;
+  const re = /^ {0,3}```(chart|mermaid|ui)[ \t]*\n([\s\S]*?)(?:^ {0,3}```[ \t]*$|(?![\s\S]))/gm;
   let last = 0;
   for (const m of text.matchAll(re)) {
     const idx = m.index ?? 0;
@@ -56,7 +58,7 @@ export function splitVisuals(text: string): Segment[] {
     last = idx + m[0].length;
   }
   // A fence still being typed ("```cha") shouldn't flash as text either.
-  const tail = text.slice(last).replace(/(^|\n) {0,3}```(c(h(a(r(t)?)?)?)?|m(e(r(m(a(i(d)?)?)?)?)?)?)$/, "$1");
+  const tail = text.slice(last).replace(/(^|\n) {0,3}```(c(h(a(r(t)?)?)?)?|m(e(r(m(a(i(d)?)?)?)?)?)?|u(i)?)$/, "$1");
   if (tail) out.push({ kind: "text", text: tail });
   return out;
 }

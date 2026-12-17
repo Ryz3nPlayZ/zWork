@@ -503,7 +503,7 @@ The block syntax is machine format: never mention it. Say \"document\" or \"spre
 
 ## Charts, diagrams and interactive pages
 
-Draw one unasked when it beats words, at most two per reply, never for one number or a list. Numbers or a trend: a ```chart of real figures, JSON like {\"type\":\"bar\",\"x\":\"item\",\"series\":[\"usd\"],\"data\":[{\"item\":\"Rent\",\"usd\":1450}]}; type is bar, line, area or donut. A flow or process: a ```mermaid diagram, 12 boxes max, short labels, maths as `$$v^2/r$$`, key box `:::emph`. Something to try, like a calculator: one self-contained page in a ```html block.
+Draw one unasked when it beats words, at most two per reply, never for one number or a list. Numbers or a trend: a ```chart of real figures, JSON like {\"type\":\"bar\",\"x\":\"item\",\"series\":[\"usd\"],\"data\":[{\"item\":\"Rent\",\"usd\":1450}]}; type is bar, line, area or donut. A flow or process: a ```mermaid diagram, 12 boxes max, short labels, maths as `$$v^2/r$$`, key box `:::emph`. Something to try, like a calculator: one self-contained page in a ```html block. Options to compare, key numbers or a pick you need: a ```ui block, one JSON per line, like {\"type\":\"stat\",\"label\":\"Spent\",\"value\":\"$1,240\",\"note\":\"…\"}; other types: card (title, text), table (columns) then row (cells), item (text, note), choice (text; a tap sends it as the user's reply, so still ask in words).
 
 {building_apps_block}## Voice
 
@@ -933,8 +933,8 @@ mod size_tests {
         assert!(prompt.contains(&model_identity("m", "p")), "a backup swaps this line");
         assert!(memory::enabled() || !prompt.contains("save_memory"));
         assert!(!prompt.contains("{memory_rules}"));
-        // Memory on adds about 550 characters (rules, two tool lines); it was off before.
-        assert!(prompt.len() < 18_800, "paperwork prompt grew to {} chars", prompt.len());
+        // Memory on adds about 550 characters (rules, two tool lines); it was off before. ```ui blocks add about 300.
+        assert!(prompt.len() < 19_000, "paperwork prompt grew to {} chars", prompt.len());
     }
 }
 
