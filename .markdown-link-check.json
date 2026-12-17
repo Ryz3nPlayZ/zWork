@@ -28,6 +28,14 @@
     {
       "comment": "shields.io badge images drop connections from CI runners (status 0) though they load fine in browsers; badges, not documentation links.",
       "pattern": "^https://img\\.shields\\.io/"
+    },
+    {
+      "comment": "community.openai.com rate-limits CI runners (429) though the pages are up.",
+      "pattern": "^https://community\\.openai\\.com/"
+    },
+    {
+      "comment": "support.google.com rejects CI runners though the help pages are up.",
+      "pattern": "^https://support\\.google\\.com/"
     }
   ],
   "replacementPatterns": [],
