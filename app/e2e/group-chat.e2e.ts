@@ -181,14 +181,16 @@ test("Stop on a reply that names someone hands nothing over", async ({ page, req
   await shot(page, testInfo, "stopped-no-hand-off");
 });
 
-test("a reply that @mentions someone hands over, at most twice", async ({ page, request }, testInfo) => {
+test("a reply that @mentions someone hands over, at most four times", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1], NAMES[2]]);
   await send(page, "[e2e:chain] start the relay");
-  // Maxine answers and names Orla, Orla names Pip, Pip names Maxine: no more after two hand-offs.
-  await expect(page.getByTestId("group-thread").getByText("Pip Quick here. @Maxine baton")).toBeVisible({ timeout: 40_000 });
+  // Maxine names Orla, Orla names Pip, Pip names Maxine, Maxine names Orla, Orla names Pip: no more after four hand-offs.
+  const thread = page.getByTestId("group-thread");
+  await expect(thread.getByText(/ here\. @\w+ baton$/)).toHaveCount(5, { timeout: 60_000 });
   await idle(request);
-  await expect(page.getByTestId("group-thread").getByText(/ here\. @\w+ baton$/)).toHaveCount(3);
+  await expect(thread.getByText(/ here\. @\w+ baton$/)).toHaveCount(5);
+  await expect(thread.getByText("Orla Notes here. @Pip baton")).toHaveCount(2);
   await shot(page, testInfo, "hand-off");
 });
 
