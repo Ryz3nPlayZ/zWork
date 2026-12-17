@@ -1,6 +1,6 @@
 [package]
 name = "rwork-backend"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2021"
 
 [dependencies]
@@ -35,6 +35,8 @@ quick-xml = "0.41"
 sha2 = "0.11.0"
 encoding_rs = "0.8"
 chacha20poly1305 = "0.10"
+# Group chats: each person's key, so a new group key can be passed to the people still in it.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 # Offline meeting transcription (whisper.cpp, CPU; Accelerate on macOS).
 whisper-rs = "0.16"
 
