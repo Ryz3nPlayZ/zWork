@@ -116,6 +116,18 @@ impl Element {
         Some(Element { index, role, label, value, password, ..Default::default() })
     }
 
+    /// How it looks to the model, without its number (numbers shift between reads).
+    fn look(&self) -> String {
+        let role = self.role.trim_start_matches("AX").to_lowercase();
+        let value = if self.password { "" } else { self.value.as_str() };
+        match (self.label.is_empty(), value.is_empty()) {
+            (true, true) => role,
+            (false, true) => format!("{role} \"{}\"", clip(&self.label, 60)),
+            (true, false) => format!("{role} value=\"{}\"", clip(value, 40)),
+            (false, false) => format!("{role} \"{}\" value=\"{}\"", clip(&self.label, 60), clip(value, 40)),
+        }
+    }
+
     /// What a person would call it: its label, else its value, else its role.
     pub fn name(&self) -> String {
         [&self.label, &self.value, &self.role].into_iter().find(|t| !t.is_empty()).cloned().unwrap_or_default()
@@ -139,6 +151,38 @@ fn element_lines(elements: &[Element]) -> String {
     if elements.len() > MAX_ELEMENTS {
         out.push_str(&format!("… {} more not shown; scroll to reach them\n", elements.len() - MAX_ELEMENTS));
     }
+    out
+}
+
+/// What changed on screen since the last read, so the model can tell whether
+/// its step worked without comparing two long lists. Empty on the first read.
+fn changes(before: &[String], now: &[String]) -> String {
+    use std::collections::HashMap;
+    // Counted, so a second empty row or cell still shows as new.
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for x in before {
+        *left.entry(x).or_default() += 1;
+    }
+    let mut added: Vec<&str> = Vec::new();
+    for x in now {
+        match left.get_mut(x.as_str()) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => added.push(x),
+        }
+    }
+    let gone: usize = left.values().sum();
+    if added.is_empty() && gone == 0 {
+        return "\nSince your last step: no change I can see.\n".into();
+    }
+    let shown: Vec<&str> = added.iter().take(8).copied().collect();
+    let mut out = format!("\nSince your last step: {} new, {gone} gone.", added.len());
+    if !shown.is_empty() {
+        out.push_str(&format!(" New: {}", shown.join("; ")));
+        if added.len() > shown.len() {
+            out.push_str("; …");
+        }
+    }
+    out.push('\n');
     out
 }
 
@@ -310,6 +354,7 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
     let mut app = if req.app.trim().is_empty() { front_app().await? } else { req.app.trim().to_string() };
     let mut history: Vec<String> = Vec::new();
     let mut focused: Option<Element> = None;
+    let mut last_seen: Option<Vec<String>> = None;
     let mac = cfg!(target_os = "macos");
 
     let rounds = if guide { 1 } else { MAX_ROUNDS };
@@ -321,8 +366,16 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
         let elements = read_elements(&cap.tree_markdown, &raw);
         send(tx, json!({ "type": "read", "app": app, "window": cap.window_title, "elements": elements.len() })).await?;
         let listing = if elements.is_empty() { cap.tree_markdown.clone() } else { element_lines(&elements) };
+        // Tree-only drivers give no elements: compare the tree's own lines then.
+        let seen: Vec<String> = if elements.is_empty() {
+            cap.tree_markdown.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+        } else {
+            elements.iter().map(Element::look).collect()
+        };
+        let change = last_seen.as_deref().map(|before| changes(before, &seen)).unwrap_or_default();
+        last_seen = Some(seen);
         let prompt = format!(
-            "Task: {}\n\nApp: {app}\nWindow: {}\n\nDone so far:\n{}\n\nElements:\n{listing}",
+            "Task: {}\n\nApp: {app}\nWindow: {}\n\nDone so far:\n{}\n{change}\nElements:\n{listing}",
             req.task.trim(),
             clip(&cap.window_title, 120),
             if history.is_empty() { "(nothing yet)".into() } else { history.join("\n") },
@@ -476,6 +529,20 @@ async fn front_app() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_the_model_what_changed() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let before = v(&["button \"Send\"", "text field \"To\""]);
+        assert_eq!(changes(&before, &before), "\nSince your last step: no change I can see.\n");
+        let rows = v(&["row", "row", "row"]);
+        assert_eq!(changes(&rows[..2], &rows), "\nSince your last step: 1 new, 0 gone. New: row\n");
+        let mut pw = Element { index: 1, role: "AXSecureTextField".into(), label: "Password".into(), value: "hunter2".into(), ..Default::default() };
+        pw.password = true;
+        assert!(!pw.look().contains("hunter2"));
+        let after = v(&["text field \"To\"", "sheet \"Sent\""]);
+        assert_eq!(changes(&before, &after), "\nSince your last step: 1 new, 1 gone. New: sheet \"Sent\"\n");
+    }
 
     #[test]
     fn steps_read_in_plain_words() {
