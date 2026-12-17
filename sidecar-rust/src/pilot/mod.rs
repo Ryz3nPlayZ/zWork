@@ -102,8 +102,14 @@ impl Element {
         let role = rest.split_whitespace().next().unwrap_or("").trim_matches('"').to_string();
         let mut quoted = rest.split('"');
         let label = quoted.nth(1).unwrap_or("").to_string();
-        let value = rest.split_once("value=\"").and_then(|(_, v)| v.split('"').next()).unwrap_or("").to_string();
-        Some(Element { index, role, label, value, ..Default::default() })
+        let lower = role.to_lowercase();
+        let password = lower.contains("secure") || lower.contains("password") || rest.contains("is_password");
+        let value = if password {
+            String::new()
+        } else {
+            rest.split_once("value=\"").and_then(|(_, v)| v.split('"').next()).unwrap_or("").to_string()
+        };
+        Some(Element { index, role, label, value, password, ..Default::default() })
     }
 
     /// What a person would call it: its label, else its value, else its role.
@@ -234,9 +240,10 @@ pub async fn post_run(Json(req): Json<RunRequest>) -> impl IntoResponse {
         let _ = tx.try_send(json!({ "type": "error", "message": "Quick control is already running. Stop it first." }));
     } else {
         let tx = tx.clone();
+        // Read before spawning, so a stop that lands while the task starts still counts.
+        let generation = GENERATION.load(Ordering::SeqCst);
         tokio::spawn(async move {
             let _guard = RunGuard;
-            let generation = GENERATION.load(Ordering::SeqCst);
             if let Err(message) = run(req, &tx, generation).await {
                 let _ = tx.send(json!({ "type": "error", "message": message })).await;
             }
@@ -269,6 +276,20 @@ fn stopped(generation: u64) -> bool {
     GENERATION.load(Ordering::SeqCst) != generation
 }
 
+/// Runs `fut` unless stop is pressed first; then gives up on it (None).
+/// shortcut: polls every 100 ms rather than wiring a notifier.
+async fn or_stop<T>(generation: u64, fut: impl std::future::Future<Output = T>) -> Option<T> {
+    let watch = async {
+        while !stopped(generation) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        r = fut => Some(r),
+        _ = watch => None,
+    }
+}
+
 async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Result<(), String> {
     let guide = req.mode == "guide";
     let mut app = if req.app.trim().is_empty() { front_app().await? } else { req.app.trim().to_string() };
@@ -291,14 +312,15 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
         let prompt = format!(
             "Task: {}\n\nApp: {app}\nWindow: {}\n\nDone so far:\n{}\n\nElements:\n{listing}",
             req.task.trim(),
-            cap.window_title,
+            clip(&cap.window_title, 120),
             if history.is_empty() { "(nothing yet)".into() } else { history.join("\n") },
         );
         let system = if guide { GUIDE_PROMPT } else { ACT_PROMPT };
-        let reply = crate::agent::harness_turn::complete_text(system, &prompt, MODEL_MAX_TOKENS).await?;
-        if stopped(generation) {
+        let think = crate::agent::harness_turn::complete_text(system, &prompt, MODEL_MAX_TOKENS);
+        let Some(reply) = or_stop(generation, think).await else {
             return send(tx, json!({ "type": "done", "text": "Stopped." })).await;
-        }
+        };
+        let reply = reply?;
         let cmds = commands::parse(&reply);
         if cmds.is_empty() {
             return send(tx, json!({ "type": "say", "text": "I couldn't work out a next step. Try saying it another way." })).await;
@@ -341,16 +363,29 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
                     break;
                 }
                 Verdict::Ask(reason) => {
-                    if !ask(tx, &shown, &reason, target).await? {
+                    if !ask(tx, &shown, &reason, target).await? || stopped(generation) {
                         return send(tx, json!({ "type": "done", "text": format!("Stopped before: {shown}.") })).await;
                     }
                 }
                 Verdict::Allow => {}
             }
             send(tx, json!({ "type": "step", "action": shown })).await?;
-            let result = act(&cmd, &mut app).await;
-            if let Command::Press(_) | Command::Type { element: Some(_), .. } = cmd {
-                focused = target.cloned();
+            // A wait gives way to stop; a driver call is quick and runs to its end, so
+            // its reply can't arrive half-read.
+            let result = if matches!(cmd, Command::Wait(_)) {
+                match or_stop(generation, act(&cmd, &mut app)).await {
+                    Some(r) => r,
+                    None => return send(tx, json!({ "type": "done", "text": "Stopped." })).await,
+                }
+            } else {
+                act(&cmd, &mut app).await
+            };
+            match &cmd {
+                Command::Press(_) | Command::Type { element: Some(_), .. } => focused = target.cloned(),
+                Command::Type { element: None, .. } => {}
+                Command::Key(k) if matches!(k.trim().to_lowercase().as_str(), "return" | "enter" | "space") => {}
+                // Tab, arrows, shortcuts and a new app move focus somewhere we can't see.
+                _ => focused = None,
             }
             match result {
                 Ok(()) => history.push(format!("{action} -> ok")),

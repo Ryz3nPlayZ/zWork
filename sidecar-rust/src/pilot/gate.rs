@@ -61,6 +61,7 @@ pub fn check(cmd: &Command, ctx: &Ctx) -> Verdict {
             Some(_) => Verdict::Allow,
         },
         Command::Key(keys) => check_keys(keys, ctx),
+        Command::Open(app) if terminal_like(app) => Verdict::Ask(format!("opens {app}, where typed text runs as commands")),
         Command::Scroll { .. } | Command::Open(_) | Command::Wait(_) | Command::Point { .. } | Command::Say(_) | Command::Done(_) => {
             Verdict::Allow
         }
@@ -98,16 +99,40 @@ fn check_keys(keys: &str, ctx: &Ctx) -> Verdict {
     if close.iter().any(|c| is(c)) {
         return Verdict::Ask(format!("{keys} quits, closes or locks"));
     }
-    match combo.as_slice() {
-        ["return"] if !ctx.focused.is_some_and(search_or_address_field) => {
-            Verdict::Ask("Return can send or submit here".into())
+    if let Some(odd) = combo.iter().find(|k| !known_key(k)) {
+        // "press Send" without a number lands here as a key named "send".
+        return Verdict::Deny(format!("\"{odd}\" isn't a key; press a button by its number"));
+    }
+    if combo.contains(&"return") {
+        // Ctrl, Shift or Alt with Return sends in many apps, so only a bare Return in a search field goes.
+        if combo != ["return"] || !ctx.focused.is_some_and(search_or_address_field) {
+            return Verdict::Ask("Return can send or submit here".into());
         }
+    }
+    match combo.as_slice() {
+        ["del"] if !ctx.focused.is_some_and(text_field) => Verdict::Ask("Delete removes the selected item here".into()),
+        ["space"] if ctx.focused.is_none() => Verdict::Ask("Space presses whatever is selected".into()),
         ["return"] | ["space"] => match ctx.focused {
             Some(el) if risky(&el.name()) && !backs_out(&el.label) => Verdict::Ask(format!("presses {}", el.name())),
             _ => Verdict::Allow,
         },
         _ => Verdict::Allow,
     }
+}
+
+fn known_key(k: &str) -> bool {
+    k.chars().count() == 1
+        || matches!(
+            k,
+            "ctrl" | "alt" | "cmd" | "shift" | "fn" | "return" | "del" | "tab" | "space" | "escape" | "esc"
+                | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "insert"
+        )
+        || k.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)))
+}
+
+fn text_field(el: &Element) -> bool {
+    let role = el.role.to_lowercase();
+    ["text", "edit", "field", "combo", "search", "document"].iter().any(|w| role.contains(w))
 }
 
 /// Model spellings to one name: ctrl, alt, cmd, shift, return, del...
@@ -122,11 +147,16 @@ fn norm_key(k: &str) -> &str {
     }
 }
 
+/// Where Return only searches or goes to a page. "Email address" isn't one:
+/// Return there submits the form.
 fn search_or_address_field(el: &Element) -> bool {
     let role = el.role.to_lowercase();
     let name = el.label.to_lowercase();
     role.contains("search")
-        || ["search", "address", "url", "find"].iter().any(|w| name.contains(w))
+        || name.contains("search")
+        || name.contains("url")
+        || name.contains("address bar")
+        || name.starts_with("find")
 }
 
 fn deny_text(text: &str, app: &str) -> Option<&'static str> {
@@ -229,7 +259,8 @@ pub fn risky(name: &str) -> bool {
 fn backs_out(label: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(concat!(
-        r"(?i)^(cancel|no|not now|don['’]?t\b.*|keep\b.*|close|back|dismiss|never mind|",
+        // Exact names only: an open-ended "Don't…" let "Don't miss out, pay now" through.
+        r"(?i)^(cancel|no|not now|don['’]?t (save|send|allow|delete|post)|keep (editing|draft|it|going back)|close|back|dismiss|never mind|",
         r"cancelar|cerrar|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|",
         r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|",
         r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
@@ -255,8 +286,10 @@ fn sensitive_field(label: &str) -> bool {
 /// Greek letters drawn like Latin ones read as Latin ("Ѕеnd" reads as Send).
 /// Both spellings are kept so real Russian words still match.
 fn readable(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    // NFKC first: fullwidth and math letters ("Ｓｅｎｄ", "𝐏𝐚𝐲") become plain ones.
     let visible: String = text
-        .chars()
+        .nfkc()
         .filter(|c| !matches!(*c as u32, 0xad | 0x34f | 0x61c | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0))
         .collect();
     let latin: String = visible
@@ -309,6 +342,30 @@ mod tests {
         for (k, mac) in [("cmd+l", true), ("cmd+t", true), ("ctrl+l", false), ("tab", false), ("down", true)] {
             assert_eq!(verdict(Command::Key(k.into()), None, None, mac), Verdict::Allow, "{k}");
         }
+    }
+
+    #[test]
+    fn review_cases_ask() {
+        let press = |name: &str| verdict(Command::Press(1), Some(&el("button", name)), None, true);
+        for name in ["Don't miss out, Pay now", "Keep going: Submit order", "Ｓｅｎｄ", "𝐏𝐚𝐲 now"] {
+            assert!(asks(&press(name)), "{name}");
+        }
+        for name in ["Don't save", "Keep editing"] {
+            assert_eq!(press(name), Verdict::Allow, "{name}");
+        }
+        let email = el("text field", "Email address");
+        for k in ["shift+return", "alt+enter", "ctrl+return"] {
+            assert!(asks(&verdict(Command::Key(k.into()), None, Some(&el("text field", "Search")), true)), "{k}");
+        }
+        assert!(asks(&verdict(Command::Key("return".into()), None, Some(&email), true)));
+        assert!(asks(&verdict(Command::Key("delete".into()), None, None, true)));
+        assert_eq!(verdict(Command::Key("delete".into()), None, Some(&email), true), Verdict::Allow);
+        assert!(asks(&verdict(Command::Key("space".into()), None, None, true)));
+        assert!(matches!(verdict(Command::Key("send".into()), None, None, true), Verdict::Deny(_)));
+        assert_eq!(verdict(Command::Key("cmd+shift+t".into()), None, None, true), Verdict::Allow);
+        assert_eq!(verdict(Command::Key("f5".into()), None, None, false), Verdict::Allow);
+        assert!(asks(&verdict(Command::Open("Terminal".into()), None, None, true)));
+        assert_eq!(verdict(Command::Open("Safari".into()), None, None, true), Verdict::Allow);
     }
 
     #[test]
