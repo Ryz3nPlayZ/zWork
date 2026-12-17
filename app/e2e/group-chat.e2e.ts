@@ -146,6 +146,28 @@ test("Stop ends the reply being written and the message waiting still gets its a
   await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0);
 });
 
+test("Stop pressed the moment a reply starts still ends it", async ({ page, request }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, [NAMES[1]]);
+  const { id } = await newestGroup(request);
+  // A slow computer can take a moment to start the reply; Stop pressed in that moment must still count.
+  const sent = await request.post(`${backend()}/api/chats/${id}/group/send`, {
+    headers: headers(),
+    data: { message: "[e2e:slow] count for me", model: "e2e" },
+  });
+  expect(sent.ok()).toBe(true);
+  expect((await request.post(`${backend()}/api/chats/${id}/stop`, { headers: headers() })).ok()).toBe(true);
+  // The count runs about 8 seconds when nothing stops it.
+  await expect
+    .poll(async () => (await (await request.get(`${backend()}/api/chats/${id}`, { headers: headers() })).json()).group_busy, { timeout: 4_000 })
+    .toBe(false);
+  await page.waitForTimeout(1_000);
+  const chat = await (await request.get(`${backend()}/api/chats/${id}`, { headers: headers() })).json();
+  expect(JSON.stringify(chat.messages)).not.toContain("part40.");
+  await expect(page.getByRole("button", { name: "Stop reply" })).toHaveCount(0);
+  await shot(page, testInfo, "stopped-at-start");
+});
+
 test("Stop on a reply that names someone hands nothing over", async ({ page, request }, testInfo) => {
   await openApp(page);
   await startGroup(page, [NAMES[0], NAMES[1]]);
