@@ -35,5 +35,6 @@ export function JoinFromLink() {
     };
   }, []);
 
-  return link ? <JoinGroupDialog key={link} initialLink={link} onClose={() => setLink(null)} /> : null;
+  // Each dialog clears only its own link, so a join still finishing can't close a newer invite.
+  return link ? <JoinGroupDialog key={link} initialLink={link} onClose={() => setLink((l) => (l === link ? null : l))} /> : null;
 }

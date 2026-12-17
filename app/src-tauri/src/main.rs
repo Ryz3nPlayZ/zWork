@@ -646,7 +646,7 @@ fn pending_link() -> &'static Mutex<Option<String>> {
 fn open_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, urls: Vec<String>) {
     use tauri::Emitter;
     let Some(url) = urls.into_iter().rev().find(|u| u.starts_with("zwork://")) else { return };
-    *pending_link().lock().unwrap() = Some(url);
+    *pending_link().lock().unwrap_or_else(|e| e.into_inner()) = Some(url);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -658,7 +658,7 @@ fn open_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, urls: Vec<String>) {
 /// The page asks for the waiting link once it can show it; each link is handed over once.
 #[tauri::command]
 fn take_deep_link() -> Option<String> {
-    pending_link().lock().unwrap().take()
+    pending_link().lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 fn spawn_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
@@ -1812,11 +1812,16 @@ fn main() {
             }
 
             // zwork:// links (group-chat invites). Installers register the scheme;
-            // registering here too covers AppImage and dev builds.
+            // only dev builds and AppImages (which have no installer) register here,
+            // so a stray copy never takes the links from the installed app.
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 #[cfg(any(windows, target_os = "linux"))]
-                let _ = app.deep_link().register_all();
+                {
+                    if cfg!(debug_assertions) || std::env::var_os("APPIMAGE").is_some() {
+                        let _ = app.deep_link().register_all();
+                    }
+                }
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |e| {
                     open_link(&handle, e.urls().iter().map(|u| u.to_string()).collect())

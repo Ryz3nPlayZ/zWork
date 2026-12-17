@@ -43,7 +43,7 @@ export function JoinGroupDialog({ onClose, initialLink }: { onClose: () => void;
         }}
       >
         <label className="block text-[12.5px] leading-relaxed text-ink-soft" htmlFor="join-group-link">
-          {initialLink ? "You opened an invite to a group chat. Join it?" : "Paste the invite link someone sent you."}
+          {initialLink ? "A link is asking you to join this group chat. Join only if you know who sent it." : "Paste the invite link someone sent you."}
         </label>
         <input
           id="join-group-link"
