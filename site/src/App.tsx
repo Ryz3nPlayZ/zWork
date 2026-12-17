@@ -13,6 +13,7 @@ import { PricingPage } from "./pages/Pricing";
 import { OpenSourcePage } from "./pages/OpenSource";
 import { DownloadPage } from "./pages/Download";
 import { NotFound } from "./pages/NotFound";
+import { JoinPage } from "./pages/Join";
 
 gsap.registerPlugin(ScrollSmoother, ScrollTrigger);
 
@@ -25,6 +26,7 @@ const ROUTES: Record<string, { page: ComponentType; title: string }> = {
   "/changelog": { page: ChangelogPage, title: "Changelog · zWork" },
 };
 const NOT_FOUND = { page: NotFound, title: "Not found · zWork" };
+const JOIN = { page: JoinPage, title: "Join a group chat · zWork" };
 
 const NAV_OFFSET = 80;
 
@@ -32,7 +34,7 @@ export default function App() {
   const path = usePath();
   const hash = useHash();
   const seq = useNavSeq();
-  const route = ROUTES[path] ?? NOT_FOUND;
+  const route = ROUTES[path] ?? (path.startsWith("/join/") ? JOIN : NOT_FOUND);
   const Page = route.page;
   // Every ScrollTrigger must be created after the smoother, so the page only
   // renders once it exists. Child layout effects run before this one.
