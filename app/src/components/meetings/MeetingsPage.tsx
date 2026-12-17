@@ -400,7 +400,7 @@ function MeetingView({
         {back}
         <div className="flex items-center gap-1.5">
           {editing && (
-            <span role="status" className="text-[11.5px] text-ink-faint">
+            <span role="status" className="text-[11.5px] text-ink-muted">
               {saved === "saving" ? "Saving…" : saved === "error" ? "Couldn't save" : `Saved ${timeAgo(meeting.updated_at)}`}
             </span>
           )}
