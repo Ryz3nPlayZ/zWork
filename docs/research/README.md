@@ -2,7 +2,7 @@
 
 Date: 2026-11-16. The question was whether zWork's model is working with broken tools or badly managed context, how that compares with opencode, and whether offering too many tools hurts.
 
-Ten notes sit in this folder. This page is the summary; the notes have the evidence and file:line references.
+Eleven notes sit in this folder. This page is the summary; the notes have the evidence and file:line references.
 
 | Note | What it covers |
 |---|---|
@@ -16,6 +16,7 @@ Ten notes sit in this folder. This page is the summary; the notes have the evide
 | [harness-improvements-2026-11.md](harness-improvements-2026-11.md) | Added 2026-11-29. What other agent harnesses added lately (skills, plugins, connector search, code mode, memory add-ons, the new MCP version) and a ranked list of add-ons zWork should ship, each checked for fit with a single Rust binary and non-technical users |
 | [memory-design.md](memory-design.md) | Added 2026-12-06. What zWork remembers today and what is broken, memory in other products and papers, and the recommended design with a phased build list |
 | [subscription-signin-terms.md](subscription-signin-terms.md) | Added 2026-12-06. Whether zWork may run on a user's own ChatGPT or Claude Pro/Max plan: official CLI as the engine, Sign in with ChatGPT, token reuse; verdicts per provider from the primary terms and docs |
+| [agent-repos-2026-12.md](agent-repos-2026-12.md) | Added 2026-12-17. MiniMax Code, context-mode, Hindsight, mattpocock/skills, last30days, Trivy and others: what each does, what zWork should take, linked to THE-257 to THE-261 |
 
 Every finding listed below as confirmed was checked against the code on `site/redesign` at `66636d9`. External claims spot-checked in source: Codex compacts at 90% of the window (`openai_models.rs` `auto_compact_token_limit`), and Goose at 80% capped at 225k (`context_mgmt/mod.rs`).
 
