@@ -18,6 +18,7 @@ import { useApp } from "../lib/store";
 import { ChatInput } from "./ChatInput";
 import { AssistantMarkdown } from "./Message";
 import { api, type Project } from "../lib/api";
+import { isMacOS } from "../lib/platform";
 import {
   Button,
   Card,
@@ -197,7 +198,7 @@ function CreateProjectDialog({ onClose }: { onClose: () => void }) {
     {
       value: "new" as const,
       label: "Make a new folder",
-      body: `Documents/zWork/${defaultFolderName(name)}`,
+      body: `${isMacOS() ? "" : "Documents/"}zWork/${defaultFolderName(name)}`,
       onSelect: () => setFolderChoice("new"),
     },
     {

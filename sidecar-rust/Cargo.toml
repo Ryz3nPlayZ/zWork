@@ -1,6 +1,6 @@
 [package]
 name = "rwork-backend"
-version = "0.8.6"
+version = "0.8.7"
 edition = "2021"
 
 [dependencies]
@@ -23,6 +23,8 @@ dirs = "5.0.1"
 base64 = "0.22"
 rusqlite = { version = "0.31.0", features = ["bundled"] }
 regex = "1.10"
+# Folds fullwidth and math-styled letters for the quick-control safety gate; already in the tree.
+unicode-normalization = "0.1"
 similar = "2.6"
 rand = "0.8"
 # Add nix for process signal control on Unix

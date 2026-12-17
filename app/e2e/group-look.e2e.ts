@@ -273,6 +273,13 @@ test("a group chat's sidebar row shows its avatars and the latest words", async 
   const li = page.getByTestId("group-row-preview").first().locator("xpath=ancestor::li[1]");
   await expect(li.locator('[role="img"]')).toHaveCount(3);
   await expect(page.getByTestId("group-row-preview").first()).toContainText("Pip: Pip Quick here.");
+  // Overlapping avatars are cut apart by a mask, not by a ring in the sidebar colour (a pale circle on
+  // a translucent sidebar). Only the last, topmost avatar is uncut.
+  const masks = await li.locator('[role="img"]').evaluateAll((els) =>
+    els.map((el) => ({ ring: getComputedStyle(el).boxShadow, mask: getComputedStyle(el.parentElement!).maskImage })),
+  );
+  expect(masks.map((m) => m.mask.startsWith("radial-gradient"))).toEqual([true, true, false]);
+  for (const m of masks) expect(m.ring).toBe("none");
   await shot(page, testInfo, "sidebar row");
 });
 

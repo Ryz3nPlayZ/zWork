@@ -37,6 +37,7 @@ import {
   LifeBuoy,
   LogOut,
   AudioLines,
+  Sparkles,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { GlideGroup } from "./Glide";
@@ -699,6 +700,9 @@ function ProjectPane({ project }: { project: Project }) {
 
 // ---- Chat rows ----
 
+/** Hides the part of a 20px avatar that the next one (8px overlap) covers, plus a 2px gap. */
+const STACK_CUT = "radial-gradient(circle at 22px 50%, transparent 11.5px, #000 12px)";
+
 /** A group chat's row: the members' stacked avatars, the title and "Max: the latest words". */
 function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map<string, CrewMember> }) {
   const theme = useResolvedTheme();
@@ -715,8 +719,10 @@ function GroupRowLabel({ chat, crewById }: { chat: ApiChatSummary; crewById: Map
   return (
     <>
       <span className="flex shrink-0 -space-x-2" aria-hidden="true">
-        {shown.map((m) => (
-          <span key={m.id} className="rounded-full ring-2 ring-paper-sidebar">
+        {shown.map((m, i) => (
+          // A cut-out where the next avatar overlaps, not a ring: the sidebar can be see-through,
+          // and a ring in its colour shows as a pale disc on top of the wallpaper.
+          <span key={m.id} className="flex rounded-full" style={i < shown.length - 1 ? { WebkitMaskImage: STACK_CUT, maskImage: STACK_CUT } : undefined}>
             <CrewAvatar member={m} size={20} />
           </span>
         ))}
@@ -1000,6 +1006,7 @@ function AccountRow() {
   const signOut = useApp((s) => s.signOut);
   const name = profileName || user?.name || me?.name || "You";
   const left = useAllowanceLeft(!!user);
+  const paid = user?.tier === "pro" || user?.tier === "max";
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -1040,12 +1047,13 @@ function AccountRow() {
             <span className="flex-1">Settings</span>
             <span className="font-mono text-[10.5px] text-ink-faint">{modShortcut(",")}</span>
           </button>
+          {/* Upgrading is one click from the account menu, not three. */}
+          <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setView("plan"))}>
+            {paid ? <CreditCard className="h-3.5 w-3.5 text-ink-muted" /> : <Sparkles className="h-3.5 w-3.5 text-accent" />}
+            {paid ? "Plan & billing" : "Upgrade plan"}
+          </button>
           {IS_WEB ? (
             <>
-              <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setView("plan"))}>
-                <CreditCard className="h-3.5 w-3.5 text-ink-muted" />
-                Plan & billing
-              </button>
               <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setView("analytics"))}>
                 <BarChart3 className="h-3.5 w-3.5 text-ink-muted" />
                 Usage
@@ -1055,7 +1063,7 @@ function AccountRow() {
             <>
               <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => openSettings("usage"))}>
                 <BarChart3 className="h-3.5 w-3.5 text-ink-muted" />
-                Usage & plan
+                Usage
               </button>
               <button type="button" role="menuitem" data-glide="" className={item} onClick={go(() => setKeybindingsOpen(true))}>
                 <Keyboard className="h-3.5 w-3.5 text-ink-muted" />

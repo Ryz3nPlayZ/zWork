@@ -132,6 +132,7 @@ mod email_triggers;
 mod server;
 mod chatgpt;
 mod cua;
+mod pilot;
 mod zbctl;
 mod browser_bridge;
 mod browser_scope;
@@ -212,6 +213,9 @@ async fn run() {
         .route("/api/desktop/permissions/grant", post(server::desktop_grant))
         .route("/api/desktop/windows", get(server::list_windows))
         .route("/api/desktop/windows/:window_id/screenshot", post(server::capture_window))
+        .route("/api/pilot/run", post(pilot::post_run))
+        .route("/api/pilot/stop", post(pilot::post_stop))
+        .route("/api/pilot/answer", post(pilot::post_answer))
         .route("/api/browser-bridge/status", get(server::browser_bridge_status))
         .route("/api/me", get(server::me))
         .route("/api/providers", get(server::get_providers))
