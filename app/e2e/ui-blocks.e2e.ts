@@ -41,7 +41,7 @@ for (const { dark, width } of [
     // A tap answers: the choice goes out as the person's reply, and the choices lock.
     await block.getByRole("button", { name: "Switch to yearly" }).click();
     await expect(page.getByText("Done: you're on the yearly plan.")).toBeVisible({ timeout: 30_000 });
-    await expect(block.getByRole("button", { name: "Keep monthly" })).toBeDisabled();
+    await expect(block.getByRole("button", { name: "Keep monthly", exact: true })).toBeDisabled();
   });
 }
 
@@ -53,7 +53,7 @@ test("a ui block draws piece by piece while it streams, never as JSON", async ({
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect(page.getByText(/"type"/)).toHaveCount(0);
   // Choices can't be tapped until the reply is done.
-  const choice = page.getByRole("button", { name: "Keep monthly" });
+  const choice = page.getByRole("button", { name: "Keep monthly", exact: true });
   await expect(choice).toBeVisible({ timeout: 30_000 });
   await expect(choice).toBeDisabled();
   await waitForTurnEnd(page);
