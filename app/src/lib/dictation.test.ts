@@ -157,10 +157,8 @@ describe("LocalSpeech (the speech model on this computer)", () => {
         return Promise.resolve();
       }
     });
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
-    });
+    // Node 20 has no navigator at all; newer Node has one without mediaDevices.
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
     const clips: number[] = [];
     vi.spyOn(api, "transcribeDictation").mockImplementation(async (pcm: ArrayBuffer) => {
       clips.push(pcm.byteLength / 2);
