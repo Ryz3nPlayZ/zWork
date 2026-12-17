@@ -331,6 +331,17 @@ async fn resolve_window_id(c: &Arc<McpClient>, pid: i64) -> Result<i64, String> 
 /// Returns a Markdown tree with `[element_index N]` tags the agent references
 /// in click/type/set_value. Caches the window's (pid, window_id).
 pub async fn capture(app: Option<&str>) -> Result<CaptureResult, String> {
+    capture_with(app, false).await.map(|(c, _)| c)
+}
+
+/// A capture plus the driver's structured element list (`element_index`,
+/// `role`, `label`, `value`, `is_password`, `frame` in screen coordinates),
+/// tree only, no screenshot: the fast path for quick control and Guide.
+pub async fn capture_elements(app: &str) -> Result<(CaptureResult, Vec<Value>), String> {
+    capture_with(Some(app), true).await
+}
+
+async fn capture_with(app: Option<&str>, elements: bool) -> Result<(CaptureResult, Vec<Value>), String> {
     mark_desktop_use();
     let app_name = match app {
         Some(a) if !a.is_empty() => a.to_string(),
@@ -346,12 +357,13 @@ pub async fn capture(app: Option<&str>) -> Result<CaptureResult, String> {
     // get_window_state requires window_id — resolve one via list_windows first.
     let window_id = resolve_window_id(&c, pid).await?;
 
-    let result = c
-        .call(
-            "get_window_state",
-            json!({ "pid": pid, "window_id": window_id, "capture_mode": "ax" }),
-        )
-        .await?;
+    let mut params = json!({ "pid": pid, "window_id": window_id, "capture_mode": "ax" });
+    if elements {
+        params["tree_format"] = json!("both");
+        params["include_screenshot"] = json!(false);
+    }
+    let result = c.call("get_window_state", params).await?;
+    let element_list = result.get("elements").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
     // Cache the resolved (pid, window_id) so subsequent element-index actions
     // reuse the same window's element map without re-resolving.
@@ -386,7 +398,7 @@ pub async fn capture(app: Option<&str>) -> Result<CaptureResult, String> {
     // capture fills or overflows the context. We count elements by the
     // `[element_index N]` tag and truncate at the cap, reporting how many were
     // dropped so the agent knows indices beyond the cut are unavailable.
-    let element_count = count_elements(&full_tree);
+    let element_count = count_elements(&full_tree).max(element_list.len() as u32);
     let (tree_markdown, truncated) = truncate_tree(&full_tree, MAX_CAPTURE_ELEMENTS);
 
     // Empty element tree means the AX read came back blank — almost always a
@@ -423,13 +435,16 @@ pub async fn capture(app: Option<&str>) -> Result<CaptureResult, String> {
         ));
     }
 
-    Ok(CaptureResult {
-        app: app_name,
-        window_title,
-        tree_markdown,
-        truncated,
-        element_count,
-    })
+    Ok((
+        CaptureResult {
+            app: app_name,
+            window_title,
+            tree_markdown,
+            truncated,
+            element_count,
+        },
+        element_list,
+    ))
 }
 
 /// Maximum number of `[element_index N]` elements kept in a capture's tree.
