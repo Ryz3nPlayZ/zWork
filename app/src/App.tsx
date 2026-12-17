@@ -9,6 +9,7 @@ import { cn } from "./lib/cn";
 import { dragRegionAttrs, onDragMouseDown } from "./lib/drag";
 import { hasTrafficLights, IS_TAURI, modShortcut, usesIntegratedTitleBar } from "./lib/platform";
 import { api, IS_WEB } from "./lib/api";
+import { JoinFromLink } from "./components/crew/JoinFromLink";
 import { COMPANION_ENABLED, startCompanionBridge } from "./lib/companionBus";
 import { watchInbox } from "./lib/notify";
 import { loadZoom, applyZoom, zoomIn, zoomOut, zoomReset } from "./lib/zoom";
@@ -844,6 +845,8 @@ export default function App() {
           )}
         </div>
       </main>
+
+      <JoinFromLink />
 
       {/*
         WINDOW-LEVEL CONTROLS — search + sidebar toggle. Pinned to the
