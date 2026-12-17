@@ -280,8 +280,6 @@ fn stopped(generation: u64) -> bool {
     GENERATION.load(Ordering::SeqCst) != generation
 }
 
-/// Runs `fut` unless stop is pressed first; then gives up on it (None).
-/// shortcut: polls every 100 ms rather than wiring a notifier.
 /// The window's elements: the driver's list where it sends one (with frames),
 /// else its Markdown tree.
 pub(crate) fn read_elements(tree: &str, raw: &[Value]) -> Vec<Element> {
@@ -293,6 +291,8 @@ pub(crate) fn read_elements(tree: &str, raw: &[Value]) -> Vec<Element> {
     }
 }
 
+/// Runs `fut` unless stop is pressed first; then gives up on it (None).
+/// shortcut: polls every 100 ms rather than wiring a notifier.
 async fn or_stop<T>(generation: u64, fut: impl std::future::Future<Output = T>) -> Option<T> {
     let watch = async {
         while !stopped(generation) {

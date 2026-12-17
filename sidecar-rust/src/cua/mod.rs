@@ -357,10 +357,10 @@ async fn capture_with(app: Option<&str>, elements: bool) -> Result<(CaptureResul
     // get_window_state requires window_id — resolve one via list_windows first.
     let window_id = resolve_window_id(&c, pid).await?;
 
-    let mut params = json!({ "pid": pid, "window_id": window_id, "capture_mode": "ax" });
+    // Drivers from 0.73 attach a screenshot unless told not to, even in AX mode.
+    let mut params = json!({ "pid": pid, "window_id": window_id, "capture_mode": "ax", "include_screenshot": false });
     if elements {
         params["tree_format"] = json!("both");
-        params["include_screenshot"] = json!(false);
     }
     let result = c.call("get_window_state", params).await?;
     let element_list = result.get("elements").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -867,8 +867,10 @@ pub async fn capture_window_screenshot(window_id: i64) -> Result<String, String>
             }),
         )
         .await?;
-    // cua-driver-rs (Windows/Linux) ignores screenshot_out_file and returns the PNG inline.
-    if let Some(b64) = call_result.get("screenshot_png_base64").and_then(|v| v.as_str()) {
+    // cua-driver-rs (Windows/Linux) may ignore screenshot_out_file and returns the PNG inline.
+    // 0.73 names the field screenshot_png_b64.
+    let inline = ["screenshot_png_base64", "screenshot_png_b64"].iter().find_map(|k| call_result.get(*k).and_then(|v| v.as_str()));
+    if let Some(b64) = inline {
         use base64::Engine as _;
         if !std::path::Path::new(&out_path).exists() {
             let png = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
