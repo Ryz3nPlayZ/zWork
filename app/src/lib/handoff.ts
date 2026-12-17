@@ -31,6 +31,11 @@ export function openMeetingNext(id: string) {
   pendingMeeting = id;
 }
 
+/** Reads without clearing: React's dev mode runs a state initializer twice. Clear with takePendingMeeting once mounted. */
+export function peekPendingMeeting(): string | null {
+  return pendingMeeting;
+}
+
 export function takePendingMeeting(): string | null {
   const id = pendingMeeting;
   pendingMeeting = null;

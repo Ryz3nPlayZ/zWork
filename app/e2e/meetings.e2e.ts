@@ -22,7 +22,9 @@ const headers = { "x-zwork-token": process.env.E2E_TOKEN || "e2e" };
 test.afterEach(async ({ request }) => {
   const status = await (await request.get(`${backend}/api/meetings/status`, { headers })).json();
   if (status.recording) await request.post(`${backend}/api/meetings/${status.recording.id}/stop`, { headers });
-  // Nor a calendar event a failed test seeded.
+  // Nor a meeting or calendar event a failed test left behind.
+  const { meetings } = await (await request.get(`${backend}/api/meetings`, { headers })).json();
+  for (const m of meetings ?? []) await request.delete(`${backend}/api/meetings/${m.id}`, { headers });
   const { events } = await (await request.get(`${backend}/api/events`, { headers })).json();
   for (const e of events) if (e.title === "Design review") await request.delete(`${backend}/api/events/${e.id}`, { headers });
 });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, AudioLines, CalendarDays, Check, Mic, MessageSquarePlus, PenLine, RotateCw, Square, Trash2 } from "lucide-react";
 import { api, type MeetingsStatus, type Note, type NoteSummary, type PendingMeeting } from "../../lib/api";
 import { clearRecorderError, startRecording, stopRecording, useRecorder } from "../../lib/meetingRecorder";
-import { takePendingMeeting } from "../../lib/handoff";
+import { peekPendingMeeting, takePendingMeeting } from "../../lib/handoff";
 import { timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
@@ -45,7 +45,8 @@ export function MeetingsPage() {
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
   // Home can send the person straight to one meeting's notes.
-  const [openId, setOpenId] = useState<string | null>(takePendingMeeting);
+  const [openId, setOpenId] = useState<string | null>(peekPendingMeeting);
+  useEffect(() => void takePendingMeeting(), []);
   const [confirmDialog, askFirst] = useConfirm();
 
   const load = useCallback(async () => {
