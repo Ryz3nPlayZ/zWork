@@ -680,6 +680,19 @@ fn open_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, urls: Vec<String>) {
     let _ = app.emit_to("main", "deep-link", ());
 }
 
+/// The tray's meeting item, kept so the page can relabel it while a recording runs.
+static TRAY_MEETING: OnceLock<tauri::menu::MenuItem<tauri::Wry>> = OnceLock::new();
+const TRAY_RECORD: &str = "Record a meeting";
+const TRAY_STOP: &str = "Stop and write notes";
+
+/// The page owns the recorder (it holds the microphone), so it says when one starts and stops.
+#[tauri::command]
+fn set_tray_recording(recording: bool) {
+    if let Some(item) = TRAY_MEETING.get() {
+        let _ = item.set_text(if recording { TRAY_STOP } else { TRAY_RECORD });
+    }
+}
+
 /// The page asks for the waiting link once it can show it; each link is handed over once.
 #[tauri::command]
 fn take_deep_link() -> Option<String> {
@@ -1829,7 +1842,8 @@ fn main() {
             set_launch_at_login,
             dictation_start,
             dictation_stop,
-            take_deep_link
+            take_deep_link,
+            set_tray_recording
         ])
         .setup(|app| {
             // shortcut: the window can flash before this hide; start it hidden if anyone notices.
@@ -1887,8 +1901,10 @@ fn main() {
 
             // System tray
             let show_item = MenuItemBuilder::with_id("show", "Show zWork").build(app)?;
+            let meeting_item = MenuItemBuilder::with_id("meeting", TRAY_RECORD).build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit zWork").build(app)?;
-            let menu = MenuBuilder::new(app).items(&[&show_item, &quit_item]).build()?;
+            let menu = MenuBuilder::new(app).items(&[&show_item, &meeting_item, &quit_item]).build()?;
+            let _ = TRAY_MEETING.set(meeting_item);
 
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
@@ -1900,6 +1916,17 @@ fn main() {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
+                    }
+                    // The window comes up so the recording (or its notes) is in view,
+                    // and the page starts or stops it.
+                    "meeting" => {
+                        use tauri::Emitter;
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app.emit_to("main", "tray-meeting", ());
                     }
                     "quit" => {
                         app.exit(0);
