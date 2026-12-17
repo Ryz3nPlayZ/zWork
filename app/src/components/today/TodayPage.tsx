@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   AudioLines,
+  Mic,
   CalendarDays,
   CalendarRange,
   Check,
@@ -24,9 +25,10 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { api, type OvernightRun, type ScheduledTask, type TodayMeeting, type TodayResponse, type TodayWaiting } from "../../lib/api";
+import { api, IS_WEB, type OvernightRun, type ScheduledTask, type TodayMeeting, type TodayResponse, type TodayWaiting } from "../../lib/api";
 import { START_VIEW_KEY, useApp, type CalendarEvent } from "../../lib/store";
 import { openMeetingNext, openNoteNext } from "../../lib/handoff";
+import { startRecording, useRecorder } from "../../lib/meetingRecorder";
 import { openExternal, timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
@@ -406,6 +408,13 @@ function Meetings({ data, now, onChanged, onConnect }: { data: TodayResponse; no
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const me = data.mail.email?.toLowerCase() ?? null;
   const meetings = data.meetings;
+  const recorder = useRecorder();
+
+  /** Recording now ties itself to a meeting that's on, or starts within 10 minutes. */
+  function canRecord(m: TodayMeeting, phase: ReturnType<typeof meetingPhase>) {
+    if (IS_WEB || m.all_day || m.recording_id || recorder.phase !== "idle") return false;
+    return phase === "now" || (phase === "next" && new Date(m.start).getTime() - now <= 10 * 60_000);
+  }
 
   async function openNote(m: TodayMeeting) {
     let id = m.note_id;
@@ -494,6 +503,17 @@ function Meetings({ data, now, onChanged, onConnect }: { data: TodayResponse; no
                 {phase !== "past" && (data.mail.connected || m.past_notes.length > 0) && (
                   <RowIconButton label={busy === m.id ? "Preparing a brief" : "Prep me for this"} disabled={busy === m.id} onClick={() => void prep(m)}>
                     {busy === m.id ? <RefreshCw className="animate-spin" /> : <Sparkles />}
+                  </RowIconButton>
+                )}
+                {canRecord(m, phase) && (
+                  <RowIconButton
+                    label={`Record ${m.title}`}
+                    onClick={() => {
+                      void startRecording();
+                      setView("meetings");
+                    }}
+                  >
+                    <Mic />
                   </RowIconButton>
                 )}
                 {m.recording_id && (
