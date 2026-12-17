@@ -1,6 +1,6 @@
 [package]
 name = "zwork"
-version = "0.8.6"
+version = "0.8.7"
 description = "zWork desktop assistant"
 authors = ["Sidecar"]
 edition = "2021"
