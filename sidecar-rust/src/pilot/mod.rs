@@ -282,6 +282,17 @@ fn stopped(generation: u64) -> bool {
 
 /// Runs `fut` unless stop is pressed first; then gives up on it (None).
 /// shortcut: polls every 100 ms rather than wiring a notifier.
+/// The window's elements: the driver's list where it sends one (with frames),
+/// else its Markdown tree.
+pub(crate) fn read_elements(tree: &str, raw: &[Value]) -> Vec<Element> {
+    let elements: Vec<Element> = raw.iter().filter_map(Element::from_json).collect();
+    if elements.is_empty() {
+        tree.lines().filter_map(Element::from_tree_line).collect()
+    } else {
+        elements
+    }
+}
+
 async fn or_stop<T>(generation: u64, fut: impl std::future::Future<Output = T>) -> Option<T> {
     let watch = async {
         while !stopped(generation) {
@@ -307,10 +318,7 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
             return send(tx, json!({ "type": "done", "text": "Stopped." })).await;
         }
         let (cap, raw) = crate::cua::capture_elements(&app).await?;
-        let mut elements: Vec<Element> = raw.iter().filter_map(Element::from_json).collect();
-        if elements.is_empty() {
-            elements = cap.tree_markdown.lines().filter_map(Element::from_tree_line).collect();
-        }
+        let elements = read_elements(&cap.tree_markdown, &raw);
         send(tx, json!({ "type": "read", "app": app, "window": cap.window_title, "elements": elements.len() })).await?;
         let listing = if elements.is_empty() { cap.tree_markdown.clone() } else { element_lines(&elements) };
         let prompt = format!(

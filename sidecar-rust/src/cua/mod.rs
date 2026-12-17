@@ -1125,6 +1125,18 @@ mod tests {
             if cap.element_count == 0 {
                 return Err(format!("empty tree: {}", cap.tree_markdown));
             }
+            // Quick control reads the same window; on drivers that send elements,
+            // each one carries a frame for the pointer ring.
+            let (pc, raw) = step("capture_elements", capture_elements("notepad")).await?;
+            let els = crate::pilot::read_elements(&pc.tree_markdown, &raw);
+            let framed = els.iter().filter(|e| e.frame.is_some()).count();
+            eprintln!("quick control read {} elements, {framed} with frames", els.len());
+            if els.is_empty() {
+                return Err(format!("quick control read nothing: {}", pc.tree_markdown));
+            }
+            if !raw.is_empty() && framed == 0 {
+                return Err("the driver sent elements without frames".into());
+            }
             step("type_text", type_text("hello from zWork", None, Some("notepad"))).await?;
             let wins = step("list_on_screen_windows", list_on_screen_windows()).await?;
             let id = wins
