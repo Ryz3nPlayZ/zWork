@@ -47,7 +47,13 @@ fn load_from(cwd: &Path, globals: &[PathBuf]) -> Vec<ContextFile> {
             break;
         }
     }
-    let mut dirs: Vec<&Path> = cwd.ancestors().collect();
+    // Inside the home folder, stop at home: the folders above it never hold
+    // project notes, and each extra read can raise a macOS privacy prompt.
+    let home = dirs::home_dir().filter(|h| cwd.starts_with(h));
+    let mut dirs: Vec<&Path> = cwd
+        .ancestors()
+        .take_while(|d| home.as_deref().map_or(true, |h| d.starts_with(h)))
+        .collect();
     dirs.reverse();
     for dir in dirs {
         for name in PROJECT_NAMES {

@@ -3,7 +3,8 @@ import { cn } from "../../lib/cn";
 
 /** A solid card. Over a wallpaper bg-paper stays opaque (bg-paper-raised
  *  would turn into a 5% tint), and the hairline ring gives it its edge. */
-export const settingsCard = "rounded-2xl bg-paper hairline-ring";
+// A real surface with a visible edge: a 0.5px, 10% ring on the page colour read as nearly nothing, mostly in dark.
+export const settingsCard = "rounded-2xl border border-line bg-paper-raised/50";
 
 /** Title and one line of explanation at the top of a settings page. */
 export function PanelHeader({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) {

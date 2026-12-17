@@ -904,7 +904,7 @@ function ModelsPanel({
 
       {/* Synthesized models (ChatGPT plan ones are covered by the card above) */}
       {models.filter((m) => m.synthesized && m.credential !== "chatgpt_plan").map((m) => (
-        <div key={m.id} className="rounded-2xl bg-paper hairline-ring p-4">
+        <div key={m.id} className={cn(settingsCard, "p-4")}>
           <div className="flex items-start justify-between">
             <div>
               <div className="flex items-center gap-2">
@@ -922,7 +922,7 @@ function ModelsPanel({
       {customModels.map((m) => {
         const live = models.find((lm) => lm.id === m.id);
         return (
-          <div key={m.id} className="rounded-2xl bg-paper hairline-ring p-4">
+          <div key={m.id} className={cn(settingsCard, "p-4")}>
             <div className="flex items-start justify-between">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -977,7 +977,7 @@ function ModelsPanel({
         }}
       >
       {!showForm && (
-        <div className="flex items-center justify-between gap-4 rounded-2xl bg-paper hairline-ring p-4">
+        <div className={cn(settingsCard, "flex items-center justify-between gap-4 p-4")}>
           <div>
             <h3 className="text-[13.5px] font-semibold text-ink">Use your own model</h3>
             <p className="mt-0.5 text-[12px] text-ink-muted">Already pay for another AI service? Add it with your key.</p>
@@ -988,7 +988,7 @@ function ModelsPanel({
         </div>
       )}
       {showForm && (
-        <section ref={formRef} className="scroll-mt-4 rounded-2xl bg-paper hairline-ring p-4">
+        <section ref={formRef} className={cn(settingsCard, "scroll-mt-4 p-4")}>
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-[13.5px] font-semibold text-ink">{editId ? "Edit model" : "Add model"}</h3>
             <IconButton icon={<X />} label="Cancel" size="sm" onClick={() => setShowForm(false)} />

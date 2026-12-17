@@ -2352,9 +2352,14 @@ pub(crate) fn project_folder(project_id: &str) -> Option<std::path::PathBuf> {
 
 /// A new, unused folder for a project: Documents/zWork/<name>, or <name> (2)…
 fn default_project_folder(name: &str) -> std::path::PathBuf {
-    let docs = dirs::document_dir()
-        .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
-        .unwrap_or_else(|| crate::paths::home_dir().join("projects-files"));
+    // On macOS, Documents is a protected folder: every unsigned update asks for
+    // access again. The home folder isn't, so new projects go to ~/zWork there.
+    let docs = if cfg!(target_os = "macos") {
+        dirs::home_dir()
+    } else {
+        dirs::document_dir().or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
+    }
+    .unwrap_or_else(|| crate::paths::home_dir().join("projects-files"));
     let base = docs.join("zWork");
     let clean: String = name
         .chars()
