@@ -132,6 +132,22 @@ fn element_lines(elements: &[Element]) -> String {
     out
 }
 
+/// A step in the person's words, for the bar: `Press "Send"`, not `press #12`.
+fn plain(cmd: &Command, target: Option<&Element>) -> String {
+    let named = |n: &u32| target.map(|e| format!("\"{}\"", clip(&e.name(), 40))).unwrap_or_else(|| format!("item {n}"));
+    match cmd {
+        Command::Press(n) => format!("Press {}", named(n)),
+        Command::Type { element: Some(n), text } => format!("Type \"{}\" into {}", clip(text, 60), named(n)),
+        Command::Type { element: None, text } => format!("Type \"{}\"", clip(text, 60)),
+        Command::Key(k) => format!("Press {k}"),
+        Command::Scroll { direction, .. } => format!("Scroll {direction}"),
+        Command::Open(app) => format!("Open {app}"),
+        Command::Wait(_) => "Wait a moment".into(),
+        Command::Point { label, .. } => label.clone(),
+        Command::Say(t) | Command::Done(t) => t.clone(),
+    }
+}
+
 fn clip(t: &str, n: usize) -> String {
     let one_line = t.replace(['\n', '\r'], " ");
     if one_line.chars().count() <= n {
@@ -317,20 +333,21 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
             }
             let verdict = gate::check(&cmd, &gate::Ctx { app: &app, target, focused: focused.as_ref(), mac });
             let action = cmd.describe();
+            let shown = plain(&cmd, target);
             match verdict {
                 Verdict::Deny(reason) => {
-                    send(tx, json!({ "type": "blocked", "action": action, "reason": reason })).await?;
+                    send(tx, json!({ "type": "blocked", "action": shown, "reason": reason })).await?;
                     history.push(format!("{action} -> refused by safety rules ({reason}); find another way or say so"));
                     break;
                 }
                 Verdict::Ask(reason) => {
-                    if !ask(tx, &action, &reason, target).await? {
-                        return send(tx, json!({ "type": "done", "text": format!("Stopped before \"{action}\", as you asked.") })).await;
+                    if !ask(tx, &shown, &reason, target).await? {
+                        return send(tx, json!({ "type": "done", "text": format!("Stopped before: {shown}.") })).await;
                     }
                 }
                 Verdict::Allow => {}
             }
-            send(tx, json!({ "type": "step", "action": action })).await?;
+            send(tx, json!({ "type": "step", "action": shown })).await?;
             let result = act(&cmd, &mut app).await;
             if let Command::Press(_) | Command::Type { element: Some(_), .. } = cmd {
                 focused = target.cloned();
@@ -338,7 +355,7 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
             match result {
                 Ok(()) => history.push(format!("{action} -> ok")),
                 Err(e) => {
-                    send(tx, json!({ "type": "result", "action": action, "ok": false, "message": e })).await?;
+                    send(tx, json!({ "type": "result", "action": shown, "ok": false, "message": e })).await?;
                     history.push(format!("{action} -> failed: {}", clip(&e, 200)));
                     break; // the window changed under us: read again
                 }
@@ -408,6 +425,16 @@ async fn front_app() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_read_in_plain_words() {
+        let send = Element { index: 12, role: "button".into(), label: "Send".into(), value: String::new(), password: false, frame: None };
+        assert_eq!(plain(&Command::Press(12), Some(&send)), "Press \"Send\"");
+        assert_eq!(plain(&Command::Press(7), None), "Press item 7");
+        let typed = Command::Type { element: Some(12), text: "hi\nthere".into() };
+        assert_eq!(plain(&typed, Some(&send)), "Type \"hi there\" into \"Send\"");
+        assert_eq!(plain(&Command::Key("cmd+l".into()), None), "Press cmd+l");
+    }
 
     #[test]
     fn reads_driver_elements_and_lists_them_briefly() {
