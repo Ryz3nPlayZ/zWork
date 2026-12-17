@@ -110,10 +110,15 @@ export function toPcm16(chunks: Float32Array[], rate: number): Int16Array {
   return out;
 }
 
+/** How often words so far are written down while you talk, and up to how long a clip. */
+const PARTIAL_EVERY_MS = 1200;
+const PARTIAL_MAX_SECONDS = 28;
+
 /**
- * On the computer, the speech model meetings use turns the recording into
- * text when you stop: offline, and better at names and punctuation than the
- * browser's recognizer. Same shape as the browser recognizer.
+ * On the computer, the speech model meetings use writes down what you say:
+ * offline, and better at names and punctuation than the browser's recognizer.
+ * Words so far show while you talk; the whole clip is written again when you
+ * stop. Same shape as the browser recognizer.
  */
 export class LocalSpeech {
   continuous = true;
@@ -130,6 +135,8 @@ export class LocalSpeech {
   private stopped = false;
   private aborted = false;
   private ended = false;
+  private partialTimer: ReturnType<typeof setInterval> | null = null;
+  private partialBusy = false;
 
   start() {
     void (async () => {
@@ -148,7 +155,29 @@ export class LocalSpeech {
       ctx.createMediaStreamSource(this.stream).connect(node);
       // A ScriptProcessor only runs while connected to an output; it writes silence.
       node.connect(ctx.destination);
+      if (this.interimResults) this.partialTimer = setInterval(() => void this.partial(), PARTIAL_EVERY_MS);
     })();
+  }
+
+  /** Writes down what's been said so far, one request at a time. */
+  private async partial() {
+    const rate = this.ctx?.sampleRate ?? 16000;
+    const samples = this.chunks.reduce((n, c) => n + c.length, 0);
+    if (this.partialBusy || this.stopped || samples < rate * 0.8 || samples > rate * PARTIAL_MAX_SECONDS) return;
+    this.partialBusy = true;
+    try {
+      const pcm = toPcm16(this.chunks, rate);
+      const fixes = savedWordFixes();
+      const words = fixes.map((f) => f.meant).filter(Boolean).join(", ");
+      const r = await api.transcribeDictation(pcm.buffer as ArrayBuffer, this.lang, words);
+      const text = r.ok ? cleanDictation(r.text ?? "", fixes, this.lang) : "";
+      // The final pass owns the box once you stop.
+      if (text && !this.stopped && !this.aborted) this.onresult?.({ results: [[{ transcript: text }]] });
+    } catch {
+      /* a missed partial: the final pass still runs */
+    } finally {
+      this.partialBusy = false;
+    }
   }
 
   stop() {
@@ -164,6 +193,7 @@ export class LocalSpeech {
   }
 
   private async finish() {
+    if (this.partialTimer) clearInterval(this.partialTimer);
     const rate = this.ctx?.sampleRate ?? 16000;
     this.stream?.getTracks().forEach((t) => t.stop());
     void this.ctx?.close();
