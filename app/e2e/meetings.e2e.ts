@@ -163,7 +163,7 @@ test("fix a meeting's title and notes, and the change stays", async ({ page }, i
   await expect(page.getByText("No meetings yet")).toBeVisible();
 });
 
-test("a recording made during a calendar meeting is tied to it, and Home opens it", async ({ page, request }, info) => {
+test("Home records the meeting that's on, ties the recording to it, and opens it", async ({ page, request }, info) => {
   // A meeting on the zWork calendar that's on right now (kept inside today, so it works near midnight).
   const pad = (n: number) => String(n).padStart(2, "0");
   const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -173,16 +173,26 @@ test("a recording made during a calendar meeting is tied to it, and Home opens i
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   await request.post(`${backend}/api/events`, { headers, data: { title: "Design review", date, start_time: hm(start), end_time: hm(end) } });
 
-  await openMeetings(page);
-  const row = await recordOne(page, info, "calendar");
+  // It's on now, so Home offers to record it, and the recording shows on Meetings.
+  await openApp(page, { waitForModel: false });
+  const home = page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true });
+  await home.click();
+  await page.getByRole("button", { name: "Record Design review" }).click();
+  const live = page.getByRole("region", { name: "Recording in progress" });
+  await expect(live).toBeVisible();
+  await page.waitForTimeout(2500); // a couple of seconds of "speech" from the fake microphone
+  await live.getByRole("button", { name: "Stop and write notes" }).click();
+  const row = page.getByRole("button", { name: /Launch moves to Friday/ });
+  await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
   await expect(page.getByRole("heading", { name: "Launch moves to Friday" })).toBeVisible();
   await expect(page.getByText("From your calendar: Design review")).toBeVisible();
   await expectAccessible(page);
   await snap(page, info, "calendar-light");
 
-  // On Home, the meeting's row opens its recording.
-  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true }).click();
+  // On Home, the meeting's row now opens its recording instead of offering another.
+  await home.click();
+  await expect(page.getByRole("button", { name: "Record Design review" })).toHaveCount(0);
   await page.getByRole("button", { name: "Open the recording of Design review" }).click();
   await expect(page.getByRole("heading", { name: "Launch moves to Friday" })).toBeVisible();
   await expect(page.getByText("From your calendar: Design review")).toBeVisible();
