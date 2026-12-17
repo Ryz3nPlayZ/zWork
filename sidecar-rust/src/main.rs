@@ -366,7 +366,7 @@ async fn run() {
         .route("/api/meetings/status", get(meetings::status_handler))
         .route("/api/meetings/start", post(meetings::start_handler))
         .route("/api/meetings/model", post(meetings::model_handler))
-        .route("/api/meetings/:meeting_id", get(meetings::get_handler).delete(meetings::delete_handler))
+        .route("/api/meetings/:meeting_id", get(meetings::get_handler).put(meetings::update_handler).delete(meetings::delete_handler))
         .route("/api/meetings/:meeting_id/audio", post(meetings::audio_handler))
         .route("/api/meetings/:meeting_id/stop", post(meetings::stop_handler))
         .route("/api/meetings/:meeting_id/process", post(meetings::process_handler))
