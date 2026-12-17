@@ -111,7 +111,7 @@ pub struct Meeting {
 }
 
 impl Meeting {
-    fn note_ref(&self) -> crate::notes::MeetingRef {
+    pub(crate) fn note_ref(&self) -> crate::notes::MeetingRef {
         crate::notes::MeetingRef {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -348,6 +348,36 @@ async fn calendar(now: DateTime<Local>, refresh: bool) -> (Vec<Meeting>, Calenda
     meetings.extend(local_meetings(now));
     meetings.sort_by(|a, b| (!a.all_day, &a.start).cmp(&(!b.all_day, &b.start)));
     (meetings, state)
+}
+
+/// A meeting's start or end as epoch ms. zWork's own have no offset and are local.
+fn at_ms(s: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(s).map(|d| d.timestamp_millis()).ok().or_else(|| {
+        let naive = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok()?;
+        Local.from_local_datetime(&naive).earliest().map(|d| d.timestamp_millis())
+    })
+}
+
+/// The calendar meeting a recording that started at `at` belongs to: one running
+/// then, or starting within ten minutes after. The nearest start wins.
+fn pick_meeting(meetings: Vec<Meeting>, at: i64) -> Option<Meeting> {
+    const EARLY_MS: i64 = 10 * 60_000;
+    meetings
+        .into_iter()
+        .filter(|m| !m.all_day)
+        .filter_map(|m| {
+            let start = at_ms(&m.start)?;
+            let end = at_ms(&m.end).filter(|e| *e > start).unwrap_or(start + 60 * 60_000);
+            (start - EARLY_MS <= at && at < end).then_some(((start - at).abs(), m))
+        })
+        .min_by_key(|(gap, _)| *gap)
+        .map(|(_, m)| m)
+}
+
+/// The meeting on the person's calendar when a recording started, if any.
+pub async fn meeting_at(at: i64) -> Option<Meeting> {
+    let (all, _) = calendar(Local::now(), false).await;
+    pick_meeting(all, at)
 }
 
 /// Recent mail with the meeting's people, or else about its title.
@@ -723,6 +753,7 @@ pub async fn today_handler(Query(q): Query<TodayQuery>) -> impl IntoResponse {
             v["past_notes"] = json!(crate::notes::for_meeting(&note_ref, 3));
             v["note_id"] = json!(crate::notes::note_for_meeting(&m.id, &m.start).map(|n| n.id));
             v["note_ref"] = json!(note_ref);
+            v["recording_id"] = json!(crate::meetings::for_event(&m.id, &m.start));
             v
         })
         .collect();
@@ -864,6 +895,38 @@ pub async fn prep_handler(Json(b): Json<PrepBody>) -> impl IntoResponse {
 mod tests {
     use super::*;
     use crate::mail::store::tests::sample;
+
+    #[test]
+    fn a_recording_belongs_to_the_meeting_running_when_it_started() {
+        let m = |id: &str, start: &str, end: &str| Meeting {
+            id: id.into(),
+            title: id.into(),
+            start: start.into(),
+            end: end.into(),
+            all_day: false,
+            location: String::new(),
+            link: None,
+            attendees: Vec::new(),
+            source: "google",
+        };
+        let at = |s: &str| at_ms(s).unwrap();
+        let day = vec![
+            m("standup", "2026-12-16T09:00:00Z", "2026-12-16T09:15:00Z"),
+            m("review", "2026-12-16T10:00:00Z", "2026-12-16T11:00:00Z"),
+            m("overlap", "2026-12-16T10:30:00Z", "2026-12-16T11:30:00Z"),
+        ];
+        let pick = |s: &str| pick_meeting(day.clone(), at(s)).map(|m| m.id);
+        assert_eq!(pick("2026-12-16T09:05:00Z").as_deref(), Some("standup"));
+        // A few minutes early still counts; nothing on, nothing matched.
+        assert_eq!(pick("2026-12-16T09:55:00Z").as_deref(), Some("review"));
+        assert_eq!(pick("2026-12-16T09:30:00Z"), None);
+        // Two running at once: the one that started nearer.
+        assert_eq!(pick("2026-12-16T10:35:00Z").as_deref(), Some("overlap"));
+        // All-day events never claim a recording.
+        let mut all_day = m("holiday", "2026-12-16", "2026-12-17");
+        all_day.all_day = true;
+        assert!(pick_meeting(vec![all_day], at("2026-12-16T12:00:00Z")).is_none());
+    }
 
     #[test]
     fn reads_calendar_events_in_any_envelope() {

@@ -5,6 +5,7 @@
 
 let pendingNote: string | null = null;
 let pendingThread: string | null = null;
+let pendingMeeting: string | null = null;
 
 export function openNoteNext(id: string) {
   pendingNote = id;
@@ -23,5 +24,15 @@ export function openThreadNext(id: string) {
 export function takePendingThread(): string | null {
   const id = pendingThread;
   pendingThread = null;
+  return id;
+}
+
+export function openMeetingNext(id: string) {
+  pendingMeeting = id;
+}
+
+export function takePendingMeeting(): string | null {
+  const id = pendingMeeting;
+  pendingMeeting = null;
   return id;
 }

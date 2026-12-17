@@ -659,6 +659,8 @@ export interface TodayMeeting {
   past_notes: NoteSummary[];
   note_id: string | null;
   note_ref: MeetingRef;
+  /** The meeting recorded during this event, if there is one. */
+  recording_id: string | null;
 }
 
 export interface TodayWaiting {
