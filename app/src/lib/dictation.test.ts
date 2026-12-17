@@ -135,3 +135,58 @@ describe("dictation session ids", () => {
     }
   });
 });
+
+describe("LocalSpeech (the speech model on this computer)", () => {
+  it("shows words so far while you talk, then the whole clip when you stop", async () => {
+    vi.useFakeTimers();
+    const { api } = await import("./api");
+    const { LocalSpeech } = await import("./dictation");
+    let feed: (n: number) => void = () => {};
+    vi.stubGlobal("AudioContext", class {
+      sampleRate = 16000;
+      destination = {};
+      createScriptProcessor() {
+        const node: any = { connect() {} };
+        feed = (n) => node.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(n) } });
+        return node;
+      }
+      createMediaStreamSource() {
+        return { connect() {} };
+      }
+      close() {
+        return Promise.resolve();
+      }
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+    });
+    const clips: number[] = [];
+    vi.spyOn(api, "transcribeDictation").mockImplementation(async (pcm: ArrayBuffer) => {
+      clips.push(pcm.byteLength / 2);
+      return { ok: true, text: clips.length === 1 ? "open the" : "open the settings" };
+    });
+    const rec = new LocalSpeech();
+    const texts: string[] = [];
+    rec.onresult = (e) => texts.push(e.results[0][0].transcript);
+    rec.start();
+    await vi.waitFor(() => expect(feed).not.toBe(undefined));
+    await vi.advanceTimersByTimeAsync(0);
+
+    feed(8000); // half a second: too short to write down yet
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(clips).toEqual([]);
+
+    feed(16000);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(clips).toEqual([24000]);
+    expect(texts).toEqual(["open the"]);
+
+    feed(8000);
+    rec.stop();
+    await vi.waitFor(() => expect(texts).toEqual(["open the", "open the settings"]));
+    expect(clips).toEqual([24000, 32000]);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+});
