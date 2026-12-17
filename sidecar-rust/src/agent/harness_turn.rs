@@ -181,6 +181,25 @@ impl Drop for LiveReplyGuard {
     }
 }
 
+/// Stop can land while the turn is still setting up, before the run is
+/// registered for a durable abort. Stop then only cancels the turn's task, but
+/// the lane drives the reply on a task of its own, so the reply would stream to
+/// the end and be saved. Dropped before the prompt settles, this aborts the
+/// lane's open operation instead. Disarmed once the prompt returns.
+struct AbortLaneOnDrop(Option<Arc<crate::harness::runtime::lane::Lane>>);
+
+impl Drop for AbortLaneOnDrop {
+    fn drop(&mut self) {
+        let Some(lane) = self.0.take() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            if let Ok(Some(operation_id)) = lane.current_operation_id() {
+                let _ = lane.request_operation_abort(&operation_id).await;
+            }
+        });
+    }
+}
+
 /// What `save_live_reply` leaves behind for a reader.
 pub struct LiveSave {
     /// Bus seq the saved reply is up to date with; None: no event yet.
@@ -1829,7 +1848,9 @@ async fn run_durable_once(
         user_entries,
     ));
 
+    let mut abort_on_drop = AbortLaneOnDrop(Some(lane.clone()));
     let record = harness.prompt("main", vec![prompt_message]).await.ok();
+    abort_on_drop.0 = None;
     // Drain trailing events (usage / turn_end / run_end race the settle).
     let _ = tokio::time::timeout(std::time::Duration::from_secs(10), mapper).await;
     harness.close().await;
