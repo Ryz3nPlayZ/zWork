@@ -30,6 +30,41 @@
         "minimizable": false,
         "fullscreen": false,
         "skipTaskbar": true
+      },
+      {
+        "label": "pilot",
+        "title": "zWork Quick control",
+        "width": 584,
+        "height": 80,
+        "center": true,
+        "transparent": true,
+        "shadow": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "fullscreen": false,
+        "skipTaskbar": true
+      },
+      {
+        "label": "pointer",
+        "title": "zWork pointer",
+        "width": 180,
+        "height": 80,
+        "transparent": true,
+        "shadow": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "focus": false,
+        "focusable": false,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false,
+        "fullscreen": false,
+        "skipTaskbar": true
       }
     ]
   }

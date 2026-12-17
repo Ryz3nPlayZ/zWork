@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "Default capabilities for all windows",
-  "windows": ["main", "overlay", "share"],
+  "windows": ["main", "overlay", "share", "pilot", "pointer"],
   "permissions": [
     "core:default",
     "core:window:allow-show",
@@ -13,6 +13,7 @@
     "core:window:allow-set-effects",
     "core:window:allow-set-size",
     "core:window:allow-set-position",
+    "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",

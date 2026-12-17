@@ -2873,3 +2873,94 @@ export async function streamChat(
     }
   }
 }
+
+// --- Quick control (sidecar `pilot`) ---
+
+/** A spot on screen, in the driver's screen units (points on a Mac, pixels elsewhere). */
+export interface PilotFrame {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type PilotMode = "guide" | "act";
+
+export type PilotEvent =
+  | { type: "read"; app: string; window: string; elements: number }
+  | { type: "step"; action: string }
+  | { type: "result"; action: string; ok: boolean; message: string }
+  | { type: "ask"; id: string; action: string; reason: string; frame: PilotFrame | null }
+  | { type: "blocked"; action: string; reason: string }
+  | { type: "point"; element: number; label: string; frame: PilotFrame | null }
+  | { type: "say"; text: string }
+  | { type: "done"; text: string }
+  | { type: "error"; message: string }
+  | { type: "end" };
+
+/** Runs one quick-control task and calls `onEvent` for each event, ending with `end`. */
+export async function runPilot(
+  task: string,
+  mode: PilotMode,
+  onEvent: (e: PilotEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  let resp: Response;
+  try {
+    resp = await localFetch("/api/pilot/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ task, mode }),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) return onEvent({ type: "end" });
+    onEvent({ type: "error", message: "zWork's engine isn't running. Open zWork and try again." });
+    return onEvent({ type: "end" });
+  }
+  if (!resp.ok || !resp.body) {
+    onEvent({ type: "error", message: "Quick control couldn't start. Try again in a moment." });
+    return onEvent({ type: "end" });
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let ended = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith("data:")) continue;
+        try {
+          const ev = JSON.parse(line.slice(5).trim()) as PilotEvent;
+          if (ev.type === "end") ended = true;
+          onEvent(ev);
+        } catch {
+          /* a malformed line: skip it */
+        }
+      }
+    }
+  } catch {
+    /* aborted or the connection dropped: end below */
+  }
+  if (!ended) onEvent({ type: "end" });
+}
+
+/** Stops the running quick-control task; any open question counts as no. */
+export async function stopPilot(): Promise<void> {
+  await localFetch("/api/pilot/stop", { method: "POST" }).catch(() => {});
+}
+
+/** Answers a quick-control question about a risky step. */
+export async function answerPilot(id: string, allow: boolean): Promise<void> {
+  await localFetch("/api/pilot/answer", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, allow }),
+  }).catch(() => {});
+}

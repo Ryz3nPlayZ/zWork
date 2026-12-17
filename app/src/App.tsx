@@ -54,6 +54,8 @@ const ScheduledTasksPage = page(() => import("./components/scheduled/ScheduledTa
 const FinancePage = page(() => import("./components/finance/FinancePage").then((m) => ({ default: m.FinancePage })));
 const CrewPage = page(() => import("./components/crew/CrewPage").then((m) => ({ default: m.CrewPage })));
 const CompanionView = lazy(() => import("./components/companion/CompanionView").then((m) => ({ default: m.CompanionView })));
+const PilotBar = lazy(() => import("./components/pilot/PilotBar").then((m) => ({ default: m.PilotBar })));
+const PilotPointer = lazy(() => import("./components/pilot/PilotPointer").then((m) => ({ default: m.PilotPointer })));
 const ShareWindowApp = lazy(() => import("./components/ShareWindowApp").then((m) => ({ default: m.ShareWindowApp })));
 const DesktopBillingReturn = lazy(() => import("./components/DesktopBillingReturn").then((m) => ({ default: m.DesktopBillingReturn })));
 import { isDesktopBillingReturn, isPlanPath, opensPlanPage, readBillingReturn, type BillingReturn } from "./lib/billingReturn";
@@ -155,12 +157,28 @@ function isShareWindow(): boolean {
   return internals?.metadata?.currentWindow?.label === "share";
 }
 
+/**
+ * Quick control's two windows: the bar ("pilot") and the click-through ring
+ * ("pointer"). Outside the desktop app, a local dev server opens them with
+ * ?window=pilot, which is how the e2e tests reach the bar.
+ */
+function pilotWindowLabel(): "pilot" | "pointer" | null {
+  if (typeof window === "undefined") return null;
+  const label = (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+  const asked = label ?? (IS_WEB ? null : new URLSearchParams(window.location.search).get("window"));
+  return asked === "pilot" || asked === "pointer" ? asked : null;
+}
+
 export default function App() {
   // Detect the overlay window SYNCHRONOUSLY — this must happen before any
   // hooks are called. The window label is constant for the process lifetime,
   // so returning early here keeps the hook count stable across renders
   // (violating this causes React error #300). Previously this was an async
   // state that flipped false→true mid-lifecycle, skipping later hooks.
+  const pilotWindow = pilotWindowLabel();
+  if (pilotWindow) {
+    return <Suspense fallback={null}>{pilotWindow === "pilot" ? <PilotBar /> : <PilotPointer />}</Suspense>;
+  }
   if (isOverlayWindow()) {
     if (!COMPANION_ENABLED) return null;
     return (

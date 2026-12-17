@@ -37,7 +37,8 @@ applyWallpaper();
 // before any app JS runs), so this synchronous read is safe at boot.
 if (typeof window !== "undefined") {
   const label = (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
-  if (label === "overlay") {
+  // Quick control's bar and ring are transparent windows too.
+  if (label === "overlay" || label === "pilot" || label === "pointer") {
     document.documentElement.classList.add("overlay-window");
   }
 }
