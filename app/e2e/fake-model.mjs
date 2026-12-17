@@ -264,6 +264,15 @@ function plan(req) {
   if (text.includes("[e2e:slowpass]")) return { text: `@Orla baton ${SLOW}`, everyMs: 200 };
   // Group chat look: a reply of three short paragraphs, which the thread shows as three bubbles.
   if (text.includes("[e2e:paras]")) return { text: "First short paragraph.\n\nSecond short paragraph.\n\nThird and last one." };
+  // Group chat: a member who copies the "Name:" label others' lines carry, which the thread must not show.
+  if (text.includes("[e2e:label]")) {
+    const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
+    return { text: `${all.length ? all[all.length - 1][1] : "Nobody"}: labelled hello.` };
+  }
+  // Group chat: a member who works for a few seconds (a slow command) before answering.
+  if (hasTools && text.includes("[e2e:slowtool]")) {
+    return done ? { text: "Slow job finished." } : { text: "", tool: { name: "bash", args: { command: "sleep 4; echo e2e-slow-ok" } } };
+  }
   if (text.includes("[e2e:who]")) {
     const all = [...JSON.stringify(req).matchAll(/## You are ([^\\"]+?)(?:\\n|\\\\n)/g)];
     return { text: `${all.length ? all[all.length - 1][1] : "Nobody"} here.` };

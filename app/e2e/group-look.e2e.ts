@@ -237,6 +237,32 @@ for (const dark of [false, true]) {
   });
 }
 
+test("a working member shows once: the typing dots give way to their reply's live status", async ({ page }, testInfo) => {
+  await openApp(page);
+  await startGroup(page, NAMES);
+  await send(page, "[e2e:slowtool] @Orla run the slow job");
+  const thread = page.getByTestId("group-thread");
+  // While the command runs, the reply carries a live, shimmering status, and there are no typing dots beside it.
+  const live = thread.locator(".shimmer-text").first();
+  await expect(live).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("group-typing")).toHaveCount(0);
+  await expect(thread.getByRole("button", { name: /1 step/ })).toHaveCount(0);
+  await expect(thread.getByText(/Running a command/)).toHaveCount(1); // folded: the status once, not the step list too
+  await shot(page, testInfo, "working once");
+  await expect(thread.getByText("Slow job finished.")).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+});
+
+test('a member\'s reply never starts with their own "Name:"', async ({ page }) => {
+  await openApp(page);
+  await startGroup(page, NAMES);
+  await send(page, "[e2e:label] @Pip say hi");
+  const thread = page.getByTestId("group-thread");
+  await expect(thread.getByText("labelled hello.", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(thread.getByText(/Pip Quick: labelled/)).toHaveCount(0);
+  await waitForTurnEnd(page);
+});
+
 test("a group chat's sidebar row shows its avatars and the latest words", async ({ page }, testInfo) => {
   await openApp(page);
   await startGroup(page, NAMES);

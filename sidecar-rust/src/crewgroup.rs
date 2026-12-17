@@ -16,7 +16,8 @@ use std::sync::{Mutex, OnceLock};
 
 pub const MAX_MEMBERS: usize = 4;
 /// Hand-offs after one user message: a reply that @mentions someone starts their turn, this many times at most.
-pub const MAX_HANDOFFS: u8 = 2;
+/// Four is a short back-and-forth (A, B, A, B, A), enough for "talk to each other about X" to read like a chat.
+pub const MAX_HANDOFFS: u8 = 4;
 const HOUR_MS: u64 = 3_600_000;
 
 /// Replies one group chat may get in an hour. `ZWORK_GROUP_REPLIES_PER_HOUR`
@@ -64,8 +65,10 @@ fn mentioned(members: &[CrewMember], message: &str) -> Option<usize> {
 }
 
 /// Who answers this message: the member named with @, else the one whose job
-/// and apps share the most words with it, else the first. Always exactly one.
-pub fn pick_speaker(members: &[CrewMember], message: &str) -> Option<usize> {
+/// and apps share the most words with it, else whoever spoke last (you keep talking
+/// to the same person, as in any group chat), else the first. Always exactly one.
+/// A name without @ is someone being talked about ("ask droppy"), so it doesn't pick them.
+pub fn pick_speaker(members: &[CrewMember], message: &str, last_speaker: Option<&str>) -> Option<usize> {
     if members.is_empty() {
         return None;
     }
@@ -74,7 +77,7 @@ pub fn pick_speaker(members: &[CrewMember], message: &str) -> Option<usize> {
     }
     let asked = words(message);
     let score = |m: &CrewMember| {
-        let job = words(&format!("{} {} {}", m.name, m.instructions, m.apps.join(" ")));
+        let job = words(&format!("{} {}", m.instructions, m.apps.join(" ")));
         asked.iter().filter(|w| job.contains(w)).count()
     };
     let mut best = 0;
@@ -83,7 +86,24 @@ pub fn pick_speaker(members: &[CrewMember], message: &str) -> Option<usize> {
             best = i;
         }
     }
+    if score(&members[best]) == 0 {
+        if let Some(i) = last_speaker.and_then(|id| members.iter().position(|m| m.id == id)) {
+            return Some(i);
+        }
+    }
     Some(best)
+}
+
+/// A reply without the "Name:" some models copy from how others' lines are labelled.
+pub fn strip_own_name(name: &str, reply: &str) -> String {
+    let t = reply.trim_start();
+    let n = name.trim();
+    if !n.is_empty() && t.len() > n.len() && t.is_char_boundary(n.len()) && t[..n.len()].eq_ignore_ascii_case(n) {
+        if let Some(rest) = t[n.len()..].strip_prefix(':') {
+            return rest.trim_start().to_string();
+        }
+    }
+    reply.to_string()
 }
 
 /// The cap keeps a chat calm; it is not a cost limit. It counts the replies still in the chat,
@@ -258,18 +278,28 @@ pub fn plan_job(messages: &[ChatMessage], members: &[CrewMember], job: &Job, now
     if let Some(target) = &job.target {
         return members.iter().position(|m| &m.id == target).map_or(Plan::Skip, Plan::Speak);
     }
-    Plan::Speak(pick_speaker(members, &job.text).unwrap_or(0))
+    // Who spoke last before this message: with no @ and no job match, they keep the conversation.
+    let at = messages.iter().position(|m| m.id == job.row_id).unwrap_or(messages.len());
+    let last = messages[..at].iter().rev().find(|m| m.role == "assistant" && !m.speaker.is_empty()).map(|m| m.speaker.as_str());
+    Plan::Speak(pick_speaker(members, &job.text, last).unwrap_or(0))
 }
 
 /// The member a reply hands over to: the earliest @mention of someone other than the speaker,
-/// while hand-offs remain.
-pub fn next_handoff(members: &[CrewMember], speaker_id: &str, reply: &str, depth: u8) -> Option<usize> {
+/// while hand-offs remain. In a hand-off (someone asked this speaker), a reply that asks
+/// a question back without naming anyone goes back to whoever asked: models often answer
+/// "you think it holds?" without the @, and the other side should still get to reply.
+pub fn next_handoff(members: &[CrewMember], speaker_id: &str, reply: &str, depth: u8, asked_by: &str) -> Option<usize> {
     if depth >= MAX_HANDOFFS {
         return None;
     }
     let others: Vec<CrewMember> = members.iter().filter(|m| m.id != speaker_id).cloned().collect();
-    let at = mentioned(&others, reply)?;
-    members.iter().position(|m| m.id == others[at].id)
+    if let Some(at) = mentioned(&others, reply) {
+        return members.iter().position(|m| m.id == others[at].id);
+    }
+    if depth > 0 && reply.contains('?') {
+        return members.iter().position(|m| m.id != speaker_id && m.name == asked_by);
+    }
+    None
 }
 
 /// The members after adding `crew_id`, or what to tell the user.
@@ -497,7 +527,11 @@ async fn run_job(chat_id: &str, job: Job, ctx: SendCtx) {
     let prompt = if job.depth == 0 {
         job.text.clone()
     } else {
-        format!("{} mentioned you in the group chat: \"{}\"\n\nAnswer them, in the group.", job.from, job.text)
+        format!(
+            "{from} mentioned you in the group chat: \"{}\"\n\nAnswer them, in the group. To ask {from} something back, put @{from} in your message.",
+            job.text,
+            from = job.from
+        )
     };
     let turn = GroupTurn { speaker: speaker.id.clone(), history_before: (job.depth == 0).then(|| job.row_id.clone()) };
     let stream = crate::agent::run_agent_turn(
@@ -526,16 +560,15 @@ async fn run_job(chat_id: &str, job: Job, ctx: SendCtx) {
     }
     // A reply that @mentions another member hands the turn to them.
     let Some(after) = crate::chatstore::get(chat_id) else { return };
-    let reply = after
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "assistant" && m.speaker == speaker.id)
-        .map(|m| crate::chatstore::content_to_text(&m.content))
-        .unwrap_or_default();
+    let Some(row) = after.messages.iter().rev().find(|m| m.role == "assistant" && m.speaker == speaker.id) else { return };
+    let raw = crate::chatstore::content_to_text(&row.content);
+    let reply = strip_own_name(&speaker.name, &raw);
+    if reply != raw && row.content.is_string() {
+        crate::chatstore::update_message(chat_id, &row.id, Some(json!(reply)), None);
+    }
     // Use the members as they are now: someone may have joined or left during the reply.
     let members = members_of(chat_id);
-    if let Some(i) = next_handoff(&members, &speaker.id, &reply, job.depth) {
+    if let Some(i) = next_handoff(&members, &speaker.id, &reply, job.depth, &job.from) {
         let mut all = lock();
         all.entry(chat_id.to_string()).or_default().push_handoff(Job {
             row_id: job.row_id,
@@ -586,17 +619,17 @@ mod tests {
     fn one_message_has_one_speaker() {
         let crew = crew();
         // A name picks that member, by first name or full name, only as a whole word.
-        assert_eq!(pick_speaker(&crew, "hey @max can you look"), Some(1));
-        assert_eq!(pick_speaker(&crew, "@Maxine and @Penny, hello"), Some(2));
-        assert_eq!(pick_speaker(&crew, "@penny lane thanks"), Some(0));
+        assert_eq!(pick_speaker(&crew, "hey @max can you look", None), Some(1));
+        assert_eq!(pick_speaker(&crew, "@Maxine and @Penny, hello", None), Some(2));
+        assert_eq!(pick_speaker(&crew, "@penny lane thanks", None), Some(0));
         // Naming two or everyone still picks one: the first named.
-        assert_eq!(pick_speaker(&crew, "@everyone ping"), Some(0));
+        assert_eq!(pick_speaker(&crew, "@everyone ping", None), Some(0));
         // No name: the best match on the job, else the first member.
-        assert_eq!(pick_speaker(&crew, "any new email from the bank?"), Some(1));
-        assert_eq!(pick_speaker(&crew, "good morning"), Some(0));
-        assert_eq!(pick_speaker(&[], "hello"), None);
+        assert_eq!(pick_speaker(&crew, "any new email from the bank?", None), Some(1));
+        assert_eq!(pick_speaker(&crew, "good morning", None), Some(0));
+        assert_eq!(pick_speaker(&[], "hello", None), None);
         // Mentioning someone who isn't in the chat does not pick anyone else's name.
-        assert_eq!(pick_speaker(&crew, "@zed are you there"), Some(0));
+        assert_eq!(pick_speaker(&crew, "@zed are you there", None), Some(0));
     }
 
     #[test]
@@ -655,15 +688,37 @@ mod tests {
     }
 
     #[test]
-    fn hand_offs_stop_after_two_and_never_go_back_to_the_speaker() {
+    fn hand_offs_stop_at_the_limit_and_never_go_back_to_the_speaker() {
         let crew = crew();
         // Max mentions Penny: Penny is next. Mentioning yourself, or nobody, hands off to nobody.
-        assert_eq!(next_handoff(&crew, "b", "ok, @penny can you check?", 0), Some(0));
-        assert_eq!(next_handoff(&crew, "b", "i'll do it, says @max", 0), None);
-        assert_eq!(next_handoff(&crew, "b", "all done", 0), None);
-        // The third reply in a chain (depth 2) hands off to no one.
-        assert_eq!(next_handoff(&crew, "b", "@penny again", 1), Some(0));
-        assert_eq!(next_handoff(&crew, "b", "@penny again", 2), None);
+        assert_eq!(next_handoff(&crew, "b", "ok, @penny can you check?", 0, ""), Some(0));
+        assert_eq!(next_handoff(&crew, "b", "i'll do it, says @max", 0, ""), None);
+        assert_eq!(next_handoff(&crew, "b", "all done", 0, ""), None);
+        // The last allowed reply in a chain hands off to no one.
+        assert_eq!(next_handoff(&crew, "b", "@penny again", 1, ""), Some(0));
+        assert_eq!(next_handoff(&crew, "b", "@penny again", MAX_HANDOFFS, ""), None);
+        // Asked by someone, a question back without an @ goes back to them; a plain answer ends it.
+        assert_eq!(next_handoff(&crew, "b", "you think it holds?", 1, "Penny Lane"), Some(0));
+        assert_eq!(next_handoff(&crew, "b", "you think it holds?", 0, "Penny Lane"), None);
+        assert_eq!(next_handoff(&crew, "b", "it holds.", 1, "Penny Lane"), None);
+    }
+
+    #[test]
+    fn no_name_keeps_talking_to_the_last_speaker_and_a_plain_name_is_not_a_pick() {
+        let crew = crew();
+        // "ping max" talks about Max: the one you were talking to (Maxine) answers.
+        assert_eq!(pick_speaker(&crew, "can you ping max about it", Some("c")), Some(2));
+        assert_eq!(pick_speaker(&crew, "good morning", None), Some(0));
+        // A job match still wins over the last speaker.
+        assert_eq!(pick_speaker(&crew, "any new email from the bank?", Some("c")), Some(1));
+    }
+
+    #[test]
+    fn a_copied_name_label_is_taken_off() {
+        assert_eq!(strip_own_name("Ghostty", "Ghostty: fair, the swap is easy."), "fair, the swap is easy.");
+        assert_eq!(strip_own_name("Ghostty", "ghostty:  hi"), "hi");
+        assert_eq!(strip_own_name("Ghostty", "Ghostty is here"), "Ghostty is here");
+        assert_eq!(strip_own_name("Ghostty", "hi"), "hi");
     }
 
     #[test]
