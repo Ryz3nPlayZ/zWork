@@ -31,6 +31,31 @@ fn overlay_shortcut() -> &'static Mutex<Option<Shortcut>> {
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::Builder as UpdaterBuilder;
 
+/// Opens quick control's bar from any app (Cmd+Shift+Space on a Mac, Ctrl+Shift+Space elsewhere).
+/// shortcut: fixed for now; make it a setting like the overlay's when someone needs another.
+const PILOT_SHORTCUT: &str = "CommandOrControl+Shift+Space";
+
+fn pilot_shortcut() -> &'static Option<Shortcut> {
+    static INSTANCE: OnceLock<Option<Shortcut>> = OnceLock::new();
+    INSTANCE.get_or_init(|| PILOT_SHORTCUT.parse().ok())
+}
+
+/// The shortcut toggles the bar: a second press while it's in front puts it away.
+fn toggle_pilot(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let Some(bar) = app.get_webview_window("pilot") else { return };
+    if bar.is_visible().unwrap_or(false) && bar.is_focused().unwrap_or(false) {
+        let _ = bar.hide();
+        if let Some(pointer) = app.get_webview_window("pointer") {
+            let _ = pointer.hide();
+        }
+        return;
+    }
+    let _ = bar.show();
+    let _ = bar.set_focus();
+    let _ = app.emit_to("pilot", "pilot-summon", ());
+}
+
 enum BackendChild {
     Packaged(CommandChild),
 }
@@ -1766,6 +1791,10 @@ fn main() {
         .plugin(UpdaterBuilder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app: &tauri::AppHandle, shortcut, event| {
             use tauri_plugin_global_shortcut::ShortcutState;
+            if event.state() == ShortcutState::Pressed && pilot_shortcut().as_ref() == Some(shortcut) {
+                toggle_pilot(app);
+                return;
+            }
             let current = overlay_shortcut().lock().unwrap().clone();
             if event.state() == ShortcutState::Pressed && current.as_ref() == Some(&shortcut) {
                 // The overlay window is the desktop companion: the shortcut shows it
@@ -1836,6 +1865,16 @@ fn main() {
             // Check for user-configured shortcut in localStorage first
             let default_shortcut_str = "Control+Alt+Space".to_string();
             let shortcut: Shortcut = default_shortcut_str.parse().unwrap();
+            if let Some(pilot) = pilot_shortcut() {
+                if let Err(e) = app.global_shortcut().register(*pilot) {
+                    eprintln!("zWork: failed to register quick control shortcut {PILOT_SHORTCUT}: {e}");
+                }
+            }
+            // The pointer only shows where to click; clicks go through it to the app below.
+            if let Some(pointer) = app.get_webview_window("pointer") {
+                let _ = pointer.set_ignore_cursor_events(true);
+            }
+
             if COMPANION_ENABLED {
                 match app.global_shortcut().register(shortcut) {
                     Ok(_) => {

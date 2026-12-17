@@ -173,7 +173,7 @@ jobs:
       - name: Download cua-driver (${{ matrix.platform }})
         shell: bash
         run: |
-          CUA_VERSION="0.5.7"
+          CUA_VERSION="0.73.4"
           case "${{ matrix.platform }}" in
             linux)
               curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_VERSION}/cua-driver-rs-${CUA_VERSION}-linux-x86_64-binary.tar.gz" -o /tmp/cua.tar.gz

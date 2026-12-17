@@ -255,7 +255,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/res/binaries"
-          curl -fsSL https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.5.7/cua-driver-rs-0.5.7-windows-x86_64-binary.zip -o "$RUNNER_TEMP/cua.zip"
+          curl -fsSL https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.4/cua-driver-rs-0.73.4-windows-x86_64-binary.zip -o "$RUNNER_TEMP/cua.zip"
           # Git Bash doesn't always ship unzip, and its GNU tar can't read zips; Windows' own tar can.
           "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$RUNNER_TEMP/cua.zip" -C "$RUNNER_TEMP/res/binaries"
           ZWORK_RESOURCES="$RUNNER_TEMP/res" cargo test -- --ignored --nocapture real_driver
