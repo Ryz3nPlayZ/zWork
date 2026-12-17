@@ -89,7 +89,8 @@ fn check_keys(keys: &str, ctx: &Ctx) -> Verdict {
             // ctrl+d deletes in Explorer and Outlook.
             &[&["shift", "del"], &["ctrl", "d"]],
             &[&["ctrl", "return"], &["alt", "s"]],
-            &[&["alt", "f4"], &["ctrl", "f4"], &["ctrl", "w"], &["ctrl", "q"], &["cmd", "r"], &["cmd", "l"]],
+            // alt+n is Don't Save in a Windows save dialog.
+            &[&["alt", "f4"], &["ctrl", "f4"], &["alt", "n"], &["ctrl", "w"], &["ctrl", "q"], &["cmd", "r"], &["cmd", "l"]],
         )
     };
     if delete.iter().any(|c| is(c)) {
@@ -136,7 +137,7 @@ fn known_key(k: &str) -> bool {
 /// "Text" are not: Delete there removes the selected item.
 pub fn text_field(el: &Element) -> bool {
     let role = el.role.to_lowercase().replace([' ', '_', '-'], "");
-    ["textfield", "textarea", "textbox", "edit", "combobox", "searchfield", "entry", "passwordtext"]
+    ["textfield", "textarea", "textbox", "edit", "combobox", "searchfield", "searchbox", "entry", "passwordtext"]
         .iter()
         .any(|w| role.contains(w))
 }
@@ -164,9 +165,16 @@ fn norm_key(k: &str) -> &str {
 /// Return there submits the form.
 fn search_or_address_field(el: &Element) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    // Whole words: "Message #research" and "Hurley" are not search boxes.
-    let words = R.get_or_init(|| Regex::new(r"(?i)\b(search|url|address bar)\b|^find\b").expect("search regex"));
-    el.role.to_lowercase().contains("search") || words.is_match(&readable(&el.label))
+    static CHAT: OnceLock<Regex> = OnceLock::new();
+    // The label has to start as a search box does: "Message #search" and a DM
+    // to "Search Team" are chat boxes that send on Return.
+    let words = R.get_or_init(|| {
+        Regex::new(r"(?i)^(search|find|url)\b|^address (and search )?bar\b|^search or (enter|type)\b").expect("search regex")
+    });
+    let chat = CHAT.get_or_init(|| Regex::new(r"(?i)^(message|reply|write|compose|comment|chat|send)\b").expect("chat regex"));
+    let label = readable(&el.label);
+    let label = label.trim();
+    !chat.is_match(label) && (el.role.to_lowercase().contains("search") || words.is_match(label))
 }
 
 fn deny_text(text: &str, app: &str) -> Option<&'static str> {
@@ -215,7 +223,7 @@ pub fn risky(name: &str) -> bool {
     static PLAIN: OnceLock<Regex> = OnceLock::new();
     let text = readable(name);
     let en = EN.get_or_init(|| Regex::new(concat!(
-        r"(?i)\b(send(?:s|ing)?|sent|discard(?:s|ing)?|don['’]?t\s+save|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
+        r"(?i)\b(send(?:s|ing)?|sent|discard(?:s|ing)?|don['’]?t\s+save|close\s+without\s+saving|revert(?:s|ing)?|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
         r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|",
         r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|",
         r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|",
@@ -388,7 +396,14 @@ mod tests {
         for name in ["Message #research", "Reply to Research team", "Message Hurley"] {
             assert!(asks(&verdict(Command::Key("return".into()), None, Some(&el("text area", name)), true)), "{name}");
         }
-        assert_eq!(verdict(Command::Key("return".into()), None, Some(&el("text field", "Search messages")), true), Verdict::Allow);
+        for name in ["Message #search", "Message #search-team", "Message #url", "Message Search Team"] {
+            let chat = el("text area", name);
+            assert!(asks(&verdict(Command::Key("return".into()), None, Some(&chat), true)), "{name}");
+        }
+        for name in ["Search messages", "Address and search bar", "Find in page", "URL"] {
+            let field = el("text field", name);
+            assert_eq!(verdict(Command::Key("return".into()), None, Some(&field), true), Verdict::Allow, "{name}");
+        }
         // Delete on a message row's text or a web page removes the item.
         for role in ["AXStaticText", "Text", "document"] {
             assert!(asks(&verdict(Command::Key("delete".into()), None, Some(&el(role, "Invoice")), true)), "{role}");

@@ -76,12 +76,13 @@ impl Element {
         }
         .map(|((x, y), (w, h))| Frame { x, y, w, h });
         let label = if s("label").is_empty() { s("name") } else { s("label") };
+        let password = v.get("is_password").and_then(|x| x.as_bool()).unwrap_or(false) || gate::sensitive_field(&label);
         Some(Element {
             index: u32::try_from(v.get("element_index")?.as_u64()?).ok()?,
             role: s("role"),
             label,
             value: s("value"),
-            password: v.get("is_password").and_then(|x| x.as_bool()).unwrap_or(false) || gate::sensitive_field(&s("label")),
+            password,
             frame,
         })
     }
