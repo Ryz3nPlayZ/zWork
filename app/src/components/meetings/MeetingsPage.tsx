@@ -348,8 +348,9 @@ function MeetingView({
     setSaved("saving");
     try {
       const r = await api.updateMeeting(id, latest.current);
-      setSaved(r.ok ? "saved" : "error");
       if (r.ok && r.meeting) setMeeting(r.meeting);
+      // More typing while this save ran: that save is still to come.
+      if (!dirty.current) setSaved(r.ok ? "saved" : "error");
     } catch {
       setSaved("error");
     }
