@@ -327,14 +327,24 @@ if (typeof window.__zbctl === "undefined") {
     if (settleTimer) clearTimeout(settleTimer);
     settleTimer = setTimeout(() => {
       settleTimer = null;
+      // After the extension is reloaded or updated, this old copy of the script is cut off:
+      // chrome.runtime.id is gone and sendMessage throws. Stop watching the page quietly.
+      if (!chrome.runtime?.id) {
+        observer.disconnect();
+        return;
+      }
       // Page settled — push snapshot to background
       const snapshot = generateSnapshot();
-      chrome.runtime
-        .sendMessage({
-          type: "settled",
-          snapshot,
-        })
-        .catch(() => {}); // background might not be listening
+      try {
+        chrome.runtime
+          .sendMessage({
+            type: "settled",
+            snapshot,
+          })
+          .catch(() => {}); // background might not be listening
+      } catch {
+        observer.disconnect();
+      }
     }, SETTLE_MS);
   });
 

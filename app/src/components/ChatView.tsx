@@ -470,7 +470,8 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
             {(() => {
               const renderMessage = (m: (typeof chat.messages)[number], idx: number, group?: GroupSlot) => {
                 const isLast = idx === chat.messages.length - 1;
-                const isStreaming = !!chat.working && isLast;
+                // A group reply is followed by polling, not a stream: it is live while its member is replying.
+                const isStreaming = isLast && (!!chat.working || (!!group && m.role === "assistant" && !!m.speaker && !!chat.replying?.includes(m.speaker)));
                 const activities = isStreaming && m.role === "assistant"
                   ? chat.activities
                   : m.activities;

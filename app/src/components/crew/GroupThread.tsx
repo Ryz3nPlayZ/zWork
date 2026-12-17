@@ -98,11 +98,11 @@ export function GroupThread({
   }, [chat.messages, today]);
 
   const replying = replyingIds(chat).flatMap((id) => byId.get(id) ?? []);
-  // Dots only until their words show; a streaming reply is its own sign.
+  // Dots only until their reply shows up; from then on the reply itself carries the status ("Searching the web…"),
+  // so a member never shows twice.
   const last = chat.messages[chat.messages.length - 1];
-  const hasWords = (id: string) =>
-    !!last && last.role === "assistant" && last.speaker === id && last.parts.some((p) => p.kind === "text" && p.text.trim() !== "");
-  const typing = replying.filter((m) => !hasWords(m.id));
+  const showsUp = (id: string) => !!last && last.role === "assistant" && last.speaker === id && last.parts.length > 0;
+  const typing = replying.filter((m) => !showsUp(m.id));
   // "Seen by": who has answered (or is answering) since your last message.
   const lastMine = rows.map((r) => r.kind).lastIndexOf("me");
   const seenBy =

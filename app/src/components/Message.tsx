@@ -524,12 +524,15 @@ function ProcessPanel({
   lastPartIdx,
   chatId,
   messageId,
+  compact,
 }: {
   parts: MessagePart[];
   streaming?: boolean;
   lastPartIdx: number;
   chatId?: string;
   messageId: string;
+  /** Stay folded while live (group chats): the one-line shimmering status is the whole show. */
+  compact?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   // Auto-open tracking: the panel opens itself while the model is visibly
@@ -549,13 +552,13 @@ function ProcessPanel({
   }, [parts]);
 
   useEffect(() => {
-    if (!streaming || manual || processEntries.length === 0) return;
+    if (compact || !streaming || manual || processEntries.length === 0) return;
     const latest = parts[lastPartIdx];
     if (latest && (latest.kind === "thinking" || latest.kind === "narration" || (latest.kind === "tool" && !latest.done))) {
       setExpanded(true);
       setAutoExpanded(true);
     }
-  }, [streaming, manual, processEntries.length, lastPartIdx, parts]);
+  }, [compact, streaming, manual, processEntries.length, lastPartIdx, parts]);
 
   // When the stream ends, fold an auto-opened panel back down so the final
   // answer stands alone. A panel the user opened themselves stays open.
@@ -1318,7 +1321,11 @@ function GroupMessage({
   const bubbles: { key: string; text: string; live: boolean }[] = [];
   parts.forEach((part, i) => {
     if (part.kind !== "text" || !part.text.trim()) return;
-    const chunks = splitBubbles(part.text);
+    // Models sometimes copy the "Name:" label other members' lines carry; the avatar already says who it is.
+    const own = slot.member?.name;
+    const text = bubbles.length === 0 && own ? part.text.replace(new RegExp(`^\\s*${own.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:\\s*`, "i"), "") : part.text;
+    if (!text.trim()) return;
+    const chunks = splitBubbles(text);
     chunks.forEach((text, k) => bubbles.push({ key: `${i}-${k}`, text, live: streaming && i === lastPartIdx && k === chunks.length - 1 }));
   });
   const extras = parts.some((p) => (p.kind === "tool" && p.tool === "generate_image") || p.kind === "permission_recovery") || (chatId && cardsIn(parts).length > 0);
@@ -1351,7 +1358,7 @@ function GroupMessage({
         )}
         {hasProcess && (
           <div className="mb-1 w-full text-[length:var(--message-size,15px)]">
-            <ProcessPanel parts={parts} streaming={streaming} lastPartIdx={lastPartIdx} chatId={chatId} messageId={message.id} />
+            <ProcessPanel parts={parts} streaming={streaming} lastPartIdx={lastPartIdx} chatId={chatId} messageId={message.id} compact />
           </div>
         )}
         {bubbles.map((b, i) => (
