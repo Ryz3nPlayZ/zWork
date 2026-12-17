@@ -370,7 +370,8 @@ function plan(req) {
   if (text.includes("[e2e:long]")) return { text: LONG };
   // A reply big enough to cost real money on a priced model (spend.e2e.ts).
   if (text.includes("[e2e:big-bill]")) return { text: REPLIES.hello, usage: { prompt_tokens: 2_000_000, completion_tokens: 500_000 } };
-  if (text.includes("[e2e:ui-slow]")) return { text: UI_REPLY, everyMs: 30 };
+  // A long tail after the choices, so a test can see them while the reply is still coming.
+  if (text.includes("[e2e:ui-slow]")) return { text: `${UI_REPLY}\n\n${"I can also compare the plans line by line. ".repeat(40)}`, everyMs: 30 };
   if (text.includes("[e2e:ui]")) return { text: UI_REPLY };
   if (text.includes("Switch to yearly") && !text.includes("[e2e:")) return { text: "Done: you're on the yearly plan." };
   if (text.includes("[e2e:visuals-slow]")) return { text: VISUALS, everyMs: 25 };
