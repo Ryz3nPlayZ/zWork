@@ -81,11 +81,13 @@ fn check_keys(keys: &str, ctx: &Ctx) -> Verdict {
         (
             &[&["cmd", "del"], &["cmd", "shift", "del"], &["cmd", "alt", "del"]],
             &[&["cmd", "return"], &["cmd", "shift", "d"]],
-            &[&["cmd", "q"], &["cmd", "w"]],
+            // cmd+d is Don't Save in a save dialog.
+            &[&["cmd", "q"], &["cmd", "w"], &["cmd", "d"]],
         )
     } else {
         (
-            &[&["shift", "del"]],
+            // ctrl+d deletes in Explorer and Outlook.
+            &[&["shift", "del"], &["ctrl", "d"]],
             &[&["ctrl", "return"], &["alt", "s"]],
             &[&["alt", "f4"], &["ctrl", "f4"], &["ctrl", "w"], &["ctrl", "q"], &["cmd", "r"], &["cmd", "l"]],
         )
@@ -97,7 +99,7 @@ fn check_keys(keys: &str, ctx: &Ctx) -> Verdict {
         return Verdict::Ask(format!("{keys} can send"));
     }
     if close.iter().any(|c| is(c)) {
-        return Verdict::Ask(format!("{keys} quits, closes or locks"));
+        return Verdict::Ask(format!("{keys} quits, closes or throws away changes"));
     }
     if let Some(odd) = combo.iter().find(|k| !known_key(k)) {
         // "press Send" without a number lands here as a key named "send".
@@ -130,9 +132,13 @@ fn known_key(k: &str) -> bool {
         || k.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)))
 }
 
-fn text_field(el: &Element) -> bool {
-    let role = el.role.to_lowercase();
-    ["text", "edit", "field", "combo", "search", "document"].iter().any(|w| role.contains(w))
+/// A box you type in. Static text, a web page's "document" and a list row's
+/// "Text" are not: Delete there removes the selected item.
+pub fn text_field(el: &Element) -> bool {
+    let role = el.role.to_lowercase().replace([' ', '_', '-'], "");
+    ["textfield", "textarea", "textbox", "edit", "combobox", "searchfield", "entry", "passwordtext"]
+        .iter()
+        .any(|w| role.contains(w))
 }
 
 /// Model spellings to one name: ctrl, alt, cmd, shift, return, del...
@@ -143,6 +149,13 @@ fn norm_key(k: &str) -> &str {
         "command" | "meta" | "super" | "win" | "windows" | "cmd" => "cmd",
         "enter" | "return" => "return",
         "backspace" | "delete" | "del" | "forwarddelete" => "del",
+        "arrowup" | "uparrow" => "up",
+        "arrowdown" | "downarrow" => "down",
+        "arrowleft" | "leftarrow" => "left",
+        "arrowright" | "rightarrow" => "right",
+        "pgup" | "page_up" => "pageup",
+        "pgdn" | "pgdown" | "page_down" => "pagedown",
+        "spacebar" => "space",
         other => other,
     }
 }
@@ -150,13 +163,10 @@ fn norm_key(k: &str) -> &str {
 /// Where Return only searches or goes to a page. "Email address" isn't one:
 /// Return there submits the form.
 fn search_or_address_field(el: &Element) -> bool {
-    let role = el.role.to_lowercase();
-    let name = el.label.to_lowercase();
-    role.contains("search")
-        || name.contains("search")
-        || name.contains("url")
-        || name.contains("address bar")
-        || name.starts_with("find")
+    static R: OnceLock<Regex> = OnceLock::new();
+    // Whole words: "Message #research" and "Hurley" are not search boxes.
+    let words = R.get_or_init(|| Regex::new(r"(?i)\b(search|url|address bar)\b|^find\b").expect("search regex"));
+    el.role.to_lowercase().contains("search") || words.is_match(&readable(&el.label))
 }
 
 fn deny_text(text: &str, app: &str) -> Option<&'static str> {
@@ -192,7 +202,7 @@ fn deny_text(text: &str, app: &str) -> Option<&'static str> {
 
 fn terminal_like(app: &str) -> bool {
     static T: OnceLock<Regex> = OnceLock::new();
-    T.get_or_init(|| Regex::new(r"(?i)\b(terminal|iterm|console|shell|bash|zsh|fish|powershell|pwsh|cmd|ssh|tty|warp|alacritty|kitty|wezterm|konsole|ghostty)\b").expect("terminal regex"))
+    T.get_or_init(|| Regex::new(r"(?i)\b(terminal|console|shell|bash|zsh|fish|powershell|pwsh|cmd|ssh|tty|warp|alacritty|kitty|wezterm|konsole|ghostty|hyper|tabby|xterm|wt)\b|\biterm\d*\b").expect("terminal regex"))
         .is_match(app)
 }
 
@@ -205,7 +215,7 @@ pub fn risky(name: &str) -> bool {
     static PLAIN: OnceLock<Regex> = OnceLock::new();
     let text = readable(name);
     let en = EN.get_or_init(|| Regex::new(concat!(
-        r"(?i)\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
+        r"(?i)\b(send(?:s|ing)?|sent|discard(?:s|ing)?|don['’]?t\s+save|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|",
         r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|",
         r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|",
         r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|",
@@ -260,7 +270,7 @@ fn backs_out(label: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(concat!(
         // Exact names only: an open-ended "Don't…" let "Don't miss out, pay now" through.
-        r"(?i)^(cancel|no|not now|don['’]?t (save|send|allow|delete|post)|keep (editing|draft|it|going back)|close|back|dismiss|never mind|",
+        r"(?i)^(cancel|no|not now|don['’]?t (send|allow|delete|post)|keep (editing|draft|it|going back)|close|back|dismiss|never mind|",
         r"cancelar|cerrar|annuler|fermer|non|abbrechen|schließen|nein|fechar|não|",
         r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|",
         r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
@@ -271,7 +281,7 @@ fn backs_out(label: &str) -> bool {
 /// Fields for passwords, card details, one-time codes and wallet recovery.
 /// shortcut: narrower than Freefall's list (which also covers email, phone and
 /// address for its no-ask fast path); widen if people want those to ask.
-fn sensitive_field(label: &str) -> bool {
+pub fn sensitive_field(label: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(concat!(
         r"(?i)pass(word|code|phrase)?\b|pwd|kennw|contrase|senha|mot de passe|",
@@ -350,8 +360,12 @@ mod tests {
         for name in ["Don't miss out, Pay now", "Keep going: Submit order", "Ｓｅｎｄ", "𝐏𝐚𝐲 now"] {
             assert!(asks(&press(name)), "{name}");
         }
-        for name in ["Don't save", "Keep editing"] {
+        for name in ["Don't send", "Keep editing", "Cancel"] {
             assert_eq!(press(name), Verdict::Allow, "{name}");
+        }
+        // Closing without saving loses work, so it asks too.
+        for name in ["Don't Save", "Discard"] {
+            assert!(asks(&press(name)), "{name}");
         }
         let email = el("text field", "Email address");
         for k in ["shift+return", "alt+enter", "ctrl+return"] {
@@ -366,6 +380,30 @@ mod tests {
         assert_eq!(verdict(Command::Key("f5".into()), None, None, false), Verdict::Allow);
         assert!(asks(&verdict(Command::Open("Terminal".into()), None, None, true)));
         assert_eq!(verdict(Command::Open("Safari".into()), None, None, true), Verdict::Allow);
+    }
+
+    #[test]
+    fn second_review_cases() {
+        // Fields that only contain "search" or "url" inside another word send on Return.
+        for name in ["Message #research", "Reply to Research team", "Message Hurley"] {
+            assert!(asks(&verdict(Command::Key("return".into()), None, Some(&el("text area", name)), true)), "{name}");
+        }
+        assert_eq!(verdict(Command::Key("return".into()), None, Some(&el("text field", "Search messages")), true), Verdict::Allow);
+        // Delete on a message row's text or a web page removes the item.
+        for role in ["AXStaticText", "Text", "document"] {
+            assert!(asks(&verdict(Command::Key("delete".into()), None, Some(&el(role, "Invoice")), true)), "{role}");
+        }
+        for role in ["AXTextField", "Edit", "AXTextArea", "combo box", "entry"] {
+            assert_eq!(verdict(Command::Key("delete".into()), None, Some(&el(role, "Note")), true), Verdict::Allow, "{role}");
+        }
+        assert!(asks(&verdict(Command::Key("cmd+d".into()), None, None, true)));
+        assert!(asks(&verdict(Command::Key("ctrl+d".into()), None, None, false)));
+        for app in ["iTerm2", "Hyper", "xterm"] {
+            assert!(asks(&verdict(Command::Open(app.into()), None, None, true)), "{app}");
+        }
+        for k in ["arrowup", "pgdn", "spacebar"] {
+            assert!(!matches!(verdict(Command::Key(k.into()), None, None, true), Verdict::Deny(_)), "{k}");
+        }
     }
 
     #[test]

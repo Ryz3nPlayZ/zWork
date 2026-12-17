@@ -81,7 +81,7 @@ impl Element {
             role: s("role"),
             label,
             value: s("value"),
-            password: v.get("is_password").and_then(|x| x.as_bool()).unwrap_or(false),
+            password: v.get("is_password").and_then(|x| x.as_bool()).unwrap_or(false) || gate::sensitive_field(&s("label")),
             frame,
         })
     }
@@ -103,7 +103,10 @@ impl Element {
         let mut quoted = rest.split('"');
         let label = quoted.nth(1).unwrap_or("").to_string();
         let lower = role.to_lowercase();
-        let password = lower.contains("secure") || lower.contains("password") || rest.contains("is_password");
+        let password = lower.contains("secure")
+            || lower.contains("password")
+            || rest.contains("is_password")
+            || gate::sensitive_field(&label);
         let value = if password {
             String::new()
         } else {
@@ -363,7 +366,8 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
                     break;
                 }
                 Verdict::Ask(reason) => {
-                    if !ask(tx, &shown, &reason, target).await? || stopped(generation) {
+                    let allowed = or_stop(generation, ask(tx, &shown, &reason, target)).await.transpose()?;
+                    if allowed != Some(true) || stopped(generation) {
                         return send(tx, json!({ "type": "done", "text": format!("Stopped before: {shown}.") })).await;
                     }
                 }
@@ -380,11 +384,14 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
             } else {
                 act(&cmd, &mut app).await
             };
+            // Where Return and Space go next. Only a box we typed or clicked into
+            // keeps focus: a pressed button may have opened a dialog, Return may
+            // have opened a chat, and Tab, shortcuts or a new app move it unseen.
             match &cmd {
-                Command::Press(_) | Command::Type { element: Some(_), .. } => focused = target.cloned(),
+                Command::Type { element: Some(_), .. } => focused = target.cloned(),
+                Command::Press(_) => focused = target.filter(|el| gate::text_field(el)).cloned(),
                 Command::Type { element: None, .. } => {}
-                Command::Key(k) if matches!(k.trim().to_lowercase().as_str(), "return" | "enter" | "space") => {}
-                // Tab, arrows, shortcuts and a new app move focus somewhere we can't see.
+                Command::Key(k) if k.trim().eq_ignore_ascii_case("space") => {}
                 _ => focused = None,
             }
             match result {
