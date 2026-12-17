@@ -32,7 +32,7 @@ function readLine(raw: string): Line | null {
     return null; // a line still streaming in, or one the model got wrong
   }
   if (!o || typeof o !== "object") return null;
-  const note = str(o.note) ? o.note : undefined;
+  const note = str(o.note) || typeof o.note === "number" ? String(o.note) : undefined;
   switch (o.type) {
     case "card": return str(o.title) ? { type: "card", title: o.title, text: str(o.text) ? o.text : undefined } : null;
     case "stat": return str(o.label) && (str(o.value) || typeof o.value === "number") ? { type: "stat", label: o.label, value: String(o.value), note } : null;
@@ -54,7 +54,7 @@ export function parseUi(code: string): UiPart[] {
     if (l.type === "card") out.push({ kind: "card", title: l.title, text: l.text });
     else if (l.type === "stat") prev?.kind === "stats" ? prev.items.push(l) : out.push({ kind: "stats", items: [l] });
     else if (l.type === "table") out.push({ kind: "table", columns: l.columns, rows: [] });
-    else if (l.type === "row") prev?.kind === "table" ? prev.rows.push(l.cells) : out.push({ kind: "table", columns: l.cells, rows: [] });
+    else if (l.type === "row") prev?.kind === "table" ? prev.rows.push(l.cells) : out.push({ kind: "table", columns: [], rows: [l.cells] });
     else if (l.type === "item") prev?.kind === "list" ? prev.items.push(l) : out.push({ kind: "list", items: [l] });
     else prev?.kind === "choices" ? prev.items.push(l.text) : out.push({ kind: "choices", items: [l.text] });
   }
@@ -86,7 +86,7 @@ function Part({ part, streaming }: { part: UiPart; streaming: boolean }) {
       );
     case "stats":
       return (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2">
           {part.items.map((s, i) => (
             <div key={i} className={`min-w-0 rounded-xl border border-line bg-paper-raised px-3 py-2.5 ${reveal}`}>
               <div className="truncate text-[12px] text-ink-muted" title={s.label}>{s.label}</div>
@@ -96,23 +96,27 @@ function Part({ part, streaming }: { part: UiPart; streaming: boolean }) {
           ))}
         </div>
       );
-    case "table":
+    case "table": {
+      const width = Math.max(part.columns.length, ...part.rows.map((r) => r.length));
       return (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-[0.8667em]">
-            <thead>
-              <tr>{part.columns.map((c, i) => <th key={i} className="border border-line bg-ink/5 px-3 py-1.5 text-left font-semibold">{c}</th>)}</tr>
-            </thead>
+            {part.columns.length > 0 && (
+              <thead>
+                <tr>{Array.from({ length: width }, (_, i) => <th key={i} className="border border-line bg-ink/5 px-3 py-1.5 text-left font-semibold">{part.columns[i] ?? ""}</th>)}</tr>
+              </thead>
+            )}
             <tbody>
               {part.rows.map((r, i) => (
                 <tr key={i} className={reveal}>
-                  {part.columns.map((_, j) => <td key={j} className="border border-line px-3 py-1.5 tabular-nums">{r[j] ?? ""}</td>)}
+                  {Array.from({ length: width }, (_, j) => <td key={j} className="border border-line px-3 py-1.5 tabular-nums">{r[j] ?? ""}</td>)}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       );
+    }
     case "list":
       return (
         <ul className="divide-y divide-line-soft rounded-xl border border-line bg-paper-raised">
@@ -131,11 +135,17 @@ function Part({ part, streaming }: { part: UiPart; streaming: boolean }) {
 
 /** Tapping a choice sends it as the person's next message, the same as typing it. */
 function Choices({ items, streaming, reveal }: { items: string[]; streaming: boolean; reveal: string }) {
-  // shortcut: the pick lives in this component, so it is forgotten on reload; save it on the message if people miss it.
   const [picked, setPicked] = useState<string | null>(null);
-  const busy = useApp((s) => !s.activeChatId || !!s.chats[s.activeChatId]?.working);
+  // Only the newest finished reply's choices answer; tapping an older one would send a stale pick into the chat.
+  const key = JSON.stringify(items[0]).slice(1, -1);
+  const live = useApp((s) => {
+    const chat = s.activeChatId ? s.chats[s.activeChatId] : undefined;
+    const last = chat?.messages[chat.messages.length - 1];
+    return !!chat && !chat.working && last?.role === "assistant" && last.content.includes(key);
+  });
   const pick = (text: string) => {
     const s = useApp.getState();
+    if (picked) return;
     setPicked(text);
     void (isGroupChat(s, s.activeChatId) ? s.sendGroup(text) : s.send(text));
   };
@@ -144,8 +154,10 @@ function Choices({ items, streaming, reveal }: { items: string[]; streaming: boo
       {items.map((t, i) => (
         <Button
           key={i}
-          className={`h-auto min-h-8 whitespace-normal py-1.5 text-left ${reveal}`}
-          disabled={streaming || busy || picked !== null}
+          className={`h-auto min-h-8 max-w-full shrink whitespace-normal py-1.5 text-left ${reveal}`}
+          // The picked one stays at full strength so the answer reads clearly.
+          disabled={picked === t ? false : streaming || !live || picked !== null}
+          aria-disabled={picked === t || undefined}
           aria-pressed={picked === t}
           icon={picked === t ? <Check aria-hidden /> : undefined}
           onClick={() => pick(t)}

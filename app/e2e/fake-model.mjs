@@ -198,6 +198,7 @@ const UI_REPLY = [
   '{"type":"item","text":"Cloud storage, the plan with a very long name that wraps on a narrow window","note":"$3"}',
   '{"type":"choice","text":"Keep monthly"}',
   '{"type":"choice","text":"Switch to yearly"}',
+  '{"type":"choice","text":"Keep monthly, and move all six subscriptions onto one card so there is a single bill each month"}',
   "```",
   "",
   "Which one should I set up?",

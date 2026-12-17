@@ -31,6 +31,15 @@ describe("parseUi", () => {
   });
 });
 
+describe("parseUi edge cases", () => {
+  it("keeps a row that has no table line before it as data, not as a header", () => {
+    expect(parseUi('{"type":"row","cells":["Monthly","$19"]}\n{"type":"item","text":"Milk","note":3}')).toEqual([
+      { kind: "table", columns: [], rows: [["Monthly", "$19"]] },
+      { kind: "list", items: [{ type: "item", text: "Milk", note: "3" }] },
+    ]);
+  });
+});
+
 describe("splitVisuals with ui blocks", () => {
   it("draws an open ui block instead of showing its JSON", () => {
     expect(splitVisuals('Pick one\n```ui\n{"type":"choice","text":"A"}')).toEqual([
