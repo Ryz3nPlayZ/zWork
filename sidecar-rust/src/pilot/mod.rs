@@ -157,12 +157,22 @@ fn element_lines(elements: &[Element]) -> String {
 /// What changed on screen since the last read, so the model can tell whether
 /// its step worked without comparing two long lists. Empty on the first read.
 fn changes(before: &[String], now: &[String]) -> String {
-    use std::collections::HashSet;
-    let (b, n): (HashSet<&String>, HashSet<&String>) = (before.iter().collect(), now.iter().collect());
-    let added: Vec<&str> = now.iter().filter(|x| !b.contains(x)).map(String::as_str).collect();
-    let gone = before.iter().filter(|x| !n.contains(x)).count();
+    use std::collections::HashMap;
+    // Counted, so a second empty row or cell still shows as new.
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for x in before {
+        *left.entry(x).or_default() += 1;
+    }
+    let mut added: Vec<&str> = Vec::new();
+    for x in now {
+        match left.get_mut(x.as_str()) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => added.push(x),
+        }
+    }
+    let gone: usize = left.values().sum();
     if added.is_empty() && gone == 0 {
-        return "\nSince your last step: nothing on screen changed.\n".into();
+        return "\nSince your last step: no change I can see.\n".into();
     }
     let shown: Vec<&str> = added.iter().take(8).copied().collect();
     let mut out = format!("\nSince your last step: {} new, {gone} gone.", added.len());
@@ -356,7 +366,12 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
         let elements = read_elements(&cap.tree_markdown, &raw);
         send(tx, json!({ "type": "read", "app": app, "window": cap.window_title, "elements": elements.len() })).await?;
         let listing = if elements.is_empty() { cap.tree_markdown.clone() } else { element_lines(&elements) };
-        let seen: Vec<String> = elements.iter().map(Element::look).collect();
+        // Tree-only drivers give no elements: compare the tree's own lines then.
+        let seen: Vec<String> = if elements.is_empty() {
+            cap.tree_markdown.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+        } else {
+            elements.iter().map(Element::look).collect()
+        };
         let change = last_seen.as_deref().map(|before| changes(before, &seen)).unwrap_or_default();
         last_seen = Some(seen);
         let prompt = format!(
@@ -519,7 +534,12 @@ mod tests {
     fn tells_the_model_what_changed() {
         let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let before = v(&["button \"Send\"", "text field \"To\""]);
-        assert_eq!(changes(&before, &before), "\nSince your last step: nothing on screen changed.\n");
+        assert_eq!(changes(&before, &before), "\nSince your last step: no change I can see.\n");
+        let rows = v(&["row", "row", "row"]);
+        assert_eq!(changes(&rows[..2], &rows), "\nSince your last step: 1 new, 0 gone. New: row\n");
+        let mut pw = Element { index: 1, role: "AXSecureTextField".into(), label: "Password".into(), value: "hunter2".into(), ..Default::default() };
+        pw.password = true;
+        assert!(!pw.look().contains("hunter2"));
         let after = v(&["text field \"To\"", "sheet \"Sent\""]);
         assert_eq!(changes(&before, &after), "\nSince your last step: 1 new, 1 gone. New: sheet \"Sent\"\n");
     }
