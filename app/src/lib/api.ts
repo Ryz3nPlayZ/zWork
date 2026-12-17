@@ -1433,6 +1433,10 @@ export const api = {
   listMeetings: (q?: string) =>
     localFetch(`/api/meetings${q ? `?q=${encodeURIComponent(q)}` : ""}`).then((r) => j<{ meetings: NoteSummary[] }>(r)),
   getMeeting: (id: string) => localFetch(`/api/meetings/${id}`).then((r) => j<{ ok: boolean; meeting?: Note; error?: string }>(r)),
+  updateMeeting: (id: string, body: { title?: string; body?: string }) =>
+    localFetch(`/api/meetings/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) =>
+      j<{ ok: boolean; meeting?: Note; error?: string }>(r),
+    ),
   deleteMeeting: (id: string) => localFetch(`/api/meetings/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
   meetingsStatus: () => localFetch("/api/meetings/status").then((r) => j<MeetingsStatus>(r)),
   startMeeting: () =>

@@ -115,6 +115,49 @@ test("record a meeting, read the notes, ask about it, delete it", async ({ page 
   await expect(page.getByText("No meetings yet")).toBeVisible();
 });
 
+test("fix a meeting's title and notes, and the change stays", async ({ page }, info) => {
+  await openMeetings(page);
+  const row = await recordOne(page, info, "edit");
+  await row.click();
+  await expect(page.getByRole("heading", { name: "Launch moves to Friday" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit notes" }).click();
+  const title = page.getByRole("textbox", { name: "Meeting title" });
+  const notes = page.getByRole("textbox", { name: "Meeting notes" });
+  await expect(notes).toBeFocused();
+  await title.fill("Launch moves to Monday");
+  await notes.press("ControlOrMeta+End");
+  await notes.pressSequentially("\n\nAna books the room.");
+  await expect(page.getByRole("status").filter({ hasText: /^Saved/ })).toBeVisible();
+  await expectAccessible(page);
+  await snap(page, info, "edit-light");
+
+  // Done shows the notes again, with the change.
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("heading", { name: "Launch moves to Monday" })).toBeVisible();
+  await expect(page.getByText("Ana books the room.")).toBeVisible();
+
+  // It was saved: the list and a fresh open both show it.
+  await page.getByRole("button", { name: "All meetings" }).click();
+  const renamed = page.getByRole("button", { name: /Launch moves to Monday/ });
+  await expect(renamed).toBeVisible();
+  await renamed.click();
+  await expect(page.getByText("Ana books the room.")).toBeVisible();
+
+  // A blank title keeps the old one rather than leaving the meeting unnamed.
+  await page.getByRole("button", { name: "Edit notes" }).click();
+  await page.getByRole("textbox", { name: "Meeting title" }).fill("");
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("heading", { name: "Launch moves to Monday" })).toBeVisible();
+  await page.getByRole("button", { name: "All meetings" }).click();
+  await expect(page.getByRole("button", { name: /Launch moves to Monday/ })).toBeVisible();
+
+  await page.getByRole("button", { name: /Launch moves to Monday/ }).click();
+  await page.getByRole("button", { name: "Delete meeting" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("No meetings yet")).toBeVisible();
+});
+
 test("dark theme in a short window", async ({ page }, info) => {
   await page.setViewportSize({ width: 900, height: 520 });
   await openMeetings(page, true);

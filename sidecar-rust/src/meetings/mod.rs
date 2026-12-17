@@ -92,6 +92,20 @@ fn save(note: &Note) -> Result<(), String> {
     crate::paths::replace_file(&path, notes::render(note).as_bytes()).map_err(|e| e.to_string())
 }
 
+/// The person's own changes to a meeting's title or notes. A blank title keeps the old one.
+fn update(id: &str, title: Option<&str>, body: Option<&str>) -> Result<Note, String> {
+    let mut note = get(id).ok_or("No such meeting")?;
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        note.title = t.chars().take(200).collect();
+    }
+    if let Some(b) = body {
+        note.body = b.trim_end().to_string();
+    }
+    note.updated_at = now_ms();
+    save(&note)?;
+    Ok(note)
+}
+
 pub fn search(query: &str, limit: usize) -> Vec<Note> {
     notes::rank(all(), query, limit)
 }
@@ -558,6 +572,21 @@ pub async fn delete_handler(Path(id): Path<String>) -> impl IntoResponse {
     Json(json!({ "ok": delete(&id) }))
 }
 
+#[derive(Deserialize)]
+pub struct UpdateBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+pub async fn update_handler(Path(id): Path<String>, Json(b): Json<UpdateBody>) -> impl IntoResponse {
+    match update(&id, b.title.as_deref(), b.body.as_deref()) {
+        Ok(m) => Json(json!({ "ok": true, "meeting": m })),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
 pub async fn status_handler() -> impl IntoResponse {
     let recording = RECORDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| {
         json!({ "id": r.id, "started_at": r.started_at, "system_audio": r.system.is_some() })
@@ -688,6 +717,14 @@ mod tests {
         assert_eq!(search("friday", 10).len(), 1);
         assert!(run_tool("read_meeting", &json!({ "meeting_id": id })).unwrap().contains("ship on Friday"));
         assert!(note_path("../etc").is_none());
+
+        // The person can fix the title and notes; a blank title keeps the old one.
+        let edited = update(&id, Some("  Budget call  "), Some("## Summary\nWe agreed on $40k.\n\n")).unwrap();
+        assert_eq!((edited.title.as_str(), edited.body.as_str()), ("Budget call", "## Summary\nWe agreed on $40k."));
+        assert_eq!(get(&id).unwrap().title, "Budget call");
+        assert_eq!(update(&id, Some(" "), None).unwrap().title, "Budget call");
+        assert!(update("missing", Some("x"), None).is_err());
+
         assert!(delete(&id));
         assert!(all().is_empty());
 

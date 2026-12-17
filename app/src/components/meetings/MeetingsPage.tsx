@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, AudioLines, Mic, MessageSquarePlus, RotateCw, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, AudioLines, Check, Mic, MessageSquarePlus, PenLine, RotateCw, Square, Trash2 } from "lucide-react";
 import { api, type MeetingsStatus, type Note, type NoteSummary, type PendingMeeting } from "../../lib/api";
 import { clearRecorderError, startRecording, stopRecording, useRecorder } from "../../lib/meetingRecorder";
 import { timeAgo } from "../../lib/openExternal";
@@ -315,14 +315,24 @@ function MeetingView({
 }) {
   const [meeting, setMeeting] = useState<Note | null>(null);
   const [missing, setMissing] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [saved, setSaved] = useState<"saved" | "saving" | "error">("saved");
+  const dirty = useRef(false);
+  const latest = useRef({ title: "", body: "" });
 
   useEffect(() => {
     let alive = true;
     void api.getMeeting(id).then(
       (r) => {
         if (!alive) return;
-        if (r.ok && r.meeting) setMeeting(r.meeting);
-        else setMissing(true);
+        if (r.ok && r.meeting) {
+          setMeeting(r.meeting);
+          setTitle(r.meeting.title);
+          setBody(r.meeting.body);
+          latest.current = { title: r.meeting.title, body: r.meeting.body };
+        } else setMissing(true);
       },
       () => alive && setMissing(true),
     );
@@ -331,10 +341,42 @@ function MeetingView({
     };
   }, [id]);
 
+  // Edits save a moment after the last keystroke, on Done, and when leaving.
+  const save = useCallback(async () => {
+    if (!dirty.current) return;
+    dirty.current = false;
+    setSaved("saving");
+    try {
+      const r = await api.updateMeeting(id, latest.current);
+      if (r.ok && r.meeting) setMeeting(r.meeting);
+      // More typing while this save ran: that save is still to come.
+      if (!dirty.current) setSaved(r.ok ? "saved" : "error");
+    } catch {
+      setSaved("error");
+    }
+  }, [id]);
+  useEffect(() => {
+    if (!dirty.current) return;
+    const t = setTimeout(() => void save(), 800);
+    return () => clearTimeout(t);
+  }, [title, body, save]);
+  useEffect(() => () => void save(), [save]);
+
+  function edit(next: { title?: string; body?: string }) {
+    if (next.title !== undefined) setTitle(next.title);
+    if (next.body !== undefined) setBody(next.body);
+    latest.current = { ...latest.current, ...next };
+    dirty.current = true;
+    setSaved("saving");
+  }
+
   const back = (
     <button
       type="button"
-      onClick={onBack}
+      onClick={() => {
+        void save();
+        onBack();
+      }}
       className="press ring-focus inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[12.5px] text-ink-muted hover:bg-state-hover hover:text-ink"
     >
       <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
@@ -357,12 +399,32 @@ function MeetingView({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         {back}
         <div className="flex items-center gap-1.5">
+          {editing && (
+            <span role="status" className="text-[11.5px] text-ink-muted">
+              {saved === "saving" ? "Saving…" : saved === "error" ? "Couldn't save" : `Saved ${timeAgo(meeting.updated_at)}`}
+            </span>
+          )}
           <Button
-            icon={<MessageSquarePlus />}
-            onClick={() => startChat(`About my meeting "${meeting.title}": `)}
+            icon={editing ? <Check /> : <PenLine />}
+            onClick={() => {
+              if (editing) {
+                // A blank title isn't saved; show the one the meeting keeps.
+                if (!title.trim()) setTitle(meeting.title);
+                void save();
+              }
+              setEditing((v) => !v);
+            }}
           >
-            Ask zWork about this
+            {editing ? "Done" : "Edit notes"}
           </Button>
+          {!editing && (
+            <Button
+              icon={<MessageSquarePlus />}
+              onClick={() => startChat(`About my meeting "${meeting.title}": `)}
+            >
+              Ask zWork about this
+            </Button>
+          )}
           <RowIconButton
             label="Delete meeting"
             onClick={() => void onDelete(meeting.id, meeting.title).then((gone) => gone && onBack())}
@@ -372,8 +434,29 @@ function MeetingView({
         </div>
       </div>
       <article className="rounded-2xl border border-line bg-paper-raised px-6 py-5">
-        <h2 className="mb-3 text-[19px] font-semibold tracking-tight text-ink">{meeting.title}</h2>
-        <AssistantMarkdown content={meeting.body} />
+        {editing ? (
+          <>
+            <input
+              value={title}
+              onChange={(e) => edit({ title: e.target.value })}
+              placeholder="Title"
+              aria-label="Meeting title"
+              className="w-full bg-transparent text-[19px] font-semibold tracking-tight text-ink placeholder:text-ink-faint focus:outline-none"
+            />
+            <textarea
+              value={body}
+              onChange={(e) => edit({ body: e.target.value })}
+              aria-label="Meeting notes"
+              autoFocus
+              className="mt-3 min-h-[360px] w-full resize-y border-t border-line bg-transparent pt-3 font-mono text-[13px] leading-relaxed text-ink focus:outline-none"
+            />
+          </>
+        ) : (
+          <>
+            <h2 className="mb-3 text-[19px] font-semibold tracking-tight text-ink">{title.trim() || meeting.title}</h2>
+            <AssistantMarkdown content={body} />
+          </>
+        )}
       </article>
     </div>
   );
