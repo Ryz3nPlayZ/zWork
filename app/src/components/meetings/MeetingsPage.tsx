@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, AudioLines, Check, Mic, MessageSquarePlus, PenLine, RotateCw, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, AudioLines, CalendarDays, Check, Mic, MessageSquarePlus, PenLine, RotateCw, Square, Trash2 } from "lucide-react";
 import { api, type MeetingsStatus, type Note, type NoteSummary, type PendingMeeting } from "../../lib/api";
 import { clearRecorderError, startRecording, stopRecording, useRecorder } from "../../lib/meetingRecorder";
+import { peekPendingMeeting, takePendingMeeting } from "../../lib/handoff";
 import { timeAgo } from "../../lib/openExternal";
+import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
 import { startChat } from "../today/Widgets";
 import { Button, EmptyState, IconTile, ListGroup, ListRow, PageShell, RowIconButton, SearchField, useConfirm } from "../page/Page";
@@ -42,7 +44,9 @@ export function MeetingsPage() {
   const [status, setStatus] = useState<MeetingsStatus | null>(null);
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
-  const [openId, setOpenId] = useState<string | null>(null);
+  // Home can send the person straight to one meeting's notes.
+  const [openId, setOpenId] = useState<string | null>(peekPendingMeeting);
+  useEffect(() => void takePendingMeeting(), []);
   const [confirmDialog, askFirst] = useConfirm();
 
   const load = useCallback(async () => {
@@ -453,7 +457,13 @@ function MeetingView({
           </>
         ) : (
           <>
-            <h2 className="mb-3 text-[19px] font-semibold tracking-tight text-ink">{title.trim() || meeting.title}</h2>
+            <h2 className={cn("text-[19px] font-semibold tracking-tight text-ink", meeting.meeting ? "mb-1" : "mb-3")}>{title.trim() || meeting.title}</h2>
+            {meeting.meeting && (
+              <p className="mb-3 flex items-center gap-1.5 text-[12.5px] text-ink-muted">
+                <CalendarDays className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span className="truncate">From your calendar: {meeting.meeting.title}</span>
+              </p>
+            )}
             <AssistantMarkdown content={body} />
           </>
         )}

@@ -106,6 +106,11 @@ fn update(id: &str, title: Option<&str>, body: Option<&str>) -> Result<Note, Str
     Ok(note)
 }
 
+/// The recording of this calendar meeting, if one was made.
+pub fn for_event(event_id: &str, start: &str) -> Option<String> {
+    all().into_iter().find(|n| n.meeting.as_ref().is_some_and(|m| m.id == event_id && m.start == start)).map(|n| n.id)
+}
+
 pub fn search(query: &str, limit: usize) -> Vec<Note> {
     notes::rank(all(), query, limit)
 }
@@ -346,6 +351,7 @@ Rules:
 - Notes are about the work: customers, deals and prices, numbers, plans, problems, launches, what was decided. Leave out small talk, greetings, jokes and talk about the call itself.
 - Keep concrete details: names of people and companies, numbers, prices, dates, tools. Copy numbers, amounts and dates exactly as said; a guess ("about", "I think") stays a guess.
 - Abbreviations stay as said; never turn one into a person.
+- A calendar event, when given, says what the meeting was and who was invited. Spell invited people's names as the invite does, but only list someone under People if they were named or spoke.
 - Cover the whole meeting, the end as well.
 - Use only what was said. Never make anything up. Don't repeat the transcript."##;
 
@@ -427,7 +433,17 @@ async fn write_up(id: &str) -> Result<(), String> {
         1 => "1 minute".to_string(),
         m => format!("{m} minutes"),
     });
-    let fallback_title = format!("Meeting on {}", at.format("%B %-d"));
+    // The calendar meeting it was recorded during names it and its people.
+    let event = crate::today::meeting_at(meta.started_at).await;
+    let fallback_title = event.as_ref().map(|e| e.title.clone()).unwrap_or_else(|| format!("Meeting on {}", at.format("%B %-d")));
+    let invited = event
+        .as_ref()
+        .map(|e| {
+            let names: Vec<&str> = e.attendees.iter().map(|p| if p.name.is_empty() { p.email.as_str() } else { p.name.as_str() }).collect();
+            let who = if names.is_empty() { String::new() } else { format!("\nInvited: {}", names.join(", ")) };
+            format!("Calendar event: {}{who}\n", e.title)
+        })
+        .unwrap_or_default();
     let (title, body) = if lines.is_empty() {
         (
             fallback_title,
@@ -443,7 +459,7 @@ async fn write_up(id: &str) -> Result<(), String> {
         } else {
             ""
         };
-        let prompt = format!("Recorded {}.\n{speakers}\nTranscript:\n{for_model}", at.format("%A, %B %-d, %Y, %-I:%M %p"));
+        let prompt = format!("Recorded {}.\n{invited}{speakers}\nTranscript:\n{for_model}", at.format("%A, %B %-d, %Y, %-I:%M %p"));
         let (title, notes) = match crate::agent::harness_turn::complete_text(NOTE_SYSTEM, &prompt, 2_000).await {
             Ok(reply) => {
                 let (t, rest) = split_title(&reply);
@@ -459,7 +475,7 @@ async fn write_up(id: &str) -> Result<(), String> {
         body,
         created_at: meta.started_at,
         updated_at: now_ms(),
-        meeting: None,
+        meeting: event.map(|e| e.note_ref()),
         tags: vec!["meeting".into()],
     })
 }

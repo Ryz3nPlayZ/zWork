@@ -22,6 +22,11 @@ const headers = { "x-zwork-token": process.env.E2E_TOKEN || "e2e" };
 test.afterEach(async ({ request }) => {
   const status = await (await request.get(`${backend}/api/meetings/status`, { headers })).json();
   if (status.recording) await request.post(`${backend}/api/meetings/${status.recording.id}/stop`, { headers });
+  // Nor a meeting or calendar event a failed test left behind.
+  const { meetings } = await (await request.get(`${backend}/api/meetings`, { headers })).json();
+  for (const m of meetings ?? []) await request.delete(`${backend}/api/meetings/${m.id}`, { headers });
+  const { events } = await (await request.get(`${backend}/api/events`, { headers })).json();
+  for (const e of events) if (e.title === "Design review") await request.delete(`${backend}/api/events/${e.id}`, { headers });
 });
 
 const qaDir = new URL("../../qa-shots/meetings/", import.meta.url).pathname;
@@ -153,6 +158,35 @@ test("fix a meeting's title and notes, and the change stays", async ({ page }, i
   await expect(page.getByRole("button", { name: /Launch moves to Monday/ })).toBeVisible();
 
   await page.getByRole("button", { name: /Launch moves to Monday/ }).click();
+  await page.getByRole("button", { name: "Delete meeting" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("No meetings yet")).toBeVisible();
+});
+
+test("a recording made during a calendar meeting is tied to it, and Home opens it", async ({ page, request }, info) => {
+  // A meeting on the zWork calendar that's on right now (kept inside today, so it works near midnight).
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const start = new Date(Math.max(now.getTime() - 5 * 60_000, new Date(now).setHours(0, 0, 0, 0)));
+  const end = new Date(Math.min(now.getTime() + 55 * 60_000, new Date(now).setHours(23, 59, 0, 0)));
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  await request.post(`${backend}/api/events`, { headers, data: { title: "Design review", date, start_time: hm(start), end_time: hm(end) } });
+
+  await openMeetings(page);
+  const row = await recordOne(page, info, "calendar");
+  await row.click();
+  await expect(page.getByRole("heading", { name: "Launch moves to Friday" })).toBeVisible();
+  await expect(page.getByText("From your calendar: Design review")).toBeVisible();
+  await expectAccessible(page);
+  await snap(page, info, "calendar-light");
+
+  // On Home, the meeting's row opens its recording.
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Home", exact: true }).click();
+  await page.getByRole("button", { name: "Open the recording of Design review" }).click();
+  await expect(page.getByRole("heading", { name: "Launch moves to Friday" })).toBeVisible();
+  await expect(page.getByText("From your calendar: Design review")).toBeVisible();
+
   await page.getByRole("button", { name: "Delete meeting" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(page.getByText("No meetings yet")).toBeVisible();

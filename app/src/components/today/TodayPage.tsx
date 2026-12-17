@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  AudioLines,
   CalendarDays,
   CalendarRange,
   Check,
@@ -25,7 +26,7 @@ import {
 } from "lucide-react";
 import { api, type OvernightRun, type ScheduledTask, type TodayMeeting, type TodayResponse, type TodayWaiting } from "../../lib/api";
 import { START_VIEW_KEY, useApp, type CalendarEvent } from "../../lib/store";
-import { openNoteNext } from "../../lib/handoff";
+import { openMeetingNext, openNoteNext } from "../../lib/handoff";
 import { openExternal, timeAgo } from "../../lib/openExternal";
 import { cn } from "../../lib/cn";
 import { AssistantMarkdown } from "../Message";
@@ -493,6 +494,17 @@ function Meetings({ data, now, onChanged, onConnect }: { data: TodayResponse; no
                 {phase !== "past" && (data.mail.connected || m.past_notes.length > 0) && (
                   <RowIconButton label={busy === m.id ? "Preparing a brief" : "Prep me for this"} disabled={busy === m.id} onClick={() => void prep(m)}>
                     {busy === m.id ? <RefreshCw className="animate-spin" /> : <Sparkles />}
+                  </RowIconButton>
+                )}
+                {m.recording_id && (
+                  <RowIconButton
+                    label={`Open the recording of ${m.title}`}
+                    onClick={() => {
+                      openMeetingNext(m.recording_id!);
+                      setView("meetings");
+                    }}
+                  >
+                    <AudioLines />
                   </RowIconButton>
                 )}
                 <RowIconButton label={m.note_id ? "Open notes" : "Take notes"} onClick={() => void openNote(m)}>
