@@ -2,10 +2,13 @@ import { useState } from "react";
 import { useApp } from "../../lib/store";
 import { Button, Dialog } from "../page/Page";
 
-/** Paste an invite link from another zWork user to join their group chat. */
-export function JoinGroupDialog({ onClose }: { onClose: () => void }) {
+/**
+ * Paste an invite link from another zWork user to join their group chat.
+ * `initialLink` comes from an invite opened in zWork; it still waits for Join.
+ */
+export function JoinGroupDialog({ onClose, initialLink }: { onClose: () => void; initialLink?: string }) {
   const joinRoom = useApp((s) => s.joinRoom);
-  const [link, setLink] = useState("");
+  const [link, setLink] = useState(initialLink ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,7 +43,7 @@ export function JoinGroupDialog({ onClose }: { onClose: () => void }) {
         }}
       >
         <label className="block text-[12.5px] leading-relaxed text-ink-soft" htmlFor="join-group-link">
-          Paste the invite link someone sent you.
+          {initialLink ? "A link is asking you to join this group chat. Join only if you know who sent it." : "Paste the invite link someone sent you."}
         </label>
         <input
           id="join-group-link"

@@ -635,6 +635,32 @@ fn log_taskkill_failure(target: &str, out: &std::io::Result<std::process::Output
 /// where the previous child is shut down via its PID before calling this.
 const AT_LOGIN_ARG: &str = "--at-login";
 
+/// The last zwork:// link the app was opened with, until the window takes it.
+/// Held here because a cold start delivers the link before the page listens.
+fn pending_link() -> &'static Mutex<Option<String>> {
+    static P: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(None))
+}
+
+/// Keep the newest zwork:// link, bring the window up and tell the page.
+fn open_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, urls: Vec<String>) {
+    use tauri::Emitter;
+    let Some(url) = urls.into_iter().rev().find(|u| u.starts_with("zwork://")) else { return };
+    *pending_link().lock().unwrap_or_else(|e| e.into_inner()) = Some(url);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let _ = app.emit_to("main", "deep-link", ());
+}
+
+/// The page asks for the waiting link once it can show it; each link is handed over once.
+#[tauri::command]
+fn take_deep_link() -> Option<String> {
+    pending_link().lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 fn spawn_backend(app: &tauri::AppHandle) -> Option<BackendChild> {
     // Remove stale PID lock so the new backend won't refuse to start.
     // This handles the case where a previous backend was killed (SIGKILL,
@@ -1730,6 +1756,8 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        // After single-instance: a second launch with a zwork:// link reaches this plugin.
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(process_init())
         .plugin(tauri_plugin_dialog::init())
@@ -1771,7 +1799,8 @@ fn main() {
             get_launch_at_login,
             set_launch_at_login,
             dictation_start,
-            dictation_stop
+            dictation_stop,
+            take_deep_link
         ])
         .setup(|app| {
             // shortcut: the window can flash before this hide; start it hidden if anyone notices.
@@ -1779,6 +1808,26 @@ fn main() {
             if std::env::args().any(|a| a == AT_LOGIN_ARG) {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
+                }
+            }
+
+            // zwork:// links (group-chat invites). Installers register the scheme;
+            // only dev builds and AppImages (which have no installer) register here,
+            // so a stray copy never takes the links from the installed app.
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    if cfg!(debug_assertions) || std::env::var_os("APPIMAGE").is_some() {
+                        let _ = app.deep_link().register_all();
+                    }
+                }
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |e| {
+                    open_link(&handle, e.urls().iter().map(|u| u.to_string()).collect())
+                });
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    open_link(app.handle(), urls.iter().map(|u| u.to_string()).collect());
                 }
             }
 
