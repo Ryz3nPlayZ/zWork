@@ -3033,7 +3033,7 @@ fn estimate_cost(model: &str, input: Option<i64>, output: Option<i64>) -> Option
         "z-ai/glm-5.3-flash" => (0.075, 0.25),
         "deepseek/deepseek-v4.1-flash" => (0.0348, 0.1392),
         "deepseek/deepseek-v4.1-flash-1017" => (0.15, 0.6),
-        "deepseek/deepseek-v4.1-flash-1214" => (0.30, 1.20),
+        "deepseek/deepseek-v4.1-flash-1214" => (0.034, 0.46),
         "xiaomi/mimo-v2.6-pro" => (0.435, 0.87),
         "z-ai/glm-5.3" => (0.5625, 2.5),
         "google/gemini-3.8-flash" => (0.375, 1.875),
