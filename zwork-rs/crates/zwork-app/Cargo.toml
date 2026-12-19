@@ -2,6 +2,7 @@
 name = "zwork-app"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "zWork desktop app, ported to native Rust + GPUI"
 
 [[bin]]

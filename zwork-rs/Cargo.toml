@@ -5,6 +5,8 @@ members = ["crates/zwork-backend", "crates/zwork-voice", "crates/zwork-app"]
 [workspace.package]
 version = "0.8.7"
 edition = "2021"
+# gpui-macros 0.3 calls str::trim_prefix: fails on 1.98, builds on 1.100.
+rust-version = "1.100"
 license = "MIT"
 
 [profile.dev]
