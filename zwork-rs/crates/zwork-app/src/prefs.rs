@@ -40,6 +40,13 @@ pub struct Prefs {
     /// Chosen dictation microphone name; empty = system default input device.
     #[serde(default)]
     pub microphone: String,
+    /// Path to the user's custom profile picture (copied into app data).
+    #[serde(default)]
+    pub avatar_path: String,
+    /// Show a desktop notification when a chat or Mote reply finishes in the
+    /// background (the chat isn't the one on screen).
+    #[serde(default = "default_true")]
+    pub notifications: bool,
 }
 
 fn default_true() -> bool {
@@ -72,6 +79,8 @@ impl Default for Prefs {
             onboarding_done: false,
             dismissed_update: String::new(),
             microphone: String::new(),
+            avatar_path: String::new(),
+            notifications: true,
         }
     }
 }

@@ -391,6 +391,20 @@ impl TurnShared {
         if self.auto_approve || already_approved {
             return true;
         }
+        // Mote conversations live on the Motes page, which has no Allow/Deny
+        // card: a gated step would only stall on a prompt the user can't see.
+        // Refuse it so the model can explain in plain text instead.
+        if crate::motes::is_mote_chat(&self.chat_id) {
+            self.send(json!({
+                "type": "status",
+                "text": format!(
+                    "Skipped: {} needs approval, and Motes can't show permission prompts.",
+                    step_labels(tool, params).0
+                ),
+            }))
+            .await;
+            return false;
+        }
         // Nobody is watching a scheduled run, so a prompt would only stall it
         // until it timed out. Leave the decision in the inbox instead.
         if self.unattended() {
@@ -613,7 +627,19 @@ impl NativeTool {
                             .await;
                     }
                 }
-                _ => shared.send(evt).await,
+                _ => {
+                    // Sub-agent lifecycle events belong to the spawn_agent call
+                    // that started them, so the UI can group them on that card.
+                    if evt
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|t| t.starts_with("subagent_"))
+                        && evt.get("tool_use_id").is_none()
+                    {
+                        evt["tool_use_id"] = json!(tc_id);
+                    }
+                    shared.send(evt).await
+                }
             }
         }
 
@@ -930,17 +956,23 @@ impl ArtifactTool {
 
         // Append the block to the reply under the text lock, then persist before
         // telling the model it exists (so a reload right after never misses it).
-        let delta = format!("{}\n\n", built.block);
-        {
+        // The streamed delta must include the blank-line separator added to
+        // `accumulated_text`, otherwise the live UI receives the block glued to
+        // the preceding sentence and its line-anchored parser cannot see it.
+        let delta = {
             let mut text = shared.accumulated_text.lock_unpoisoned();
+            let mut delta = String::new();
             if !text.is_empty() && !text.ends_with("\n\n") {
                 if !text.ends_with('\n') {
-                    text.push('\n');
+                    delta.push('\n');
                 }
-                text.push('\n');
+                delta.push('\n');
             }
+            delta.push_str(&built.block);
+            delta.push_str("\n\n");
             text.push_str(&delta);
-        }
+            delta
+        };
         shared.shown.store(true, Ordering::SeqCst);
         shared.persist().await;
         shared.send(json!({ "type": "delta", "text": delta })).await;
@@ -1166,6 +1198,7 @@ fn cached_prefix(
     connected_apps_block: &str,
     mcp_block: &str,
     native_artifact_tool: bool,
+    mote_chat: bool,
 ) -> (String, Vec<Value>) {
     let include_academic = chat_wants(chat, crate::tools::wants_specialist_tools);
     let include_finance =
@@ -1190,6 +1223,7 @@ fn cached_prefix(
         include_academic,
         connected_apps_block,
         native_artifact_tool,
+        mote_chat,
     );
     let context_files = crate::harness::context_files::load(std::path::Path::new(cwd));
     let system_prompt = system_prompt
@@ -1202,6 +1236,23 @@ fn cached_prefix(
 
     let mut schemas = get_tool_schemas(plan_mode);
     schemas.retain(|s| crate::tools::tool_in_turn(s["name"].as_str().unwrap_or(""), include_academic, include_finance));
+    if mote_chat {
+        // Motes render plain markdown in their own page: no artifacts, action
+        // cards, todo panels, widgets or interactive question/permission cards.
+        schemas.retain(|s| {
+            let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            !matches!(
+                name,
+                "create_artifact"
+                    | "ask_user"
+                    | "ask_question"
+                    | "ask_user_for_permission"
+                    | "update_todos"
+                    | "save_widget"
+                    | "show_card"
+            )
+        });
+    }
     // With memory off, save_memory only keeps a scheduled job's own notes.
     if !crate::memory::enabled() {
         let job = crate::schedulestore::task_for_chat(&chat.id).is_some();
@@ -1541,9 +1592,10 @@ fn runtime_tool_from(tool: DynTool, chat_id: &str) -> std::sync::Arc<crate::harn
 
 /// A read-only tool that won't ask this chat first. Web search in a
 /// side-panel chat asks (browser_scope.rs), and the panel shows one prompt at
-/// a time, so those calls stay in sequence.
+/// a time, so those calls stay in sequence. Sub-agent handoffs are independent
+/// work, so several `spawn_agent` calls in one turn run at the same time.
 fn runs_in_parallel(chat_id: &str, name: &str) -> bool {
-    is_read_only_tool(name)
+    (is_read_only_tool(name) || name == "spawn_agent")
         && !matches!(crate::browser_scope::check(chat_id, name, &mut json!({})), Some(Risk::Destructive { .. }))
 }
 
@@ -2859,7 +2911,10 @@ fn history_to_messages(rows: &[chatstore::ChatMessage], model: &Model, me: &str)
                 let text = if row.speaker.is_empty() || row.speaker == me {
                     text
                 } else {
-                    let name = crate::crewstore::get(&row.speaker).map_or_else(|| "A former member".to_string(), |m| m.name);
+                    let name = crate::crewstore::get(&row.speaker)
+                        .map(|m| m.name)
+                        .or_else(|| crate::motes::mote_name(&row.speaker))
+                        .unwrap_or_else(|| "A former member".to_string());
                     format!("{name}: {text}")
                 };
                 if let Some(AgentMessage::Llm(Message::Assistant(prev))) = out.last_mut() {
@@ -2965,6 +3020,13 @@ pub fn run_agent_turn(
         // resolved/created (a caller may pass an unknown id; the wire
         // `chat` event tells it the real one) — not the id it asked for.
         let chat_id = chat.id.clone();
+        // A Mote conversation (or a turn carrying a mote persona note): the
+        // Motes page renders plain markdown only, so artifacts, cards and
+        // interactive prompts are not offered for this turn.
+        let mote_turn = crate::motes::is_mote_chat(&chat_id)
+            || extra_system_prompt
+                .as_deref()
+                .is_some_and(|e| e.contains("## Your mote"));
         // A group turn answers a row that is already in the chat (or a hand-off): it never adds a user row.
         let is_dup = group.is_some()
             || chat
@@ -3030,6 +3092,7 @@ pub fn run_agent_turn(
         // currently handle it reliably (OpenCode and Claude). Everyone else
         // keeps the prompt-only sidebar blocks / fenced blocks fallback.
         let native_artifact_tool = artifact_mode
+            && !mote_turn
             && crate::artifact_tool::is_supported_model(&model_id, &resolved.provider, &resolved.real_model_id);
         // A plain-chat request for a visual deliverable ("make a visualizer of
         // a graph") should build a live chat artifact right away: keep the
@@ -3107,6 +3170,7 @@ pub fn run_agent_turn(
             &connected_apps_block,
             &mcp_prompt_block(&mcp),
             native_artifact_tool,
+            mote_turn,
         );
 
         // ── Per-turn extras → latest user message (system prompt stays
@@ -3117,7 +3181,7 @@ pub fn run_agent_turn(
         if let Some(member) = &crew_member {
             turn_extras.push(crate::crewstore::prompt_block(member));
         }
-        if artifact_mode {
+        if artifact_mode && !mote_turn {
             if native_artifact_tool {
                 if artifact_turn {
                     turn_extras.push(format!("## Artifact request\n{}", crate::artifact_tool::ARTIFACT_TURN_NOTE));
@@ -3247,7 +3311,10 @@ pub fn run_agent_turn(
             .map(|t| Arc::new(t) as DynTool)
             .collect();
         tools.extend(use_app.map(|t| Arc::new(GatedTool::new(Arc::new(t), &shared)) as DynTool));
-        tools.push(Arc::new(ShowCardTool { connected: all_connected_apps, shared: shared.clone() }) as DynTool);
+        if !mote_turn {
+            // Action cards live under chat replies; the Motes page has no card UI.
+            tools.push(Arc::new(ShowCardTool { connected: all_connected_apps, shared: shared.clone() }) as DynTool);
+        }
         if native_artifact_tool {
             // Real tool call: writes a canonical artifact block into the reply
             // (streamed as a delta, so the UI card and saved chat update together).
@@ -3418,6 +3485,8 @@ struct SubagentSpawnTool {
     chat_id: String,
     /// The run the sub-agents work for, so a timed run's hold reaches them.
     parent_run_id: String,
+    /// Id of the sub-agent that owns this tool, so its children nest under it.
+    parent_task_id: String,
     child_depth: u32,
     tx: mpsc::Sender<Value>,
 }
@@ -3427,17 +3496,18 @@ impl AgentTool for SubagentSpawnTool {
         "spawn_agent"
     }
     fn description(&self) -> &str {
-        "Spawn a sub-agent for parallel independent work. Returns the sub-agent's result."
+        "Spawn a sub-agent for independent work in parallel. Returns the sub-agent's result."
     }
     fn parameters(&self) -> Value {
         json!({
             "name": "spawn_agent",
-            "description": "Spawn a sub-agent for parallel independent work.",
+            "description": "Spawn a sub-agent for independent work in parallel.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "description": { "type": "string", "description": "Short description of the task for the sub-agent" },
-                    "model_id": { "type": "string", "description": "Optional model override for the sub-agent" }
+                    "title": { "type": "string", "description": "Short display name, 2-5 words" },
+                    "description": { "type": "string", "description": "Complete, self-contained brief: goal, context, where to look, exact output wanted" },
+                    "model_id": { "type": "string", "description": "Optional model override; omit to use this chat's model" }
                 },
                 "required": ["description"]
             }
@@ -3452,19 +3522,31 @@ impl AgentTool for SubagentSpawnTool {
     ) -> ToolFuture<'a> {
         let chat_id = self.chat_id.clone();
         let parent_run_id = self.parent_run_id.clone();
+        let parent_task_id = self.parent_task_id.clone();
         let child_depth = self.child_depth;
         let tx = self.tx.clone();
         // Stopping this sub-agent stops the child it spawned.
         let stop = signal.cloned().unwrap_or_default();
         Box::pin(async move {
             let desc = params.get("description").and_then(|v| v.as_str()).unwrap_or("task").to_string();
+            let title = params.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let model_id = params.get("model_id").and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    let s = crate::settings::load();
-                    if !s.default_model.is_empty() { s.default_model } else { "deepseek-flash".to_string() }
-                });
-            match spawn_subagent_at_depth(&chat_id, &parent_run_id, &desc, &model_id, child_depth, &tx, stop).await {
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::tools::default_subagent_model(&chat_id));
+            match spawn_subagent_at_depth(
+                &chat_id,
+                &parent_run_id,
+                &desc,
+                &title,
+                &model_id,
+                child_depth,
+                Some(&parent_task_id),
+                &tx,
+                stop,
+            )
+            .await
+            {
                 Ok(result) => Ok(AgentToolResult::text(format!("Sub-agent completed the task. Result:\n\n{result}"))),
                 Err(e) => Err(format!("Sub-agent failed: {e}")),
             }
@@ -3487,9 +3569,17 @@ const MAX_SUBAGENT_DEPTH: u32 = 1;
 
 /// Read-only zWork tools a sub-agent may call, executed directly (not via the
 /// streaming `execute_tool` dispatcher, which is what's running us).
+/// Extra read-only tools handed to sub-agents through the regular dispatcher
+/// (besides the four direct ones below and the coding/web_fetch built-ins).
+const SUBAGENT_READ_TOOLS: &[&str] = &[
+    "search_notes", "read_note", "search_chats", "recall_memory", "read_skill",
+    "get_stock_data", "search_mail", "read_mail",
+];
+
 struct SubagentDirectTool {
     schema: Value,
     name: String,
+    chat_id: String,
 }
 
 impl AgentTool for SubagentDirectTool {
@@ -3526,6 +3616,24 @@ impl AgentTool for SubagentDirectTool {
                     let style = params.get("style").and_then(|v| v.as_str()).unwrap_or("apa");
                     crate::academic::format_citation(paper, style)
                 }
+                other if SUBAGENT_READ_TOOLS.contains(&other) => {
+                    let stop = AbortSignal::new();
+                    let mut stream = Box::pin(crate::tools::execute_tool(other, params, &self.chat_id, &stop));
+                    let mut message = String::new();
+                    let mut ok = true;
+                    while let Some(ev) = stream.next().await {
+                        let ev = ev.unwrap_or_default();
+                        if ev.get("type").and_then(|v| v.as_str()) == Some("tool_result") {
+                            ok = ev.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                            message = ev.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        }
+                    }
+                    if ok {
+                        let out = message;
+                        return Ok(AgentToolResult::text(out));
+                    }
+                    return Err(if message.is_empty() { format!("{other} failed") } else { message });
+                }
                 other => return Err(format!("Sub-agents cannot use tool '{other}'")),
             };
             Ok(AgentToolResult::text(text))
@@ -3533,9 +3641,9 @@ impl AgentTool for SubagentDirectTool {
     }
 }
 
-/// The sub-agent on the durable runtime: read-only tools, same 12-turn cap
-/// (enforced by a durable abort at the boundary), deltas streamed as
-/// `subagent_delta`.
+/// The sub-agent on the durable runtime: read-only tools, turn cap enforced by
+/// a durable abort at the boundary, deltas streamed as `subagent_delta` and
+/// tool steps as `subagent_activity`. Returns (output, turns, duration_ms).
 async fn spawn_subagent_durable(
     chat_id: &str,
     parent_run_id: &str,
@@ -3548,7 +3656,7 @@ async fn spawn_subagent_durable(
     stream_fn: StreamFn,
     tx: &mpsc::Sender<Value>,
     stop: AbortSignal,
-) -> Result<String, String> {
+) -> Result<(String, u32, u64), String> {
     use crate::harness::runtime::events::HarnessEvent;
     use crate::harness::runtime::harness::{Harness, HarnessOptions};
     use crate::harness::runtime::types::RetryPolicySnapshot;
@@ -3556,6 +3664,7 @@ async fn spawn_subagent_durable(
     use crate::harness::session::types::HarnessStreamOptionsSnapshot;
 
     let _ = parent_run_id;
+    let started = std::time::Instant::now();
     let repo = SqliteSessionRepo::new(crate::paths::home_dir().join("sessions"));
     let session_id = format!("subagent_{task_id}_{}", uuid::Uuid::new_v4().simple());
     let session = repo.create(&session_id, None).map_err(|e| format!("Failed to open durable session: {e}"))?;
@@ -3598,21 +3707,44 @@ async fn spawn_subagent_durable(
     let mapper = tokio::spawn(async move {
         let accumulated = Arc::new(Mutex::new(String::new()));
         let mut turns: u32 = 0;
+        let mut step_shown = false;
+        let clear_step = || async {
+            let _ = mapper_tx
+                .send(json!({ "type": "subagent_activity", "task_id": mapper_task_id, "label": "" }))
+                .await;
+        };
         while let Some((_seq, event)) = events.recv().await {
             match event {
                 HarnessEvent::TurnStart { .. } => {
                     turns += 1;
+                    if step_shown {
+                        step_shown = false;
+                        clear_step().await;
+                    }
                     if turns > max_subagent_turns() {
                         if let Some(operation_id) = mapper_lane.current_operation_id().ok().flatten() {
                             let _ = mapper_lane.request_operation_abort(&operation_id).await;
                         }
                     }
                 }
+                // Live step label for the sub-agent card ("Searching the web
+                // for …", "Reading report.pdf", "Running Python script …").
+                HarnessEvent::ToolStart { tool_name, args, .. } => {
+                    let (running, _) = step_labels(&tool_name, &args);
+                    step_shown = true;
+                    let _ = mapper_tx
+                        .send(json!({ "type": "subagent_activity", "task_id": mapper_task_id, "label": running }))
+                        .await;
+                }
                 HarnessEvent::MessageUpdate {
                     event: AssistantMessageEvent::TextDelta { delta, .. },
                     ..
                 } => {
                     if !delta.is_empty() {
+                        if step_shown {
+                            step_shown = false;
+                            clear_step().await;
+                        }
                         accumulated.lock_unpoisoned().push_str(&delta);
                         let _ = mapper_tx.send(json!({ "type": "subagent_delta", "task_id": mapper_task_id, "text": delta })).await;
                     }
@@ -3621,7 +3753,7 @@ async fn spawn_subagent_durable(
                 _ => {}
             }
         }
-        accumulated
+        (accumulated, turns)
     });
 
     // Stop ends the sub-agent the way its turn cap does: a durable abort.
@@ -3643,15 +3775,16 @@ async fn spawn_subagent_durable(
     });
     let record = harness.prompt("main", vec![AgentMessage::user_text(task)]).await;
     stopper.abort();
-    let accumulated = match tokio::time::timeout(std::time::Duration::from_secs(10), mapper).await {
-        Ok(joined) => joined.unwrap_or_default(),
-        Err(_) => Arc::new(Mutex::new(String::new())),
+    let (accumulated, turns) = match tokio::time::timeout(std::time::Duration::from_secs(10), mapper).await {
+        Ok(joined) => joined.unwrap_or_else(|_| (Arc::new(Mutex::new(String::new())), 0)),
+        Err(_) => (Arc::new(Mutex::new(String::new())), 0),
     };
     harness.close().await;
 
     let result = accumulated.lock_unpoisoned().clone();
+    let duration_ms = started.elapsed().as_millis() as u64;
     match record {
-        Ok(record) if record.status != crate::harness::session::types::TerminalStatus::Failed => Ok(result),
+        Ok(record) if record.status != crate::harness::session::types::TerminalStatus::Failed => Ok((result, turns, duration_ms)),
         record => {
             let error = record
                 .ok()
@@ -3662,30 +3795,49 @@ async fn spawn_subagent_durable(
             if result.is_empty() {
                 Err(friendly_upstream_error(&error, None, true))
             } else {
-                Ok(result)
+                Ok((result, turns, duration_ms))
             }
         }
     }
 }
 
+/// Short display name for a sub-agent: the requested title, else the first
+/// few words of its task.
+fn subagent_display_title(raw: &str, task: &str) -> String {
+    let clean = |t: &str, max: usize| -> String {
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let t: String = t.chars().take(max).collect();
+        t.trim().trim_end_matches(['.', ',', ':', ';', '-']).to_string()
+    };
+    let requested = clean(raw, 48);
+    if !requested.is_empty() {
+        return requested;
+    }
+    let from_task = task.split_whitespace().take(7).collect::<Vec<_>>().join(" ");
+    let from_task = clean(&from_task, 44);
+    if from_task.is_empty() { "Sub-agent".to_string() } else { from_task }
+}
+
 /// Run a bounded sub-agent for `task` on the harness, streaming
-/// `subagent_started` / `subagent_delta` / `subagent_done` to the parent's
-/// SSE stream. Returns the sub-agent's full text output.
+/// `subagent_started` / `subagent_activity` / `subagent_delta` / `subagent_done`
+/// to the parent's SSE stream. Returns the sub-agent's full text output.
 ///
-/// Rails: the pi coding tools (read/grep/find/ls always; bash/write/edit
-/// with destructive actions denied — sub-agents run unattended) plus
-/// web/document/academic lookups; interactive tools (ask_question) are
-/// excluded. A depth-0 sub-agent may spawn one level of children
-/// (`MAX_SUBAGENT_DEPTH`); grandchildren get no spawn tool.
+/// Rails: the pi coding tools (read/grep/find/ls/web_fetch always;
+/// bash/write/edit with destructive actions denied, since sub-agents run
+/// unattended), web/document/academic lookups, and read-only notes, chats,
+/// memory, skills and mail; interactive tools (ask_question) are excluded. A
+/// depth-0 sub-agent may spawn one level of children (`MAX_SUBAGENT_DEPTH`);
+/// grandchildren get no spawn tool.
 pub async fn spawn_subagent(
     chat_id: &str,
     parent_run_id: &str,
     task: &str,
+    title: &str,
     model_id: &str,
     tx: &mpsc::Sender<Value>,
     stop: AbortSignal,
 ) -> Result<String, String> {
-    spawn_subagent_at_depth(chat_id, parent_run_id, task, model_id, 0, tx, stop).await
+    spawn_subagent_at_depth(chat_id, parent_run_id, task, title, model_id, 0, None, tx, stop).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3693,18 +3845,43 @@ pub async fn spawn_subagent_at_depth(
     chat_id: &str,
     parent_run_id: &str,
     task: &str,
+    title: &str,
     model_id: &str,
     depth: u32,
+    parent_task_id: Option<&str>,
     tx: &mpsc::Sender<Value>,
     stop: AbortSignal,
 ) -> Result<String, String> {
     let task_id = format!("subagent_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-    let _ = tx.send(json!({ "type": "subagent_started", "task_id": task_id, "description": task })).await;
+    let short_title = subagent_display_title(title, task);
 
     let s = settings::load();
     let resolved = resolve_model(model_id, &s);
+    let model_label = if resolved.real_model_id.trim().is_empty() {
+        model_id.to_string()
+    } else {
+        resolved.real_model_id.clone()
+    };
+    let _ = tx
+        .send(json!({
+            "type": "subagent_started",
+            "task_id": task_id,
+            "title": short_title,
+            "description": task,
+            "model": model_label,
+            "depth": depth,
+            "parent_task_id": parent_task_id,
+        }))
+        .await;
     if !resolved.configured {
-        let _ = tx.send(json!({ "type": "subagent_done", "task_id": task_id, "error": "No credentials configured" })).await;
+        let _ = tx
+            .send(json!({
+                "type": "subagent_done",
+                "task_id": task_id,
+                "error": "No credentials configured",
+                "model": model_label,
+            }))
+            .await;
         return Err("No credentials configured".to_string());
     }
     // Helpers bill to the run that spawned them.
@@ -3725,8 +3902,14 @@ pub async fn spawn_subagent_at_depth(
         .collect();
     for schema in get_tool_schemas(false) {
         let name = schema.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if matches!(name.as_str(), "web_search" | "extract_document" | "search_papers" | "format_citation") {
-            tools.push(Arc::new(SubagentDirectTool { schema, name }) as DynTool);
+        if matches!(name.as_str(), "web_search" | "extract_document" | "search_papers" | "format_citation")
+            || SUBAGENT_READ_TOOLS.contains(&name.as_str())
+        {
+            tools.push(Arc::new(SubagentDirectTool {
+                schema,
+                name,
+                chat_id: chat_id.to_string(),
+            }) as DynTool);
         }
     }
     // One nesting level: a sub-agent (depth 0) may spawn children; their
@@ -3736,6 +3919,7 @@ pub async fn spawn_subagent_at_depth(
         tools.push(Arc::new(SubagentSpawnTool {
             chat_id: chat_id.to_string(),
             parent_run_id: parent_run_id.to_string(),
+            parent_task_id: task_id.clone(),
             child_depth: depth + 1,
             tx: tx.clone(),
         }) as DynTool);
@@ -3743,26 +3927,46 @@ pub async fn spawn_subagent_at_depth(
     tools.sort_by(|a, b| a.name().cmp(b.name()));
 
     let spawn_note = if can_spawn_children {
-        "You may spawn one level of your own sub-agents for parallel work; they cannot spawn further."
+        "You may spawn one level of your own sub-agents in parallel for independent pieces; they cannot spawn further."
     } else {
         "You cannot spawn further sub-agents."
     };
     let system = format!(
-        "You are a focused sub-agent. Complete this task: {task}\n\n\
-         You have the coding tools (read/ls/grep/find, bash/write/edit — destructive actions are \
-         denied: report what needs doing instead), plus web and document lookups. {spawn_note} \
-         Do the task, then stop. Be concise — your full text output is returned to the parent agent."
+        "You are a focused sub-agent working on this task: {task}\n\n\
+         You have the coding tools (read/ls/grep/find/web_fetch, and bash/write/edit; destructive actions are denied, \
+         so report what needs doing instead), plus web search, document extraction, academic paper lookup, notes, \
+         past chats, memory and read-only mail. {spawn_note} \
+         Do the task, then stop. Be concise and concrete: your full text output is returned to the parent agent, \
+         so include the findings, file paths and source URLs it needs."
     );
 
     let stream_fn: StreamFn = Arc::new(crate::harness::providers::stream);
     match spawn_subagent_durable(chat_id, parent_run_id, &task_id, task, &model, &resolved.api_key, &tools, &system, stream_fn, tx, stop).await {
-        Ok(result) => {
-            log_agent_event(chat_id, parent_run_id, "subagent_done", json!({ "task_id": task_id, "chars": result.len(), "depth": depth }));
-            let _ = tx.send(json!({ "type": "subagent_done", "task_id": task_id, "result": result })).await;
+        Ok((result, turns, duration_ms)) => {
+            log_agent_event(chat_id, parent_run_id, "subagent_done", json!({
+                "task_id": task_id, "chars": result.len(), "depth": depth, "turns": turns
+            }));
+            let _ = tx
+                .send(json!({
+                    "type": "subagent_done",
+                    "task_id": task_id,
+                    "result": result,
+                    "turns": turns,
+                    "duration_ms": duration_ms,
+                    "model": model_label,
+                }))
+                .await;
             Ok(result)
         }
         Err(friendly) => {
-            let _ = tx.send(json!({ "type": "subagent_done", "task_id": task_id, "error": friendly })).await;
+            let _ = tx
+                .send(json!({
+                    "type": "subagent_done",
+                    "task_id": task_id,
+                    "error": friendly,
+                    "model": model_label,
+                }))
+                .await;
             Err(friendly)
         }
     }
@@ -4255,6 +4459,21 @@ mod tests {
         for name in ["bash", "write", "edit", "update_todos", "spawn_agent", "composio__GMAIL_SEND_EMAIL", "mcp_x__read"] {
             assert!(!is_read_only_tool(name), "{name}");
         }
+    }
+
+    #[test]
+    fn spawn_agent_handoffs_run_in_parallel_and_get_short_titles() {
+        // Several spawn_agent calls in one turn run concurrently.
+        assert!(runs_in_parallel("chat-plain-spawn", "spawn_agent"));
+        assert!(!runs_in_parallel("chat-plain-spawn", "bash"));
+        assert_eq!(subagent_display_title("  Pricing   research ", "long task"), "Pricing research");
+        assert_eq!(
+            subagent_display_title("", "Compare Acme and Globex pricing pages today"),
+            "Compare Acme and Globex pricing pages today"
+        );
+        assert_eq!(subagent_display_title("   ", "   "), "Sub-agent");
+        let long = "x".repeat(80);
+        assert_eq!(subagent_display_title(&long, "t").chars().count(), 48);
     }
 
     #[test]
@@ -5282,7 +5501,7 @@ mod tests {
         let chat = chatstore::create("t", "m", "p1");
         let turn = |chat_id: &str| {
             let chat = chatstore::get(chat_id).unwrap();
-            let (prompt, schemas) = cached_prefix(&chat, "p1", "m", "p", "/w", false, false, "", "", false);
+            let (prompt, schemas) = cached_prefix(&chat, "p1", "m", "p", "/w", false, false, "", "", false, false);
             let note = project_folder_note("p1").unwrap() + &chrome_status_note(false);
             (format!("{prompt}{}", serde_json::Value::Array(schemas)), note)
         };

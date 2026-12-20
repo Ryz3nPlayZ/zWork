@@ -29,6 +29,66 @@ thread_local! {
     /// Parsed-block cache: streaming re-renders the whole thread on every token, so
     /// settled replies must not re-parse their markdown each frame.
     static MD_CACHE: RefCell<HashMap<String, Vec<MdBlock>>> = RefCell::new(HashMap::new());
+    /// Scene-scoped @mention names for the markdown currently being rendered.
+    /// `with_mentions` sets these around a render call so inline text can
+    /// highlight "@Name" tokens like Discord mention pills.
+    static MENTIONS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+}
+
+/// Runs `f` with a set of @mention names highlighted in rendered markdown.
+pub fn with_mentions<R>(names: Vec<String>, f: impl FnOnce() -> R) -> R {
+    let prev = MENTIONS.with(|m| std::mem::replace(&mut *m.borrow_mut(), names));
+    let out = f();
+    MENTIONS.with(|m| *m.borrow_mut() = prev);
+    out
+}
+
+/// Byte ranges of `@Name` mentions in `text` using the active scene names
+/// (longest names first so "Mote 2" wins over "Mote").
+fn mention_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut names = MENTIONS.with(|m| m.borrow().clone());
+    if names.is_empty() || !text.contains('@') {
+        return Vec::new();
+    }
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let lower = text.to_lowercase();
+    // Byte offsets line up only when lowercasing didn't change the length
+    // (always true for ASCII and emoji); skip exotic cases rather than risk a
+    // misaligned run.
+    if lower.len() != text.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < text.len() {
+        if text.as_bytes()[i] == b'@' {
+            let mut matched: Option<usize> = None;
+            for name in &names {
+                let n = name.trim().to_lowercase();
+                if n.is_empty() {
+                    continue;
+                }
+                if lower[i + 1..].starts_with(&n) {
+                    let end = i + 1 + n.len();
+                    let boundary = lower[end..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric());
+                    if boundary {
+                        matched = Some(end);
+                        break;
+                    }
+                }
+            }
+            if let Some(end) = matched {
+                out.push((i, end));
+                i = end;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    out
 }
 
 fn parse_cached(src: &str) -> Vec<MdBlock> {
@@ -587,23 +647,49 @@ fn inline_runs(inline: &Inline, p: &Palette, color: Hsla, weight: FontWeight, ba
     let total = text.len();
     let mut runs: Vec<TextRun> = Vec::new();
     let mut pos = 0usize;
-    let make_run = |len: usize, st: Option<&crate::markdown::InlineStyle>| -> TextRun {
+    // @mention highlight colours (Discord-style tinted pill behind @Name).
+    let mention_fg: Hsla = if p.is_dark { rgb(0x8ab4ff) } else { rgb(0x2563eb) }.into();
+    let mention_bg: Hsla = {
+        let mut h: Hsla = if p.is_dark { rgb(0x5865f2) } else { rgb(0x3b82f6) }.into();
+        h.a = if p.is_dark { 0.30 } else { 0.16 };
+        h
+    };
+    let make_run = |len: usize, st: Option<&crate::markdown::InlineStyle>, mention: bool| -> TextRun {
         let bold = st.is_some_and(|s| s.bold);
         let italic = st.is_some_and(|s| s.italic) || base_italic;
         let is_code = st.is_some_and(|s| s.code);
         let is_link = st.is_some_and(|s| s.link);
         let strike = st.is_some_and(|s| s.strike);
+        let is_mention = mention && !is_code && !is_link;
         let mut f: Font = if is_code { font("Consolas") } else { font("Inter") };
-        f.weight = if bold { FontWeight::SEMIBOLD } else if is_code { FontWeight::NORMAL } else { weight };
+        f.weight = if is_mention || bold {
+            FontWeight::SEMIBOLD
+        } else if is_code {
+            FontWeight::NORMAL
+        } else {
+            weight
+        };
         f.style = if italic { FontStyle::Italic } else { FontStyle::Normal };
-        let run_color: Hsla = if is_code || is_link || bold { p.ink.into() } else { color };
+        let run_color: Hsla = if is_mention {
+            mention_fg
+        } else if is_code || is_link || bold {
+            p.ink.into()
+        } else {
+            color
+        };
         TextRun {
             len,
             font: f,
             color: run_color,
             // Inline code: `rounded bg-paper-sunken` highlight (runs cannot carry padding or size,
             // so the sunken background is the parity cue available in a rich-text run).
-            background_color: if is_code { Some(p.paper_sunken.into()) } else { None },
+            background_color: if is_mention {
+                Some(mention_bg)
+            } else if is_code {
+                Some(p.paper_sunken.into())
+            } else {
+                None
+            },
             underline: if is_link {
                 Some(UnderlineStyle { thickness: px(1.), color: Some(p.ink.into()), wavy: false })
             } else {
@@ -616,6 +702,31 @@ fn inline_runs(inline: &Inline, p: &Palette, color: Hsla, weight: FontWeight, ba
             },
         }
     };
+    let mentions = mention_ranges(text);
+    let emit = |runs: &mut Vec<TextRun>, start: usize, end: usize, st: Option<&crate::markdown::InlineStyle>| {
+        let mut cur = start;
+        let in_mention = !st.is_some_and(|s| s.code || s.link);
+        if in_mention && !mentions.is_empty() {
+            for (ms, me) in &mentions {
+                let a = (*ms).max(start);
+                let b = (*me).min(end);
+                if b <= a {
+                    continue;
+                }
+                if a > cur {
+                    runs.push(make_run(a - cur, st, false));
+                }
+                runs.push(make_run(b - a, st, true));
+                cur = b;
+                if cur >= end {
+                    break;
+                }
+            }
+        }
+        if cur < end {
+            runs.push(make_run(end - cur, st, false));
+        }
+    };
     for (range, st) in &inline.spans {
         // Defensive clamping: spans come from the parser in byte ranges, but a stale or
         // odd range must never make `with_runs` panic.
@@ -626,13 +737,13 @@ fn inline_runs(inline: &Inline, p: &Palette, color: Hsla, weight: FontWeight, ba
         }
         let start = start.max(pos);
         if start > pos {
-            runs.push(make_run(start - pos, None));
+            emit(&mut runs, pos, start, None);
         }
-        runs.push(make_run(end - start, Some(st)));
+        emit(&mut runs, start, end, Some(st));
         pos = end;
     }
     if pos < total {
-        runs.push(make_run(total - pos, None));
+        emit(&mut runs, pos, total, None);
     }
     runs
 }

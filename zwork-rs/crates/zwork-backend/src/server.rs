@@ -89,6 +89,10 @@ pub struct ChatStreamRequest {
     /// and standing focus to the turn and links the chat to the mote).
     #[serde(default)]
     pub mote_id: Option<String>,
+    /// When talking in a mote party (group chat), its id. Each member mote
+    /// that should answer gets its own turn in the same conversation.
+    #[serde(default)]
+    pub mote_party_id: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -1238,6 +1242,179 @@ pub async fn remove_group_member(Path((chat_id, crew_id)): Path<(String, String)
     }
 }
 
+/// Members explicitly pinged with `@Name` in a user message. `None` means the
+/// message wasn't directed at anyone in particular (no @mention, or `@all`).
+/// A directed ping gets no autonomous hand-offs: only those motes answer.
+fn party_directed_targets(members: &[Value], message: &str) -> Option<Vec<Value>> {
+    let lower = message.to_lowercase();
+    if lower.contains("@all") || lower.contains("@everyone") {
+        return None;
+    }
+    let mut named_any = false;
+    let mut mentioned: Vec<Value> = Vec::new();
+    for m in members {
+        let Some(name) = m.get("name").and_then(Value::as_str) else { continue };
+        let n = name.trim().to_lowercase();
+        if n.is_empty() {
+            continue;
+        }
+        let hit = lower.contains(&format!("@{n}")) || lower.contains(&format!("@{}", n.replace(' ', "")));
+        if hit {
+            named_any = true;
+            if !m.get("paused").and_then(Value::as_bool).unwrap_or(false) {
+                mentioned.push(m.clone());
+            }
+        }
+    }
+    named_any.then_some(mentioned)
+}
+
+fn party_is_broadcast(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("@all") || lower.contains("@everyone")
+}
+
+/// How well a member's focus/instructions (its "skill set") matches the message.
+fn party_fit_score(member: &Value, message_lower: &str, msg_words: &[String]) -> i32 {
+    let name = member.get("name").and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
+    let mut score = 0;
+    // Calling a mote by name in plain text counts as asking them.
+    if !name.is_empty() && message_lower.contains(&name) {
+        score += 6;
+    }
+    let focus = member.get("instructions").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    if focus.is_empty() {
+        return score;
+    }
+    let prof: std::collections::HashSet<&str> = focus
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .collect();
+    for w in msg_words {
+        if prof.contains(w.as_str()) {
+            score += 4;
+        } else if w.len() >= 5 && focus.contains(w.as_str()) {
+            score += 2;
+        }
+    }
+    score
+}
+
+/// The single awake member best suited to answer an undirected party message:
+/// highest focus/skill overlap with `message`; ties (and no overlap at all)
+/// resolve by rotating to the member after `last_speaker`.
+fn party_best_responder(members: &[Value], message: &str, last_speaker: Option<&str>) -> Option<Value> {
+    let n = members.len();
+    if n == 0 {
+        return None;
+    }
+    let message_lower = message.to_lowercase();
+    let msg_words: Vec<String> = message_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(str::to_string)
+        .collect();
+    let start = last_speaker
+        .and_then(|ls| members.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(ls)))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let mut best: Option<(i32, Value)> = None;
+    for step in 0..n {
+        let m = &members[(start + step) % n];
+        if m.get("paused").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let score = party_fit_score(m, &message_lower, &msg_words);
+        if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
+            best = Some((score, m.clone()));
+        }
+    }
+    best.map(|(_, m)| m)
+}
+
+/// Who should answer a user message in a party, and whether motes may hand the
+/// turn to each other on their own afterwards:
+/// - `@Name` ping(s): only those motes, no hand-offs;
+/// - `@all` / `@everyone`: every awake member, hand-offs allowed;
+/// - otherwise: the single best-fit awake member for the message, who may
+///   @mention the others to bring them in.
+fn party_responders(members: &[Value], message: &str, last_speaker: Option<&str>) -> (Vec<Value>, bool) {
+    if party_is_broadcast(message) {
+        let all = members
+            .iter()
+            .filter(|m| !m.get("paused").and_then(Value::as_bool).unwrap_or(false))
+            .cloned()
+            .collect();
+        return (all, true);
+    }
+    if let Some(targets) = party_directed_targets(members, message) {
+        return (targets, false);
+    }
+    let one = party_best_responder(members, message, last_speaker).into_iter().collect();
+    (one, true)
+}
+
+/// Other awake party members mentioned in `text` (by @Name or, for names of 4+
+/// characters, their plain name), in the order they appear. Lets motes hand
+/// the conversation to each other on their own.
+fn party_mentions_in(text: &str, members: &[Value], speaker_id: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let awake_other = |m: &Value| {
+        m.get("id").and_then(Value::as_str).is_some_and(|id| id != speaker_id)
+            && !m.get("paused").and_then(Value::as_bool).unwrap_or(false)
+    };
+    if lower.contains("@all") || lower.contains("@everyone") {
+        return members
+            .iter()
+            .filter(|m| awake_other(m))
+            .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+    }
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    for m in members {
+        if !awake_other(m) {
+            continue;
+        }
+        let Some(id) = m.get("id").and_then(Value::as_str) else { continue };
+        let Some(name) = m.get("name").and_then(Value::as_str) else { continue };
+        let n = name.trim().to_lowercase();
+        if n.is_empty() {
+            continue;
+        }
+        let mut pos: Option<usize> = None;
+        for pat in [format!("@{n}"), format!("@{}", n.replace(' ', ""))] {
+            if let Some(p) = lower.find(&pat) {
+                pos = Some(pos.map_or(p, |old| old.min(p)));
+            }
+        }
+        if pos.is_none() && n.chars().count() >= 4 {
+            let mut from = 0usize;
+            while let Some(rel) = lower[from..].find(&n) {
+                let start = from + rel;
+                let end = start + n.len();
+                let before_ok = lower[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric());
+                let after_ok = lower[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric());
+                if before_ok && after_ok {
+                    pos = Some(start);
+                    break;
+                }
+                from = end;
+            }
+        }
+        if let Some(p) = pos {
+            hits.push((p, id.to_string()));
+        }
+    }
+    hits.sort_by_key(|(p, _)| *p);
+    hits.into_iter().map(|(_, id)| id).collect()
+}
+
 // SSE Chat Stream Endpoint
 pub async fn chat_stream_route(
     Json(req): Json<ChatStreamRequest>,
@@ -1321,6 +1498,194 @@ pub async fn chat_stream_route(
     });
 
     let project_id = req.project_id.unwrap_or_default();
+
+    // Mote party: a group chat where several motes reply one after another in
+    // the same thread. Orchestrated here over one SSE stream, with each reply
+    // tagged by a `mote_speaker` event so the UI can show who is talking.
+    if let Some(party_id) = req
+        .mote_party_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
+        let Some(party) = crate::motes::party(&party_id) else {
+            let events = vec![json!({ "type": "error", "text": "This party no longer exists." }), json!({ "type": "end" })];
+            return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
+        };
+        let model_id = req.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| {
+            let saved = crate::settings::load().default_model;
+            if saved.is_empty() { "deepseek-flash".to_string() } else { saved }
+        });
+        if let crate::spend::Gate::Stop(text) = crate::spend::check(&model_id) {
+            let events = vec![json!({ "type": "error", "text": text }), json!({ "type": "end" })];
+            return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
+        }
+        crate::motes::note_party_message(&party_id, &chat_id, &req.message);
+        let title = crate::chatstore::get(&chat_id).map(|c| c.title).unwrap_or_else(|| "Party".to_string());
+        let members = crate::motes::party_member_motes(&party_id);
+        // Undirected messages go to the single best-fit member (rotating on
+        // ties/no match); a ping is 1:1; @all wakes everyone awake.
+        let last_speaker = crate::chatstore::get(&chat_id).and_then(|c| {
+            c.messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant" && !m.speaker.is_empty())
+                .map(|m| m.speaker.clone())
+        });
+        let (responders, allow_handoffs) =
+            party_responders(&members, &req.message, last_speaker.as_deref());
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(128);
+        let _ = tx
+            .send(Ok(Event::default().data(
+                json!({ "type": "chat", "id": chat_id, "title": title }).to_string(),
+            )))
+            .await;
+        if responders.is_empty() {
+            let _ = tx
+                .send(Ok(Event::default().data(
+                    json!({ "type": "error", "text": "No one in this party can reply right now. Resume a paused mote and try again." }).to_string(),
+                )))
+                .await;
+            let _ = tx
+                .send(Ok(Event::default().data(json!({ "type": "end" }).to_string())))
+                .await;
+            return Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx)).into_response();
+        }
+        // The user's row goes in once; the members' turns answer it without adding more.
+        let user_row_id = crate::chatstore::append_message(&chat_id, "user", json!(req.message))
+            .map(|m| m.id)
+            .unwrap_or_default();
+        let ctx_project = project_id.clone();
+        let plan_mode = req.plan_mode;
+        let auto_approve = req.auto_approve_destructive;
+        let web_search = req.web_search_enabled;
+        let effort = req.effort.clone();
+        let message = req.message.clone();
+        tokio::spawn(async move {
+            use futures_util::StreamExt;
+            use std::collections::VecDeque;
+            // Initial replies: everyone asked, each once, in order. After that a
+            // mote may hand the conversation to another member by @mentioning
+            // them; those hand-offs keep going for a few turns so the motes can
+            // actually talk to each other without the user prompting every line.
+            const MAX_PARTY_TURNS: usize = 6;
+            let mut queue: VecDeque<(Value, Option<String>)> =
+                responders.iter().cloned().map(|m| (m, None)).collect();
+            let mut turns = 0usize;
+            while let Some((m, handed_from)) = queue.pop_front() {
+                if turns >= MAX_PARTY_TURNS {
+                    break;
+                }
+                let mid = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                if mid.is_empty() {
+                    continue;
+                }
+                let mname = m.get("name").and_then(Value::as_str).unwrap_or("Mote").to_string();
+                let look = m.get("look").and_then(Value::as_str).unwrap_or("aurora").to_string();
+                let first_turn = turns == 0;
+                turns += 1;
+                let _ = tx
+                    .send(Ok(Event::default().data(
+                        json!({ "type": "mote_speaker", "id": mid, "name": mname, "look": look }).to_string(),
+                    )))
+                    .await;
+                let mut note = crate::motes::party_speaker_note(&party, &mid, &members);
+                if let Some(persona) = crate::motes::persona_note(&mid) {
+                    note.push_str("\n\n");
+                    note.push_str(&persona);
+                }
+                let prompt = if first_turn {
+                    message.clone()
+                } else if let Some(from) = handed_from.as_deref() {
+                    format!(
+                        "{from} mentioned you in the party chat and passed the conversation to you. Answer {from} in the group, in your own voice and in character, building on what was just said. Keep it SHORT: one or two sentences, under 30 words, no lists or recaps. To keep the exchange going or bring in someone else, @mention them by name; when your point is made and the user should speak next, don't mention anyone."
+                    )
+                } else {
+                    "It's your turn in the party chat. Reply to the user's last message in your own voice, building on what the others just said without repeating them. Keep it SHORT: one or two sentences, under 30 words, no lists or recaps. If another member should respond or add to what you said, @mention them by name; when you're done and the user should speak next, don't mention anyone.".to_string()
+                };
+                let turn = crate::crewgroup::GroupTurn {
+                    speaker: mid.clone(),
+                    history_before: first_turn.then(|| user_row_id.clone()),
+                };
+                let run_id = format!(
+                    "party_{}_{}",
+                    party_id,
+                    &uuid::Uuid::new_v4().simple().to_string()[..8]
+                );
+                let stream = crate::agent::run_agent_turn(
+                    chat_id.clone(),
+                    run_id,
+                    model_id.clone(),
+                    prompt,
+                    Vec::new(),
+                    ctx_project.clone(),
+                    plan_mode,
+                    auto_approve,
+                    false,
+                    web_search,
+                    Some(note),
+                    None,
+                    effort.clone(),
+                    Some(turn),
+                );
+                let mut errored = false;
+                let mut reply = String::new();
+                {
+                    futures_util::pin_mut!(stream);
+                    while let Some(ev) = futures_util::StreamExt::next(&mut stream).await {
+                        let val = ev.unwrap_or_default();
+                        let ty = val.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ty == "delta" {
+                            if let Some(t) = val.get("text").and_then(Value::as_str) {
+                                reply.push_str(t);
+                            }
+                        }
+                        if ty == "error" || ty == "needs_setup" {
+                            errored = true;
+                        }
+                        let _ = tx
+                            .send(Ok(Event::default().data(
+                                serde_json::to_string(&val).unwrap_or_default(),
+                            )))
+                            .await;
+                    }
+                }
+                if errored {
+                    break;
+                }
+                if !allow_handoffs {
+                    continue;
+                }
+                // Autonomous hand-off: members this reply addressed get the
+                // next word, unless they are already waiting in the queue.
+                for next_id in party_mentions_in(&reply, &members, &mid) {
+                    let already = queue
+                        .iter()
+                        .any(|(q, _)| q.get("id").and_then(Value::as_str) == Some(next_id.as_str()));
+                    if already {
+                        continue;
+                    }
+                    if let Some(next) = members
+                        .iter()
+                        .find(|x| x.get("id").and_then(Value::as_str) == Some(next_id.as_str()))
+                    {
+                        queue.push_back((next.clone(), Some(mname.clone())));
+                    }
+                }
+            }
+            let _ = tx
+                .send(Ok(Event::default().data(json!({ "type": "done" }).to_string())))
+                .await;
+            let _ = tx
+                .send(Ok(Event::default().data(json!({ "type": "end" }).to_string())))
+                .await;
+        });
+        return Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx))
+            .keep_alive(axum::response::sse::KeepAlive::default())
+            .into_response();
+    }
 
     // A chat started from (or belonging to) a mote: record it in the mote's
     // activity and let the mote carry the conversation in its own voice.
@@ -3252,6 +3617,9 @@ pub async fn list_schedules() -> impl IntoResponse {
 pub struct ScheduleCreate {
     pub title: String,
     pub prompt: String,
+    /// Mote that owns this job ("" / omitted = a plain scheduled task).
+    #[serde(default)]
+    pub mote_id: Option<String>,
     #[serde(default)]
     pub interval_minutes: Option<u32>,
     #[serde(default)]
@@ -3317,9 +3685,14 @@ pub async fn create_schedule(Json(req): Json<ScheduleCreate>) -> impl IntoRespon
     {
         return Json(json!({ "error": "Free tier is limited to 3 enabled scheduled tasks. Disable one or upgrade to Pro." }));
     }
+    let mote_id = req
+        .mote_id
+        .map(|m| m.trim().to_string())
+        .filter(|m| crate::motes::exists(m));
     let task = crate::schedulestore::create(crate::schedulestore::CreateParams {
         title: req.title,
         prompt: req.prompt,
+        mote_id,
         trigger_type: Some(trigger),
         interval_minutes: req.interval_minutes,
         daily_time: req.daily_time,
@@ -4117,5 +4490,93 @@ mod project_file_tests {
         std::fs::write(dir.join("README"), b"x").unwrap();
         assert_eq!(free_file_path(&dir, "README"), dir.join("README (2)"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod party_responder_tests {
+    use super::{party_mentions_in, party_responders};
+    use serde_json::json;
+
+    #[test]
+    fn replies_can_hand_the_turn_to_another_member() {
+        let members = vec![
+            json!({"id":"m1","name":"Mote 2","paused":false}),
+            json!({"id":"m2","name":"Mote","paused":false}),
+            json!({"id":"m3","name":"Nova","paused":false}),
+            json!({"id":"m4","name":"Tide","paused":true}),
+        ];
+        // A plain "other mote" call-out reaches the member named Mote.
+        assert_eq!(
+            party_mentions_in("So, other mote: defend the mainstream.", &members, "m1"),
+            vec!["m2"]
+        );
+        assert_eq!(
+            party_mentions_in("Your turn @Nova, what do you think?", &members, "m1"),
+            vec!["m3"]
+        );
+        assert!(party_mentions_in("@Nova agrees, but @Mote 2 is wrong", &members, "m3").contains(&"m1".to_string()));
+        // Paused members and the speaker are never handed the turn.
+        assert!(party_mentions_in("@Tide take this one", &members, "m3").is_empty());
+        assert!(party_mentions_in("Nova already said that", &members, "m3").is_empty());
+        // @all hands to every awake other member.
+        assert_eq!(party_mentions_in("@all thoughts?", &members, "m1"), vec!["m2", "m3"]);
+    }
+
+    #[test]
+    fn pings_target_only_the_named_member_and_undirected_messages_pick_one() {
+        let members = vec![
+            json!({"id":"m1","name":"Nova","paused":false}),
+            json!({"id":"m2","name":"Ember","paused":false}),
+            json!({"id":"m3","name":"Tide","paused":true}),
+        ];
+        let ask = |msg: &str, last: Option<&str>| -> (Vec<String>, bool) {
+            let (r, handoffs) = party_responders(&members, msg, last);
+            (
+                r.into_iter()
+                    .filter_map(|m| m["id"].as_str().map(str::to_string))
+                    .collect(),
+                handoffs,
+            )
+        };
+        // A ping goes only to the pinged mote, with no motor-to-mote hand-offs.
+        assert_eq!(ask("hey @ember what's up", None), (vec!["m2".to_string()], false));
+        assert_eq!(
+            ask("@Nova and @Ember please", None),
+            (vec!["m1".to_string(), "m2".to_string()], false)
+        );
+        assert!(ask("@Tide wake up", None).0.is_empty());
+        // @all wakes everyone awake and lets them pass the turn on.
+        assert_eq!(
+            ask("@all hello", None),
+            (vec!["m1".to_string(), "m2".to_string()], true)
+        );
+        // A plain message gets exactly one responder, rotating after the last speaker.
+        assert_eq!(ask("hey everyone", None), (vec!["m1".to_string()], true));
+        assert_eq!(ask("hey everyone", Some("m1")), (vec!["m2".to_string()], true));
+        assert_eq!(ask("hey everyone", Some("m2")), (vec!["m1".to_string()], true));
+    }
+
+    #[test]
+    fn undirected_messages_pick_the_best_fit_member_by_focus() {
+        let members = vec![
+            json!({"id":"m1","name":"Ledger","paused":false,"instructions":"Personal finance, budgeting, stocks and taxes."}),
+            json!({"id":"m2","name":"Sage","paused":false,"instructions":"Cooking, recipes, meal planning and kitchen tips."}),
+            json!({"id":"m3","name":"Pixel","paused":false,"instructions":"Design, layout and frontend code."}),
+        ];
+        let pick = |msg: &str, last: Option<&str>| -> Vec<String> {
+            let (r, _) = party_responders(&members, msg, last);
+            r.into_iter()
+                .filter_map(|m| m["id"].as_str().map(str::to_string))
+                .collect()
+        };
+        assert_eq!(pick("what's a quick pasta recipe for dinner?", None), vec!["m2"]);
+        assert_eq!(pick("should I put more into my index fund stocks?", None), vec!["m1"]);
+        assert_eq!(pick("make this landing page layout cleaner", None), vec!["m3"]);
+        // A plain-text name call-out reaches that mote.
+        assert_eq!(pick("Pixel what do you think?", None), vec!["m3"]);
+        // Nothing matches any focus: rotate after the last speaker.
+        assert_eq!(pick("hello there", None), vec!["m1"]);
+        assert_eq!(pick("hello there", Some("m1")), vec!["m2"]);
     }
 }

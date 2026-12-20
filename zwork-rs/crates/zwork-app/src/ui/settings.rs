@@ -56,32 +56,47 @@ fn set_catalog_selected(v: Option<String>) {
 // Small free helpers
 // ---------------------------------------------------------------------------
 
-/// `PanelHeader` from SettingsParts.tsx: 17px semibold tight title + 13px/20 muted description.
+/// Page title block: large tight title + muted description.
 fn panel_header(p: &Palette, title: &str, subtitle: &str) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
+        .gap(px(5.))
         .w_full()
+        .px(px(2.))
         .child(
             div()
-                .text_size(px(17.))
+                .text_size(px(23.))
+                .line_height(px(29.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.ink)
                 .child(title.to_string()),
         )
         .child(
             div()
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .text_size(px(13.5))
+                .line_height(px(21.))
                 .text_color(p.ink_muted)
                 .child(subtitle.to_string()),
         )
 }
 
-/// Settings card surface: `rounded-2xl border border-line bg-paper-raised/50`.
+/// Card surface: crisp white in light mode, slightly lifted paper in dark.
 fn settings_card_bg(p: &Palette) -> Rgba {
-    lerp_color(p.paper, p.paper_raised, 0.5)
+    if p.is_dark {
+        lerp_color(p.paper, p.paper_raised, 0.85)
+    } else {
+        rgba(0xffffffff)
+    }
+}
+
+/// Floating settings rail behind the section nav.
+fn settings_rail_bg(p: &Palette) -> Rgba {
+    if p.is_dark {
+        lerp_color(p.paper, p.paper_raised, 0.55)
+    } else {
+        rgba(0xfaf9f5ff)
+    }
 }
 
 fn settings_card(p: &Palette) -> Div {
@@ -89,33 +104,33 @@ fn settings_card(p: &Palette) -> Div {
         .flex()
         .flex_col()
         .w_full()
-        .px(px(16.))
+        .px(px(18.))
         .rounded(px(16.))
         .border_1()
-        .border_color(p.line)
+        .border_color(if p.is_dark { p.line } else { p.line_soft })
         .bg(settings_card_bg(p))
 }
 
-/// `Group` from SettingsParts.tsx: 13.5px semibold title (+ optional 12px hint)
-/// sitting 10px above its divided card.
+/// Section block: a small uppercase eyebrow (+ optional hint) above its card.
 fn group(p: &Palette, title: &str, hint: Option<&str>, card: Div) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(px(9.))
         .w_full()
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(3.))
                 .w_full()
+                .px(px(2.))
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .child(title.to_string()),
+                        .text_color(p.ink_faint)
+                        .child(title.to_uppercase()),
                 )
                 .when_some(hint, |d, h| {
                     d.child(
@@ -482,6 +497,7 @@ impl Root {
                 "web_search" => this.prefs.web_search = val,
                 "plan_mode" => this.prefs.plan_mode = val,
                 "auto_approve_destructive" => this.prefs.auto_approve_destructive = val,
+                "notifications" => this.prefs.notifications = val,
                 _ => {}
             }
             this.prefs.save(&this.prefs_path);
@@ -498,11 +514,12 @@ impl Root {
         self.setting_row(title, desc, control)
     }
 
-    /// One row of the grouped settings sub-nav. The active row gets an eased
-    /// selected pill; inactive rows ease their hover fill (140ms).
+    /// One row of the grouped settings sub-nav. The active row gets a lifted
+    /// pill with an eased background; inactive rows ease their hover fill.
     fn settings_nav_item(&self, tab: SettingsTab, label: &'static str, icon: IconName, cx: &mut Context<Root>) -> AnyElement {
         let p = self.palette;
         let active = self.settings_tab == tab;
+        let rail = settings_rail_bg(&p);
         let go = move |this: &mut Root, _w: &mut Window, cx: &mut Context<Root>| {
             clear_hover_state();
             this.settings_tab = tab;
@@ -510,7 +527,12 @@ impl Root {
             cx.notify();
         };
         if active {
-            let selected = p.paper.blend(p.overlay_selected);
+            let selected = if p.is_dark {
+                lerp_color(rail, rgba(0xffffffff), 0.07)
+            } else {
+                rgba(0xffffffff)
+            };
+            let border = if p.is_dark { p.line } else { p.line_soft };
             let el = div()
                 .id(SharedString::from(format!("settings_nav_sel_{tab:?}")))
                 .flex()
@@ -518,10 +540,11 @@ impl Root {
                 .items_center()
                 .gap(px(10.))
                 .w_full()
-                .h(px(30.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(6.))
+                .h(px(32.))
+                .px(px(9.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(border)
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| go(this, window, cx)))
                 .child(
@@ -530,8 +553,8 @@ impl Root {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .size(px(20.))
-                        .text_size(px(16.))
+                        .size(px(18.))
+                        .text_size(px(15.))
                         .text_color(p.ink)
                         .child(icon),
                 )
@@ -548,24 +571,22 @@ impl Root {
                 .with_animation(
                     format!("settings_nav_pill_{tab:?}"),
                     Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
-                    move |el, d| el.bg(lerp_color(p.paper, selected, d)),
+                    move |el, d| el.bg(lerp_color(rail, selected, d)),
                 )
                 .into_any_element();
         }
-        let base = p.paper;
-        let hover = p.paper.blend(p.overlay_hover);
-        hover_bg(format!("settings_nav_{tab:?}"), base, hover, cx, move |el, cx| {
+        let hover = rail.blend(p.overlay_hover);
+        hover_bg(format!("settings_nav_{tab:?}"), rail, hover, cx, move |el, cx| {
             el.flex()
                 .flex_row()
                 .items_center()
                 .gap(px(10.))
                 .w_full()
-                .h(px(30.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(6.))
+                .h(px(32.))
+                .px(px(9.))
+                .rounded(px(9.))
                 .cursor_pointer()
-                .active(move |s| s.bg(p.overlay_selected))
+                .active(move |s| s.bg(rail.blend(p.overlay_selected)))
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| go(this, window, cx)))
                 .child(
                     div()
@@ -573,8 +594,8 @@ impl Root {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .size(px(20.))
-                        .text_size(px(16.))
+                        .size(px(18.))
+                        .text_size(px(15.))
                         .text_color(p.ink_muted)
                         .hover(move |s| s.text_color(p.ink))
                         .child(icon),
@@ -592,6 +613,7 @@ impl Root {
 
     pub(crate) fn render_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
+        let rail_bg = settings_rail_bg(&p);
         let groups: [(&str, &[(SettingsTab, &str, IconName)]); 5] = [
             (
                 "YOU",
@@ -614,17 +636,81 @@ impl Root {
             ("HELP", &[(SettingsTab::About, "Help & about", IconName::LifeBuoy)]),
         ];
 
+        // Rail header: who you are, with your picture (or initials).
+        let (display, sub, initials_text) = self.account_identity();
+        let profile_block = div()
+            .id("settings_rail_profile")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .w_full()
+            .p(px(7.))
+            .rounded(px(11.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rail_bg.blend(p.overlay_hover)))
+            .active(move |s| s.opacity(0.9))
+            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                clear_hover_state();
+                this.settings_tab = SettingsTab::Profile;
+                this.settings_error = None;
+                cx.notify();
+            }))
+            .child(widgets::avatar(
+                self.avatar_file().as_deref(),
+                &initials_text,
+                36.0,
+                &p,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(display),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(p.ink_muted)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(sub),
+                    ),
+            );
+
+        let rail_border = if p.is_dark { p.line } else { p.line_soft };
         let mut nav = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(216.))
+            .w(px(236.))
             .h_full()
-            .pt(px(4.))
-            .gap(px(1.));
-        for (gi, (group, items)) in groups.iter().enumerate() {
+            .p(px(10.))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(rail_border)
+            .bg(rail_bg)
+            .child(profile_block)
+            .child(div().flex_none().h(px(1.)).bg(p.line_soft).mx(px(4.)).my(px(10.)));
+        for (gi, (group_name, items)) in groups.iter().enumerate() {
             if gi > 0 {
-                nav = nav.child(div().flex_none().h(px(14.)));
+                nav = nav.child(div().flex_none().h(px(10.)));
             }
             nav = nav.child(
                 div()
@@ -632,14 +718,14 @@ impl Root {
                     .flex_none()
                     .flex_row()
                     .items_center()
-                    .h(px(24.))
-                    .px(px(8.))
+                    .h(px(22.))
+                    .px(px(9.))
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink_muted)
-                            .child(group.to_string()),
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.ink_faint)
+                            .child(group_name.to_string()),
                     ),
             );
             for (tab, label, icon) in items.iter() {
@@ -659,7 +745,7 @@ impl Root {
             SettingsTab::About => self.settings_about(window, cx),
         };
 
-        let mut pane = div().flex().flex_col().gap(px(28.)).w_full().max_w(px(720.)).pb(px(40.));
+        let mut pane = div().flex().flex_col().gap(px(26.)).w_full().max_w(px(700.)).pb(px(48.));
         if let Some(err) = self.settings_error.clone() {
             pane = pane.child(
                 div()
@@ -687,8 +773,7 @@ impl Root {
             6.0,
         ));
 
-        // Header row (Settings.tsx): h-12, px-5, bottom hairline. The empty space
-        // to the right of the back button and title is the window drag region.
+        // Header row: back button + title; the remaining width drags the window.
         let header = div()
             .id("settings_header")
             .flex()
@@ -696,16 +781,14 @@ impl Root {
             .flex_none()
             .items_center()
             .w_full()
-            .h(px(48.))
-            .px(px(20.))
-            .border_b_1()
-            .border_color(p.overlay_hairline)
+            .h(px(52.))
+            .px(px(24.))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(hover_bg(
                         "settings_back".into(),
                         alpha(p.paper, 0.0),
@@ -717,9 +800,9 @@ impl Root {
                                 .flex_none()
                                 .items_center()
                                 .gap(px(5.))
-                                .h(px(28.))
-                                .px(px(8.))
-                                .rounded(px(7.))
+                                .h(px(30.))
+                                .px(px(9.))
+                                .rounded(px(8.))
                                 .cursor_pointer()
                                 .active(move |s| s.bg(p.overlay_selected))
                                 .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
@@ -736,9 +819,10 @@ impl Root {
                                 )
                         },
                     ))
+                    .child(div().flex_none().w(px(1.)).h(px(18.)).bg(p.line_soft))
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.ink)
                             .child("Settings"),
@@ -776,11 +860,11 @@ impl Root {
                             .flex()
                             .flex_row()
                             .w_full()
-                            .max_w(px(1040.))
+                            .max_w(px(1060.))
                             .h_full()
-                            .px(px(32.))
-                            .py(px(24.))
-                            .gap(px(40.))
+                            .px(px(24.))
+                            .py(px(20.))
+                            .gap(px(28.))
                             .child(nav)
                             .child(
                                 div()
@@ -804,6 +888,79 @@ impl Root {
 
     fn settings_profile(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
+        let avatar_file = self.avatar_file();
+        let has_avatar = avatar_file.is_some();
+        let initials_text = self.account_identity().2;
+        let picture_card = settings_card(&p)
+            .py(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(14.))
+                    .w_full()
+                    .child(widgets::avatar(
+                        avatar_file.as_deref(),
+                        &initials_text,
+                        58.0,
+                        &p,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .child("Profile picture"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .line_height(px(17.))
+                                    .text_color(p.ink_muted)
+                                    .child(if has_avatar {
+                                        "Shown next to your name in the sidebar and settings."
+                                    } else {
+                                        "PNG, JPG, WebP, GIF or BMP. Without one, your initials are shown."
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(7.))
+                            .when(has_avatar, |d| {
+                                d.child(widgets::button(
+                                    "avatar_remove",
+                                    "Remove",
+                                    BtnKind::Secondary,
+                                    &p,
+                                    false,
+                                    cx,
+                                    |this, _w, cx| this.remove_avatar(cx),
+                                ))
+                            })
+                            .child(widgets::button(
+                                "avatar_choose",
+                                if has_avatar { "Change picture" } else { "Choose picture…" },
+                                BtnKind::Secondary,
+                                &p,
+                                false,
+                                cx,
+                                |this, window, cx| this.choose_avatar(window, cx),
+                            )),
+                    ),
+            );
         let card = settings_card(&p)
             .py(px(14.))
             .gap(px(14.))
@@ -872,6 +1029,7 @@ impl Root {
                 "Profile",
                 "Tell zWork about yourself. It reads this at the start of every chat, so you don't have to explain it each time.",
             ))
+            .child(group(&p, "Profile picture", None, picture_card))
             .child(group(&p, "About you", None, card))
             .into_any_element()
     }
@@ -908,6 +1066,8 @@ impl Root {
             .unwrap_or(if self.local_mode { "local" } else { "free" });
         let signed = self.user.is_some();
         let initial: String = name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "Z".into());
+        let initials_text = self.account_identity().2;
+        let avatar_file = self.avatar_file();
         let (plan_tone, plan_label) = if signed {
             (Tone::Success, format!("{} plan", tier))
         } else {
@@ -922,22 +1082,12 @@ impl Root {
                     .gap(px(12.))
                     .w_full()
                     .py(px(14.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(44.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(p.line)
-                            .bg(p.paper_sunken)
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child(initial),
-                    )
+                    .child(widgets::avatar(
+                        avatar_file.as_deref(),
+                        if avatar_file.is_some() { &initials_text } else { &initial },
+                        48.0,
+                        &p,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -1145,6 +1295,15 @@ impl Root {
                 "Skip the approval card for risky tools. Off is safer.",
                 "auto_approve_destructive",
                 self.prefs.auto_approve_destructive,
+                cx,
+            ))
+            .child(divider(&p))
+            .child(self.pref_toggle_row(
+                "notifications",
+                "Desktop notifications",
+                "Show a Windows notification when a chat or Mote reply finishes in the background. Clicking it opens that chat.",
+                "notifications",
+                self.prefs.notifications,
                 cx,
             ));
         let model_card = settings_card(&p).child(self.setting_row(

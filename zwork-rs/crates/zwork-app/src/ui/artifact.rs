@@ -822,6 +822,76 @@ fn building_code_preview(content: &str, language: &str, p: &Palette) -> AnyEleme
         .into_any_element()
 }
 
+/// Snaps a partial snapshot cut to a line boundary where possible so a live
+/// preview never ends mid-tag or mid-CSS token (a huge single line keeps the
+/// raw character cut).
+fn building_snapshot_cut(content: &str, snapshot_chars: usize) -> usize {
+    let raw = content
+        .char_indices()
+        .nth(snapshot_chars)
+        .map(|(i, _)| i)
+        .unwrap_or(content.len());
+    if let Some(nl) = content[..raw].rfind('\n') {
+        let line_cut = nl + 1;
+        if line_cut >= raw.saturating_sub(240) {
+            return line_cut;
+        }
+    }
+    raw
+}
+
+/// Whether a partial HTML/SVG snapshot can paint real content. A prefix that
+/// is still inside `<style>`/`<script>` swallows the rest of the document, and
+/// a page with no body content yet renders empty — both leave the live card
+/// looking blank when the WebView covers the streaming source preview. In
+/// those cases the snapshot is skipped and the source preview stays visible.
+fn partial_snapshot_is_renderable(snapshot: &str, kind: ArtifactKind) -> bool {
+    let lower = snapshot.to_ascii_lowercase();
+    match kind {
+        ArtifactKind::Svg => {
+            if !lower.contains("<svg") {
+                return false;
+            }
+        }
+        ArtifactKind::Web => {
+            if lower.contains("<html") || lower.contains("<!doctype") {
+                let Some(body_at) = lower.find("<body") else {
+                    return false;
+                };
+                let Some(gt) = lower[body_at..].find('>') else {
+                    return false;
+                };
+                let mut rest = lower[body_at + gt + 1..].trim();
+                loop {
+                    let next = rest
+                        .trim_end_matches("</html>")
+                        .trim_end_matches("</body>")
+                        .trim();
+                    if next.len() == rest.len() {
+                        break;
+                    }
+                    rest = next;
+                }
+                if rest.is_empty() {
+                    return false;
+                }
+            }
+        }
+        _ => return false,
+    }
+    if let Some(style_at) = lower.rfind("<style") {
+        if !lower[style_at..].contains("</style") {
+            return false;
+        }
+    }
+    if let Some(script_at) = lower.rfind("<script") {
+        if !lower[script_at..].contains("</script") {
+            return false;
+        }
+    }
+    true
+}
+
 /// Writes a throttled partial snapshot of a streaming HTML/SVG artifact to the
 /// cache dir and returns its file URL. Reloads only every ~400 chars so the
 /// embedded live preview fills in progressively without per-token churn.
@@ -843,19 +913,22 @@ fn building_webview_url(root: &Root, key: &str, draft: &ArtifactBuildDraft, kind
     if snapshot_chars == 0 {
         return None;
     }
-    let cut_byte = content
-        .char_indices()
-        .nth(snapshot_chars)
-        .map(|(i, _)| i)
-        .unwrap_or(content.len());
-    let snapshot = &content[..cut_byte];
     let cache_dir = root.artifact_cache_dir();
     let id = stable_hash(key);
     let path = cache_dir.join(format!("build_{id:016x}.html"));
-    let needs_write = {
-        let written = root.artifact_build_written.borrow();
-        written.get(key).copied() != Some(snapshot_chars) || !path.exists()
-    };
+    let url_for = |chars: usize| format!("{}?v={}", file_url(&path), chars);
+    let written_before = root.artifact_build_written.borrow().get(key).copied();
+
+    let cut_byte = building_snapshot_cut(content, snapshot_chars);
+    let snapshot = &content[..cut_byte];
+    // Not renderable yet (still in <head>/<style>/<script>, or no body
+    // content): keep the last good snapshot on screen, or no WebView at all so
+    // the native streaming source preview shows instead of a blank card.
+    if !partial_snapshot_is_renderable(snapshot, kind) {
+        return written_before.filter(|_| path.exists()).map(url_for);
+    }
+
+    let needs_write = written_before != Some(snapshot_chars) || !path.exists();
     if needs_write {
         std::fs::create_dir_all(&cache_dir).ok()?;
         let partial = Artifact {
@@ -868,7 +941,7 @@ fn building_webview_url(root: &Root, key: &str, draft: &ArtifactBuildDraft, kind
         std::fs::write(&path, html_document(&partial)).ok()?;
         root.artifact_build_written.borrow_mut().insert(key.to_string(), snapshot_chars);
     }
-    Some(format!("{}?v={}", file_url(&path), snapshot_chars))
+    Some(url_for(snapshot_chars))
 }
 
 /// Live-building card shown in place of the thinking placeholder while a
@@ -1160,6 +1233,16 @@ impl Root {
         }
         if artifact.kind.opens_in_browser() {
             self.ensure_artifact_preview(&key, &artifact);
+        }
+        // Opened from the Motes page (which renders replies with the same
+        // inline previews): bring up the Chat view so the side panel that
+        // shows the artifact is visible. Synthetic keys from job updates
+        // aren't real chats, so they stay in place.
+        if self.view != crate::app::View::Chat && self.chats.contains_key(chat_key) {
+            self.view = crate::app::View::Chat;
+            self.active_chat_id = Some(chat_key.to_string());
+            self.mote_profile_open = false;
+            self.mote_menu_open = false;
         }
         cx.notify();
     }
@@ -3045,6 +3128,9 @@ pub(crate) const ARTIFACT_THEME_CSS: &str = r#"
 }
 html{background-color:var(--zwork-bg);}
 body{margin:0;background-color:var(--zwork-bg);color:var(--zwork-ink);}
+/* Artifacts scroll with the wheel/touch but never show a browser scrollbar. */
+*{scrollbar-width:none !important;-ms-overflow-style:none !important;}
+*::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}
 "#;
 
 fn theme_prelude() -> String {
@@ -3271,4 +3357,96 @@ fn open_artifact_file(artifact: &Artifact, cache_dir: &Path) -> Result<(), Strin
     let path = cache_dir.join(format!("open_{id:016x}.html"));
     std::fs::write(&path, html_document(artifact)).map_err(|e| format!("couldn't write the preview page: {e}"))?;
     open_url(&file_url(&path))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod building_snapshot_tests {
+    use super::{building_snapshot_cut, partial_snapshot_is_renderable};
+    use crate::artifacts::ArtifactKind;
+
+    const PAGE: &str = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Hours worked per day</title>\n<style>\n  html, body { margin: 0; background: #161618; }\n  body { font-family: system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif; color: #ececea; font-size: 13px; }\n  .wrap { max-width: 720px; margin: 0 auto; padding: 22px 20px 26px; }\n  h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; margin: 0 0 4px; }\n  .controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-bottom: 18px; }\n  .chip { border: 1px solid #2d2d31; background: #1f1f22; color: #d5d5d3; padding: 5px 11px; border-radius: 999px; }\n  .rows { display: flex; flex-direction: column; gap: 10px; }\n  .row { display: grid; grid-template-columns: 128px 1fr 84px; align-items: center; gap: 12px; }\n  .track { height: 24px; border-radius: 7px; background: #242428; overflow: hidden; }\n  .bar { height: 100%; border-radius: 7px; transition: width .7s cubic-bezier(.2,.7,.2,1); }\n</style>\n</head>\n<body>\n<div class=\"wrap\">\n  <h1>Hours worked per day</h1>\n  <p class=\"sub\">Sample data for illustration.</p>\n</div>\n<script>\n  const data = [8, 7.5, 9];\n</script>\n</body>\n</html>\n";
+
+    #[test]
+    fn mid_style_and_head_prefixes_are_not_renderable() {
+        let k = ArtifactKind::Web;
+        // Still inside <head>/<style>: an unclosed <style> swallows the rest.
+        assert!(!partial_snapshot_is_renderable("<!DOCTYPE html>\n<html><head><style>\n  body {", k));
+        assert!(!partial_snapshot_is_renderable("<html><head><style>body{color:red}", k));
+        // Style closed but the <body> tag hasn't arrived yet.
+        assert!(!partial_snapshot_is_renderable("<html><head><style>body{}</style></head>\n", k));
+        // <body> opened but nothing inside yet.
+        assert!(!partial_snapshot_is_renderable("<html><head></head><body>\n  ", k));
+        assert!(!partial_snapshot_is_renderable("<html><body></body></html>", k));
+    }
+
+    #[test]
+    fn body_content_is_renderable_and_open_scripts_still_gate() {
+        let k = ArtifactKind::Web;
+        let with_body = "<!DOCTYPE html>\n<html><head><style>body{}</style></head><body><div class=\"wrap\"><h1>Hi</h1></div></body></html>";
+        assert!(partial_snapshot_is_renderable(with_body, k));
+        // Body content present, but a <script> is mid-stream.
+        assert!(!partial_snapshot_is_renderable(
+            "<html><head><style>body{}</style></head><body><div id=\"app\"></div><script>const x = 1;",
+            k
+        ));
+        assert!(partial_snapshot_is_renderable(
+            "<html><head><style>body{}</style></head><body><div id=\"app\"></div><script>const x = 1;</script></body></html>",
+            k
+        ));
+        // Fragment pages (wrapped in a body by html_document) render as they stream.
+        assert!(partial_snapshot_is_renderable("<section><h1>Plans</h1><p>Simple pricing</p></section>", k));
+        assert!(!partial_snapshot_is_renderable("<section><style>.x{", k));
+    }
+
+    #[test]
+    fn svg_prefixes_need_svg_and_closed_style() {
+        assert!(!partial_snapshot_is_renderable("<div>not svg yet</div>", ArtifactKind::Svg));
+        assert!(partial_snapshot_is_renderable("<svg viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"/>", ArtifactKind::Svg));
+        assert!(!partial_snapshot_is_renderable("<svg><style>.a{fill:red}", ArtifactKind::Svg));
+    }
+
+    #[test]
+    fn snapshot_cut_prefers_line_boundaries() {
+        let content = "line one is here\nline two is here\nline three is here\n";
+        let cut = building_snapshot_cut(content, 20);
+        assert_eq!(&content[..cut], "line one is here\n");
+        assert!(content.is_char_boundary(cut));
+        // A giant single line falls back to the raw character cut.
+        let long = "x".repeat(500);
+        assert_eq!(building_snapshot_cut(&long, 400), 400);
+    }
+
+    #[test]
+    fn progressive_prefixes_of_a_real_page_only_become_renderable_with_body() {
+        let k = ArtifactKind::Web;
+        let total = PAGE.chars().count();
+        let mut seen_mid_style = false;
+        let mut first_renderable: Option<usize> = None;
+        let mut n = 400usize;
+        loop {
+            let cut = if n >= total { total } else { building_snapshot_cut(PAGE, n) };
+            let snap = &PAGE[..cut];
+            if !seen_mid_style && n < total && !partial_snapshot_is_renderable(snap, k) {
+                assert!(
+                    !snap.contains("<h1>"),
+                    "early snapshots are still inside the head/style: {snap}"
+                );
+                seen_mid_style = true;
+            }
+            if partial_snapshot_is_renderable(snap, k) {
+                first_renderable = Some(n);
+                break;
+            }
+            if n >= total {
+                break;
+            }
+            n += 400;
+        }
+        assert!(seen_mid_style, "test page should have mid-style prefixes");
+        let first = first_renderable.expect("page becomes renderable");
+        let cut = if first >= total { total } else { building_snapshot_cut(PAGE, first) };
+        let snap = &PAGE[..cut];
+        assert!(snap.contains("</style>"), "style must be closed: {snap}");
+        assert!(snap.contains("<h1>Hours worked"), "body content must be present: {snap}");
+    }
 }
