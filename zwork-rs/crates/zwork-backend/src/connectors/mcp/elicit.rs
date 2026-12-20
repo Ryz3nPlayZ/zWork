@@ -245,7 +245,10 @@ impl Form {
     fn parse(server: &str, schema: &Value) -> Result<Form, String> {
         let props = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
         if props.len() > 1 {
-            let names: Vec<&str> = props.keys().map(String::as_str).collect();
+            // Sorted: in the zwork-rs workspace GPUI turns on serde_json's
+            // preserve_order, so key order would differ between builds.
+            let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
+            names.sort_unstable();
             return Err(format!(
                 "{server} asked for a form with several fields ({}), which zWork can't show yet",
                 names.join(", ")

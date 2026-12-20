@@ -52,6 +52,9 @@ jobs:
             libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libfontconfig-dev libasound2-dev libvulkan-dev libzstd-dev \
             tesseract-ocr poppler-utils python3-docx python3-openpyxl
+      # python-pptx: the PowerPoint editing tests (office.rs). Ubuntu has no apt package.
+      - name: Install python-pptx
+        run: python3 -m pip install --user --break-system-packages python-pptx
       - name: Build everything
         run: cargo build --workspace --all-targets
       - name: Plumbing check (app calls vs backend routes)
