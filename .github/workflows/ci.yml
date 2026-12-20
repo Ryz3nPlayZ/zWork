@@ -179,6 +179,27 @@ jobs:
         working-directory: ./admin-web
         run: npm run build
 
+  site:
+    # The marketing site prerenders every page at build time; a page that
+    # stops rendering on the server fails here instead of at deploy time.
+    name: Website build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: site/package-lock.json
+      - name: Install dependencies
+        working-directory: ./site
+        run: npm ci
+      - name: Type-check, build and prerender
+        working-directory: ./site
+        run: npm run build
+
   sidecar-tests:
     name: Sidecar Rust Tests
     needs: changes

@@ -14,16 +14,18 @@ import { OpenSourcePage } from "./pages/OpenSource";
 import { DownloadPage } from "./pages/Download";
 import { NotFound } from "./pages/NotFound";
 import { JoinPage } from "./pages/Join";
+import { PAGES } from "./lib/seo";
 
 gsap.registerPlugin(ScrollSmoother, ScrollTrigger);
 
+const page = (page: ComponentType, path: string) => ({ page, title: PAGES[path].title });
 const ROUTES: Record<string, { page: ComponentType; title: string }> = {
-  "/": { page: Home, title: "zWork: your weekly paperwork, done" },
-  "/features": { page: Features, title: "Features · zWork" },
-  "/pricing": { page: PricingPage, title: "Pricing · zWork" },
-  "/open-source": { page: OpenSourcePage, title: "Open source · zWork" },
-  "/download": { page: DownloadPage, title: "Download · zWork" },
-  "/changelog": { page: ChangelogPage, title: "Changelog · zWork" },
+  "/": page(Home, "/"),
+  "/features": page(Features, "/features"),
+  "/pricing": page(PricingPage, "/pricing"),
+  "/open-source": page(OpenSourcePage, "/open-source"),
+  "/download": page(DownloadPage, "/download"),
+  "/changelog": page(ChangelogPage, "/changelog"),
 };
 const NOT_FOUND = { page: NotFound, title: "Not found · zWork" };
 const JOIN = { page: JoinPage, title: "Join a group chat · zWork" };
@@ -38,7 +40,8 @@ export default function App() {
   const Page = route.page;
   // Every ScrollTrigger must be created after the smoother, so the page only
   // renders once it exists. Child layout effects run before this one.
-  const [ready, setReady] = useState(false);
+  // The build-time prerender renders the page straight away; the browser waits for the smoother.
+  const [ready, setReady] = useState(() => typeof window === "undefined");
 
   useLayoutEffect(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
