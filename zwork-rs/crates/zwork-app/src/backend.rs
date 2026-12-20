@@ -85,8 +85,14 @@ pub struct Backend {
 
 impl Backend {
     /// Creates the manager and starts the supervisor loop on the current tokio runtime.
+    /// Port comes from `ZWORK_PORT` when set (tests and QA use 8799 so they
+    /// never touch the owner's running app on 8787).
     pub fn start() -> Self {
-        Self::start_on_port(DEFAULT_PORT)
+        let port = std::env::var("ZWORK_PORT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_PORT);
+        Self::start_on_port(port)
     }
 
     pub fn start_on_port(port: u16) -> Self {
@@ -306,13 +312,11 @@ async fn kill_stale_on_port(port: u16) {
 /// Sleeps for `delay`, returning false if shutdown was requested meanwhile.
 async fn sleep_or_cmd(rx: &mut mpsc::UnboundedReceiver<Cmd>, delay: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + delay;
-    loop {
-        tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => return true,
-            cmd = rx.recv() => match cmd {
-                Some(Cmd::Shutdown) | None => return false,
-                Some(Cmd::Restart) => return true,
-            }
+    tokio::select! {
+        _ = tokio::time::sleep_until(deadline) => true,
+        cmd = rx.recv() => match cmd {
+            Some(Cmd::Shutdown) | None => false,
+            Some(Cmd::Restart) => true,
         }
     }
 }

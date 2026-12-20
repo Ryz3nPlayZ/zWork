@@ -1,0 +1,75 @@
+name: Native app (zwork-rs)
+
+# Checks for the GPUI port in zwork-rs/. Runs on every push to the gpui
+# branch and on pull requests into it, only when zwork-rs/ (or this file)
+# changed.
+#
+#   Linux:   build, tests, clippy, and the plumbing check (every call the
+#            app makes reaches a real backend route).
+#   Windows: build, because the port is Windows-first.
+
+on:
+  push:
+    branches: [gpui]
+    paths: ["zwork-rs/**", ".github/workflows/zwork-rs.yml"]
+  pull_request:
+    branches: [gpui]
+    paths: ["zwork-rs/**", ".github/workflows/zwork-rs.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: zwork-rs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: zwork-rs
+
+jobs:
+  linux:
+    name: Linux build, tests, plumbing
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zwork-rs
+      - name: Install system libraries (GPUI, audio)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libasound2-dev libvulkan-dev libzstd-dev \
+            tesseract-ocr poppler-utils python3-docx python3-openpyxl
+      - name: Build everything
+        run: cargo build --workspace --all-targets
+      - name: Plumbing check (app calls vs backend routes)
+        run: python3 scripts/plumbing-check.py --list
+      - name: Clippy (errors only for now)
+        run: cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness
+      - name: Tests
+        run: cargo test --workspace --no-fail-fast
+
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zwork-rs
+      - name: Build app and backend
+        run: cargo build -p zwork-app -p rwork-backend

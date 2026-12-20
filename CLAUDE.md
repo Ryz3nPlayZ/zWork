@@ -20,6 +20,7 @@ agents and merges), read `docs/COORDINATOR.md` before anything else.
 | `app/src/lib/themes/` | Color schemes (Parchment is the default) |
 | `sidecar-rust/` | Local backend `rwork-backend`: agent loop, tools, SSE chat on `/api/chat/stream` |
 | `cloud-src/`, `admin-web/` | Cloud API and admin dashboard |
+| `zwork-rs/` | Native GPUI port (on the `gpui` branch). QA it with the `zwork-native-verify` skill, not Playwright |
 | `design.md` | The locked design system. Read it before any UI change |
 | `docs/` | Architecture, codemaps, QA checklist (`docs/QA-CHECKLIST.md`), testing (`docs/TESTING.md`) |
 
