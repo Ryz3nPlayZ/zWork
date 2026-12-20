@@ -59,8 +59,8 @@ function page({ path, title, description, body = "", jsonld = [] }) {
   const html = template
     .replace(/\s*<title>[^<]*<\/title>/, "")
     .replace(/\s*<meta (name="(description|twitter:[^"]+)"|property="og:[^"]+")[^>]*>/g, "")
-    .replace("</head>", `  ${tags.join("\n    ")}\n  </head>`)
-    .replace('<div id="root"></div>', `<div id="root">${body}</div>`);
+    .replace("</head>", () => `  ${tags.join("\n    ")}\n  </head>`)
+    .replace('<div id="root"></div>', () => `<div id="root">${body}</div>`);
   if (!html.includes(`<div id="root">${body}`)) throw new Error("index.html has no empty #root to fill");
   return html;
 }
@@ -71,7 +71,7 @@ for (const [path, meta] of Object.entries(PAGES)) {
   if (!/<h1[\s>]/.test(body)) throw new Error(`${path} rendered without an <h1>`);
   writeFileSync(new URL(file(path), dist), page({ path, ...meta, body, jsonld: EXTRA[path] ?? [] }));
 }
-// Vercel serves 404.html with a 404 status; invite links get the plain app shell (vercel.json).
+// Vercel serves 404.html with a 404 status; invite links (/join/<code>) get the plain app shell (vercel.json).
 writeFileSync(new URL("404.html", dist), page({ path: null, title: "Not found · zWork", description: PAGES["/"].description, body: render("/404") }));
 writeFileSync(new URL("join.html", dist), page({ path: null, title: "Join a group chat · zWork", description: "Open a zWork group chat invite." }));
 

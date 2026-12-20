@@ -3,7 +3,7 @@ import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "reac
 /**
  * A few pages don't need a routing library: the path lives in the History
  * API, components subscribe to it, and <Link> turns same-origin clicks into
- * pushState calls. Vercel rewrites every path to index.html (vercel.json).
+ * pushState calls. Each page is prerendered to its own HTML file (scripts/prerender.mjs).
  */
 
 const listeners = new Set<() => void>();

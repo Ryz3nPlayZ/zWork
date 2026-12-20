@@ -1,4 +1,5 @@
 {
   "cleanUrls": true,
-  "rewrites": [{ "source": "/join/:code", "destination": "/join.html" }]
+  "trailingSlash": false,
+  "rewrites": [{ "source": "/join/:code", "destination": "/join" }]
 }

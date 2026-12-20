@@ -97,6 +97,7 @@ export function Preloader() {
       ref={root}
       className="fixed inset-0 z-[80] flex items-center justify-center overflow-hidden bg-ink text-paper will-change-transform"
       role="presentation"
+      data-preloader
     >
       <div className="pl-lockup flex items-center gap-[0.22em] text-[68px] sm:text-[112px] lg:text-[136px]">
         <span className="pl-logo block scale-0 will-change-transform">
