@@ -1,0 +1,5 @@
+# Search engines and AI assistants are welcome to read and cite every page.
+User-agent: *
+Allow: /
+
+Sitemap: https://tryzwork.app/sitemap.xml

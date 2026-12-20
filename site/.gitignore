@@ -3,3 +3,4 @@ dist
 .vercel
 *.tsbuildinfo
 .env*
+dist-ssr

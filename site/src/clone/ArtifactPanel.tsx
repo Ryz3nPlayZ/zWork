@@ -30,7 +30,7 @@ function Report({ progress }: { progress: number }) {
   const shown = Math.round(progress * (Q3_ROWS.length + 3));
   return (
     <div className="px-10 pb-10 pt-12">
-      <h1 className="border-b border-line pb-3 text-[24px] font-semibold tracking-tight text-ink">Q3 2026 Spending Report</h1>
+      <p className="border-b border-line pb-3 text-[24px] font-semibold tracking-tight text-ink">Q3 2026 Spending Report</p>
       {shown > 0 && (
         <p className="mt-4 border-b border-line pb-5 text-[14.5px] leading-[27px] text-ink">
           <strong className="font-semibold">Period:</strong> July 1 – September 30, 2026 · <strong className="font-semibold">Total spend:</strong>{" "}
