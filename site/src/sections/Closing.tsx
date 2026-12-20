@@ -475,6 +475,7 @@ export function Footer() {
         ["Open source", "/open-source"],
         ["Download", "/download"],
         ["Changelog", "/changelog"],
+        ["Guides", "/guides"],
         ["Try in browser", DEMO_URL],
       ],
     ],

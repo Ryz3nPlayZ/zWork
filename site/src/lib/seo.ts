@@ -32,4 +32,9 @@ export const PAGES: Record<string, { title: string; description: string }> = {
     title: "zWork changelog: what's new in each release",
     description: "Every zWork update in plain words: new features, improvements and fixes for each release of the desktop app.",
   },
+  "/guides": {
+    title: "Guides: weekly reports, spreadsheets and emails, step by step · zWork",
+    description:
+      "How to turn bank exports into expense reports, PDF invoices into spreadsheets, chase unpaid invoices and automate weekly reports, by hand or with zWork, plus honest comparisons with other AI assistants.",
+  },
 };
