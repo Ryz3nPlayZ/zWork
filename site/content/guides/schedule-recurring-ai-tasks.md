@@ -49,7 +49,7 @@ Fix the instruction rather than the output. When the first run is right, the sch
 
 ## Keep a brake on
 
-An assistant that can send email and delete files needs one. zWork stops and asks before it sends, edits or deletes anything by default, and each scheduled run's steps are shown, so you can see what it read and what it changed. You can loosen that per chat once you trust a job. For anything that goes to clients or touches money, keep sending behind your approval.
+An assistant that can send email and delete files needs one. zWork stops and asks before it sends, edits or deletes anything by default, and each scheduled run's steps are shown, so you can see what it read and what it changed. You can loosen that from the chat box once you trust a job. For anything that goes to clients or touches money, keep sending behind your approval.
 
 ## FAQ
 

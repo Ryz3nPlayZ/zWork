@@ -3,7 +3,7 @@ title: How to chase unpaid invoices, with payment reminder email templates
 description: A simple schedule for chasing overdue invoices, three payment reminder emails you can copy, and how to keep track of who has paid, by hand or with an AI assistant that drafts the reminders for you to approve.
 kind: guide
 updated: 2026-12-20
-answer: Send a friendly reminder a few days before or on the due date, a firmer one about a week after, and a final notice around two to four weeks after, each with the invoice number, amount, due date and a way to pay. Keep one list of open invoices so you know who to chase. An AI assistant like zWork can read that list every week, draft the right reminder for each overdue invoice, and wait for your OK before anything is sent.
+answer: Send an optional friendly note a few days before the due date, a polite reminder one to three days after it, a firmer one at about a week to ten days overdue, and a final notice at three to four weeks, each with the invoice number, amount, due date and a way to pay. Keep one list of open invoices so you know who to chase. An AI assistant like zWork can read that list every week, draft the right reminder for each overdue invoice, and wait for your OK before anything is sent.
 ---
 
 Late payment is usually not malice. Invoices get lost in inboxes, sit in someone's approval queue or wait for a payment run. A clear, polite reminder sent on a predictable schedule fixes most of it. The hard part is doing it consistently when you have other work.
@@ -73,7 +73,7 @@ Only mention late fees or collections if your contract or terms allow them, and 
 
 ## Keep one list of open invoices
 
-Chasing works when you know, at a glance, what's open. A simple sheet is enough: client, invoice number, issue date, due date, amount, status, last reminder sent. Add a column for days overdue with `=MAX(0, TODAY()-[@[Due date]])` and sort by it every Monday. Your accounting software may already have an aged receivables report that gives you the same list.
+Chasing works when you know, at a glance, what's open. A simple sheet is enough: client, invoice number, issue date, due date, amount, status, last reminder sent. Add a column for days overdue with `=IF([@Status]="Paid", 0, MAX(0, TODAY()-[@[Due date]]))` (format the column as Number) and sort by it every Monday. Your accounting software may already have an aged receivables report that gives you the same list.
 
 ## Automating reminders
 

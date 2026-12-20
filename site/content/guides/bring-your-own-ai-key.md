@@ -49,7 +49,7 @@ What that means in practice:
 
 ## Using your own key with zWork
 
-[zWork](/) is free to use with your own key, with every tool, skill and connector included and no message limits beyond your provider's. Add a key from Anthropic, OpenAI, Google, DeepSeek or OpenRouter in settings, use your Claude login, or point zWork at a local model. You can also skip keys entirely and use zWork's hosted models, free from a shared pool or with more capacity on [Pro and Max](/pricing).
+[zWork](/) is free to use with your own key, with every tool, skill and connector included and no message limits beyond your provider's. Add a key from Anthropic, OpenAI, Google, DeepSeek or OpenRouter in settings, reuse the Anthropic key Claude Code already has on your computer, or point zWork at a local model. You can also skip keys entirely and use zWork's hosted models, free from a shared pool or with more capacity on [Pro and Max](/pricing).
 
 Your files stay on your computer either way; see [using AI on your files without uploading them](/guides/ai-on-your-files-without-uploading) for what's sent where.
 
@@ -61,7 +61,7 @@ For many people, yes, especially with mid-sized models and moderate use. For hea
 
 ### Can I use my ChatGPT Plus or Claude Pro subscription as an API key?
 
-No. Consumer subscriptions and API accounts are billed separately. Some apps, including zWork, can sign in with a Claude account instead of a key; check what each app supports.
+No. Consumer subscriptions and API accounts are billed separately. zWork can reuse an API key already set up for Claude Code on your computer, but not a Pro or Max subscription.
 
 ### What happens if my key runs out of credit?
 

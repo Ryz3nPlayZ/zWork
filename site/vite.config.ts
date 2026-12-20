@@ -11,7 +11,7 @@ function guides(): Plugin {
     name: "zwork-guides",
     async transform(src, id) {
       if (!/\/content\/guides\/[^/]+\.md$/.test(id)) return;
-      const fm = src.match(/^---\n([\s\S]*?)\n---\n/);
+      const fm = src.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---\n/);
       if (!fm) this.error(`${id}: no front matter`);
       const meta: Record<string, string> = {};
       for (const line of fm[1].split("\n")) {
@@ -20,7 +20,7 @@ function guides(): Plugin {
       }
       const missing = REQUIRED.filter((k) => !meta[k]);
       if (missing.length) this.error(`${id}: front matter is missing ${missing.join(", ")}`);
-      const body = src.slice(fm[0].length);
+      const body = src.replace(/\r\n/g, "\n").slice(fm[0].length);
       const html = await marked.parse(body);
       // "### question" blocks under "## FAQ" become FAQPage structured data in the prerender.
       const plain = (md: string) => md.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*`]/g, "").replace(/\s+/g, " ").trim();

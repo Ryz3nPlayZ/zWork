@@ -12,11 +12,10 @@ Manus became well known as a "general agent": give it a goal and it plans, brows
 
 | | Manus | zWork |
 |---|---|---|
-| Where the work happens | Mainly a virtual computer in the cloud; its desktop app can also work with local files | Your computer, in your folders |
+| Where the work happens | Mainly a virtual computer in the cloud; its desktop app for Mac and Windows can also work with files on your computer | Your computer, in your folders |
 | Pricing model | Credits used per action; plans add monthly credits that don't roll over | Free with your own key or the shared hosted pool; Pro $12 a month, Max $50, by message allowance |
 | AI models | Chosen by Manus | Your choice: Anthropic, OpenAI, Google, DeepSeek, OpenRouter, local models, or zWork's hosted models |
 | Runs with your computer off | Yes, cloud tasks keep running | No; runs while zWork is open, catches up once on wake |
-| Recurring jobs | Check Manus's current features | Built in: 3 active schedules on Free, unlimited on Pro |
 | Open source | No | Yes, MIT |
 
 ## When Manus is the better choice
@@ -26,7 +25,7 @@ Manus became well known as a "general agent": give it a goal and it plans, brows
 
 ## When zWork is the better choice
 
-- **Predictable cost.** Reviewers of Manus often mention credits running out faster than expected on long tasks. With zWork you either pay a flat monthly plan or [your own provider directly](/guides/bring-your-own-ai-key) at their per-use prices, and you can set a spending limit in your provider's console.
+- **Predictable cost.** Manus charges credits per action, and a [Fast Company review of its desktop app](https://www.fastcompany.com/91515944/manus-ai-cleaned-up-my-computer-for-a-price) found the credits ran out quickly. With zWork you either pay a flat monthly plan or [your own provider directly](/guides/bring-your-own-ai-key) at their per-use prices, and you can set a spending limit in your provider's console.
 - **Files on your computer.** Exports, PDFs and templates are opened where they are, and results are saved as real Excel and Word files in your folders. See [using AI on your files without uploading them](/guides/ai-on-your-files-without-uploading).
 - **The same job every week.** zWork is built around [scheduled jobs](/guides/schedule-recurring-ai-tasks): the monthly expense report, the weekly client update, the Friday invoice reminders.
 - **Control.** zWork asks before it edits, deletes or sends anything by default, shows every step, and its code is [open source](/open-source).

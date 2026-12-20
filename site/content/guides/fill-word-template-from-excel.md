@@ -52,7 +52,7 @@ zWork writes real `.docx` files, one per row, into the folder you name, and show
 
 ### Can I do mail merge with Google Docs and Sheets?
 
-Not natively. Google Workspace add-ons such as mail merge extensions do it, or you can export to Word and Excel.
+Gmail has a mail merge for emails on some Google Workspace plans. For one Google Doc per row there's no built-in option; use an add-on, or export to Word and Excel.
 
 ### How do I merge into a PDF for each person?
 

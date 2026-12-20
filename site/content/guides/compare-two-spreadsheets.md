@@ -42,7 +42,7 @@ If your Excel doesn't have `XLOOKUP`, use `INDEX` and `MATCH` instead: `=INDEX(B
 
 ## Quick visual check: conditional formatting
 
-When two sheets have the same rows in the same order (two versions of one report, say), select the range on the first sheet, choose **Home > Conditional Formatting > New Rule > Use a formula**, and enter `=A2<>Sheet2!A2`. Every changed cell lights up. This only works if no rows were added or removed in between.
+When two sheets have the same rows in the same order (two versions of one report, say), select the range on the first sheet, choose **Home > Conditional Formatting > New Rule > Use a formula**, and enter `=A2<>B!A2`. Every changed cell lights up. This only works if no rows were added or removed in between.
 
 ## Repeatable: Power Query merge
 
@@ -53,7 +53,7 @@ For large files, or a comparison you redo every week, Power Query is sturdier th
 3. Expand the second table's columns. Rows with blanks on one side are missing from that file; add a custom column comparing the value columns to find differences.
 4. **Close & Load**. Next week, replace the source data and click **Refresh**.
 
-Excel also ships an app called Spreadsheet Compare with some Microsoft 365 Apps for enterprise plans on Windows. It compares two workbooks cell by cell, including formulas, which suits checking two versions of the same file rather than reconciling two different exports.
+Office includes an app called Spreadsheet Compare with some Microsoft 365 Apps for enterprise plans on Windows. It compares two workbooks cell by cell, including formulas, which suits checking two versions of the same file rather than reconciling two different exports.
 
 ## Reconciling two exports that don't line up
 
@@ -69,7 +69,7 @@ zWork reads both files where they are, writes the result as a real `.xlsx`, and 
 
 ### What's the fastest way to compare two columns in Excel?
 
-Select both columns, choose **Home > Conditional Formatting > Highlight Cells Rules > Duplicate Values**, and switch the dropdown to **Unique**. Values that appear in only one column are highlighted.
+Select both columns, choose **Home > Conditional Formatting > Highlight Cells Rules > Duplicate Values**, and switch the dropdown to **Unique**. Values that appear only once across both columns are highlighted. A value repeated inside one column but missing from the other isn't marked, so use COUNTIF (step 2) when that matters.
 
 ### How do I compare two sheets with different row orders?
 

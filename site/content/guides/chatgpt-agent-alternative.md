@@ -49,7 +49,7 @@ You can upload files to a chat, and connected apps let ChatGPT reach files in se
 
 ### Can I use OpenAI's models in zWork?
 
-Yes, with your own OpenAI API key, or through zWork's hosted models.
+Yes, with your own OpenAI API key. zWork's hosted models pick the model for you.
 
 ### Is zWork cheaper than ChatGPT Plus?
 

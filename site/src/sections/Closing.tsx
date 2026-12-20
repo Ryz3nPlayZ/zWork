@@ -311,7 +311,7 @@ export const FAQ: [string, string][] = [
   ],
   [
     "Which AI models does it use?",
-    "zWork's hosted models, or your own: Anthropic, OpenAI, Google, DeepSeek, OpenRouter, local models, your Claude login, or any of 200+ providers.",
+    "zWork's hosted models, or your own: Anthropic, OpenAI, Google, DeepSeek, OpenRouter, local models, the Anthropic key Claude Code already uses on your computer, or any of 200+ providers.",
   ],
   [
     "Does it upload my files?",
