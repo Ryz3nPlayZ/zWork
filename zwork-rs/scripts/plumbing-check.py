@@ -116,7 +116,9 @@ def parity():
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             for lit in re.findall(r'[`"\']((?:\$\{[^}]*\})?/api/[^`"\'\s]*)', line):
                 p = norm(lit[lit.index("/api/"):])
-                if p not in ours:
+                # A cut-off literal (`.../gate/${allow ? "approve" : ...`) only fixes a prefix.
+                cut = re.search(r"\$\{[^}]*$", lit) and any(o.startswith(p + "/") for o in ours)
+                if p not in ours and not cut:
                     theirs.setdefault(p, f"app/src/{f.relative_to(web)}:{n}")
     groups = {}
     for p, where in sorted(theirs.items()):

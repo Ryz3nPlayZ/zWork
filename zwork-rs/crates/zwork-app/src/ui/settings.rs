@@ -21,6 +21,7 @@ use crate::ui::widgets::{self, BtnKind};
 
 mod computer;
 mod connectors;
+mod skills;
 
 // ---------------------------------------------------------------------------
 // Settings-local UI state (thread local; no Root fields are added)
@@ -533,6 +534,9 @@ impl Root {
             if tab == SettingsTab::Connectors {
                 this.connectors_open(cx);
             }
+            if tab == SettingsTab::Skills {
+                this.skills_open(cx);
+            }
             cx.notify();
         };
         if active {
@@ -645,6 +649,7 @@ impl Root {
                 "WHAT ZWORK CAN USE",
                 &[
                     (SettingsTab::Connectors, "Connectors", IconName::Component),
+                    (SettingsTab::Skills, "Skills", IconName::WandSparkles),
                     (SettingsTab::Computer, "Computer access", IconName::LayoutDashboard),
                 ],
             ),
@@ -758,6 +763,7 @@ impl Root {
             SettingsTab::Usage => self.settings_usage(cx),
             SettingsTab::Computer => self.settings_computer(cx),
             SettingsTab::Connectors => self.settings_connectors(window, cx),
+            SettingsTab::Skills => self.settings_skills(window, cx),
             SettingsTab::Privacy => self.settings_privacy(cx),
             SettingsTab::Keys => self.settings_keys(),
             SettingsTab::About => self.settings_about(window, cx),

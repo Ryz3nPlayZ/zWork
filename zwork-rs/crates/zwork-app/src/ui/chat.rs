@@ -1063,6 +1063,9 @@ impl Root {
             cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                 this.chat_versions_open = !this.chat_versions_open;
                 this.chat_export_open = false;
+                if this.chat_versions_open {
+                    this.chat_branches_load(cx);
+                }
                 cx.notify();
             }),
             div()
@@ -1076,32 +1079,105 @@ impl Root {
         );
         let mut versions_wrap = div().relative().flex().flex_none().child(versions_btn);
         if versions_open {
+            let note = |text: String| {
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .line_height(px(19.5))
+                    .text_color(p.ink_muted)
+                    .whitespace_normal()
+                    .child(text)
+                    .into_any_element()
+            };
+            let rows: Vec<AnyElement> = match &self.chat_branches {
+                None => vec![note("Loading…".into())],
+                Some((_, Err(e))) => vec![note(e.clone())],
+                Some((_, Ok(list))) if list.is_empty() => vec![note(
+                    "Nothing here yet. When you edit a message you already sent, the replies that came after it are kept here so you can bring them back.".into(),
+                )],
+                Some((_, Ok(list))) => list
+                    .iter()
+                    .rev()
+                    .map(|b| {
+                        let id = b.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                        let n = b.get("message_count").and_then(Value::as_u64).unwrap_or(0);
+                        let preview = b.get("preview").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).unwrap_or("(empty)");
+                        let when = b
+                            .get("created_at")
+                            .and_then(Value::as_i64)
+                            .and_then(chrono::DateTime::from_timestamp_millis)
+                            .map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %-I:%M %p").to_string())
+                            .unwrap_or_default();
+                        let restore_id = id.clone();
+                        let delete_id = id.clone();
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .w_full()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("chat_branch_{id}")))
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(1.))
+                                    .rounded(px(8.))
+                                    .px(px(10.))
+                                    .py(px(6.))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.overlay_hover))
+                                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                        this.chat_branch_action(restore_id.clone(), true, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(p.ink)
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .overflow_hidden()
+                                            .child(format!("{n} message{} — {preview}", if n == 1 { "" } else { "s" })),
+                                    )
+                                    .child(div().text_size(px(11.)).text_color(p.ink_faint).child(when)),
+                            )
+                            .children(crate::ui::views::confirm_action_button(
+                                format!("chat_branch_del_{id}"),
+                                format!("chat_branch_del:{id}"),
+                                "Delete",
+                                "Yes, delete",
+                                p,
+                                cx,
+                                move |this, _w, cx| this.chat_branch_action(delete_id.clone(), false, cx),
+                            ))
+                            .into_any_element()
+                    })
+                    .collect(),
+            };
             let panel = div()
+                .id("chat_versions_panel")
                 .flex()
                 .flex_col()
-                .w(px(280.))
+                .w(px(320.))
+                .max_h(px(360.))
+                .overflow_y_scroll()
                 .p(px(4.))
                 .rounded(px(12.))
                 .border_1()
                 .border_color(p.line)
                 .bg(p.paper_raised)
                 .shadow(shadow_pop(p))
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .text_size(px(12.))
-                        .line_height(px(19.5))
-                        .text_color(p.ink_muted)
-                        .whitespace_normal()
-                        .child("Nothing here yet. When you edit a message you already sent, the replies that came after it are kept here so you can bring them back."),
-                );
+                .on_mouse_down(MouseButton::Left, swallow_mouse_down)
+                .children(rows);
             versions_wrap = versions_wrap.child(
                 div().absolute().top(relative(1.0)).mt(px(4.)).right(px(0.)).child(
                     panel.with_animation(
                         "chat_versions_panel_in",
                         Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()),
-                        |d: Div, t| d.opacity(t).relative().top(px(2.0 * (1.0 - t))),
+                        |d: Stateful<Div>, t| d.opacity(t).relative().top(px(2.0 * (1.0 - t))),
                     ),
                 ),
             );
@@ -3820,7 +3896,40 @@ impl Root {
                 .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _ev: &MouseUpEvent, _w, cx| this.end_press("stop", cx)))
                 .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.stop_stream(cx)))
                 .child(widgets::icon(IconName::Square, p.ink, 12.));
-            fixed_box(32.0, pressable_circle("composer_stop_press", pressed("stop"), 32.0, stop_visual)).into_any_element()
+            let stop = fixed_box(32.0, pressable_circle("composer_stop_press", pressed("stop"), 32.0, stop_visual));
+            // With text typed, offer to hold it until this reply ends (Enter
+            // still sends it into the running reply now).
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .when(has_text, |d| {
+                    d.child(
+                        div()
+                            .id("composer_follow_up")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(32.))
+                            .px(px(12.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(p.line)
+                            .bg(p.paper_sunken)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .active(move |s| s.opacity(0.8))
+                            .hover(move |s| s.bg(p.overlay_hover))
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| this.queue_follow_up(window, cx)))
+                            .child("After this"),
+                    )
+                })
+                .child(stop)
+                .into_any_element()
         } else {
             let bg: Hsla = if has_text { p.ink.into() } else { with_alpha(p.ink, 0.07) };
             let fg: Rgba = if has_text { p.paper } else { p.ink_faint };
