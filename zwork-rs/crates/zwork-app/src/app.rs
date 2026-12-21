@@ -115,6 +115,10 @@ pub enum AppEvent {
     MoteResendText(String),
     /// A steer in a regular chat couldn't attach: restore the composer text.
     ComposerRestore(String),
+    /// A picked file was read; its chip shows while the upload runs.
+    AttachAdded(crate::attach::Attachment),
+    /// The backend saved the file (`Ok(path)`) or the upload failed.
+    AttachUploaded { id: String, result: Result<String, String> },
     /// A party create/update request finished (payload or error text).
     PartySaved(Result<Value, String>),
     /// A party delete request finished; reload the Motes payload either way.
@@ -487,6 +491,8 @@ pub struct Root {
     pub mote_session: Option<String>,
     /// Mote for the message being sent right now (from the Motes page).
     pub pending_mote_id: Option<String>,
+    /// Files attached to the message being written.
+    pub attachments: Vec<crate::attach::Attachment>,
     /// iMessage-like "Edit mote" sheet on the Motes page.
     pub mote_profile_open: bool,
     /// Scroll state for the Motes conversation thread.
@@ -840,6 +846,7 @@ impl Root {
             mote_error: None,
             mote_session: None,
             pending_mote_id: None,
+            attachments: Vec::new(),
             mote_profile_open: false,
             mote_thread_scroll: ScrollHandle::default(),
             mote_fresh_chat: false,
@@ -1783,6 +1790,24 @@ impl Root {
                     self.mote_resend_text = Some(text);
                 }
                 self.toast("The reply just finished. Press send to deliver that message.");
+                cx.notify();
+            }
+            AppEvent::AttachAdded(a) => {
+                self.attachments.push(a);
+                cx.notify();
+            }
+            AppEvent::AttachUploaded { id, result } => {
+                match result {
+                    Ok(path) => {
+                        if let Some(a) = self.attachments.iter_mut().find(|a| a.id == id) {
+                            a.path = Some(path);
+                        }
+                    }
+                    Err(msg) => {
+                        self.attachments.retain(|a| a.id != id);
+                        self.toast(&msg);
+                    }
+                }
                 cx.notify();
             }
             AppEvent::ComposerRestore(text) => {
@@ -3872,7 +3897,12 @@ impl Root {
 
     pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx).trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        if self.attachments.iter().any(|a| a.path.is_none()) {
+            self.toast("Still uploading your file. Try again in a second.");
+            cx.notify();
             return;
         }
         // Sending while dictating ends listening/transcription first.
@@ -3901,6 +3931,11 @@ impl Root {
             .map(|k| self.resolve_chat_key(k))
             .filter(|k| self.streaming_keys.contains(k));
         if let Some(sk) = stream_key {
+            if !self.attachments.is_empty() {
+                self.toast("Files can go with your next message, once this reply is done.");
+                cx.notify();
+                return;
+            }
             let server_id = self
                 .chats
                 .get(&sk)
@@ -3946,6 +3981,8 @@ impl Root {
         if self.screen != Screen::Main {
             return;
         }
+        let atts = std::mem::take(&mut self.attachments);
+        let shown = crate::attach::with_names(&text, &atts);
         // First message from the landing: let it collapse before revealing the chat.
         let from_landing = self.view == View::Chat && self.shows_landing();
         // Clear the composer.
@@ -3968,9 +4005,9 @@ impl Root {
                         id
                     } else {
                         let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-                        let title = title_from_message(&text);
+                        let title = title_from_message(&shown);
                         let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
-                        c.push_user_message(&text);
+                        c.push_user_message(&shown);
                         c.push_assistant_placeholder();
                         c.messages.first_mut().map(|m| m.created_at);
                         self.chats.insert(new_key.clone(), c);
@@ -3978,13 +4015,13 @@ impl Root {
                         new_key
                     }
                 } else {
-                    self.create_temp_chat(&text, &mut Vec::new())
+                    self.create_temp_chat(&shown, &mut Vec::new())
                 }
             } else {
                 let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-                let title = title_from_message(&text);
+                let title = title_from_message(&shown);
                 let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
-                c.push_user_message(&text);
+                c.push_user_message(&shown);
                 c.push_assistant_placeholder();
                 self.chats.insert(new_key.clone(), c);
                 self.active_chat_id = Some(new_key.clone());
@@ -4003,7 +4040,7 @@ impl Root {
                 .last()
                 .is_some_and(|m| m.role == crate::model::Role::Assistant && m.streaming && m.text.is_empty() && chat.streaming);
             if !already_added {
-                chat.push_user_message(&text);
+                chat.push_user_message(&shown);
                 chat.push_assistant_placeholder();
             }
             chat.error = None;
@@ -4061,11 +4098,14 @@ impl Root {
             "web_search_enabled": self.prefs.web_search,
             "effort": self.prefs.effort.clone(),
         });
+        if !atts.is_empty() {
+            body["attachments"] = json!(crate::attach::send_list(&atts));
+        }
         if let Some(id) = chat_server_id {
             body["chat_id"] = json!(id);
         }
         if is_new_chat {
-            body["new_chat_title"] = json!(title_from_message(&text));
+            body["new_chat_title"] = json!(title_from_message(&shown));
         }
         // A party conversation carries its party id; the sidecar lets each
         // active member (or only those @mentioned) answer in turn. Otherwise a
@@ -4470,6 +4510,43 @@ impl Root {
         // Only delete files we created in app data, never the user's original.
         if name.starts_with("avatar-") {
             let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// Opens the native file picker and attaches what was chosen.
+    pub fn choose_attachments(&mut self, cx: &mut Context<Self>) {
+        let Some(picked) = rfd::FileDialog::new().set_title("Attach files").pick_files() else {
+            return;
+        };
+        self.attach_paths(picked, cx);
+    }
+
+    /// Reads each file, shows its chip, and uploads it through `/api/uploads`.
+    pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, _cx: &mut Context<Self>) {
+        for path in paths {
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            runtime().spawn(async move {
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                let p = path.clone();
+                let id2 = id.clone();
+                let prepared = tokio::task::spawn_blocking(move || crate::attach::prepare(&p, &id2)).await;
+                let (chip, item) = match prepared {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(msg)) => return drop(tx.send(AppEvent::Toast(msg)).await),
+                    Err(_) => return,
+                };
+                let _ = tx.send(AppEvent::AttachAdded(chip)).await;
+                let result = match api.post("/api/uploads", json!({ "files": [item] })).await {
+                    Ok(v) => v
+                        .pointer("/files/0/path")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| "That file couldn't be uploaded.".to_string()),
+                    Err(e) => Err(api_error_text(&e)),
+                };
+                let _ = tx.send(AppEvent::AttachUploaded { id, result }).await;
+            });
         }
     }
 

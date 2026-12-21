@@ -56,7 +56,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Permission gate card (Allow / Deny) | ✅ | `/gate/:gate_id/approve|reject` |
 | Ask-question card (options + free-text via composer) | ✅ | `/answer-question` |
 | Todo panel above composer | ✅ | |
-| Attachments: file picker, paste, drag-drop (`/api/uploads`) | ⬜ | Not wired in GPUI yet |
+| Attachments: file picker, paste, drag-drop (`/api/uploads`) | 🟡 | + opens the native picker, drop onto the composer works, chips are removable, files go in the send body. Not done: paste, editing a sent message's files, files while a reply streams |
 | Edit/regenerate/rewind/fork/branches UI | ⬜ | API methods exist in sidecar |
 | Group chats / Crew members / shared rooms | ⬜ | Sidecar routes exist; UI deferred |
 | Slash templates, dictation mic, Share Window, queue chips (`steer`/`follow-up`/`next-run`) | ⬜ | Queue events are stored but not rendered |
