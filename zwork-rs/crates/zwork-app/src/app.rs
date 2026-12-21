@@ -1334,6 +1334,7 @@ impl Root {
                 self.prefs.save(&self.prefs_path);
                 self.user = None;
                 self.local_mode = false;
+                self.cloud_sync_error = None;
                 self.analytics = Value::Null;
                 self.analytics_loaded = false;
                 self.analytics_failed = false;
@@ -1559,8 +1560,11 @@ impl Root {
                 }
             }
             AppEvent::CloudSyncFailed => {
-                self.cloud_sync_error =
-                    Some("Signed in, but zWork couldn't set up your models. Check your connection and try again.".into());
+                // A late failure after signing out has nothing to retry.
+                if !self.prefs.cloud_token.is_empty() {
+                    self.cloud_sync_error =
+                        Some("Signed in, but zWork couldn't set up your models. Check your connection and try again.".into());
+                }
             }
             AppEvent::Onboarded => {
                 self.prefs.onboarding_done = true;
