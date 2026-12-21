@@ -342,6 +342,8 @@ pub struct Root {
     pub stream_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// Canonical keys of every chat with an in-flight reply right now.
     pub streaming_keys: HashSet<String>,
+    /// Last event number seen per streaming chat, so Retry can re-attach to a run that is still going.
+    pub stream_seq: HashMap<String, i64>,
     pub scroll: ScrollHandle,
     /// Whether the message list should keep auto-scrolling to the bottom as the
     /// reply streams. Cleared when the user scrolls up (so they can read while
@@ -761,6 +763,7 @@ impl Root {
             account_menu_open: false,
             stream_tasks: HashMap::new(),
             streaming_keys: HashSet::new(),
+            stream_seq: HashMap::new(),
             scroll: ScrollHandle::default(),
             stream_follow: true,
             sidebar_scroll: ScrollHandle::default(),
@@ -1343,6 +1346,9 @@ impl Root {
             AppEvent::Stream { key, event } => {
                 let key = self.resolve_chat_key(&key);
                 let ty = s(&event, "type");
+                if let Some(seq) = event.get("seq").and_then(Value::as_i64) {
+                    self.stream_seq.insert(key.clone(), seq);
+                }
                 if ty == "chats_organized" {
                     // The model just moved chats into folders (Projects): show
                     // the Projects tree expanded, and reload chats + projects
@@ -4169,64 +4175,60 @@ impl Root {
         let api = self.api.clone();
         let tx = self.tx.clone();
         let key = chat_key.clone();
-        let handle = runtime().spawn(async move {
-            let mut stream = match api.open_chat_stream(body).await {
-                Ok(stream) => stream,
-                Err(e) => {
-                    let msg = format!("zWork couldn't start this reply: {}", api_error_text(&e));
-                    let _ = tx
-                        .send(AppEvent::Stream {
-                            key: key.clone(),
-                            event: json!({ "type": "error", "text": msg }),
-                        })
-                        .await;
-                    let _ = tx.send(AppEvent::StreamClosed { key, error: Some(msg) }).await;
-                    return;
-                }
-            };
-            let mut saw_terminal = false;
-            let mut saw_error = false;
-            while let Some(event) = stream.next_event().await {
-                let ty = s(&event, "type");
-                if ty == "done" || ty == "end" {
-                    saw_terminal = true;
-                }
-                if ty == "error" {
-                    saw_error = true;
-                }
-                if tx
-                    .send(AppEvent::Stream {
-                        key: key.clone(),
-                        event,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            let closed_error = if !saw_terminal && !saw_error {
-                let msg = "zWork lost track of this reply. Try again.".to_string();
-                let _ = tx
-                    .send(AppEvent::Stream {
-                        key: key.clone(),
-                        event: json!({ "type": "error", "text": msg }),
-                    })
-                    .await;
-                Some(msg)
-            } else {
-                None
-            };
-            let _ = tx
-                .send(AppEvent::StreamClosed {
-                    key,
-                    error: closed_error,
-                })
-                .await;
-        });
+        self.stream_seq.remove(&chat_key);
+        let handle = runtime().spawn(crate::stream_run::run(api, tx, key, crate::stream_run::Start::Post(body)));
         self.stream_tasks
             .insert(chat_key.clone(), handle.abort_handle());
         cx.notify();
+    }
+
+    /// Retry after a failed reply. If the backend is still running it, pick
+    /// that run back up; otherwise send the message again.
+    pub(crate) fn retry_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        let key = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        let chat_id = key.as_ref().and_then(|k| {
+            self.chats
+                .get(k)
+                .and_then(|c| c.server_id.clone())
+                .or_else(|| (!k.starts_with("tmp_")).then(|| k.clone()))
+        });
+        let (Some(key), Some(chat_id)) = (key, chat_id) else {
+            return self.send_prompt(&text, window, cx);
+        };
+        let after = self.stream_seq.get(&key).copied().unwrap_or(-1);
+        let api = self.api.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let probe = chat_id.clone();
+            let live = runtime()
+                .spawn(async move { crate::stream_run::is_live(&api, &probe, after).await })
+                .await
+                .unwrap_or(false);
+            let _ = this.update_in(cx, |root, window, cx| {
+                if !live {
+                    return root.send_prompt(&text, window, cx);
+                }
+                if let Some(chat) = root.chats.get_mut(&key) {
+                    chat.error = None;
+                    chat.streaming = true;
+                    if let Some(msg) = chat.messages.last_mut().filter(|m| m.role == crate::model::Role::Assistant) {
+                        msg.error = None;
+                        msg.streaming = true;
+                    }
+                }
+                root.streaming_keys.insert(key.clone());
+                root.stream_follow = true;
+                let handle = runtime().spawn(crate::stream_run::run(
+                    root.api.clone(),
+                    root.tx.clone(),
+                    key.clone(),
+                    crate::stream_run::Start::Attach { chat_id, after },
+                ));
+                root.stream_tasks.insert(key, handle.abort_handle());
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn create_temp_chat(&mut self, text: &str, _unused: &mut Vec<()>) -> String {

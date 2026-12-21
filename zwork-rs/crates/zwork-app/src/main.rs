@@ -13,6 +13,7 @@ mod markdown;
 mod model;
 mod prefs;
 mod runtime;
+mod stream_run;
 mod slash;
 mod theme;
 mod ui;

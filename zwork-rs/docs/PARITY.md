@@ -44,7 +44,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Chat history load (`GET /api/chats/:id`), temp chat → server id reconciliation | ✅ | Aliases map keeps the active stream attached |
 | Streaming send (`POST /api/chat/stream` SSE) | ✅ | Full SSE frame parser; `chat`, `delta`, `thinking_*`, `meta`, `status`, `backup_model`, `spend_*`, all tool events, `permission`, `permission_recovery`, `ask_question`, `card`, `todo_update`, `usage`, `compaction`, `queue`, `queued`, `user_message`, `message_ids`, `needs_setup`, `error`, `done`/`end`, `heartbeat`, `run_state` |
 | Stop generation (`POST /api/chats/:id/stop`) + abort task | ✅ | Composer button switches to Stop |
-| Re-attach dropped stream via `/run/live?after=` | ⬜ | Client marks error and offers Retry; backend recovery still saves durable runs |
+| Re-attach dropped stream via `/run/live?after=` | ✅ | A drop re-attaches from the last event seen (no duplicates), up to 5 tries with 1–5 s waits, then shows the error. Retry picks up a run that is still going and only re-sends if it ended. Not yet seen in the window |
 | Retry after error | 🟡 | Retry re-sends last user message |
 | Message rendering: roles, bubbles, copy | ✅ | |
 | Markdown: headings, paragraphs, bold/italic/strike/inline code/links, lists, quotes, rules, GFM tables, fenced code w/ copy | ✅ | `pulldown-cmark` + `StyledText` highlights |
