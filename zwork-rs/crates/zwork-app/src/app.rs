@@ -93,6 +93,7 @@ pub enum AppEvent {
     ChatsList(Vec<Value>),
     ChatDeleted { id: String },
     SettingsUpdated { settings: Result<Value, String>, providers: Result<Value, String>, note: Option<String> },
+    CloudSyncFailed,
     Onboarded,
     Toast(String),
     TodayLoaded(Result<Value, String>),
@@ -548,6 +549,8 @@ pub struct Root {
     pub profile_pending: Option<Value>,
     pub settings_busy: bool,
     pub settings_error: Option<String>,
+    /// Set when sign-in worked but the hosted models could not be set up.
+    pub cloud_sync_error: Option<String>,
     /// Full-screen profile picture crop editor state (set after choosing an image).
     pub avatar_crop: Option<AvatarCropState>,
     pub avatar_zoom_slider: Entity<SliderState>,
@@ -884,6 +887,7 @@ impl Root {
             profile_pending: None,
             settings_busy: false,
             settings_error: None,
+            cloud_sync_error: None,
             avatar_crop: None,
             avatar_zoom_slider,
             toast: None,
@@ -1068,44 +1072,41 @@ impl Root {
     }
 
     /// Push the signed-in cloud session into the local engine settings:
-    /// the router bearer token, base URL, tier, and hosted model lineup.
-    fn spawn_cloud_sync(&self, token: String, tier: String) {
+    /// the router bearer token, base URL, tier, hosted model lineup, and a
+    /// default model if there is none. Failure shows a banner with a retry.
+    fn spawn_cloud_sync(&mut self, token: String, tier: String) {
         if token.trim().is_empty() {
             return;
         }
+        self.cloud_sync_error = None;
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
-            const ROUTER_BASE: &str = "https://api.tryzwork.app/api";
-            let patch = json!({
-                "api_keys": { "zwork_router": token },
-                "provider_config": { "zwork_router": { "base_url": ROUTER_BASE } },
-                "account_tier": tier,
-            });
-            let _ = api.put_settings(patch).await;
-            for (id, name) in [("zwork-auto", "zWork"), ("zwork-free", "zWork free"), ("zwork-apex", "Apex")] {
-                let _ = api
-                    .upsert_custom_model(json!({
-                        "id": id,
-                        "name": name,
-                        "shape": "openai",
-                        "credential": "zwork_router",
-                        "model_id": id,
-                        "base_url_override": ROUTER_BASE,
-                    }))
-                    .await;
-            }
-            let (sets, provs) = tokio::join!(api.settings(), api.providers());
-            if let (Ok(s), Ok(p)) = (sets, provs) {
-                let _ = tx
-                    .send(AppEvent::SettingsUpdated {
-                        settings: Ok(s),
-                        providers: Ok(p),
-                        note: None,
-                    })
-                    .await;
+            match run_cloud_sync(&api, &token, &tier).await {
+                Ok((settings, providers)) => {
+                    let _ = tx
+                        .send(AppEvent::SettingsUpdated { settings: Ok(settings), providers: Ok(providers), note: None })
+                        .await;
+                }
+                Err(_) => {
+                    let _ = tx.send(AppEvent::CloudSyncFailed).await;
+                }
             }
         });
+    }
+
+    /// "Try again" on the cloud setup banner.
+    pub fn retry_cloud_sync(&mut self, cx: &mut Context<Self>) {
+        let tier = self
+            .user
+            .as_ref()
+            .and_then(|u| u.get("tier"))
+            .and_then(Value::as_str)
+            .unwrap_or("free")
+            .to_string();
+        let token = self.prefs.cloud_token.clone();
+        self.spawn_cloud_sync(token, tier);
+        cx.notify();
     }
 
     /// Fetch the signed-in user's cloud plan usage for the Usage page.
@@ -1547,6 +1548,10 @@ impl Root {
                         self.settings_error = Some(e);
                     }
                 }
+            }
+            AppEvent::CloudSyncFailed => {
+                self.cloud_sync_error =
+                    Some("Signed in, but zWork couldn't set up your models. Check your connection and try again.".into());
             }
             AppEvent::Onboarded => {
                 self.prefs.onboarding_done = true;
@@ -5134,6 +5139,76 @@ async fn transcribe_dictation_when_ready(
                 return Err("zWork couldn't turn that into text. Try again.".into());
             }
         }
+    }
+}
+
+const ROUTER_BASE: &str = "https://api.tryzwork.app/api";
+
+/// The hosted lineup, same as the React app's `HOSTED_MODELS`.
+const HOSTED_MODELS: [(&str, &str); 3] = [("zwork-auto", "zWork"), ("zwork-free", "zWork free"), ("zwork-apex", "Apex")];
+
+/// Same default as the React app: "zwork-auto". Only when the user has none,
+/// or it names a model that no longer exists; a model they picked is kept.
+fn default_model_fix(current: &str, models: &[Value]) -> Option<&'static str> {
+    let known = !current.is_empty() && models.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(current));
+    (!known).then_some("zwork-auto")
+}
+
+/// Writes the token, hosted models and (if missing) default model into the
+/// engine, then returns fresh settings and providers. Any failed step is an Err.
+async fn run_cloud_sync(api: &Api, token: &str, tier: &str) -> Result<(Value, Value), String> {
+    let e = |x: ApiError| api_error_text(&x);
+    api.put_settings(json!({
+        "api_keys": { "zwork_router": token },
+        "provider_config": { "zwork_router": { "base_url": ROUTER_BASE } },
+        "account_tier": tier,
+    }))
+    .await
+    .map_err(e)?;
+    for (id, name) in HOSTED_MODELS {
+        api.upsert_custom_model(json!({
+            "id": id,
+            "name": name,
+            "shape": "openai",
+            "credential": "zwork_router",
+            "model_id": id,
+            "base_url_override": ROUTER_BASE,
+        }))
+        .await
+        .map_err(e)?;
+    }
+    let (mut settings, mut providers) = (api.settings().await.map_err(e)?, api.providers().await.map_err(e)?);
+    let models = providers.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+    if let Some(id) = default_model_fix(&s(&settings, "default_model"), &models) {
+        api.put_settings(json!({ "default_model": id })).await.map_err(e)?;
+        settings = api.settings().await.map_err(e)?;
+        providers = api.providers().await.map_err(e)?;
+    }
+    Ok((settings, providers))
+}
+
+#[cfg(test)]
+mod cloud_sync_tests {
+    use super::default_model_fix;
+    use serde_json::{json, Value};
+
+    fn models(ids: &[&str]) -> Vec<Value> {
+        ids.iter().map(|i| json!({ "id": i })).collect()
+    }
+
+    #[test]
+    fn empty_default_becomes_zwork_auto() {
+        assert_eq!(default_model_fix("", &models(&["zwork-auto"])), Some("zwork-auto"));
+    }
+
+    #[test]
+    fn gone_default_becomes_zwork_auto() {
+        assert_eq!(default_model_fix("old-model", &models(&["zwork-auto"])), Some("zwork-auto"));
+    }
+
+    #[test]
+    fn chosen_default_is_kept() {
+        assert_eq!(default_model_fix("claude-x", &models(&["zwork-auto", "claude-x"])), None);
     }
 }
 
