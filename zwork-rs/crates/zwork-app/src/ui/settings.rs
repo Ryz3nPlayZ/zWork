@@ -15,11 +15,12 @@ use crate::cloud_auth::open_url;
 use crate::model::s;
 use crate::theme::Palette;
 use crate::ui::views::{
-    alpha, badge, clear_hover_state, confirm_delete_button, ease_smooth, fade_in, hover_bg, lerp_color, segmented, Tone,
+    alpha, badge, clear_hover_state, confirm_action_button, confirm_delete_button, ease_smooth, fade_in, hover_bg, lerp_color, segmented, Tone,
 };
 use crate::ui::widgets::{self, BtnKind};
 
 mod computer;
+mod connectors;
 
 // ---------------------------------------------------------------------------
 // Settings-local UI state (thread local; no Root fields are added)
@@ -529,6 +530,9 @@ impl Root {
             if tab == SettingsTab::Computer {
                 this.computer_open(cx);
             }
+            if tab == SettingsTab::Connectors {
+                this.connectors_open(cx);
+            }
             cx.notify();
         };
         if active {
@@ -637,7 +641,13 @@ impl Root {
                 ],
             ),
             ("AI", &[(SettingsTab::Models, "Models", IconName::Cpu)]),
-            ("WHAT ZWORK CAN USE", &[(SettingsTab::Computer, "Computer access", IconName::LayoutDashboard)]),
+            (
+                "WHAT ZWORK CAN USE",
+                &[
+                    (SettingsTab::Connectors, "Connectors", IconName::Component),
+                    (SettingsTab::Computer, "Computer access", IconName::LayoutDashboard),
+                ],
+            ),
             ("DATA", &[(SettingsTab::Privacy, "Privacy", IconName::ShieldCheck)]),
             ("HELP", &[(SettingsTab::About, "Help & about", IconName::LifeBuoy)]),
         ];
@@ -747,6 +757,7 @@ impl Root {
             SettingsTab::Models => self.settings_models(window, cx),
             SettingsTab::Usage => self.settings_usage(cx),
             SettingsTab::Computer => self.settings_computer(cx),
+            SettingsTab::Connectors => self.settings_connectors(window, cx),
             SettingsTab::Privacy => self.settings_privacy(cx),
             SettingsTab::Keys => self.settings_keys(),
             SettingsTab::About => self.settings_about(window, cx),
