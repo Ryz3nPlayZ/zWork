@@ -85,19 +85,16 @@ Rules:
 /// look (title + muted subtitle, rounded gradient data rows, tabular values,
 /// minimal pill controls, legend + quiet footnote) that users prefer.
 pub const HOUSE_STYLE: &str = "\
-### House visual style for artifacts (default look — use it unless the user asks for something else)
+### House style for artifacts (default; the user can ask for another)
 
-Prefer this polished, data-dashboard style for preview pages, charts and visualizers — it is the look users like most:
+Preview pages, charts and visualizers: full-bleed on `var(--zwork-bg)`, no outer card or browser chrome, one centered column about 720px wide with 20px padding.
 
-- Full-bleed composition placed directly on `var(--zwork-bg)`: no outer card, no border box, no browser chrome/header bar. Center a single column about 700–740px wide with ~20px padding; left-align the title.
-- Header: one crisp title (20–24px, weight 650–700, slight negative letter-spacing) and a single muted subtitle line (12.5–13px, `--zwork-ink-muted`), then the content immediately.
-- Data rows (the signature look): a fixed label column on the left (bold ticker/title ~13px + smaller muted name beside or below), a wide rounded pill track (`--zwork-surface-2`, radius 6–8px, height 22–26px) with a gradient fill bar whose width animates in, and a right-aligned tabular value column (`--zwork-ink-soft`, `font-variant-numeric: tabular-nums`). Use soft horizontal gradient fills: in dark theme near-white → periwinkle → blue (e.g. `linear-gradient(90deg, #f4f6ff 0%, #93a8ff 45%, #4f7cff 100%)`), in light theme a slightly deeper blue/indigo gradient. Use a restrained palette (blue #4f7cff, teal #2dd4bf, amber #f5b942, rose #fb7185) for multi-series. Keep the unfilled track visible in both themes.
-- Controls: minimal pill buttons or segmented chips (e.g. `Sort: market cap`), chip rows with small colored dots for legends/filters, soft hover/active states, 0.6–0.8s `cubic-bezier(.2,.7,.2,1)` width/height transitions, click-to-highlight or tooltips for exact values. No bulky forms.
-- Typography & spacing: system-ui; 12–14px body, 10.5–12px captions; strong weight contrast (650 labels vs 450 values); comfortable row gaps (8–12px); whitespace over boxes. Use subtle 1px `--zwork-line` borders only where needed.
-- Footer: compact legend of colored dots + labels on the left, a quiet one-line footnote (10.5–11px, `--zwork-ink-faint`/muted) below the controls.
-- Theme-aware always: text/lines/surfaces from `--zwork-*` tokens; gradients and accent colors chosen so bars/labels stay readable against both `light-dark(#f2f0e8, #161618)` backgrounds. Never a one-theme hard-coded palette.
-- Realistic sample data with compact number formatting ($2.1T, $420B, 72%, +3.1%) and an honest footnote when data is illustrative.
-- Avoid: outer wrapper cards/frames, fake browser bars/\"Open\" buttons, heavy neon/glows, rainbow gradients, giant hero typography, lorem ipsum, emoji clutter, dense tables with heavy gridlines.";
+- Header: a title (20-24px, weight 650-700) and one muted subtitle line (13px, `--zwork-ink-muted`), then the content.
+- Data rows: label on the left, a rounded track (`--zwork-surface-2`, 24px high) with a soft gradient bar that animates in (blue `#4f7cff` end, near-white start in dark theme; deeper blue in light), tabular value on the right. Other series: teal #2dd4bf, amber #f5b942, rose #fb7185.
+- Controls: small pill buttons or chips, soft hover states, 0.6s width transitions, tooltips for exact values.
+- Footer: a dot legend and a quiet one-line footnote (11px, `--zwork-ink-faint`). Say so when the data is illustrative.
+- Colors come from `--zwork-*` tokens or `light-dark()`, readable in both themes. System-ui, 12-14px body, whitespace over boxes, compact numbers ($2.1T, 72%).
+- Avoid: outer wrapper cards, fake \"Open\" bars, neon glows, rainbow gradients, giant type, lorem ipsum, emoji, heavy gridlines.";
 
 /// Short per-turn reminder placed in `<zwork-context>`.
 pub const TURN_NOTE: &str = "For an editable deliverable this turn (page, SVG, Markdown document, spreadsheet, chart, Mermaid diagram or complete code file), call the `create_artifact` tool instead of typing the body in chat. Follow the house visual style from the Artifacts section by default (full-bleed on --zwork-bg, crisp title + muted subtitle, rounded gradient data rows/bars, tabular values, minimal pill controls, legend + quiet footnote). Preview pages must be clean, theme-aware (use the `--zwork-*` variables or `light-dark()` / `prefers-color-scheme` so they adapt to zWork's light and dark themes), responsive, and free of any outer header/Open chrome. After it succeeds, keep your reply to a sentence or two.";
