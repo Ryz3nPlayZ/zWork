@@ -381,7 +381,7 @@ impl Root {
         // Main navigation: New chat, Home, Motes, Inbox, Notes, Scheduled. One
         // Glide highlight slides between rows (container `px-2 pt-4 pb-2 gap-0.5`).
         let nav_glide = Glide::new("sidebar.nav.glide", window, cx);
-        let nav_items: [(&'static str, &'static str, IconName, Option<&'static str>, bool, Option<u64>); 7] = [
+        let mut nav_items: Vec<(&'static str, &'static str, IconName, Option<&'static str>, bool, Option<u64>)> = vec![
             (
                 "nav_new_chat",
                 "New chat",
@@ -404,6 +404,9 @@ impl Root {
             ("nav_meetings", "Meetings", IconName::AudioLines, None, self.view == View::Meetings, None),
             ("nav_scheduled", "Scheduled", IconName::Clock, None, self.view == View::Scheduled, None),
         ];
+        if crate::ui::views::MAIL_VISIBLE {
+            nav_items.insert(4, ("nav_mail", "Mail", IconName::Mail, None, self.view == View::Mail, None));
+        }
         let nav_active = nav_items.iter().position(|r| r.4);
         let nav_hl = nav_glide.highlight(
             |i| i as f32 * (ROW_H + NAV_GAP),
@@ -422,6 +425,7 @@ impl Root {
                 "nav_inbox" => NavClick::View(View::Inbox),
                 "nav_notes" => NavClick::View(View::Notes),
                 "nav_meetings" => NavClick::View(View::Meetings),
+                "nav_mail" => NavClick::View(View::Mail),
                 _ => NavClick::View(View::Scheduled),
             };
             nav_list = nav_list.child(self.nav_row(
