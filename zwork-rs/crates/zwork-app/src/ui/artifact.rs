@@ -128,6 +128,12 @@ pub fn render_message_body(
     window: &mut Window,
     cx: &mut Context<Root>,
 ) -> AnyElement {
+    // ```ui choices answer only in the newest finished reply.
+    crate::ui::ui_blocks_view::set_choices_live(
+        !streaming
+            && !root.is_chat_streaming(chat_key)
+            && root.chats.get(chat_key).is_none_or(|c| c.messages.len() == msg_idx + 1),
+    );
     if streaming {
         let (segments, pending) = artifacts::split_streaming(text);
         let has_artifacts = segments.iter().any(|s| matches!(s, MessageSegment::Artifact { .. }));
@@ -2394,6 +2400,10 @@ fn series_color(i: usize, p: &Palette) -> Rgba {
 }
 
 fn render_chart_preview(artifact: &Artifact, sid: &str, p: &Palette) -> AnyElement {
+    if let Some(mut spec) = crate::ui_blocks::parse_chart_spec(&artifact.content) {
+        spec.title.get_or_insert_with(|| artifact.title.clone());
+        return div().w_full().px(px(14.)).child(crate::ui::ui_blocks_view::render_chart(&spec, p)).into_any_element();
+    }
     let Some(spec) = parse_chart(&artifact.content) else {
         return div()
             .w_full()
