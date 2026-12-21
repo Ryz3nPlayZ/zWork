@@ -1469,6 +1469,8 @@ fn ui_confirming(app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `super::*` brings in gpui's `test` macro; use the standard one.
+    use core::prelude::v1::test;
     use serde_json::json;
 
     #[test]
