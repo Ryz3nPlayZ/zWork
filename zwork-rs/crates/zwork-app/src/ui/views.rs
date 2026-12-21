@@ -551,7 +551,7 @@ pub(crate) fn ui_expanded(key: &str) -> bool {
     VIEW_UI.with(|u| u.borrow().expanded.get(key).copied().unwrap_or(false))
 }
 
-fn ui_set_expanded(key: &str, val: bool) {
+pub(crate) fn ui_set_expanded(key: &str, val: bool) {
     VIEW_UI.with(|u| {
         u.borrow_mut().expanded.insert(key.to_string(), val);
     });

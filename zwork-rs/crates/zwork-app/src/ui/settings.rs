@@ -21,6 +21,7 @@ use crate::ui::widgets::{self, BtnKind};
 
 mod computer;
 mod connectors;
+mod extras;
 mod memory;
 mod skills;
 
@@ -530,6 +531,7 @@ impl Root {
             clear_hover_state();
             this.settings_tab = tab;
             this.settings_error = None;
+            extras::reset();
             if tab == SettingsTab::Computer {
                 this.computer_open(cx);
             }
@@ -2141,6 +2143,9 @@ impl Root {
             );
         }
 
+        let chatgpt = self.chatgpt_card(cx);
+        let ai_apps = self.ai_apps_card(cx);
+
         // -- Add a model ------------------------------------------------------
         let selected_provider = catalog_selected().and_then(|id| {
             self.catalog
@@ -2200,6 +2205,7 @@ impl Root {
                     .child(form_field(&p, "Base URL", Some("Optional. Leave empty for the provider default."), &self.cm_base_url, 200.)),
             )
             .child(form_field(&p, "API key", Some("Optional. Saved for this credential id on this computer."), &self.cm_api_key, 200.))
+            .children(self.model_suggestions(window, cx))
             .child(divider(&p))
             .child(
                 div()
@@ -2238,6 +2244,13 @@ impl Root {
                 &p,
                 "Models",
                 "Choose the model zWork uses and connect your own provider keys.",
+            ))
+            .children(chatgpt)
+            .child(group(
+                &p,
+                "Accounts on this computer",
+                Some("zWork can use AI accounts you already have here, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connected apps in Settings."),
+                ai_apps,
             ))
             .child(group(
                 &p,
@@ -2325,6 +2338,7 @@ impl Root {
                         bool_setting("learn_from_runs", false),
                         cx,
                     ))
+                    .when_some(self.lessons_row(bool_setting("learn_from_runs", false), cx), |d, row| d.child(divider(&p)).child(row))
                     .child(divider(&p))
                     .child(self.settings_toggle_row(
                         "set_memory",
@@ -2460,7 +2474,9 @@ impl Root {
                     this.settings_tab = SettingsTab::Keys;
                     cx.notify();
                 }),
-            ));
+            ))
+            .child(divider(&p))
+            .child(self.logs_rows(cx));
 
         let links_card = settings_card(&p)
             .py(px(14.))
