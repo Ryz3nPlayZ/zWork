@@ -48,6 +48,10 @@ CLOUD_PATHS = {
     "/api/dev/redeem-coupon",
 }
 TOKEN = "plumbing-check-token"
+# Page routes that exist but answer an unknown id with a bare 404 (they serve
+# HTML, not JSON), so the probe can't tell them from a missing route. Each is
+# registered in zwork-backend: widgets.rs page_handler, fileopen.rs html_page.
+BARE_404_ROUTES = [re.compile(r) for r in (r"^/api/widgets/[^/]+/page$", r"^/api/files/page/[^/]+/.*$")]
 
 
 def expand(path):
@@ -167,6 +171,8 @@ def main():
         for path, where in sorted(local.items()):
             status, body = probe(base, path)
             ok = not (status == 404 and not body.strip())
+            if not ok and any(r.match(path) for r in BARE_404_ROUTES):
+                ok = True
             if not ok:
                 dead.append(("local", path, where))
             elif listing:
