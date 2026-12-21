@@ -71,6 +71,7 @@ pub enum SettingsTab {
     Usage,
     Computer,
     Connectors,
+    Skills,
     Privacy,
     Keys,
     About,
@@ -126,6 +127,8 @@ pub enum AppEvent {
     MoteResendText(String),
     /// A steer in a regular chat couldn't attach: restore the composer text.
     ComposerRestore(String),
+    /// The open chat's earlier versions (Versions menu), or why they didn't load.
+    ChatBranches { key: String, result: Result<Vec<Value>, String> },
     /// A picked file was read; its chip shows while the upload runs.
     AttachAdded(crate::attach::Attachment),
     /// The backend saved the file (`Ok(path)`) or the upload failed.
@@ -449,6 +452,8 @@ pub struct Root {
     pub chat_title_hover: bool,
     pub chat_export_open: bool,
     pub chat_versions_open: bool,
+    /// Earlier versions of the open chat: (chat key, list or error); None while loading.
+    pub chat_branches: Option<(String, Result<Vec<Value>, String>)>,
     /// Free-text answer row inside the composer's question card.
     pub chat_question_input: Entity<InputState>,
     /// "Tell zWork what to do instead" row inside the permission card.
@@ -571,6 +576,8 @@ pub struct Root {
     /// The microphone while a meeting records (kept on the main thread).
     pub(crate) meeting_recorder: Option<crate::dictation::Recorder>,
     /// Refreshes servers and app connections while Connectors is open.
+    /// Search pause and pack progress while Skills is open.
+    pub(crate) skills_poll: Option<Task<()>>,
     pub(crate) connectors_poll: Option<Task<()>>,
     pub key_openai: Entity<InputState>,
     pub key_anthropic: Entity<InputState>,
@@ -869,6 +876,7 @@ impl Root {
             chat_title_hover: false,
             chat_export_open: false,
             chat_versions_open: false,
+            chat_branches: None,
             chat_question_input,
             chat_gate_input,
             today: Value::Null,
@@ -949,6 +957,7 @@ impl Root {
             mail_poll: None,
             meeting_recorder: None,
             connectors_poll: None,
+            skills_poll: None,
             key_openai,
             key_anthropic,
             key_router,
@@ -1947,6 +1956,10 @@ impl Root {
                         self.toast(&msg);
                     }
                 }
+                cx.notify();
+            }
+            AppEvent::ChatBranches { key, result } => {
+                self.chat_branches = Some((key, result));
                 cx.notify();
             }
             AppEvent::ComposerRestore(text) => {
@@ -4135,7 +4148,81 @@ impl Root {
         self.composer.read(cx).value().to_string()
     }
 
+    /// The open chat's local key and server id (none for a chat still starting).
+    fn active_chat_server_id(&self) -> Option<(String, String)> {
+        let key = self.resolve_chat_key(self.active_chat_id.as_deref()?);
+        let sid = self
+            .chats
+            .get(&key)
+            .and_then(|c| c.server_id.clone())
+            .or_else(|| (!key.starts_with("tmp_")).then(|| key.clone()))?;
+        Some((key, sid))
+    }
+
+    /// Load the Versions menu: replies kept from before a message was edited.
+    pub fn chat_branches_load(&mut self, cx: &mut Context<Self>) {
+        let Some((key, sid)) = self.active_chat_server_id() else {
+            self.chat_branches = Some((String::new(), Ok(Vec::new())));
+            return;
+        };
+        self.chat_branches = None;
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let result = api
+                .get(&format!("/api/chats/{sid}/branches"))
+                .await
+                .map(|v| v.get("branches").and_then(Value::as_array).cloned().unwrap_or_default())
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::ChatBranches { key, result }).await;
+        });
+        cx.notify();
+    }
+
+    /// Bring an earlier version back (`restore`) or delete it, then reload.
+    pub fn chat_branch_action(&mut self, branch_id: String, restore: bool, cx: &mut Context<Self>) {
+        let Some((key, sid)) = self.active_chat_server_id() else { return };
+        if restore {
+            self.chat_versions_open = false;
+        }
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let path = format!("/api/chats/{sid}/branches/{branch_id}");
+            let r = if restore { api.post(&path, json!({})).await } else { api.delete(&path).await };
+            let ok = matches!(&r, Ok(v) if v.get("success").and_then(Value::as_bool) != Some(false));
+            if !ok {
+                let msg = match r {
+                    Err(e) => api_error_text(&e),
+                    Ok(_) => "That version couldn't be found. It may have been removed already.".into(),
+                };
+                let _ = tx.send(AppEvent::Toast(msg)).await;
+            }
+            if let Ok(chat) = api.get_chat(&sid).await {
+                let _ = tx.send(AppEvent::ChatLoaded { key: key.clone(), chat }).await;
+            }
+            if !restore {
+                let result = api
+                    .get(&format!("/api/chats/{sid}/branches"))
+                    .await
+                    .map(|v| v.get("branches").and_then(Value::as_array).cloned().unwrap_or_default())
+                    .map_err(|e| api_error_text(&e));
+                let _ = tx.send(AppEvent::ChatBranches { key, result }).await;
+            } else if ok {
+                let _ = tx.send(AppEvent::Toast("Brought back the earlier version.".into())).await;
+            }
+        });
+        cx.notify();
+    }
+
+    /// "After this": queue the composer text to send once the running reply ends.
+    pub fn queue_follow_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_message_as(true, window, cx);
+    }
+
     pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_message_as(false, window, cx);
+    }
+
+    fn send_message_as(&mut self, follow_up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx).trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
@@ -4193,10 +4280,10 @@ impl Root {
             let api = self.api.clone();
             let tx = self.tx.clone();
             let key_for_queue = sk.clone();
+            // "After this" waits for the reply to end; a steer joins it now.
+            let path = if follow_up { format!("/api/chats/{sid}/follow-up") } else { format!("/api/chats/{sid}/steer") };
             runtime().spawn(async move {
-                match api
-                    .post(&format!("/api/chats/{sid}/steer"), json!({ "message": text }))
-                    .await
+                match api.post(&path, json!({ "message": text })).await
                 {
                     Ok(v) if v.get("queued").and_then(Value::as_bool) == Some(true) => {
                         if let Ok(q) = api.get(&format!("/api/chats/{sid}/queue")).await {

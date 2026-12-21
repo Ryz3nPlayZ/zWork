@@ -539,7 +539,7 @@ fn inputs(window: &mut Window, cx: &mut Context<Root>) -> Inputs {
     i
 }
 
-fn error_line(p: &Palette, msg: String) -> AnyElement {
+pub(super) fn error_line(p: &Palette, msg: String) -> AnyElement {
     div()
         .flex()
         .flex_row()
@@ -560,7 +560,7 @@ fn error_line(p: &Palette, msg: String) -> AnyElement {
         .into_any_element()
 }
 
-fn muted(p: &Palette, text: impl Into<SharedString>) -> Div {
+pub(super) fn muted(p: &Palette, text: impl Into<SharedString>) -> Div {
     div().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_muted).child(text.into())
 }
 
