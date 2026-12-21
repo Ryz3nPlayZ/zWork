@@ -3172,7 +3172,7 @@ impl Root {
         let key = self.active_chat_id.as_deref().map(|id| self.resolve_chat_key(id));
         let chat = if landing { None } else { key.as_ref().and_then(|k| self.chats.get(k)) };
         let streaming_here = !landing && key.as_deref().is_some_and(|k| self.is_chat_streaming(k));
-        let has_text = !self.composer.read(cx).value().trim().is_empty();
+        let has_text = !self.composer.read(cx).value().trim().is_empty() || !self.attachments.is_empty();
         let pressed = |k: &str| self.pressed_btn.as_deref() == Some(k);
         let listening = self.voice_listening;
         let writing = self.voice_writing;
@@ -3186,7 +3186,10 @@ impl Root {
             .flex_col()
             .w_full()
             .rounded(px(16.))
-            .bg(p.paper);
+            .bg(p.paper)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _w, cx| {
+                this.attach_paths(paths.paths().to_vec(), cx);
+            }));
 
         // Queued messages waiting against the live run (chips above the draft).
         if let Some(chat) = chat {
@@ -3232,6 +3235,46 @@ impl Root {
                 }
                 card = card.child(chips);
             }
+        }
+
+        // Attached files: one removable chip each; faded until the upload finishes.
+        if !self.attachments.is_empty() {
+            let mut chips = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).px(px(20.)).pt(px(12.));
+            for a in &self.attachments {
+                let id = a.id.clone();
+                let busy = a.path.is_none();
+                let remove = div()
+                    .id(SharedString::from(format!("attach_x_{}", a.id)))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                        this.attachments.retain(|x| x.id != id);
+                        cx.notify();
+                    }))
+                    .child(widgets::icon(IconName::X, p.ink_muted, 12.));
+                chips = chips.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .max_w(px(240.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(p.line)
+                        .bg(with_alpha(p.ink, 0.05))
+                        .py(px(4.))
+                        .px(px(10.))
+                        .text_size(px(12.))
+                        .text_color(p.ink_soft)
+                        .opacity(if busy { 0.5 } else { 1.0 })
+                        .child(div().min_w(px(0.)).whitespace_nowrap().text_ellipsis().child(a.name.clone()))
+                        .child(remove),
+                );
+            }
+            card = card.child(chips);
         }
 
         // Textarea: text 15px / leading 25px, placeholder ink-faint, px-5 pt-4 pb-2.
@@ -3286,8 +3329,7 @@ impl Root {
             .on_mouse_up(MouseButton::Left, attach_feel.on_up())
             .on_mouse_up_out(MouseButton::Left, attach_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.toast("Attachments aren't ported yet.");
-                cx.notify();
+                this.choose_attachments(cx);
             }))
             .child(widgets::icon(IconName::Plus, attach_fg, 16.));
         let mut attach_wrap = div().relative().flex().flex_none().items_center().child(attach_btn);

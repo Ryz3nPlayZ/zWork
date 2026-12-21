@@ -2,6 +2,7 @@
 
 pub mod dictation;
 mod api;
+mod attach;
 mod app;
 pub mod artifacts;
 mod assets;

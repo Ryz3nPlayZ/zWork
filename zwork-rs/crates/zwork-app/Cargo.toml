@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
 zwork-voice = { path = "../zwork-voice" }
+base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "time", "net", "process", "io-util", "fs", "sync", "signal"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }

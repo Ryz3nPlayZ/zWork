@@ -10301,6 +10301,7 @@ name = "zwork-app"
 version = "0.8.7"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "cpal",
