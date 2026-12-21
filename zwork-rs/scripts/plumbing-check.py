@@ -117,9 +117,16 @@ def parity():
     # /auth/sign-out clears the web cookie session only (`!IS_TAURI`); the desktop signs out with /desktop/auth/logout.
     # /activity-logs (getActivityLogs), /composio/config (setComposioConfig) and /events/* (createEvent,
     # deleteEvent) are defined but no screen calls them.
+    # /chats/*/messages/* PATCH (patchMessage) is defined but nothing calls it.
+    # /chats/*/next-run (queueNextRun) and /chats/*/queue/mode (setQueueModes) sit behind store actions no
+    # screen reaches: the composer only queues "steer" and "follow_up", and nothing sets queue modes.
+    # /desktop/windows and its /screenshot feed the Share Window picker, opened only from the floating
+    # companion overlay's tools menu (ChatInput isOverlay); GPUI has no companion overlay.
     unused = {"/api/tasks", "/api/tasks/*", "/api/tasks/*/column", "/api/user-md",
               "/api/projects/*/files/*", "/api/widgets/*/state",
-              "/api/auth/sign-out", "/api/activity-logs", "/api/composio/config", "/api/events/*"}
+              "/api/auth/sign-out", "/api/activity-logs", "/api/composio/config", "/api/events/*",
+              "/api/chats/*/messages/*", "/api/chats/*/next-run", "/api/chats/*/queue/mode",
+              "/api/desktop/windows", "/api/desktop/windows/*/screenshot"}
     # A `${` the scan cut off (at a space) is an optional query: `/api/notes${q ? ...`.
     norm = lambda p: re.sub(r"qa-x|[^/]*\$\{[^}]*\}[^/]*", "*", re.sub(r"\$\{[^}]*$", "", p).split("?")[0]).rstrip("/")
     ours = {norm(p) for p in app_paths()}
