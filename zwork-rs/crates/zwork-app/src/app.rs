@@ -46,6 +46,7 @@ pub enum View {
     Chat,
     Today,
     Inbox,
+    Mail,
     Notes,
     Meetings,
     Scheduled,
@@ -100,6 +101,8 @@ pub enum AppEvent {
     Onboarded,
     Toast(String),
     TodayLoaded(Result<Value, String>),
+    /// "Prep me for this" finished: the brief note, or what went wrong.
+    PrepDone(Result<Value, String>),
     InboxLoaded(Result<Value, String>),
     SchedulesLoaded(Result<Value, String>),
     NotesLoaded(Result<Value, String>),
@@ -563,6 +566,8 @@ pub struct Root {
     pub(crate) computer_poll: Option<Task<()>>,
     /// Meetings page refresh; keeps running while a meeting records.
     pub(crate) meetings_poll: Option<Task<()>>,
+    /// Mail page refresh while it is open.
+    pub(crate) mail_poll: Option<Task<()>>,
     /// The microphone while a meeting records (kept on the main thread).
     pub(crate) meeting_recorder: Option<crate::dictation::Recorder>,
     /// Refreshes servers and app connections while Connectors is open.
@@ -941,6 +946,7 @@ impl Root {
             settings_tab: SettingsTab::General,
             computer_poll: None,
             meetings_poll: None,
+            mail_poll: None,
             meeting_recorder: None,
             connectors_poll: None,
             key_openai,
@@ -1220,7 +1226,7 @@ impl Root {
         cx.notify();
     }
 
-    fn spawn_load_view(&mut self, view: View, cx: &mut Context<Self>) {
+    pub(crate) fn spawn_load_view(&mut self, view: View, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let tx = self.tx.clone();
         match view {
@@ -1280,6 +1286,7 @@ impl Root {
                 });
             }
             View::Meetings => self.meetings_open(cx),
+            View::Mail => self.mail_open(cx),
             View::Chat => {}
         }
         let _ = cx;
@@ -1642,6 +1649,7 @@ impl Root {
                 self.view = View::Chat;
             }
             AppEvent::Toast(msg) => self.toast(msg),
+            AppEvent::PrepDone(r) => self.today_prep_done(r, cx),
             AppEvent::TodayLoaded(r) => {
                 self.today_loaded = true;
                 match r {

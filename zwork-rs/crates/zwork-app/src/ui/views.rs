@@ -24,7 +24,10 @@ use crate::theme::Palette;
 use crate::ui::sidebar::rel_time;
 use crate::ui::widgets::{self, BtnKind};
 
+mod mail;
 mod meetings;
+
+pub(crate) use mail::MAIL_VISIBLE;
 
 // ---------------------------------------------------------------------------
 // Motion + shared visual primitives (also used by settings.rs)
@@ -525,6 +528,9 @@ struct ViewUi {
     meetings_search: Option<Entity<InputState>>,
     /// The meetings search the list was last fetched for.
     meetings_last_query: String,
+    mail_search: Option<Entity<InputState>>,
+    /// The mail search the list was last fetched for.
+    mail_last_query: String,
     /// (note id, title, body) as last loaded/saved, to derive "Unsaved changes"
     /// without a Root field.
     note_snapshot: Option<(String, String, String)>,
@@ -572,13 +578,15 @@ fn ui_set_sched_filter(v: u8) {
     VIEW_UI.with(|u| u.borrow_mut().sched_filter = v);
 }
 
-/// A search input cached in page-local state; observing it re-renders the page.
+/// A search input cached in page-local state (0 notes, 2 meetings, 3 mail,
+/// else projects); observing it re-renders the page.
 fn cached_search_input(kind: u8, placeholder: &'static str, window: &mut Window, cx: &mut Context<Root>) -> Entity<InputState> {
     let existing = VIEW_UI.with(|u| {
         let b = u.borrow();
         match kind {
             0 => b.notes_search.clone(),
             2 => b.meetings_search.clone(),
+            3 => b.mail_search.clone(),
             _ => b.projects_search.clone(),
         }
     });
@@ -592,6 +600,7 @@ fn cached_search_input(kind: u8, placeholder: &'static str, window: &mut Window,
         match kind {
             0 => b.notes_search = Some(entity.clone()),
             2 => b.meetings_search = Some(entity.clone()),
+            3 => b.mail_search = Some(entity.clone()),
             _ => b.projects_search = Some(entity.clone()),
         }
     });
@@ -1016,7 +1025,7 @@ impl Root {
         })
     }
 
-    pub(crate) fn render_today(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_today(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let name = self
             .today
@@ -1052,7 +1061,13 @@ impl Root {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let waiting = self.today.get("waiting").and_then(Value::as_array).cloned().unwrap_or_default();
+        // Mail parts of Home show only while Mail is on and Gmail is connected.
+        let mail_connected = MAIL_VISIBLE && self.today.pointer("/mail/connected").and_then(Value::as_bool).unwrap_or(false);
+        let waiting = if mail_connected {
+            self.today.get("waiting").and_then(Value::as_array).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let unread = self.today.get("inbox_unread").and_then(Value::as_u64).unwrap_or(0);
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
         let active_tasks = tasks
@@ -1355,6 +1370,22 @@ impl Root {
                 }
                 let sub = if who.is_empty() { "Just you".to_string() } else { who.join(", ") };
                 let is_last = i + 1 == total;
+                // "Prep me for this": a brief from mail and past notes, before it starts.
+                let has_past = m.get("past_notes").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                let prep = (!past && (mail_connected || has_past)).then(|| {
+                    let busy = Root::today_prep_busy(&s(m, "id"));
+                    let meeting = m.clone();
+                    vbtn(
+                        format!("today_prep_{i}"),
+                        Some(IconName::Sparkles),
+                        if busy { "Preparing…" } else { "Prep me for this" },
+                        VBtn::Ghost,
+                        busy,
+                        &p,
+                        cx,
+                        move |this, _w, cx| this.today_prep(&meeting, cx),
+                    )
+                });
                 let row = hover_bg(
                     format!("today_meeting_{i}"),
                     p.paper_raised,
@@ -1412,6 +1443,7 @@ impl Root {
                                             .child(sub.clone()),
                                     ),
                             )
+                            .children(prep)
                     },
                 );
                 rows = rows.child(row);
@@ -1643,8 +1675,9 @@ impl Root {
             .child(fade_in_stagger(overnight_tile, "today_tile_overnight", 4, 10.0));
 
         // Waiting on you.
-        if !waiting.is_empty() {
+        if mail_connected {
             let mut rows: Vec<AnyElement> = Vec::new();
+            let can_send = self.today.get("can_send").and_then(Value::as_bool).unwrap_or(false);
             let total = waiting.len();
             for (i, w) in waiting.iter().enumerate() {
                 let thread_id = s(w, "thread_id");
@@ -1661,6 +1694,7 @@ impl Root {
                 let exp_key_click = exp_key.clone();
                 let exp_key_open = exp_key.clone();
                 let is_last = i + 1 == total;
+                let reply = expanded.then(|| self.draft_reply(&thread_id, w.get("draft"), &from_addr, can_send, window, cx));
                 let row = hover_bg(
                     format!("today_waiting_{thread_id}"),
                     p.paper_raised,
@@ -1798,19 +1832,41 @@ impl Root {
                                 };
                                 body = body.child(div().text_size(px(11.5)).text_color(p.ink_muted).child(line));
                             }
-                            body = body.child(div().flex().flex_row().gap(px(6.)).child(vbtn(
-                                format!("waiting_open_inbox_{thread_id}"),
-                                None,
-                                "Open in Inbox",
-                                VBtn::Secondary,
-                                false,
-                                &p,
-                                cx,
-                                |this, window, cx| {
-                                    clear_hover_state();
-                                    this.open_view(View::Inbox, window, cx);
-                                },
-                            )));
+                            body = body.children(reply);
+                            let dismiss_id = thread_id.clone();
+                            body = body.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .child(vbtn(
+                                        format!("waiting_open_inbox_{thread_id}"),
+                                        None,
+                                        "Open in Inbox",
+                                        VBtn::Secondary,
+                                        false,
+                                        &p,
+                                        cx,
+                                        |this, window, cx| {
+                                            clear_hover_state();
+                                            this.open_view(View::Inbox, window, cx);
+                                        },
+                                    ))
+                                    .child(vbtn(
+                                        format!("waiting_dismiss_{thread_id}"),
+                                        Some(IconName::X),
+                                        "Doesn't need me",
+                                        VBtn::Ghost,
+                                        false,
+                                        &p,
+                                        cx,
+                                        move |this, _w, cx| {
+                                            clear_hover_state();
+                                            this.waiting_dismiss(dismiss_id.clone(), cx);
+                                        },
+                                    )),
+                            );
                             el = el.child(fade_in(body, format!("waiting_exp_{exp_key_open}"), 180, 4.0));
                         }
                         el
@@ -1828,10 +1884,38 @@ impl Root {
                     .child(section_heading(
                         &p,
                         "Waiting on you",
-                        Some(waiting.len()),
+                        (!waiting.is_empty()).then_some(waiting.len()),
                         Some("People whose messages look like they need an answer from you."),
                     ))
-                    .child(self.today_list_card(rows)),
+                    .child(if rows.is_empty() {
+                        let synced = self.today.pointer("/mail/messages").and_then(Value::as_u64).unwrap_or(0) > 0;
+                        today_empty_line(
+                            &p,
+                            if synced { "Nothing in your inbox is waiting on an answer." } else { "Your mail is still syncing to this computer." },
+                        )
+                        .pb(px(14.))
+                        .into_any_element()
+                    } else {
+                        self.today_list_card(rows)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .text_size(px(12.5))
+                            .text_color(p.ink_soft)
+                            .child("Draft replies to new mail that waits on me (up to 5 a day)")
+                            .child(widgets::toggle(
+                                "today_auto_draft",
+                                self.today.get("auto_draft").and_then(Value::as_bool).unwrap_or(false),
+                                &p,
+                                cx,
+                                |this, on, _w, cx| this.today_set_auto_draft(on, cx),
+                            )),
+                    ),
                 "today_tile_waiting",
                 5,
                 10.0,
