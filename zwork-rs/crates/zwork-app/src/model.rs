@@ -272,6 +272,8 @@ pub struct UiChat {
     pub last_user_message: Option<String>,
     /// What the last send really was: the typed text and the uploaded files, so Retry can send the same thing.
     pub last_send: Option<(String, Vec<crate::attach::Attachment>)>,
+    /// A crew group chat's members (empty for other chats).
+    pub crew_ids: Vec<String>,
 }
 
 impl UiChat {
@@ -298,6 +300,7 @@ impl UiChat {
             queued: Vec::new(),
             last_user_message: None,
             last_send: None,
+            crew_ids: Vec::new(),
         }
     }
 
@@ -332,6 +335,7 @@ impl UiChat {
             queued: Vec::new(),
             last_user_message: None,
             last_send: None,
+            crew_ids: str_list(v, "crew_ids"),
         }
     }
 
@@ -991,6 +995,14 @@ fn json_to_text(v: Option<&Value>) -> String {
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     }
+}
+
+/// A list of strings (`crew_ids`); anything else in it is skipped.
+pub fn str_list(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 pub fn s(v: &Value, key: &str) -> String {
