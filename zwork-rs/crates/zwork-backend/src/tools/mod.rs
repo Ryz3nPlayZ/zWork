@@ -471,6 +471,20 @@ pub fn wants_finance_tools(message: &str) -> bool {
     WORDS.iter().any(|w| message.contains(w))
 }
 
+/// Model for a sub-agent that didn't request one: the model this chat is using
+/// when known, else the settings default. Keeps helpers in step with the model
+/// the user picked for this conversation.
+pub(crate) fn default_subagent_model(chat_id: &str) -> String {
+    crate::chatstore::get(chat_id)
+        .map(|c| c.model.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            let s = crate::settings::load();
+            (!s.default_model.trim().is_empty()).then(|| s.default_model.trim().to_string())
+        })
+        .unwrap_or_else(|| "deepseek-flash".to_string())
+}
+
 /// Whether a built-in tool goes into this turn's schemas.
 pub fn tool_in_turn(name: &str, academic: bool, finance: bool) -> bool {
     if is_finance_tool(name) { finance } else { academic || !is_specialist_tool(name) }
@@ -1020,12 +1034,13 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         }));
         schemas.push(json!({
             "name": "spawn_agent",
-            "description": "Spawn a sub-agent for parallel independent work. Returns a task ID to track progress.",
+            "description": "Spawn a sub-agent to handle an independent piece of work while you keep working. Sub-agents have their own context and a focused, mostly read-only toolkit: read/ls/grep/find, web_search, web_fetch, extract_document, search_papers, notes, past chats, memory and read-only mail, plus bash/write/edit with destructive actions blocked. Call spawn_agent several times in one turn to run sub-agents in parallel, then use their results. Give each a short title and a complete, self-contained brief: what to do, where to look, and exactly what to return (findings, file paths, sources). For work that needs a permission prompt or touches an app, do it yourself instead.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "description": { "type": "string", "description": "Short description of the task for the sub-agent" },
-                    "model_id": { "type": "string", "description": "Optional model override for the sub-agent" }
+                    "title": { "type": "string", "description": "Short display name for the sub-agent, 2-5 words (e.g. 'Pricing research', 'Test failures')" },
+                    "description": { "type": "string", "description": "Complete, self-contained brief for the sub-agent: the goal, context it needs, where to look, and the exact output wanted. It cannot see this conversation." },
+                    "model_id": { "type": "string", "description": "Optional model override for the sub-agent; omit to use this chat's model" }
                 },
                 "required": ["description"]
             }
@@ -1089,15 +1104,16 @@ pub fn get_tool_schemas(plan_mode: bool) -> Vec<Value> {
         schemas.push(json!({
             "name": "manage_schedules",
             "description": if crate::mail::enabled() {
-                "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour (mail held over 24h is dropped), and only read and report on their own. A From address can be faked: a match doesn't prove who sent it. Free tier: 3 enabled jobs, 15-minute minimum interval."
+                "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock (every N minutes, or daily at a time) or, with trigger_type 'email', when new mail matching email_from and/or email_subject_contains arrives in the Gmail connected on this device (e.g. 'when an email from my landlord arrives, summarize it'; find the address with search_mail if only a name is given). Jobs created while chatting with a Mote belong to that Mote, run in its voice, and appear in its activity and on the Motes page. Email jobs run only while zWork is open, never for mail already there, at most 4 times an hour (mail held over 24h is dropped), and only read and report on their own. A From address can be faked: a match doesn't prove who sent it. Free tier: 3 enabled jobs, 15-minute minimum interval."
             } else {
-                "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock: every N minutes, or daily at a time. Free tier: 3 enabled jobs, 15-minute minimum interval."
+                "Create, list, update, or delete jobs that run the agent automatically and post findings to the user's inbox. A job runs on a clock: every N minutes, or daily at a time. Jobs created while chatting with a Mote belong to that Mote, run in its voice, and appear in its activity and on the Motes page. Free tier: 3 enabled jobs, 15-minute minimum interval."
             },
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "list", "update", "delete", "enable", "disable"], "description": "Action to perform" },
                     "task_id": { "type": "string", "description": "Scheduled task ID (for update/delete/enable/disable)" },
+                    "mote_id": { "type": "string", "description": "Only for create: id of the mote the job should belong to. Leave out — a job created while chatting with a mote belongs to it automatically." },
                     "title": { "type": "string", "description": "Short human-readable name for the task (e.g. 'Email invoice check')" },
                     "prompt": { "type": "string", "description": "The full objective the agent should complete on each run. Be specific and self-contained — the agent has no memory of this conversation during a scheduled run (e.g. 'Check the Gmail inbox for invoices received since the last run. For each new invoice, extract the vendor, amount, and due date. Flag any amount over $1000. Post a summary of new invoices to the inbox.')" },
                     "interval_minutes": { "type": "integer", "description": "Run every N minutes. Mutually exclusive with daily_time. Minimum 15." },
@@ -1487,14 +1503,13 @@ pub fn execute_tool(
             "browser_tabs" => crate::zbctl::tabs().await.map(|raw| crate::browser_scope::label_tabs(&chat_id, raw)),
             "spawn_agent" => {
                 let desc = params.get("description").and_then(|v| v.as_str()).unwrap_or("task").to_string();
-                // Use the model the caller specified, else the configured default.
+                let title = params.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                // Use the model the caller specified, else this chat's model.
                 let model_id = params.get("model_id").and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| {
-                        let s = crate::settings::load();
-                        if !s.default_model.is_empty() { s.default_model } else { "deepseek-flash".to_string() }
-                    });
-                match crate::agent::spawn_subagent(&chat_id, &chat_id, &desc, &model_id, &tx, stop.clone()).await {
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| default_subagent_model(&chat_id));
+                match crate::agent::spawn_subagent(&chat_id, &chat_id, &desc, &title, &model_id, &tx, stop.clone()).await {
                     Ok(result) => Ok(format!("Sub-agent completed the task. Result:\n\n{}", result)),
                     Err(e) => Err(format!("Sub-agent failed: {}", e)),
                 }
@@ -1655,7 +1670,8 @@ pub fn execute_tool(
             }
             "manage_schedules" => {
                 let action = params.get("action").and_then(|v| v.as_str()).unwrap_or("list");
-                manage_schedules(action, &params)
+                let via_mote = crate::motes::mote_for_chat(chat_id.as_str());
+                manage_schedules(action, &params, via_mote.as_deref())
             }
             "post_to_inbox" => {
                 let title = params.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -1814,7 +1830,29 @@ pub fn tier_lifts_cap_pub() -> bool {
 
 /// Backing logic for the `manage_schedules` tool. Returns a human-readable
 /// result string (shown to the model) on success, or an error string on failure.
-fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
+fn manage_schedules(action: &str, params: &Value, via_mote: Option<&str>) -> Result<String, String> {
+    // A job created while chatting with a mote belongs to that mote, unless
+    // the model names another existing mote explicitly.
+    let requested_mote = |params: &Value| -> Option<String> {
+        let explicit = params
+            .get("mote_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        match explicit {
+            Some(id) if crate::motes::exists(&id) => Some(id),
+            Some(_) => None,
+            None => via_mote.filter(|id| crate::motes::exists(id)).map(str::to_string),
+        }
+    };
+    let owner_name = |mote_id: &str| -> String {
+        crate::motes::ensure()
+            .into_iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(mote_id))
+            .and_then(|m| m.get("name").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| "a mote".to_string())
+    };
     match action {
         "list" => {
             let tasks = crate::schedulestore::get_all();
@@ -1824,9 +1862,14 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 let mut out = String::from("Scheduled tasks:\n");
                 for t in tasks {
                     let status = if t.enabled { "enabled" } else { "disabled" };
+                    let owner = if t.mote_id.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [mote: {}]", owner_name(&t.mote_id))
+                    };
                     out.push_str(&format!(
-                        "- [{}] {} (id={}): {}\n",
-                        status, t.title, t.id, t.prompt
+                        "- [{}]{} {} (id={}): {}\n",
+                        status, owner, t.title, t.id, t.prompt
                     ));
                 }
                 Ok(out)
@@ -1920,9 +1963,11 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                         .collect::<Vec<_>>()
                 });
 
+            let owner = requested_mote(params);
             let task = crate::schedulestore::create(crate::schedulestore::CreateParams {
                 title: title.to_string(),
                 prompt: prompt.to_string(),
+                mote_id: owner.clone(),
                 trigger_type: Some(trigger),
                 interval_minutes: interval,
                 daily_time,
@@ -1936,8 +1981,12 @@ fn manage_schedules(action: &str, params: &Value) -> Result<String, String> {
                 only_when_changed: params.get("only_when_changed").and_then(|v| v.as_bool()),
             });
 
+            let owner_note = match owner {
+                Some(id) => format!(" It belongs to {}, who will run it in their voice and show its results.", owner_name(&id)),
+                None => String::new(),
+            };
             Ok(format!(
-                "Created scheduled task '{}' (id={}). It will run {}.",
+                "Created scheduled task '{}' (id={}). It will run {}.{owner_note}",
                 task.title,
                 task.id,
                 describe_task(&task)

@@ -540,17 +540,18 @@ pub fn run_agent_turn(
     )
 }
 
-/// Spawn a bounded, READ-ONLY sub-agent for `task` (see
-/// `harness_turn::spawn_subagent`).
+/// Spawn a sub-agent for `task` (see `harness_turn::spawn_subagent`). `title`
+/// is the short display name shown in the UI (empty = derived from the task).
 pub async fn spawn_subagent(
     chat_id: &str,
     parent_run_id: &str,
     task: &str,
+    title: &str,
     model_id: &str,
     tx: &mpsc::Sender<Value>,
     stop: crate::harness::types::AbortSignal,
 ) -> Result<String, String> {
-    harness_turn::spawn_subagent(chat_id, parent_run_id, task, model_id, tx, stop).await
+    harness_turn::spawn_subagent(chat_id, parent_run_id, task, title, model_id, tx, stop).await
 }
 
 /// RAII guard that unregisters a chat's run from the watchdog when the agent

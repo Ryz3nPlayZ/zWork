@@ -1,6 +1,6 @@
 //! Application state and event loop for the native zWork app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -104,6 +104,23 @@ pub enum AppEvent {
     ProjectsLoaded(Result<Value, String>),
     ProjectCreated(Result<Value, String>),
     MotesLoaded(Result<Value, String>),
+    /// Background poll of `/api/motes` (keeps the working indicator and the
+    /// job activity/updates fresh without disturbing any open form).
+    MotesPolled(Result<Value, String>),
+    /// A message steered into a live Mote reply was accepted; `items` is the
+    /// refreshed queue snapshot for the waiting-message chips.
+    MoteQueueSynced { chat_key: String, items: Value },
+    /// A steer couldn't attach (the reply ended first): put the text back in
+    /// the Motes composer so nothing is lost.
+    MoteResendText(String),
+    /// A steer in a regular chat couldn't attach: restore the composer text.
+    ComposerRestore(String),
+    /// A party create/update request finished (payload or error text).
+    PartySaved(Result<Value, String>),
+    /// A party delete request finished; reload the Motes payload either way.
+    PartyDeleted(Result<Value, String>),
+    /// A new-mote request finished (payload including `saved_id`, or error).
+    MoteCreated(Result<Value, String>),
     DictationPartial { seq: u64, text: String },
     DictationDone { seq: u64, lead: String, result: Result<String, String> },
     DictationNote { seq: u64, note: Option<String> },
@@ -120,6 +137,119 @@ pub enum AppEvent {
     /// A native inline WebView2 controller appeared/disappeared or an
     /// environment handler finished. Triggers a repaint so bounds are applied.
     ArtifactsChanged,
+    /// A desktop notification (chat or Mote reply finished in the background)
+    /// was clicked. Handled on the next render, where a Window is available.
+    NotificationClicked { chat_id: String, is_mote: bool },
+}
+
+/// Diameter (logical px) of the circular crop viewport in the avatar editor.
+pub const AVATAR_STAGE: f32 = 320.0;
+
+/// State for the full-screen profile picture crop editor.
+pub struct AvatarCropState {
+    /// The picked image file (kept for reference; saving writes a new PNG).
+    pub src: std::path::PathBuf,
+    /// Decoded working image, capped to 2048px (used when saving the crop).
+    pub image: image::DynamicImage,
+    /// Small copy (≤ 720px) used to render the live circular preview quickly.
+    pub preview: image::DynamicImage,
+    /// Preview zoom, 1.0 (image covers the circle) to 3.0.
+    pub zoom: f32,
+    /// Pan offset in stage pixels from the centered cover position.
+    pub pan: (f32, f32),
+    /// Last pointer position while dragging, in window pixels.
+    pub drag_last: Option<(f32, f32)>,
+    /// Latest generated circular preview PNG (GPUI clips rectangles only, so
+    /// the circle is baked into the bitmap's alpha channel).
+    pub preview_path: Option<std::path::PathBuf>,
+    pub preview_seq: u64,
+    /// Throttles preview regeneration while dragging.
+    pub last_preview: Option<Instant>,
+}
+
+/// Display geometry for the crop preview: `(display_w, display_h, left, top)`
+/// in stage pixels. At `zoom = 1.0` the shorter side covers the circle; `pan`
+/// shifts the image within the bounds that still keep the circle filled.
+pub fn avatar_crop_layout(image_w: u32, image_h: u32, zoom: f32, pan: (f32, f32), stage: f32) -> (f32, f32, f32, f32) {
+    let iw = image_w.max(1) as f32;
+    let ih = image_h.max(1) as f32;
+    let base = stage / iw.min(ih);
+    let z = zoom.clamp(1.0, 3.0);
+    let dw = iw * base * z;
+    let dh = ih * base * z;
+    let max_dx = ((dw - stage) * 0.5).max(0.0);
+    let max_dy = ((dh - stage) * 0.5).max(0.0);
+    let dx = pan.0.clamp(-max_dx, max_dx);
+    let dy = pan.1.clamp(-max_dy, max_dy);
+    let left = (stage - dw) * 0.5 + dx;
+    let top = (stage - dh) * 0.5 + dy;
+    (dw, dh, left, top)
+}
+
+/// Registers zWork's AppUserModelID under HKCU so Windows toasts show "zWork"
+/// as the source app (unpackaged desktop apps need this for their own name).
+#[cfg(target_os = "windows")]
+fn ensure_notification_app_id(app_id: &str) {
+    if let Ok(key) = windows_registry::CURRENT_USER.create(format!("SOFTWARE\\Classes\\AppUserModelId\\{app_id}")) {
+        let _ = key.set_string("DisplayName", "zWork");
+        let _ = key.set_string("IconBackgroundColor", "0");
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = key.set_hstring("IconUri", &exe.as_path().into());
+        }
+    }
+}
+
+/// One clean line for a desktop notification: artifact blocks, code fences and
+/// common markdown markers are stripped, whitespace collapsed, length capped.
+fn notification_snippet(raw: &str) -> String {
+    let mut text = String::new();
+    let mut rest = raw;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let doc = lower.find("[[document");
+        let art = lower.find("[[artifact");
+        let pos = match (doc, art) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(pos) = pos else {
+            text.push_str(rest);
+            break;
+        };
+        text.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        let tail_lower = tail.to_ascii_lowercase();
+        let close_len = if tail_lower.starts_with("[[document") {
+            tail_lower.find("[[/document]]").map(|i| i + "[[/document]]".len())
+        } else {
+            tail_lower.find("[[/artifact]]").map(|i| i + "[[/artifact]]".len())
+        };
+        match close_len {
+            Some(end) => rest = &tail[end..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    let cleaned = text
+        .replace("```", " ")
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .replace('#', "");
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c == '-' || c == '*' || c == '>' || c.is_whitespace()).trim();
+    if trimmed.is_empty() {
+        return "Replied".to_string();
+    }
+    let mut out: String = trimmed.chars().take(160).collect();
+    if trimmed.chars().count() > 160 {
+        out.push('…');
+    }
+    out
 }
 
 pub struct Root {
@@ -170,6 +300,12 @@ pub struct Root {
     pub chats: HashMap<String, UiChat>,
     pub chat_aliases: HashMap<String, String>,
     pub active_chat_id: Option<String>,
+    /// Resolved chat ids whose reply finished while the user was looking at a
+    /// different chat or page. Shown as a small static dot in the sidebar (and
+    /// on the Motes nav row for chat with a mote) until that chat is opened.
+    pub finished_notices: std::collections::HashSet<String>,
+    /// Chat (or Motes page) to open after a desktop notification was clicked.
+    pub pending_notification_open: Option<(String, bool)>,
     pub sidebar_open: bool,
 
     // Composer
@@ -195,8 +331,12 @@ pub struct Root {
     pub effort_slider: Entity<SliderState>,
     pub placeholder_synced: String,
     pub account_menu_open: bool,
-    pub stream_task: Option<tokio::task::AbortHandle>,
-    pub streaming_key: Option<String>,
+    /// Abort handles for every chat currently streaming, keyed by canonical
+    /// chat key. Several chats can reply at once (keep working in one chat
+    /// while another finishes in the background).
+    pub stream_tasks: HashMap<String, tokio::task::AbortHandle>,
+    /// Canonical keys of every chat with an in-flight reply right now.
+    pub streaming_keys: HashSet<String>,
     pub scroll: ScrollHandle,
     /// Whether the message list should keep auto-scrolling to the bottom as the
     /// reply streams. Cleared when the user scrolls up (so they can read while
@@ -328,6 +468,10 @@ pub struct Root {
     // Motes (always-on helpers, our take on ChatGPT's dots)
     pub motes: Value,
     pub motes_loaded: bool,
+    /// Throttle + in-flight flag for the background `/api/motes` poll that
+    /// drives the working indicator and live job activity.
+    pub motes_poll_at: Option<Instant>,
+    pub motes_polling: bool,
     /// Three-dot "Mote menu" popover open on the Motes page.
     pub mote_menu_open: bool,
     /// Id of the mote shown on the Motes page.
@@ -350,6 +494,32 @@ pub struct Root {
     /// "New chat" was pressed on the Motes page: the next message starts a
     /// fresh conversation instead of continuing the linked one.
     pub mote_fresh_chat: bool,
+    /// Text to put back in the Motes composer when a steer missed its run.
+    pub mote_resend_text: Option<String>,
+    /// Selected mote party (group chat of several motes). When set, the Motes
+    /// page shows that party instead of the selected single mote.
+    pub party_selected: Option<String>,
+    /// Party bound to the conversation currently being read/sent.
+    pub party_session: Option<String>,
+    /// Party for the message being sent right now (from the Motes page).
+    pub pending_party_id: Option<String>,
+    /// Party editor sheet ("New party" / "Edit party") on the Motes page.
+    pub party_editor_open: bool,
+    pub party_editing_id: Option<String>,
+    pub party_name_input: Entity<InputState>,
+    pub party_members_selected: Vec<String>,
+    pub party_error: Option<String>,
+    pub party_saving: bool,
+    /// (name, selected member ids) to apply to the party editor inputs.
+    pub party_form_pending: Option<(String, Vec<String>)>,
+    /// Party id to select once the next MotesLoaded payload arrives.
+    pub pending_party_select: Option<String>,
+    /// Mote id to select once the next MotesLoaded payload arrives.
+    pub pending_mote_select: Option<String>,
+    /// Highlighted row in the Motes composer's @mention suggestion popup.
+    pub mote_mention_index: usize,
+    /// Set after Escape closes the @mention popup until the text changes.
+    pub mote_mention_dismissed: bool,
     /// One-shot timer that repaints after the thinking-reveal grace period.
     pub thinking_reveal_task: Option<Task<()>>,
 
@@ -372,6 +542,9 @@ pub struct Root {
     pub profile_pending: Option<Value>,
     pub settings_busy: bool,
     pub settings_error: Option<String>,
+    /// Full-screen profile picture crop editor state (set after choosing an image).
+    pub avatar_crop: Option<AvatarCropState>,
+    pub avatar_zoom_slider: Entity<SliderState>,
 
     pub toast: Option<(String, Instant)>,
 }
@@ -452,6 +625,7 @@ impl Root {
                 .auto_grow(2, 6)
         });
         let mote_message_input = cx.new(|cx| InputState::new(window, cx).placeholder("Message your mote…"));
+        let party_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Party name (optional)"));
         let effort_index = ["low", "medium", "high", "xhigh", "max"]
             .iter()
             .position(|e| *e == prefs.effort)
@@ -462,6 +636,14 @@ impl Root {
                 .max(4.0)
                 .step(1.0)
                 .default_value(effort_index)
+        });
+
+        let avatar_zoom_slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.0)
+                .max(3.0)
+                .step(0.01)
+                .default_value(1.0)
         });
 
         let focus_handle = cx.focus_handle();
@@ -484,6 +666,7 @@ impl Root {
         let project_name_sub = cx.subscribe_in(&project_name_input, window, Root::on_project_name_event);
         let mote_message_sub = cx.subscribe_in(&mote_message_input, window, Root::on_mote_message_event);
         let effort_slider_sub = cx.subscribe(&effort_slider, Root::on_effort_slider_event);
+        let avatar_zoom_sub = cx.subscribe(&avatar_zoom_slider, Root::on_avatar_zoom_event);
         // Clicking outside the app window (deactivating it) dismisses any open
         // model / effort / composer popover, like a native dropdown.
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
@@ -510,6 +693,7 @@ impl Root {
                 project_name_sub,
                 mote_message_sub,
                 effort_slider_sub,
+                avatar_zoom_sub,
                 activation_sub,
             ],
             _quit_sub: Some(quit_sub),
@@ -543,6 +727,8 @@ impl Root {
             usage_failed: false,
             usage_range_days: 7,
             chat_summaries: Vec::new(),
+            finished_notices: std::collections::HashSet::new(),
+            pending_notification_open: None,
             chats: HashMap::new(),
             chat_aliases: HashMap::new(),
             active_chat_id: None,
@@ -562,8 +748,8 @@ impl Root {
             effort_slider,
             placeholder_synced: String::new(),
             account_menu_open: false,
-            stream_task: None,
-            streaming_key: None,
+            stream_tasks: HashMap::new(),
+            streaming_keys: HashSet::new(),
             scroll: ScrollHandle::default(),
             stream_follow: true,
             sidebar_scroll: ScrollHandle::default(),
@@ -642,6 +828,8 @@ impl Root {
             note_dirty: false,
             motes: Value::Null,
             motes_loaded: false,
+            motes_poll_at: None,
+            motes_polling: false,
             mote_menu_open: false,
             mote_selected: None,
             mote_name_input,
@@ -655,6 +843,21 @@ impl Root {
             mote_profile_open: false,
             mote_thread_scroll: ScrollHandle::default(),
             mote_fresh_chat: false,
+            mote_resend_text: None,
+            party_selected: None,
+            party_session: None,
+            pending_party_id: None,
+            party_editor_open: false,
+            party_editing_id: None,
+            party_name_input,
+            party_members_selected: Vec::new(),
+            party_error: None,
+            party_saving: false,
+            party_form_pending: None,
+            pending_party_select: None,
+            pending_mote_select: None,
+            mote_mention_index: 0,
+            mote_mention_dismissed: false,
             thinking_reveal_task: None,
             settings_tab: SettingsTab::General,
             key_openai,
@@ -674,6 +877,8 @@ impl Root {
             profile_pending: None,
             settings_busy: false,
             settings_error: None,
+            avatar_crop: None,
+            avatar_zoom_slider,
             toast: None,
         };
         root.apply_theme(cx);
@@ -713,6 +918,24 @@ impl Root {
                     if at.elapsed() > Duration::from_millis(1600) {
                         root.copied = None;
                         cx.notify();
+                    }
+                }
+                // Keep the Motes working indicator, jobs and job updates fresh
+                // while the app is open (background jobs run without touching
+                // the page). Cheap local GET, throttled and never overlapping.
+                if root.motes_loaded && !root.motes_polling {
+                    let due = root
+                        .motes_poll_at
+                        .map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
+                    if due {
+                        root.motes_poll_at = Some(Instant::now());
+                        root.motes_polling = true;
+                        let api = root.api.clone();
+                        let tx = root.tx.clone();
+                        runtime().spawn(async move {
+                            let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                            let _ = tx.send(AppEvent::MotesPolled(r)).await;
+                        });
                     }
                 }
                 if root.has_active_stream() {
@@ -1125,11 +1348,26 @@ impl Root {
                 } else {
                     if let Some(chat) = self.chats.get_mut(&key) {
                         chat.apply_event(&event);
+                        // A steered message that has just rotated into the run is
+                        // no longer waiting in the queue.
+                        if ty == "user_message" && !chat.queued.is_empty() {
+                            chat.queued.remove(0);
+                        }
                     }
+                    // Only auto-scroll while the user is looking at the chat
+                    // this event belongs to; background streams must not yank
+                    // whatever chat is on screen.
+                    let viewing = (self.view == View::Chat || self.view == View::Motes)
+                        && self
+                            .active_chat_id
+                            .as_deref()
+                            .map(|a| self.resolve_chat_key(a))
+                            == Some(key.clone());
                     if self.stream_follow
+                        && viewing
                         && matches!(
                             ty.as_str(),
-                            "delta" | "thinking_delta" | "artifact_build" | "tool_use" | "tool_start" | "tool_result" | "tool_progress" | "activity" | "done" | "end" | "card"
+                            "delta" | "thinking_delta" | "artifact_build" | "tool_use" | "tool_start" | "tool_result" | "tool_progress" | "activity" | "done" | "end" | "card" | "user_message"
                         )
                     {
                         self.scroll.scroll_to_bottom();
@@ -1141,9 +1379,12 @@ impl Root {
             }
             AppEvent::StreamClosed { key, error } => {
                 let key = self.resolve_chat_key(&key);
+                let had_error = error.is_some();
                 if let Some(chat) = self.chats.get_mut(&key) {
                     chat.streaming = false;
                     chat.status = None;
+                    // The run is over; any waiting-message chips are stale.
+                    chat.queued.clear();
                     if let Some(msg) = chat.messages.last_mut() {
                         if msg.role == crate::model::Role::Assistant {
                             msg.streaming = false;
@@ -1162,15 +1403,31 @@ impl Root {
                         }
                     }
                 }
-                if self.streaming_key.as_deref().map(|k| self.resolve_chat_key(k)) == Some(key.clone()) {
-                    self.streaming_key = None;
-                    self.stream_task = None;
-                }
+                self.streaming_keys.remove(&key);
+                self.stream_tasks.remove(&key);
                 // Reply finished: the spinning globe settles into its resting frame.
                 self.start_globe_linger(&key, cx);
                 self.spawn_refresh_chats();
-                // Keep the mote's linked chat + activity in step after a chat.
-                if self.mote_session.is_some() {
+                // Background completion notice: if the reply finished while the
+                // user was in another chat or on another page (or on the Motes
+                // page for a regular chat), leave a small static dot on that
+                // chat row — and on Motes when it's a mote's conversation.
+                let on_screen = (self.view == View::Chat || self.view == View::Motes)
+                    && self
+                        .active_chat_id
+                        .as_deref()
+                        .map(|a| self.resolve_chat_key(a))
+                        == Some(key.clone());
+                if on_screen || had_error {
+                    self.finished_notices.remove(&key);
+                } else {
+                    self.finished_notices.insert(key.clone());
+                    if self.prefs.notifications {
+                        self.send_finished_notification(&key);
+                    }
+                }
+                // Keep the mote's / party's linked chat + activity in step after a chat.
+                if self.mote_session.is_some() || self.party_session.is_some() {
                     let api = self.api.clone();
                     let tx = self.tx.clone();
                     runtime().spawn(async move {
@@ -1181,6 +1438,10 @@ impl Root {
                 }
             }
             AppEvent::ArtifactsChanged => {
+                cx.notify();
+            }
+            AppEvent::NotificationClicked { chat_id, is_mote } => {
+                self.pending_notification_open = Some((chat_id, is_mote));
                 cx.notify();
             }
             AppEvent::CommandsLoaded(result) => {
@@ -1364,9 +1625,31 @@ impl Root {
                 let was_loaded = self.motes_loaded;
                 self.motes_loaded = true;
                 self.mote_saving = false;
+                self.party_saving = false;
                 match r {
                     Ok(v) => {
                         let motes = v.get("motes").and_then(Value::as_array).cloned().unwrap_or_default();
+                        let parties = v.get("parties").and_then(Value::as_array).cloned().unwrap_or_default();
+                        if let Some(want) = self.pending_party_select.take() {
+                            if parties.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(want.as_str())) {
+                                self.party_selected = Some(want);
+                                self.mote_fresh_chat = false;
+                            }
+                        }
+                        if let Some(want) = self.pending_mote_select.take() {
+                            if motes.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(want.as_str())) {
+                                self.mote_selected = Some(want);
+                                self.party_selected = None;
+                                self.mote_fresh_chat = false;
+                            }
+                        }
+                        if self
+                            .party_selected
+                            .as_deref()
+                            .is_some_and(|id| !parties.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id)))
+                        {
+                            self.party_selected = None;
+                        }
                         let valid_selected = self
                             .mote_selected
                             .as_deref()
@@ -1378,7 +1661,7 @@ impl Root {
                                 .and_then(Value::as_str)
                                 .map(str::to_string);
                         }
-                        if was_loaded || !valid_selected {
+                        if (was_loaded || !valid_selected) && self.party_selected.is_none() {
                             let selected = self.mote_selected.clone();
                             if let Some(m) = motes
                                 .iter()
@@ -1401,6 +1684,112 @@ impl Root {
                         self.toast(format!("Motes: {e}"));
                     }
                 }
+                cx.notify();
+            }
+            AppEvent::PartySaved(r) => {
+                self.party_saving = false;
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.party_error = Some(err.to_string());
+                        } else {
+                            self.party_error = None;
+                            self.party_editor_open = false;
+                            if let Some(pid) = v
+                                .get("party")
+                                .and_then(|p| p.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                            {
+                                self.pending_party_select = Some(pid);
+                            }
+                            let api = self.api.clone();
+                            let tx = self.tx.clone();
+                            runtime().spawn(async move {
+                                let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                                let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        self.party_error = Some(e.clone());
+                        self.toast(format!("Party: {e}"));
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::PartyDeleted(r) => {
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.toast(format!("Party: {err}"));
+                        } else {
+                            self.party_editor_open = false;
+                            self.party_editing_id = None;
+                            self.party_selected = None;
+                            self.pending_party_select = None;
+                            self.mote_fresh_chat = false;
+                            self.toast("Party removed");
+                        }
+                    }
+                    Err(e) => self.toast(format!("Party: {e}")),
+                }
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                runtime().spawn(async move {
+                    let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+                });
+                cx.notify();
+            }
+            AppEvent::MoteCreated(r) => {
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.toast(format!("Mote: {err}"));
+                        } else {
+                            let id = v.get("saved_id").and_then(Value::as_str).unwrap_or("").to_string();
+                            if !id.is_empty() {
+                                self.pending_mote_select = Some(id);
+                            }
+                            // Apply the payload like a normal reload, then open the
+                            // edit sheet so the new mote can be named and focused.
+                            self.handle_event(AppEvent::MotesLoaded(Ok(v)), cx);
+                            self.mote_profile_open = true;
+                        }
+                    }
+                    Err(e) => self.toast(format!("Mote: {e}")),
+                }
+                cx.notify();
+            }
+            AppEvent::MotesPolled(r) => {
+                self.motes_polling = false;
+                if let Ok(v) = r {
+                    if v.get("motes").and_then(Value::as_array).is_some() && self.motes != v {
+                        self.motes = v;
+                        cx.notify();
+                    }
+                }
+            }
+            AppEvent::MoteQueueSynced { chat_key, items } => {
+                let key = self.resolve_chat_key(&chat_key);
+                if let Some(chat) = self.chats.get_mut(&key) {
+                    chat.queued = items.as_array().cloned().unwrap_or_default();
+                }
+                cx.notify();
+            }
+            AppEvent::MoteResendText(text) => {
+                if self.mote_resend_text.is_none() {
+                    self.mote_resend_text = Some(text);
+                }
+                self.toast("The reply just finished. Press send to deliver that message.");
+                cx.notify();
+            }
+            AppEvent::ComposerRestore(text) => {
+                if self.pending_composer_set.is_none() {
+                    self.pending_composer_set = Some(text);
+                }
+                self.toast("The reply just finished. Press send to deliver that message.");
                 cx.notify();
             }
             AppEvent::ProjectCreated(r) => {
@@ -1545,8 +1934,11 @@ impl Root {
         if self.active_chat_id.as_deref() == Some(old_key) {
             self.active_chat_id = Some(new_id.to_string());
         }
-        if self.streaming_key.as_deref() == Some(old_key) {
-            self.streaming_key = Some(new_id.to_string());
+        if self.streaming_keys.remove(old_key) {
+            self.streaming_keys.insert(new_id.to_string());
+        }
+        if let Some(handle) = self.stream_tasks.remove(old_key) {
+            self.stream_tasks.insert(new_id.to_string(), handle);
         }
         // An artifact opened while the chat was still temporary follows the
         // chat to its permanent id (its card/preview key is prefixed by chat key).
@@ -1566,7 +1958,19 @@ impl Root {
     }
 
     pub fn has_active_stream(&self) -> bool {
-        self.streaming_key.is_some()
+        !self.streaming_keys.is_empty()
+    }
+
+    /// True when this chat (by id or alias) is receiving a reply right now.
+    pub fn is_chat_streaming(&self, chat_id: &str) -> bool {
+        self.streaming_keys.contains(&self.resolve_chat_key(chat_id))
+    }
+
+    /// True when the chat shown in the main pane is streaming.
+    pub fn active_chat_streaming(&self) -> bool {
+        self.active_chat_id
+            .as_deref()
+            .is_some_and(|k| self.is_chat_streaming(k))
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -1712,7 +2116,7 @@ impl Root {
             let state = self.composer.read(cx);
             (state.value().to_string(), state.cursor())
         };
-        if self.streaming_key.is_some() {
+        if self.active_chat_streaming() {
             if self.slash_open {
                 self.slash_close_state();
                 cx.notify();
@@ -2070,6 +2474,8 @@ impl Root {
         self.stream_follow = true;
         self.mote_session = None;
         self.pending_mote_id = None;
+        self.party_session = None;
+        self.pending_party_id = None;
         self.mote_menu_open = false;
         self.mote_profile_open = false;
         self.mote_fresh_chat = false;
@@ -2234,6 +2640,137 @@ impl Root {
         cx.notify();
     }
 
+    /// Name of the mote that owns this chat, if any.
+    fn mote_name_for_chat(&self, chat_key: &str) -> Option<String> {
+        self.motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|m| {
+                        m.get("chat_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.trim().is_empty() && self.resolve_chat_key(id) == chat_key)
+                    })
+                    .and_then(|m| m.get("name").and_then(Value::as_str))
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+            })
+    }
+
+    /// Fire a desktop notification for a reply that finished in the background.
+    fn send_finished_notification(&self, chat_key: &str) {
+        #[cfg(target_os = "windows")]
+        {
+            let is_mote = self.mote_chat_keys().iter().any(|k| k == chat_key);
+            let title = if is_mote {
+                self.mote_name_for_chat(chat_key).unwrap_or_else(|| "Mote".to_string())
+            } else {
+                self.chats
+                    .get(chat_key)
+                    .map(|c| c.title.trim().to_string())
+                    .filter(|t| !t.is_empty() && t != "New chat")
+                    .or_else(|| {
+                        self.chat_summaries
+                            .iter()
+                            .find(|c| c.id == chat_key)
+                            .map(|c| c.title.trim().to_string())
+                    })
+                    .filter(|t| !t.is_empty() && t != "New chat")
+                    .unwrap_or_else(|| "zWork".to_string())
+            };
+            let reply = self
+                .chats
+                .get(chat_key)
+                .and_then(|c| {
+                    c.messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == crate::model::Role::Assistant)
+                })
+                .map(|m| m.text.clone())
+                .unwrap_or_default();
+            let body = notification_snippet(&reply);
+            let chat_id = chat_key.to_string();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                use tauri_winrt_notification::{Duration, Toast};
+                const APP_ID: &str = "com.zwork.desktop";
+                ensure_notification_app_id(APP_ID);
+                // WinRT needs COM initialized on this worker thread.
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_MULTITHREADED,
+                    );
+                }
+                let id_for_click = chat_id.clone();
+                let tx_click = tx.clone();
+                let toast = Toast::new(APP_ID)
+                    .title(title.as_str())
+                    .text1(body.as_str())
+                    .duration(Duration::Short)
+                    .on_activated(move |_action| {
+                        let _ = tx_click.try_send(AppEvent::NotificationClicked {
+                            chat_id: id_for_click.clone(),
+                            is_mote,
+                        });
+                        Ok(())
+                    });
+                let _ = toast.show();
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = chat_key;
+        }
+    }
+
+    /// Resolved chat ids linked to any mote.
+    pub fn mote_chat_keys(&self) -> Vec<String> {
+        self.motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("chat_id").and_then(Value::as_str))
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| self.resolve_chat_key(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// True when a mote's chat finished in the background and is still unseen.
+    pub fn mote_notice_pending(&self) -> bool {
+        self.mote_chat_keys()
+            .iter()
+            .any(|key| self.finished_notices.contains(key))
+    }
+
+    /// True when any mote is working right now: a background job is running or
+    /// a mote's own chat is streaming a reply.
+    pub fn any_mote_working(&self) -> bool {
+        let background = self
+            .motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|m| m.get("working").and_then(Value::as_bool).unwrap_or(false))
+            });
+        let mut mote_chats = self.mote_chat_keys();
+        mote_chats.extend(self.party_chat_keys());
+        let streaming = self.streaming_keys.iter().any(|k| mote_chats.contains(k));
+        background || streaming
+    }
+
+    /// True when this chat's reply finished while the user was elsewhere.
+    pub fn chat_finished_notice(&self, chat_id: &str) -> bool {
+        self.finished_notices.contains(chat_id)
+            || self.finished_notices.contains(&self.resolve_chat_key(chat_id))
+    }
+
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.view = view;
         self.show_model_picker = false;
@@ -2247,6 +2784,10 @@ impl Root {
         self.mote_profile_open = false;
         if view == View::Motes {
             self.mote_fresh_chat = false;
+            // Opening Motes clears any "reply finished" notice for its chats.
+            for key in self.mote_chat_keys() {
+                self.finished_notices.remove(&key);
+            }
         }
         if view == View::Notes {
             self.notes_loaded = false;
@@ -2265,6 +2806,8 @@ impl Root {
 
     pub fn open_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.resolve_chat_key(id);
+        // Opening a chat clears its "reply finished" dot.
+        self.finished_notices.remove(&id);
         let switching_chats = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) != Some(id.clone());
         if switching_chats {
             self.artifact_webviews.close_all();
@@ -2272,7 +2815,7 @@ impl Root {
         if self.artifact_open.as_ref().is_some_and(|o| o.chat_key != id) {
             self.artifact_open = None;
         }
-        // Reopening a chat that belongs to a mote keeps its voice active.
+        // Reopening a chat that belongs to a mote or a party keeps its voice active.
         self.mote_session = self
             .motes
             .get("motes")
@@ -2283,7 +2826,24 @@ impl Root {
             })
             .and_then(|m| m.get("id").and_then(Value::as_str))
             .map(str::to_string);
+        self.party_session = if self.mote_session.is_some() {
+            None
+        } else {
+            self.motes
+                .get("parties")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|p| p.get("chat_id").and_then(Value::as_str) == Some(id.as_str()))
+                })
+                .and_then(|p| p.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+        };
+        if let Some(pid) = self.party_session.clone() {
+            self.party_selected = Some(pid);
+        }
         self.pending_mote_id = None;
+        self.pending_party_id = None;
         self.mote_menu_open = false;
         self.mote_fresh_chat = false;
         self.active_chat_id = Some(id.clone());
@@ -2387,6 +2947,192 @@ impl Root {
             .cloned()
     }
 
+    /// The party currently shown on the Motes page, if one is selected.
+    pub(crate) fn current_party(&self) -> Option<Value> {
+        let id = self.party_selected.as_deref()?;
+        self.motes
+            .get("parties")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
+    }
+
+    /// Resolved chat ids linked to any mote party.
+    pub fn party_chat_keys(&self) -> Vec<String> {
+        self.motes
+            .get("parties")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p.get("chat_id").and_then(Value::as_str))
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| self.resolve_chat_key(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Switches the Motes page to a single mote.
+    pub fn mote_choose_mote(&mut self, id: String, cx: &mut Context<Self>) {
+        self.party_selected = None;
+        self.party_session = None;
+        self.pending_party_id = None;
+        self.mote_selected = Some(id);
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = false;
+        self.mote_fresh_chat = false;
+        self.mote_form_pending = None;
+        self.active_chat_id = None;
+        self.sync_mote_chat(cx);
+        cx.notify();
+    }
+
+    /// Switches the Motes page to a party (group chat of motes).
+    pub fn mote_choose_party(&mut self, id: String, cx: &mut Context<Self>) {
+        self.party_selected = Some(id);
+        self.mote_session = None;
+        self.pending_mote_id = None;
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = false;
+        self.mote_fresh_chat = false;
+        self.party_session = None;
+        self.active_chat_id = None;
+        self.sync_mote_chat(cx);
+        cx.notify();
+    }
+
+    /// Creates another mote (cycling to an unused look) and opens its edit
+    /// sheet so the user can name it and give it a focus.
+    pub fn mote_create_new(&mut self, cx: &mut Context<Self>) {
+        let looks = ["aurora", "ember", "moss", "tide", "dusk", "rose", "gold"];
+        let list = self
+            .motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let used: Vec<String> = list
+            .iter()
+            .filter_map(|m| m.get("look").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let look = looks
+            .iter()
+            .find(|l| !used.iter().any(|u| u == *l))
+            .copied()
+            .unwrap_or(looks[list.len() % looks.len()]);
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .post("/api/motes/save", json!({ "name": "", "look": look }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MoteCreated(r)).await;
+        });
+        cx.notify();
+    }
+
+    /// Opens the party editor for a brand-new party.
+    pub fn mote_party_new(&mut self, cx: &mut Context<Self>) {
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = true;
+        self.party_editing_id = None;
+        self.party_error = None;
+        self.party_saving = false;
+        self.party_members_selected = Vec::new();
+        self.party_form_pending = Some((String::new(), Vec::new()));
+        cx.notify();
+    }
+
+    /// Opens the party editor for the party currently shown.
+    pub fn mote_party_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(party) = self.current_party() else { return };
+        let id = s(&party, "id");
+        let name = s(&party, "name");
+        let ids: Vec<String> = party
+            .get("mote_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = true;
+        self.party_editing_id = Some(id);
+        self.party_error = None;
+        self.party_saving = false;
+        self.party_members_selected = ids.clone();
+        self.party_form_pending = Some((name, ids));
+        cx.notify();
+    }
+
+    pub fn mote_party_toggle_member(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.party_members_selected.iter().position(|x| *x == id) {
+            self.party_members_selected.remove(pos);
+        } else if self.party_members_selected.len() < 5 {
+            self.party_members_selected.push(id);
+            if self.party_error.as_deref() == Some("Pick at least 2 motes for a party.") {
+                if self.party_members_selected.len() >= 2 {
+                    self.party_error = None;
+                }
+            }
+        } else {
+            self.party_error = Some("A party can have up to 5 motes.".into());
+        }
+        cx.notify();
+    }
+
+    pub fn mote_party_save(&mut self, cx: &mut Context<Self>) {
+        if self.party_saving {
+            return;
+        }
+        if self.party_members_selected.len() < 2 {
+            self.party_error = Some("Pick at least 2 motes for a party.".into());
+            cx.notify();
+            return;
+        }
+        let name = self.party_name_input.read(cx).value().trim().to_string();
+        let mut body = json!({ "name": name, "mote_ids": self.party_members_selected.clone() });
+        if let Some(id) = &self.party_editing_id {
+            body["id"] = json!(id);
+        }
+        self.party_saving = true;
+        self.party_error = None;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .post("/api/motes/parties/save", body)
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::PartySaved(r)).await;
+        });
+        cx.notify();
+    }
+
+    pub fn mote_party_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        if id.trim().is_empty() {
+            return;
+        }
+        self.party_editor_open = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .post("/api/motes/parties/delete", json!({ "id": id }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::PartyDeleted(r)).await;
+        });
+        cx.notify();
+    }
+
     fn on_mote_message_event(
         this: &mut Root,
         _entity: &Entity<InputState>,
@@ -2400,7 +3146,159 @@ impl Root {
                     this.mote_send_message(window, cx);
                 }
             }
-            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            InputEvent::Change => {
+                // Typing narrows/changes the @mention query; re-open the popup
+                // and restart keyboard selection at the best match.
+                this.mote_mention_dismissed = false;
+                this.mote_mention_index = 0;
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        }
+    }
+
+    /// Active `@mention` token in the Motes composer (party chats only): byte
+    /// index of the `@` and party members that match what's typed after it,
+    /// closest first. `None` when the text isn't in a mention.
+    pub(crate) fn mote_mention_state(&self, cx: &App) -> Option<(usize, Vec<Value>)> {
+        if self.mote_mention_dismissed {
+            return None;
+        }
+        let party = self.current_party()?;
+        let text = self.mote_message_input.read(cx).value().to_string();
+        let at = text.rfind('@')?;
+        if at > 0 {
+            let prev = text[..at].chars().next_back()?;
+            if prev.is_alphanumeric() || prev == '@' {
+                return None;
+            }
+        }
+        let query = &text[at + 1..];
+        if query.contains('\n') || query.chars().count() > 24 {
+            return None;
+        }
+        let q = query.trim().to_lowercase();
+        let members = party
+            .get("members")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut scored: Vec<(i32, usize, Value)> = Vec::new();
+        for (i, m) in members.into_iter().enumerate() {
+            let name = m.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let nl = name.to_lowercase();
+            if nl.is_empty() {
+                continue;
+            }
+            let score = if q.is_empty() {
+                Some(0)
+            } else if let Some(pos) = nl.find(&q) {
+                if pos == 0 {
+                    Some(0)
+                } else if nl
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| !w.is_empty() && w.starts_with(&q))
+                {
+                    Some(1)
+                } else {
+                    Some(2)
+                }
+            } else {
+                // Subsequence fuzzy match, e.g. "mt2" matches "Mote 2".
+                let mut want = q.chars().filter(|c| !c.is_whitespace()).peekable();
+                let mut matched = 0usize;
+                let mut gap = 0usize;
+                for c in nl.chars() {
+                    if want.peek() == Some(&c) {
+                        want.next();
+                        matched += 1;
+                    } else if matched > 0 && want.peek().is_some() && c != ' ' {
+                        gap += 1;
+                    }
+                }
+                (want.peek().is_none() && matched > 0).then(|| 3 + gap.min(24) as i32)
+            };
+            if let Some(s) = score {
+                scored.push((s, i, m));
+            }
+        }
+        scored.sort_by_key(|(s, i, _)| (*s, *i));
+        let matches: Vec<Value> = scored.into_iter().map(|(_, _, m)| m).collect();
+        if matches.is_empty() {
+            None
+        } else {
+            Some((at, matches))
+        }
+    }
+
+    /// Replaces the active @mention token in the Motes composer with `@Name `.
+    pub fn mote_mention_choose(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((at, _)) = self.mote_mention_state(cx) else { return };
+        let text = self.mote_message_input.read(cx).value().to_string();
+        let mut next = text[..at].to_string();
+        next.push('@');
+        next.push_str(name);
+        next.push(' ');
+        self.mote_mention_index = 0;
+        self.mote_mention_dismissed = false;
+        self.mote_message_input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Accepts the highlighted @mention suggestion (Tab / Enter).
+    pub fn mote_mention_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, matches)) = self.mote_mention_state(cx) else { return };
+        if matches.is_empty() {
+            return;
+        }
+        let idx = self.mote_mention_index.min(matches.len() - 1);
+        let name = matches[idx]
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !name.is_empty() {
+            self.mote_mention_choose(&name, window, cx);
+        }
+    }
+
+    /// Keyboard handling for the @mention popup (captured before the input):
+    /// ↑/↓ move the highlight, Tab/Enter pick it, Esc closes it.
+    pub fn mote_mention_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, matches)) = self.mote_mention_state(cx) else { return false };
+        if matches.is_empty() {
+            return false;
+        }
+        let key = ev.keystroke.key.to_string();
+        match key.as_str() {
+            "down" => {
+                self.mote_mention_index = (self.mote_mention_index + 1).min(matches.len() - 1);
+                cx.notify();
+                true
+            }
+            "up" => {
+                self.mote_mention_index = self.mote_mention_index.saturating_sub(1);
+                cx.notify();
+                true
+            }
+            "tab" | "enter" => {
+                self.mote_mention_accept(window, cx);
+                true
+            }
+            "escape" => {
+                self.mote_mention_dismissed = true;
+                cx.notify();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2483,9 +3381,56 @@ impl Root {
     /// Makes sure the Motes page is looking at the selected mote's conversation
     /// (loading it from the sidecar when needed).
     pub(crate) fn sync_mote_chat(&mut self, _cx: &mut Context<Self>) {
-        if self.streaming_key.is_some() {
+        // A party has its own linked conversation.
+        if let Some(party) = self.current_party() {
+            let pid = s(&party, "id");
+            self.party_session = Some(pid);
+            self.mote_session = None;
+            if self.mote_fresh_chat {
+                return;
+            }
+            let chat_id = s(&party, "chat_id");
+            if chat_id.is_empty() {
+                if !self.active_chat_streaming() {
+                    self.active_chat_id = None;
+                }
+                return;
+            }
+            if self.active_chat_id.as_deref() != Some(chat_id.as_str()) {
+                self.active_chat_id = Some(chat_id.clone());
+            }
+            let need_load = match self.chats.get(&chat_id) {
+                Some(c) => !c.loaded && !c.loading,
+                None => true,
+            };
+            if need_load {
+                if let Some(c) = self.chats.get_mut(&chat_id) {
+                    c.loading = true;
+                }
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let key = chat_id.clone();
+                runtime().spawn(async move {
+                    match api.get_chat(&key).await {
+                        Ok(v) => {
+                            let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ChatLoadFailed {
+                                    key,
+                                    error: api_error_text(&e),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            } else {
+                self.mote_thread_scroll.scroll_to_bottom();
+            }
             return;
         }
+        self.party_session = None;
         let Some(mote) = self.current_mote() else { return };
         let mote_id = s(&mote, "id");
         self.mote_session = Some(mote_id);
@@ -2494,8 +3439,11 @@ impl Root {
         }
         let chat_id = s(&mote, "chat_id");
         if chat_id.is_empty() {
-            // No conversation yet — the first message starts a fresh one.
-            self.active_chat_id = None;
+            // A brand-new conversation that is still streaming hasn't been
+            // linked on the server yet: keep showing it.
+            if !self.active_chat_streaming() {
+                self.active_chat_id = None;
+            }
             return;
         }
         if self.active_chat_id.as_deref() != Some(chat_id.as_str()) {
@@ -2541,36 +3489,110 @@ impl Root {
     /// Sends the message typed on the Motes page: chats with the selected mote
     /// right inside the iMessage-style Motes view, in its own voice.
     pub fn mote_send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mote) = self.current_mote() else { return };
-        if mote.get("paused").and_then(Value::as_bool).unwrap_or(false) {
-            let name = mote.get("name").and_then(Value::as_str).unwrap_or("Your mote").to_string();
-            self.toast(format!("{name} is paused — resume it to chat."));
-            cx.notify();
-            return;
-        }
         let message = self.mote_message_input.read(cx).value().trim().to_string();
         if message.is_empty() {
             return;
         }
-        if self.streaming_key.is_some() {
-            self.toast("zWork is still replying — wait before sending another message.");
+        // Party mode: the Motes page is showing a group chat of several motes.
+        let party_mode = self.current_party();
+        let (id, chat_id) = if let Some(party) = &party_mode {
+            let members = party.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
+            let any_active = members
+                .iter()
+                .any(|m| !m.get("paused").and_then(Value::as_bool).unwrap_or(false));
+            if !any_active {
+                self.toast("Everyone in this party is paused. Resume a mote to chat.");
+                cx.notify();
+                return;
+            }
+            (s(party, "id"), s(party, "chat_id"))
+        } else {
+            let Some(mote) = self.current_mote() else { return };
+            if mote.get("paused").and_then(Value::as_bool).unwrap_or(false) {
+                let name = mote.get("name").and_then(Value::as_str).unwrap_or("Your mote").to_string();
+                self.toast(format!("{name} is paused — resume it to chat."));
+                cx.notify();
+                return;
+            }
+            (s(&mote, "id"), s(&mote, "chat_id"))
+        };
+
+        // The conversation is still replying: hand the new message to its live
+        // run (server-side steer) instead of blocking. It joins the reply at the
+        // agent's next step, and the open stream rotates the thread to show it
+        // as the next user bubble. Any other convo can start its own stream.
+        let active_key = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        // After "New chat" the stored chat_id still points at the old (possibly
+        // streaming) conversation; a fresh chat never steers into it.
+        let linked_key = (!self.mote_fresh_chat && !chat_id.is_empty()).then(|| self.resolve_chat_key(&chat_id));
+        let stream_key = active_key
+            .filter(|k| self.streaming_keys.contains(k))
+            .or_else(|| linked_key.filter(|k| self.streaming_keys.contains(k)));
+        if let Some(stream_key) = stream_key {
+            let server_id = self
+                .chats
+                .get(&stream_key)
+                .and_then(|c| c.server_id.clone())
+                .or_else(|| (!stream_key.starts_with("tmp_")).then(|| stream_key.clone()));
+            let Some(sid) = server_id else {
+                self.toast("One second, still starting up.");
+                cx.notify();
+                return;
+            };
+            self.mote_message_input.update(cx, |state, cx| state.set_value("", window, cx));
+            self.mote_menu_open = false;
+            self.mote_thread_scroll.scroll_to_bottom();
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let key_for_queue = stream_key.clone();
+            runtime().spawn(async move {
+                match api
+                    .post(&format!("/api/chats/{sid}/steer"), json!({ "message": message }))
+                    .await
+                {
+                    Ok(v) if v.get("queued").and_then(Value::as_bool) == Some(true) => {
+                        // Refresh the waiting-message chips right away.
+                        if let Ok(q) = api.get(&format!("/api/chats/{sid}/queue")).await {
+                            let items = q.get("items").cloned().unwrap_or_else(|| json!([]));
+                            let _ = tx
+                                .send(AppEvent::MoteQueueSynced { chat_key: key_for_queue, items })
+                                .await;
+                        }
+                    }
+                    Ok(_) => {
+                        // The reply ended in the meantime; give the text back.
+                        let _ = tx.send(AppEvent::MoteResendText(message)).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                        let _ = tx.send(AppEvent::MoteResendText(message)).await;
+                    }
+                }
+            });
             cx.notify();
             return;
         }
-        let id = s(&mote, "id");
-        let chat_id = s(&mote, "chat_id");
+
         let starting_fresh = self.mote_fresh_chat || chat_id.is_empty();
         self.mote_message_input.update(cx, |state, cx| state.set_value("", window, cx));
         self.mote_menu_open = false;
         self.mote_fresh_chat = false;
-        self.pending_mote_id = Some(id.clone());
-        self.mote_session = Some(id);
+        if party_mode.is_some() {
+            self.pending_party_id = Some(id.clone());
+            self.party_session = Some(id);
+            self.pending_mote_id = None;
+            self.mote_session = None;
+        } else {
+            self.pending_mote_id = Some(id.clone());
+            self.mote_session = Some(id);
+            self.pending_party_id = None;
+            self.party_session = None;
+        }
         if starting_fresh {
             self.active_chat_id = None;
         } else {
-            // Continue the mote's existing conversation. If it is still loading
-            // from the sidecar, use the fresh-chat path instead so the message
-            // is never lost.
+            // Continue the existing conversation. If it is still loading from
+            // the sidecar, use the fresh-chat path instead so nothing is lost.
             let ready = self
                 .chats
                 .get(&chat_id)
@@ -2587,11 +3609,8 @@ impl Root {
     pub fn mote_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mote_menu_open = false;
         self.mote_profile_open = false;
-        if self.streaming_key.is_some() {
-            self.toast("zWork is still replying — wait before starting a new chat.");
-            cx.notify();
-            return;
-        }
+        // An in-flight reply keeps streaming in the background; the fresh chat
+        // starts its own independent conversation.
         self.mote_message_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -2599,6 +3618,52 @@ impl Root {
         self.active_chat_id = None;
         self.mote_fresh_chat = true;
         self.mote_thread_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Runs, pauses/resumes or deletes one of the selected mote's standing
+    /// jobs from the Motes page, then refreshes the mote (jobs + activity).
+    pub fn mote_job_action(
+        &mut self,
+        task_id: String,
+        action: &'static str,
+        enabled_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if task_id.trim().is_empty() {
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let path = format!("/api/schedules/{}", task_id);
+        runtime().spawn(async move {
+            let res = match action {
+                "toggle" => api.patch(&path, json!({ "enabled": !enabled_now })).await,
+                "run" => api.post(&format!("{path}/run"), json!({})).await,
+                "delete" => api.delete(&path).await,
+                _ => Ok(Value::Null),
+            };
+            match res {
+                Ok(v) => {
+                    if let Some(err) = v.get("error").and_then(Value::as_str) {
+                        let _ = tx.send(AppEvent::Toast(err.to_string())).await;
+                    } else if action == "run" {
+                        let _ = tx
+                            .send(AppEvent::Toast(
+                                "Running now — the result shows up here and in your Inbox.".into(),
+                            ))
+                            .await;
+                    } else if action == "delete" {
+                        let _ = tx.send(AppEvent::Toast("Job removed".into())).await;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                }
+            }
+            let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+        });
         cx.notify();
     }
 
@@ -2795,14 +3860,10 @@ impl Root {
         }
         self.chat_gate_input.update(cx, |state, cx| state.set_value("", window, cx));
         self.resolve_gate(false, cx);
-        if self.streaming_key.is_none() {
-            self.set_composer_text(&text, window, cx);
-            self.send_message(window, cx);
-        } else {
-            // The run is still winding down; keep the instruction ready in the composer.
-            self.set_composer_text(&text, window, cx);
-            self.toast("zWork is still replying — your instruction is in the message box.");
-        }
+        // Send as the next message: if the run is still winding down this
+        // steers into it, otherwise it starts the next turn.
+        self.set_composer_text(&text, window, cx);
+        self.send_message(window, cx);
     }
 
     pub fn composer_text(&self, cx: &App) -> String {
@@ -2830,8 +3891,55 @@ impl Root {
             self.answer_question(&text, cx);
             return;
         }
-        if self.streaming_key.is_some() {
-            self.toast("zWork is still replying — stop it or wait before sending another message.");
+        // Sending in a chat that is still streaming: steer into its live run
+        // (the stream rotates the thread) instead of starting a second run on
+        // the same chat. Other chats are free to start their own streams in
+        // parallel; nothing here pauses work elsewhere.
+        let stream_key = self
+            .active_chat_id
+            .as_deref()
+            .map(|k| self.resolve_chat_key(k))
+            .filter(|k| self.streaming_keys.contains(k));
+        if let Some(sk) = stream_key {
+            let server_id = self
+                .chats
+                .get(&sk)
+                .and_then(|c| c.server_id.clone())
+                .or_else(|| (!sk.starts_with("tmp_")).then(|| sk.clone()));
+            let Some(sid) = server_id else {
+                self.toast("One second, still starting up.");
+                cx.notify();
+                return;
+            };
+            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+            self.slash_close_state();
+            self.stream_follow = true;
+            self.scroll.scroll_to_bottom();
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let key_for_queue = sk.clone();
+            runtime().spawn(async move {
+                match api
+                    .post(&format!("/api/chats/{sid}/steer"), json!({ "message": text }))
+                    .await
+                {
+                    Ok(v) if v.get("queued").and_then(Value::as_bool) == Some(true) => {
+                        if let Ok(q) = api.get(&format!("/api/chats/{sid}/queue")).await {
+                            let items = q.get("items").cloned().unwrap_or_else(|| json!([]));
+                            let _ = tx
+                                .send(AppEvent::MoteQueueSynced { chat_key: key_for_queue, items })
+                                .await;
+                        }
+                    }
+                    Ok(_) => {
+                        let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                        let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                    }
+                }
+            });
             cx.notify();
             return;
         }
@@ -2902,7 +4010,7 @@ impl Root {
             chat.updated_at = chrono::Utc::now().timestamp_millis();
         }
 
-        self.streaming_key = Some(chat_key.clone());
+        self.streaming_keys.insert(chat_key.clone());
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
         // Repaint once the thinking-reveal grace period elapses, so a fresh
@@ -2912,7 +4020,7 @@ impl Root {
                 .timer(Duration::from_millis(crate::app::THINKING_REVEAL_MS))
                 .await;
             let _ = this.update(cx, |root, cx| {
-                if root.streaming_key.is_some() {
+                if root.has_active_stream() {
                     cx.notify();
                 }
             });
@@ -2959,9 +4067,31 @@ impl Root {
         if is_new_chat {
             body["new_chat_title"] = json!(title_from_message(&text));
         }
-        // A chat started from (or already bound to) a mote carries its id so
-        // the sidecar adds the mote's voice + standing focus and logs activity.
-        if let Some(mote_id) = self.pending_mote_id.take().or_else(|| self.mote_session.clone()) {
+        // A party conversation carries its party id; the sidecar lets each
+        // active member (or only those @mentioned) answer in turn. Otherwise a
+        // chat started from (or bound to) a mote carries the mote's id so the
+        // sidecar adds its voice + standing focus and logs activity.
+        if let Some(party_id) = self
+            .pending_party_id
+            .take()
+            .or_else(|| self.party_session.clone())
+        {
+            body["mote_party_id"] = json!(party_id.clone());
+            if is_new_chat {
+                let party_name = self
+                    .motes
+                    .get("parties")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|p| p.get("id").and_then(Value::as_str) == Some(party_id.as_str()))
+                    })
+                    .and_then(|p| p.get("name").and_then(Value::as_str))
+                    .unwrap_or("Mote party")
+                    .to_string();
+                body["new_chat_title"] = json!(party_name);
+            }
+        } else if let Some(mote_id) = self.pending_mote_id.take().or_else(|| self.mote_session.clone()) {
             body["mote_id"] = json!(mote_id);
             if is_new_chat {
                 let mote_name = self
@@ -3046,7 +4176,8 @@ impl Root {
                 })
                 .await;
         });
-        self.stream_task = Some(handle.abort_handle());
+        self.stream_tasks
+            .insert(chat_key.clone(), handle.abort_handle());
         cx.notify();
     }
 
@@ -3196,16 +4327,23 @@ impl Root {
     }
 
     pub fn stop_stream(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.streaming_key.clone() else { return };
-        let key = self.resolve_chat_key(&key);
+        // Stop the chat in front of the user (fallback: any active stream).
+        let key = self
+            .active_chat_id
+            .as_deref()
+            .map(|k| self.resolve_chat_key(k))
+            .filter(|k| self.streaming_keys.contains(k))
+            .or_else(|| self.streaming_keys.iter().next().cloned());
+        let Some(key) = key else { return };
         let server_id = self.chats.get(&key).and_then(|c| c.server_id.clone()).or_else(|| (!key.starts_with("tmp_")).then(|| key.clone()));
-        if let Some(handle) = self.stream_task.take() {
+        if let Some(handle) = self.stream_tasks.remove(&key) {
             handle.abort();
         }
-        self.streaming_key = None;
+        self.streaming_keys.remove(&key);
         if let Some(chat) = self.chats.get_mut(&key) {
             chat.streaming = false;
             chat.status = None;
+            chat.queued.clear();
             if let Some(m) = chat.messages.last_mut() {
                 if m.role == crate::model::Role::Assistant {
                     m.streaming = false;
@@ -3271,6 +4409,12 @@ impl Root {
     }
 
     pub fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = self.resolve_chat_key(id);
+        if let Some(handle) = self.stream_tasks.remove(&key) {
+            handle.abort();
+        }
+        self.streaming_keys.remove(&key);
+        self.finished_notices.remove(&key);
         let api = self.api.clone();
         let tx = self.tx.clone();
         let id_owned = id.to_string();
@@ -3297,6 +4441,278 @@ impl Root {
         if let Some(s) = self.chat_summaries.iter_mut().find(|c| c.id == id) {
             s.title = title.to_string();
         }
+        cx.notify();
+    }
+
+    // --- profile picture ---
+
+    /// Custom profile picture path, if one is set and still exists on disk.
+    pub fn avatar_file(&self) -> Option<std::path::PathBuf> {
+        let raw = self.prefs.avatar_path.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let path = std::path::PathBuf::from(raw);
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    fn cleanup_avatar_file(raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let path = std::path::PathBuf::from(trimmed);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Only delete files we created in app data, never the user's original.
+        if name.starts_with("avatar-") {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// Opens a native image picker, then shows the full-screen crop editor.
+    pub fn choose_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title("Choose a profile picture")
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.begin_avatar_crop(picked, window, cx);
+    }
+
+    /// Decodes the picked image and opens the full-screen crop editor.
+    pub fn begin_avatar_crop(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let decoded = match image::open(&path) {
+            Ok(img) => img,
+            Err(_) => {
+                self.toast("That file doesn't look like a supported image.");
+                cx.notify();
+                return;
+            }
+        };
+        // Keep the working copy a sensible size for smooth previewing/cropping.
+        let img = if decoded.width() > 2048 || decoded.height() > 2048 {
+            decoded.thumbnail(2048, 2048)
+        } else {
+            decoded
+        };
+        let preview = if img.width() > 720 || img.height() > 720 {
+            img.thumbnail(720, 720)
+        } else {
+            img.clone()
+        };
+        let mut crop = AvatarCropState {
+            src: path,
+            image: img,
+            preview,
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            drag_last: None,
+            preview_path: None,
+            preview_seq: 0,
+            last_preview: None,
+        };
+        Self::refresh_avatar_crop_preview(&mut crop, true);
+        self.avatar_crop = Some(crop);
+        if (self.avatar_zoom_slider.read(cx).value().end() - 1.0).abs() > 0.001 {
+            self.avatar_zoom_slider
+                .update(cx, |state, cx| state.set_value(1.0, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Removes the temporary circular preview PNG owned by the crop state.
+    fn cleanup_avatar_crop_preview(crop: &mut AvatarCropState) {
+        if let Some(path) = crop.preview_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Renders the current crop window into a circular-alpha PNG for the
+    /// preview. `force` bypasses the drag throttle.
+    fn refresh_avatar_crop_preview(crop: &mut AvatarCropState, force: bool) {
+        if !force
+            && crop
+                .last_preview
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(16))
+        {
+            return;
+        }
+        let stage = AVATAR_STAGE;
+        let iw = crop.preview.width();
+        let ih = crop.preview.height();
+        let (_, _, left, top) = avatar_crop_layout(iw, ih, crop.zoom, crop.pan, stage);
+        let base = stage / iw.min(ih) as f32;
+        let scale = (base * crop.zoom.clamp(1.0, 3.0)).max(0.0001);
+        let side_src = stage / scale;
+        let cx_src = (stage * 0.5 - left) / scale;
+        let cy_src = (stage * 0.5 - top) / scale;
+        let side_px = (side_src.round() as u32).clamp(1, iw.min(ih));
+        let x0 = ((cx_src - side_src * 0.5).round().max(0.0) as u32).min(iw - side_px);
+        let y0 = ((cy_src - side_src * 0.5).round().max(0.0) as u32).min(ih - side_px);
+        let out = 256u32;
+        let mut rgba = crop
+            .preview
+            .crop_imm(x0, y0, side_px, side_px)
+            .resize_exact(out, out, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        let r = out as f32 * 0.5;
+        for y in 0..out {
+            for x in 0..out {
+                let dx = x as f32 + 0.5 - r;
+                let dy = y as f32 + 0.5 - r;
+                let dist = (dx * dx + dy * dy).sqrt();
+                // One-pixel antialiased circular edge.
+                let a = (r - dist + 0.5).clamp(0.0, 1.0);
+                let px = rgba.get_pixel_mut(x, y);
+                px[3] = ((px[3] as f32) * a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let seq = crop.preview_seq.wrapping_add(1);
+        let path = std::env::temp_dir().join(format!(
+            "zwork-avatar-crop-{}-{}.png",
+            std::process::id(),
+            seq
+        ));
+        if rgba.save(&path).is_ok() {
+            if let Some(old) = crop.preview_path.replace(path) {
+                let _ = std::fs::remove_file(old);
+            }
+            crop.preview_seq = seq;
+            crop.last_preview = Some(Instant::now());
+        }
+    }
+
+    /// Dismisses the crop editor without changing the profile picture.
+    pub fn cancel_avatar_crop(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut crop) = self.avatar_crop.take() {
+            Self::cleanup_avatar_crop_preview(&mut crop);
+            cx.notify();
+        }
+    }
+
+    /// Applies a zoom level from the slider / wheel, keeping the pan in bounds.
+    pub(crate) fn set_avatar_crop_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let stage = AVATAR_STAGE;
+        let Some(crop) = self.avatar_crop.as_mut() else { return };
+        crop.zoom = zoom.clamp(1.0, 3.0);
+        let (dw, dh, _, _) = avatar_crop_layout(crop.image.width(), crop.image.height(), crop.zoom, (0.0, 0.0), stage);
+        let max_dx = ((dw - stage) * 0.5).max(0.0);
+        let max_dy = ((dh - stage) * 0.5).max(0.0);
+        crop.pan.0 = crop.pan.0.clamp(-max_dx, max_dx);
+        crop.pan.1 = crop.pan.1.clamp(-max_dy, max_dy);
+        Self::refresh_avatar_crop_preview(crop, true);
+        cx.notify();
+    }
+
+    fn on_avatar_zoom_event(
+        &mut self,
+        _entity: Entity<SliderState>,
+        event: &SliderEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let value = match event {
+            SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
+        };
+        self.set_avatar_crop_zoom(value, cx);
+    }
+
+    /// Drag-to-pan in the crop editor.
+    pub(crate) fn avatar_crop_drag_start(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let _ = cx;
+        if let Some(crop) = self.avatar_crop.as_mut() {
+            crop.drag_last = Some((x, y));
+        }
+    }
+
+    pub(crate) fn avatar_crop_drag_move(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let stage = AVATAR_STAGE;
+        let Some(crop) = self.avatar_crop.as_mut() else { return };
+        let Some((lx, ly)) = crop.drag_last else { return };
+        crop.pan.0 += x - lx;
+        crop.pan.1 += y - ly;
+        crop.drag_last = Some((x, y));
+        let (dw, dh, _, _) = avatar_crop_layout(crop.image.width(), crop.image.height(), crop.zoom, crop.pan, stage);
+        let max_dx = ((dw - stage) * 0.5).max(0.0);
+        let max_dy = ((dh - stage) * 0.5).max(0.0);
+        crop.pan.0 = crop.pan.0.clamp(-max_dx, max_dx);
+        crop.pan.1 = crop.pan.1.clamp(-max_dy, max_dy);
+        Self::refresh_avatar_crop_preview(crop, false);
+        cx.notify();
+    }
+
+    pub(crate) fn avatar_crop_drag_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(crop) = self.avatar_crop.as_mut() {
+            crop.drag_last = None;
+            Self::refresh_avatar_crop_preview(crop, true);
+        }
+        cx.notify();
+    }
+
+    /// Crops the chosen region to a square 256px PNG and uses it as the avatar.
+    pub fn save_avatar_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(mut crop) = self.avatar_crop.take() else { return };
+        Self::cleanup_avatar_crop_preview(&mut crop);
+        let iw = crop.image.width();
+        let ih = crop.image.height();
+        let stage = AVATAR_STAGE;
+        let (_, _, left, top) = avatar_crop_layout(iw, ih, crop.zoom, crop.pan, stage);
+        let base = stage / iw.min(ih) as f32;
+        let scale = (base * crop.zoom.clamp(1.0, 3.0)).max(0.0001);
+        let side_src = stage / scale;
+        let cx_src = (stage * 0.5 - left) / scale;
+        let cy_src = (stage * 0.5 - top) / scale;
+        let side_px = (side_src.round() as u32).clamp(1, iw.min(ih));
+        let x0 = ((cx_src - side_src * 0.5).round().max(0.0) as u32).min(iw - side_px);
+        let y0 = ((cy_src - side_src * 0.5).round().max(0.0) as u32).min(ih - side_px);
+        let out = 256u32;
+        let cropped = crop
+            .image
+            .crop_imm(x0, y0, side_px, side_px)
+            .resize_exact(out, out, image::imageops::FilterType::Lanczos3);
+        let dir = self
+            .prefs_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.avatar_crop = Some(crop);
+            self.toast("Couldn't open the profile picture folder.");
+            cx.notify();
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dest = dir.join(format!("avatar-{stamp}.png"));
+        if cropped.save(&dest).is_err() {
+            self.avatar_crop = Some(crop);
+            self.toast("Couldn't save that picture — try another file.");
+            cx.notify();
+            return;
+        }
+        let old = std::mem::replace(&mut self.prefs.avatar_path, dest.to_string_lossy().to_string());
+        self.prefs.save(&self.prefs_path);
+        Self::cleanup_avatar_file(&old);
+        self.toast("Profile picture updated");
+        cx.notify();
+    }
+
+    /// Clears the custom profile picture and falls back to the initials badge.
+    pub fn remove_avatar(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.avatar_path.trim().is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut self.prefs.avatar_path);
+        self.prefs.save(&self.prefs_path);
+        Self::cleanup_avatar_file(&old);
+        self.toast("Profile picture removed");
         cx.notify();
     }
 
@@ -3681,3 +5097,5 @@ fn system_prefers_dark() -> bool {
         false
     }
 }
+
+

@@ -2,6 +2,7 @@
 
 pub mod artifact;
 pub mod auth;
+pub mod avatar_crop;
 pub mod boot;
 pub mod chat;
 pub mod markdown_view;
@@ -35,6 +36,16 @@ impl Render for Root {
         // Advance the inline-WebView frame counter so previews that scrolled
         // away (or belong to another chat) are torn down.
         self.artifact_webviews.begin_frame();
+        // A desktop notification was clicked: bring zWork forward and open the
+        // chat (or the Motes page) whose reply finished.
+        if let Some((chat_id, is_mote)) = self.pending_notification_open.take() {
+            window.activate_window();
+            if is_mote {
+                self.open_view(View::Motes, window, cx);
+            } else {
+                self.open_chat(&chat_id, window, cx);
+            }
+        }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
             self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
@@ -49,6 +60,17 @@ impl Render for Root {
         if let Some((name, focus)) = self.mote_form_pending.take() {
             self.mote_name_input.update(cx, |state, cx| state.set_value(name, window, cx));
             self.mote_focus_input.update(cx, |state, cx| state.set_value(focus, window, cx));
+        }
+        // Deferred party editor form (name + picked members).
+        if let Some((name, selected)) = self.party_form_pending.take() {
+            self.party_name_input.update(cx, |state, cx| state.set_value(name, window, cx));
+            self.party_members_selected = selected;
+        }
+        // A Mote steer that missed its run hands the text back to the composer.
+        if let Some(text) = self.mote_resend_text.take() {
+            let cur = self.mote_message_input.read(cx).value().to_string();
+            let next = if cur.trim().is_empty() { text } else { format!("{text}\n{cur}") };
+            self.mote_message_input.update(cx, |state, cx| state.set_value(next, window, cx));
         }
         if let Some(settings) = self.profile_pending.take() {
             let profile = settings.get("profile").cloned().unwrap_or(serde_json::Value::Null);
@@ -489,6 +511,11 @@ impl Root {
         // Connect your model dialog (opened from the composer's model menu).
         if self.model_connect_open {
             layer = layer.child(self.render_model_connect_modal(pane_left, seam, window, cx));
+        }
+
+        // Full-screen profile picture crop editor (after choosing an image).
+        if self.avatar_crop.is_some() {
+            layer = layer.child(self.render_avatar_crop_overlay(window, cx));
         }
 
         // Toast (bottom-center, floating; fades and rises in over 180ms).
