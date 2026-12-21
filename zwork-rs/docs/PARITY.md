@@ -89,8 +89,8 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Today (greeting, stat tiles, meetings/overnight/waiting, empty state) | 🟡 | `/api/today`; no Bento drag/resize, GenUI or widgets/iframe |
 | Inbox (list, unread badge, mark read/all read, done, delete, approve) | ✅ | `/api/inbox*` |
 | Notes (list/search, create, load, edit title+Markdown body, save, delete) | ✅ | `/api/notes*` (`body` field) |
-| Scheduled (list, enable toggle, run now, delete, create interval task) | ✅ | Daily time / weekdays / email-trigger / crew options not in form |
-| Projects (list cards, chats count, instructions preview, folder) | 🟡 | Read-only list; create/edit/files/memory/timeline deferred |
+| Scheduled (list, enable toggle, run now, delete, create + edit form) | ✅ | New/Edit dialog: name, what to do, every day / weekdays / some days / every few hours, time or interval, only-when-changed, pause. Not done: crew member, email-trigger creation, week view; time is typed as 24-hour HH:MM |
+| Projects (list cards, create, rename, edit purpose + instructions, delete) | 🟡 | Pencil on a card opens Edit (name, purpose, instructions, delete; chats move to the main list, folder untouched). Not done: files, memory, timeline, folder change, star, icon |
 | Crew page | ⬜ | |
 | Meetings & dictation | ⬜ | Sidecar endpoints exist; Whisper optional feature |
 | Finance workbench | ⬜ | |

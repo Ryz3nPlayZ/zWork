@@ -14,6 +14,7 @@ mod model;
 mod palette;
 mod prefs;
 mod runtime;
+mod schedule;
 mod stream_run;
 mod slash;
 mod theme;

@@ -105,6 +105,10 @@ pub enum AppEvent {
     NoteSaved { result: Result<Value, String> },
     ProjectsLoaded(Result<Value, String>),
     ProjectCreated(Result<Value, String>),
+    /// Rename/instructions saved (Ok) or the project removed; closes the dialog.
+    ProjectSaved(Result<String, String>),
+    ProjectContextLoaded { id: String, content: String },
+    ScheduleSaved(Result<String, String>),
     MotesLoaded(Result<Value, String>),
     /// Background poll of `/api/motes` (keeps the working indicator and the
     /// job activity/updates fresh without disturbing any open form).
@@ -470,8 +474,17 @@ pub struct Root {
     pub notes_query: String,
     pub notes_query_input: Entity<InputState>,
     pub schedule_title_input: Entity<InputState>,
-    pub schedule_prompt_input: Entity<InputState>,
+    pub schedule_prompt_input: Entity<TextareaState>,
     pub schedule_interval_input: Entity<InputState>,
+    pub schedule_time_input: Entity<InputState>,
+    /// The New/Edit scheduled task dialog; None when closed.
+    pub sched_form: Option<crate::schedule::Form>,
+    /// Set while the Edit project dialog is open: the project being edited.
+    pub project_edit_id: Option<String>,
+    pub project_instr_input: Entity<TextareaState>,
+    /// Instructions as loaded (None until they arrive: never overwrite what we haven't seen).
+    pub project_instr_orig: Option<String>,
+    pub project_instr_pending: Option<String>,
     pub note_editing: Option<String>,
     pub note_title: String,
     pub note_editor: Entity<TextareaState>,
@@ -627,7 +640,17 @@ impl Root {
         let profile_about_input = cx.new(|cx| InputState::new(window, cx).placeholder("Anything else zWork should know about you?"));
         let profile_style_input = cx.new(|cx| InputState::new(window, cx).placeholder("How should replies sound? e.g. short and direct"));
         let schedule_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Task name (e.g. Weekly invoice summary)"));
-        let schedule_prompt_input = cx.new(|cx| InputState::new(window, cx).placeholder("What should zWork do each time?"));
+        let schedule_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Look through the emails I got since yesterday. List the ones that need a reply and what they need.")
+                .auto_grow(4, 8)
+        });
+        let schedule_time_input = cx.new(|cx| InputState::new(window, cx).placeholder("09:00").default_value("09:00"));
+        let project_instr_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("What zWork should always know or do in this project's chats")
+                .auto_grow(4, 10)
+        });
         let schedule_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes").default_value("60"));
         let chat_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Chat title"));
         let chat_question_input = cx.new(|cx| InputState::new(window, cx).placeholder("Other — type your own answer…"));
@@ -691,6 +714,8 @@ impl Root {
         let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
         let palette_sub = cx.subscribe_in(&palette_input, window, Root::on_palette_event);
         let project_name_sub = cx.subscribe_in(&project_name_input, window, Root::on_project_name_event);
+        let sched_interval_sub = cx.subscribe_in(&schedule_interval_input, window, Root::on_redraw_event);
+        let sched_time_sub = cx.subscribe_in(&schedule_time_input, window, Root::on_redraw_event);
         let mote_message_sub = cx.subscribe_in(&mote_message_input, window, Root::on_mote_message_event);
         let effort_slider_sub = cx.subscribe(&effort_slider, Root::on_effort_slider_event);
         let avatar_zoom_sub = cx.subscribe(&avatar_zoom_slider, Root::on_avatar_zoom_event);
@@ -719,6 +744,8 @@ impl Root {
                 chat_question_sub,
                 chat_gate_sub,
                 project_name_sub,
+                sched_interval_sub,
+                sched_time_sub,
                 palette_sub,
                 mote_message_sub,
                 effort_slider_sub,
@@ -856,6 +883,12 @@ impl Root {
             schedule_title_input,
             schedule_prompt_input,
             schedule_interval_input,
+            schedule_time_input,
+            sched_form: None,
+            project_edit_id: None,
+            project_instr_input,
+            project_instr_orig: None,
+            project_instr_pending: None,
             note_editing: None,
             note_title: String::new(),
             note_editor,
@@ -1084,7 +1117,7 @@ impl Root {
 
     /// After `organize_chats` changes chat folders, reload both the chat list
     /// (for project tags) and the sidebar's Projects list.
-    fn spawn_refresh_organization(&self) {
+    pub(crate) fn spawn_refresh_organization(&self) {
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
@@ -1616,6 +1649,46 @@ impl Root {
                 match r {
                     Ok(v) => self.schedules = v,
                     Err(e) => self.toast(format!("Scheduled: {e}")),
+                }
+            }
+            AppEvent::ScheduleSaved(r) => {
+                match r {
+                    Ok(msg) => {
+                        self.sched_form = None;
+                        if !msg.is_empty() {
+                            self.toast(msg);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(f) = self.sched_form.as_mut() {
+                            f.busy = false;
+                            f.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::ProjectSaved(r) => {
+                self.project_creating = false;
+                match r {
+                    Ok(msg) => {
+                        self.project_modal_open = false;
+                        self.project_edit_id = None;
+                        self.project_error = None;
+                        if !msg.is_empty() {
+                            self.toast(msg);
+                        }
+                        self.spawn_refresh_organization();
+                    }
+                    Err(e) => self.project_error = Some(e),
+                }
+                cx.notify();
+            }
+            AppEvent::ProjectContextLoaded { id, content } => {
+                if self.project_edit_id.as_deref() == Some(id.as_str()) {
+                    self.project_instr_orig = Some(content.clone());
+                    self.project_instr_pending = Some(content);
+                    cx.notify();
                 }
             }
             AppEvent::NotesLoaded(r) => {
@@ -2988,6 +3061,12 @@ impl Root {
         self.composer.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// Re-render while typing so the form's hint line follows the field.
+    fn on_redraw_event(this: &mut Root, _e: &Entity<InputState>, _ev: &InputEvent, _w: &mut Window, cx: &mut Context<Root>) {
+        let _ = this;
+        cx.notify();
+    }
+
     fn on_project_name_event(
         this: &mut Root,
         _entity: &Entity<InputState>,
@@ -3004,6 +3083,7 @@ impl Root {
     /// Opens the New project dialog with empty fields and focuses the name input.
     pub fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.project_modal_open = true;
+        self.project_edit_id = None;
         self.project_creating = false;
         self.project_error = None;
         self.project_name_input.update(cx, |state, cx| {
@@ -3011,6 +3091,54 @@ impl Root {
             state.focus(window, cx);
         });
         self.project_desc_input.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Opens the same dialog for an existing project: name, purpose, instructions, delete.
+    pub fn open_edit_project(&mut self, proj: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let id = proj.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        if id.is_empty() {
+            return;
+        }
+        let name = proj.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let desc = proj.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+        self.project_modal_open = true;
+        self.project_creating = false;
+        self.project_error = None;
+        self.project_edit_id = Some(id.clone());
+        self.project_instr_orig = None;
+        self.project_name_input.update(cx, |s, cx| {
+            s.set_value(name, window, cx);
+            s.focus(window, cx);
+        });
+        self.project_desc_input.update(cx, |s, cx| s.set_value(desc, window, cx));
+        self.project_instr_input.update(cx, |s, cx| s.set_value("", window, cx));
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            if let Ok(v) = api.get(&format!("/api/projects/{id}/context")).await {
+                let content = v.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+                let _ = tx.send(AppEvent::ProjectContextLoaded { id, content }).await;
+            }
+        });
+        cx.notify();
+    }
+
+    /// Removes the project; its chats move to the main list and the folder is never touched.
+    pub fn delete_project(&mut self, id: String, cx: &mut Context<Self>) {
+        self.project_creating = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = match api.delete(&format!("/api/projects/{id}")).await {
+                Ok(v) => match v.get("error").and_then(Value::as_str) {
+                    Some(e) => Err(e.to_string()),
+                    None => Ok("Project removed. Its chats are in your main list.".to_string()),
+                },
+                Err(e) => Err(api_error_text(&e)),
+            };
+            let _ = tx.send(AppEvent::ProjectSaved(r)).await;
+        });
         cx.notify();
     }
 
@@ -3774,6 +3902,32 @@ impl Root {
         self.project_error = None;
         let api = self.api.clone();
         let tx = self.tx.clone();
+        if let Some(id) = self.project_edit_id.clone() {
+            let instr = self.project_instr_input.read(cx).value().to_string();
+            // Only write instructions we loaded and the user changed.
+            let instr_change = self.project_instr_orig.as_deref().filter(|o| *o != instr).map(|_| instr);
+            runtime().spawn(async move {
+                let r = async {
+                    let v = api
+                        .patch(&format!("/api/projects/{id}"), json!({ "name": name, "description": description }))
+                        .await
+                        .map_err(|e| api_error_text(&e))?;
+                    if let Some(e) = v.get("error").and_then(Value::as_str) {
+                        return Err(e.to_string());
+                    }
+                    if let Some(content) = instr_change {
+                        api.put(&format!("/api/projects/{id}/context"), json!({ "content": content }))
+                            .await
+                            .map_err(|e| api_error_text(&e))?;
+                    }
+                    Ok(String::new())
+                }
+                .await;
+                let _ = tx.send(AppEvent::ProjectSaved(r)).await;
+            });
+            cx.notify();
+            return;
+        }
         runtime().spawn(async move {
             let r = api.create_project(&name, &description).await.map_err(|e| api_error_text(&e));
             let _ = tx.send(AppEvent::ProjectCreated(r)).await;
