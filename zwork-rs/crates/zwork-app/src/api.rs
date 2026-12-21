@@ -166,6 +166,25 @@ impl Api {
         .await
     }
 
+    /// Edit rollback: drops a user message and everything after it. `user_index`
+    /// and `text` find it when the app's id isn't the stored one.
+    pub async fn rewind_message(&self, id: &str, message_id: &str, user_index: usize, text: &str) -> ApiResult<Value> {
+        self.post(
+            &format!("/api/chats/{id}/messages/{message_id}/rewind"),
+            json!({ "user_index": user_index, "text": text }),
+        )
+        .await
+    }
+
+    /// Regenerate: keeps the user message and drops every reply after it.
+    pub async fn truncate_message(&self, id: &str, message_id: &str, content: &str) -> ApiResult<Value> {
+        self.post(
+            &format!("/api/chats/{id}/messages/{message_id}/truncate"),
+            json!({ "content": content }),
+        )
+        .await
+    }
+
     /// Fire-and-forget telemetry event (the backend respects the opt-out).
     pub async fn telemetry_event(&self, event: &str, properties: Value) -> ApiResult<Value> {
         self.post("/api/telemetry/event", json!({ "event": event, "properties": properties }))

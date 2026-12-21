@@ -371,6 +371,37 @@ impl UiChat {
         self.messages.last_mut().expect("assistant message")
     }
 
+    /// How many user messages come before `idx` (0-based position of the user
+    /// message among user messages; the backend uses it to find the stored row).
+    pub fn user_index_at(&self, idx: usize) -> usize {
+        self.messages.iter().take(idx).filter(|m| m.role == Role::User).count()
+    }
+
+    /// Drops message `idx` and everything after it (edit). Returns false when
+    /// `idx` is not a user message, so nothing is cut.
+    pub fn cut_from_user(&mut self, idx: usize) -> bool {
+        if self.messages.get(idx).map(|m| m.role) != Some(Role::User) {
+            return false;
+        }
+        self.messages.truncate(idx);
+        self.error = None;
+        true
+    }
+
+    /// Regenerate: finds the user message right before reply `idx`, drops the
+    /// reply and everything after it, and returns that user message's
+    /// (index, stored id, text).
+    pub fn cut_reply(&mut self, idx: usize) -> Option<(usize, String, String)> {
+        if self.messages.get(idx).map(|m| m.role) != Some(Role::Assistant) {
+            return None;
+        }
+        let u = self.messages[..idx].iter().rposition(|m| m.role == Role::User)?;
+        let (id, text) = (self.messages[u].id.clone(), self.messages[u].text.clone());
+        self.messages.truncate(idx);
+        self.error = None;
+        Some((u, id, text))
+    }
+
     pub fn last_assistant(&self) -> Option<&UiMessage> {
         self.messages.iter().rev().find(|m| m.role == Role::Assistant)
     }
@@ -967,6 +998,37 @@ pub fn s(v: &Value, key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn convo() -> UiChat {
+        let mut c = UiChat::new_temp("tmp_x".into(), "T".into(), "m".into());
+        for (r, t) in [(Role::User, "a"), (Role::Assistant, "A"), (Role::User, "b"), (Role::Assistant, "B")] {
+            c.messages.push(UiMessage { id: format!("id_{t}"), role: r, text: t.into(), ..Default::default() });
+        }
+        c
+    }
+
+    #[test]
+    fn edit_cuts_at_the_user_message_and_counts_users_before_it() {
+        let mut c = convo();
+        assert_eq!(c.user_index_at(2), 1);
+        assert_eq!(c.user_index_at(0), 0);
+        assert!(!c.cut_from_user(1), "a reply can't be edited");
+        assert_eq!(c.messages.len(), 4);
+        assert!(c.cut_from_user(2));
+        assert_eq!(c.messages.len(), 2);
+        assert_eq!(c.messages.last().unwrap().text, "A");
+        assert!(!c.cut_from_user(9));
+    }
+
+    #[test]
+    fn regenerate_keeps_the_user_message_and_drops_the_reply() {
+        let mut c = convo();
+        assert!(c.cut_reply(0).is_none(), "a user message isn't a reply");
+        let (u, id, text) = c.cut_reply(3).unwrap();
+        assert_eq!((u, id.as_str(), text.as_str()), (2, "id_b", "b"));
+        assert_eq!(c.messages.len(), 3);
+        assert_eq!(c.messages.last().unwrap().role, Role::User);
+    }
 
     #[test]
     fn applies_streaming_deltas_and_tools() {
