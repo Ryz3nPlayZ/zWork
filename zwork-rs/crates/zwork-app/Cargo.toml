@@ -25,7 +25,7 @@ chrono = "0.4"
 async-channel = "2"
 pulldown-cmark = "0.13"
 thiserror = "2"
-rfd = { version = "0.15.4", default-features = false }
+rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "tokio"] }  # Linux needs a dialog backend; Windows and macOS ignore these
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
