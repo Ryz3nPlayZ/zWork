@@ -73,6 +73,43 @@ pub struct UiTool {
     pub expanded: bool,
 }
 
+/// One sub-agent spawned by `spawn_agent` inside a reply. Fed by the
+/// `subagent_started` / `subagent_activity` / `subagent_delta` / `subagent_done`
+/// stream events.
+#[derive(Clone, Debug, Default)]
+pub struct UiSubagent {
+    pub id: String,
+    /// Short display name ("Pricing research").
+    pub title: String,
+    /// The full brief the sub-agent was given.
+    pub description: String,
+    pub model: String,
+    /// Empty for a top-level sub-agent; otherwise the parent sub-agent's id.
+    pub parent_id: String,
+    pub depth: u32,
+    /// "running" | "done" | "error"
+    pub status: String,
+    /// Streamed output so far (or the final result).
+    pub output: String,
+    pub error: Option<String>,
+    /// Latest tool step ("Searching the web for …"), empty while thinking/writing.
+    pub activity: String,
+    /// The `spawn_agent` tool call that started it.
+    pub tool_use_id: String,
+    pub turns: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    /// Whether the output panel is open (open while running, collapsed on finish).
+    pub expanded: bool,
+}
+
+impl UiSubagent {
+    pub fn is_running(&self) -> bool {
+        self.status == "running"
+    }
+}
+
 /// A `create_artifact` call whose arguments are still streaming. Rendered as a
 /// live-building canvas card in the chat instead of the generic thinking label;
 /// cleared as soon as the finished artifact block (or an error) arrives.
@@ -93,6 +130,8 @@ pub struct UiMessage {
     pub text: String,
     pub thinking: String,
     pub tools: Vec<UiTool>,
+    /// Sub-agents spawned during this reply (live; not persisted across reloads).
+    pub subagents: Vec<UiSubagent>,
     /// Live `create_artifact` draft while the tool call's arguments stream.
     pub artifact_build: Option<ArtifactBuildDraft>,
     pub error: Option<String>,
@@ -123,6 +162,7 @@ impl Default for UiMessage {
             text: String::new(),
             thinking: String::new(),
             tools: Vec::new(),
+            subagents: Vec::new(),
             artifact_build: None,
             error: None,
             meta: None,
@@ -580,6 +620,125 @@ impl UiChat {
                     }
                 }
             }
+            // ── Sub-agents (spawn_agent) ──────────────────────────────────
+            "subagent_started" => {
+                let id = s(ev, "task_id");
+                if !id.is_empty() {
+                    let description = s(ev, "description");
+                    let raw_title = s(ev, "title");
+                    let title = if !raw_title.is_empty() {
+                        raw_title
+                    } else {
+                        let t: String = description.trim().chars().take(44).collect();
+                        if t.is_empty() { "Sub-agent".into() } else { t }
+                    };
+                    let model = s(ev, "model");
+                    let parent_id = s(ev, "parent_task_id");
+                    let depth = ev.get("depth").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let tool_use_id = s(ev, "tool_use_id");
+                    let msg = self.ensure_assistant();
+                    if let Some(existing) = msg.subagents.iter_mut().find(|a| a.id == id) {
+                        existing.title = title;
+                        existing.description = description;
+                        existing.model = model;
+                        existing.parent_id = parent_id;
+                        existing.depth = depth;
+                        existing.tool_use_id = tool_use_id;
+                    } else {
+                        msg.subagents.push(UiSubagent {
+                            id,
+                            title,
+                            description,
+                            model,
+                            parent_id,
+                            depth,
+                            status: "running".into(),
+                            tool_use_id,
+                            started_at: chrono::Utc::now().timestamp_millis(),
+                            expanded: true,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            "subagent_activity" => {
+                let id = s(ev, "task_id");
+                let label = s(ev, "label");
+                if let Some(msg) = self.messages.last_mut() {
+                    if let Some(sub) = msg.subagents.iter_mut().rev().find(|a| a.id == id) {
+                        sub.activity = label;
+                    }
+                }
+            }
+            "subagent_delta" => {
+                let id = s(ev, "task_id");
+                let text = s(ev, "text");
+                if let Some(msg) = self.messages.last_mut() {
+                    if let Some(sub) = msg.subagents.iter_mut().rev().find(|a| a.id == id) {
+                        sub.output.push_str(&text);
+                    }
+                }
+            }
+            "subagent_done" => {
+                let id = s(ev, "task_id");
+                let result = s(ev, "result");
+                let err = ev
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|e| !e.is_empty())
+                    .or_else(|| ev.get("error").filter(|v| !v.is_null() && !v.is_string()).map(|_| "Sub-agent failed".to_string()));
+                let model = s(ev, "model");
+                let turns = ev.get("turns").and_then(Value::as_u64);
+                let duration_ms = ev.get("duration_ms").and_then(Value::as_u64);
+                if let Some(msg) = self.messages.last_mut() {
+                    if let Some(sub) = msg.subagents.iter_mut().rev().find(|a| a.id == id) {
+                        sub.activity.clear();
+                        sub.finished_at = Some(chrono::Utc::now().timestamp_millis());
+                        if !model.is_empty() {
+                            sub.model = model;
+                        }
+                        if turns.is_some() {
+                            sub.turns = turns;
+                        }
+                        if duration_ms.is_some() {
+                            sub.duration_ms = duration_ms;
+                        }
+                        if let Some(e) = err {
+                            sub.status = "error".into();
+                            sub.error = Some(e);
+                        } else {
+                            sub.status = "done".into();
+                            if !result.is_empty() {
+                                sub.output = result;
+                            }
+                        }
+                        // Running logs are open; completed ones fold to a summary.
+                        sub.expanded = false;
+                    }
+                }
+            }
+            // ── Mote party: a new member is about to answer in this thread ──
+            "mote_speaker" => {
+                let id = s(ev, "id");
+                self.status = None;
+                self.streaming = true;
+                if let Some(last) = self.messages.last_mut() {
+                    if last.role == Role::Assistant {
+                        last.streaming = false;
+                        last.finish_timing();
+                    }
+                }
+                self.messages.push(UiMessage {
+                    id: format!("local_assistant_{}_{}", self.messages.len(), id),
+                    role: Role::Assistant,
+                    speaker: Some(id),
+                    streaming: true,
+                    stream_started: Some(Instant::now()),
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                    ..Default::default()
+                });
+            }
             "error" => {
                 let text = s(ev, "text");
                 self.error = Some(if text.is_empty() { "Something went wrong.".into() } else { text.clone() });
@@ -624,6 +783,7 @@ impl UiChat {
                 && last.text.trim().is_empty()
                 && last.thinking.trim().is_empty()
                 && last.tools.is_empty()
+                && last.subagents.is_empty()
                 && last.artifact_build.is_none()
                 && last.error.is_none();
             if empty && self.error.is_none() {
@@ -868,5 +1028,69 @@ mod tests {
         assert_eq!(msg.thinking, "plan");
         assert_eq!(msg.tools.len(), 1);
         assert_eq!(msg.tools[0].result.as_deref(), Some("file.txt"));
+    }
+
+    #[test]
+    fn subagent_events_build_a_live_board() {
+        let mut chat = UiChat::new_temp("t".into(), "T".into(), "m".into());
+        chat.push_assistant_placeholder();
+        chat.apply_event(&json!({
+            "type":"subagent_started","task_id":"s1","title":"Pricing research",
+            "description":"Find current prices","model":"claude-sonnet","depth":0,"tool_use_id":"tc1"
+        }));
+        chat.apply_event(&json!({"type":"subagent_activity","task_id":"s1","label":"Searching the web for “acme pricing”"}));
+        chat.apply_event(&json!({"type":"subagent_delta","task_id":"s1","text":"Acme is $20"}));
+        let sub = &chat.messages.last().unwrap().subagents[0];
+        assert_eq!(sub.title, "Pricing research");
+        assert_eq!(sub.model, "claude-sonnet");
+        assert_eq!(sub.tool_use_id, "tc1");
+        assert!(sub.is_running());
+        assert!(sub.expanded);
+        assert_eq!(sub.activity, "Searching the web for “acme pricing”");
+        assert_eq!(sub.output, "Acme is $20");
+
+        // A nested sub-agent attaches to its parent.
+        chat.apply_event(&json!({
+            "type":"subagent_started","task_id":"s2","title":"Child check","description":"Check one page",
+            "model":"claude-haiku","depth":1,"parent_task_id":"s1","tool_use_id":"tc1"
+        }));
+        assert_eq!(chat.messages.last().unwrap().subagents.len(), 2);
+        assert_eq!(chat.messages.last().unwrap().subagents[1].parent_id, "s1");
+
+        chat.apply_event(&json!({
+            "type":"subagent_done","task_id":"s1","result":"Acme is $20 per seat","turns":4,
+            "duration_ms":4200,"model":"claude-sonnet"
+        }));
+        let msg = chat.messages.last().unwrap();
+        let sub = &msg.subagents[0];
+        assert_eq!(sub.status, "done");
+        assert_eq!(sub.output, "Acme is $20 per seat");
+        assert_eq!(sub.turns, Some(4));
+        assert_eq!(sub.duration_ms, Some(4200));
+        assert!(!sub.expanded);
+        // The other sub-agent is still running.
+        assert!(msg.subagents[1].is_running());
+    }
+
+    #[test]
+    fn mote_speaker_rotates_to_a_new_party_bubble() {
+        let mut chat = UiChat::new_temp("t".into(), "Party".into(), "m".into());
+        chat.push_user_message("hi everyone");
+        chat.apply_event(&json!({"type":"mote_speaker","id":"mote_a","name":"Nova","look":"aurora"}));
+        chat.apply_event(&json!({"type":"delta","text":"Hey from Nova"}));
+        chat.apply_event(&json!({"type":"done"}));
+        chat.apply_event(&json!({"type":"mote_speaker","id":"mote_b","name":"Ember","look":"ember"}));
+        chat.apply_event(&json!({"type":"delta","text":"And Ember here"}));
+        let assistants: Vec<&UiMessage> = chat
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .collect();
+        assert_eq!(assistants.len(), 2);
+        assert_eq!(assistants[0].speaker.as_deref(), Some("mote_a"));
+        assert_eq!(assistants[0].text, "Hey from Nova");
+        assert!(!assistants[0].streaming);
+        assert_eq!(assistants[1].speaker.as_deref(), Some("mote_b"));
+        assert_eq!(assistants[1].text, "And Ember here");
     }
 }

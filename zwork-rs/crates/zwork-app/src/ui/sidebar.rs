@@ -698,21 +698,12 @@ impl Root {
                         this.account_menu_open = !this.account_menu_open;
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.))
-                            .rounded_full()
-                            .bg(p.overlay_selected)
-                            .text_size(px(10.))
-                            .line_height(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child(initials_text),
-                    )
+                    .child(widgets::avatar(
+                        self.avatar_file().as_deref(),
+                        &initials_text,
+                        24.0,
+                        &p,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1102,6 +1093,38 @@ impl Root {
                     .text_ellipsis()
                     .child(label),
             )
+            .when(id == "nav_motes" && self.mote_notice_pending(), |d| {
+                // Static dot when a mote's chat finished in the background.
+                d.child(
+                    div()
+                        .flex_none()
+                        .mr(px(4.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(p.accent.opacity(0.6)),
+                )
+            })
+            .when(id == "nav_motes" && self.any_mote_working(), |d| {
+                // Pulsing dot while a mote is working on a background job.
+                d.child(
+                    div()
+                        .flex_none()
+                        .mr(px(4.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(p.accent)
+                        .with_animation(
+                            "mote_nav_working_dot",
+                            Animation::new(Duration::from_millis(1100))
+                                .repeat_synced()
+                                .with_easing(|t| t),
+                            |d: Div, t| {
+                                let s = (t * std::f32::consts::TAU - std::f32::consts::PI).cos();
+                                d.opacity(0.35 + 0.55 * (0.5 - 0.5 * s))
+                            },
+                        ),
+                )
+            })
             .when_some(badge.filter(|b| *b > 0), |d, b| {
                 d.child(
                     div()
@@ -1225,6 +1248,17 @@ impl Root {
                     .text_color(fg)
                     .child(title),
             )
+            .when(self.chat_finished_notice(&c.id), |d| {
+                // Static "finished in the background" dot — no animation.
+                d.child(
+                    div()
+                        .flex_none()
+                        .ml(px(6.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(p.accent.opacity(0.6)),
+                )
+            })
             .into_any_element()
     }
 
@@ -1328,6 +1362,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = chat_is_active(self, c);
+        let finished_notice = self.chat_finished_notice(&c.id);
         let title = if c.title.trim().is_empty() { "New chat".to_string() } else { c.title.clone() };
         let row_id: SharedString = format!("chat_row_{}", c.id).into();
         let open_id: SharedString = format!("chat_open_{}", c.id).into();
@@ -1491,6 +1526,19 @@ impl Root {
                             .child(title),
                     ),
             )
+            .when(finished_notice, |d| {
+                // Static "finished in the background" dot — no animation.
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(34.))
+                        .top(px(0.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .child(div().flex_none().size(px(6.)).rounded_full().bg(p.accent.opacity(0.6))),
+                )
+            })
             .when_some(tag, |d, t| d.child(t))
             .child(more_btn)
             .into_any_element()

@@ -20,7 +20,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::app::{Root, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
-use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiTool};
+use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSubagent, UiTool};
 use crate::slash::SlashKind;
 use crate::theme::Palette;
 use crate::ui::artifact::{render_artifact_building, render_message_body, render_panel, InlineArtifactLayout};
@@ -248,6 +248,45 @@ fn effort_meta(effort: &str) -> (Rgba, &'static str) {
             rgba(0xf08a3cff),
             "Maximum effort. Uses your allowance faster and may overthink.",
         ),
+    }
+}
+
+/// Accent for the "Ultra" state (maximum reasoning effort): a soft violet that
+/// stays legible in both themes.
+fn ultra_purple(p: &Palette) -> Rgba {
+    if p.is_dark {
+        rgba(0xa78bfaff)
+    } else {
+        rgba(0x7357e8ff)
+    }
+}
+
+/// Human-readable provider name for a credential id, used as a group heading
+/// in the model picker / connect modal.
+fn credential_label(cred: &str) -> String {
+    match cred {
+        "opencode-go" | "opencode" => "OpenCode Go".into(),
+        "anthropic" | "direct_claude" | "claude_code" => "Claude".into(),
+        "openai" | "direct_codex" | "chatgpt_plan" => "OpenAI".into(),
+        "openrouter" => "OpenRouter".into(),
+        "google" | "gemini" => "Google".into(),
+        "deepseek" => "DeepSeek".into(),
+        "xai" => "xAI".into(),
+        "groq" => "Groq".into(),
+        "mistral" => "Mistral".into(),
+        "" => "Other".into(),
+        other => other
+            .split(|c| c == '-' || c == '_' || c == ':')
+            .filter(|s| !s.is_empty())
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -632,6 +671,18 @@ impl Root {
             .and_then(|m| m.tools.get_mut(tool_idx))
         {
             t.expanded = !t.expanded;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_subagent(&mut self, chat_key: &str, msg_idx: usize, sub_idx: usize, cx: &mut Context<Self>) {
+        if let Some(sub) = self
+            .chats
+            .get_mut(chat_key)
+            .and_then(|c| c.messages.get_mut(msg_idx))
+            .and_then(|m| m.subagents.get_mut(sub_idx))
+        {
+            sub.expanded = !sub.expanded;
             cx.notify();
         }
     }
@@ -1218,7 +1269,7 @@ impl Root {
 
     fn render_conversation(&self, chat_key: &str, chat: &UiChat, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let streaming_here = self.streaming_key.as_deref().map(|k| self.resolve_chat_key(k)) == Some(chat_key.to_string());
+        let streaming_here = self.is_chat_streaming(chat_key);
 
         // Message list: mx-auto max-w-[748px] flex-col gap-5 px-6 pt-14 pb-8.
         let mut list = div().flex().flex_col().w_full().max_w(px(748.)).gap(px(20.));
@@ -2013,6 +2064,354 @@ impl Root {
         (list_w - 40.0).min(list_w * 0.92).max(180.0)
     }
 
+    /// Live sub-agent board for one assistant reply: every sub-agent spawned by
+    /// `spawn_agent`, grouped under its parent, with status, model, current
+    /// step, timing and a collapsible output log. Shared by Chat and Motes.
+    pub(crate) fn render_subagents(
+        &self,
+        chat_key: &str,
+        msg_idx: usize,
+        subs: &[UiSubagent],
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *p;
+        let running = subs.iter().filter(|s| s.is_running()).count();
+        let done = subs.iter().filter(|s| s.status == "done").count();
+        let failed = subs.iter().filter(|s| s.status == "error").count();
+        let mut bits: Vec<String> = Vec::new();
+        if running > 0 {
+            bits.push(format!("{running} running"));
+        }
+        if done > 0 {
+            bits.push(format!("{done} done"));
+        }
+        if failed > 0 {
+            bits.push(format!("{failed} failed"));
+        }
+        let summary = bits.join(" · ");
+
+        // Top-level sub-agents in spawn order, each followed by its children.
+        let mut order: Vec<(usize, bool)> = Vec::new();
+        let top: Vec<usize> = (0..subs.len())
+            .filter(|&i| subs[i].parent_id.is_empty() || !subs.iter().any(|s| s.id == subs[i].parent_id))
+            .collect();
+        for ti in top {
+            order.push((ti, false));
+            for ci in 0..subs.len() {
+                if subs[ci].parent_id == subs[ti].id {
+                    order.push((ci, true));
+                }
+            }
+        }
+        for i in 0..subs.len() {
+            if !order.iter().any(|(j, _)| *j == i) {
+                order.push((i, true));
+            }
+        }
+
+        let safe_chat = sanitize_id(chat_key);
+        let mut col = div().w_full().flex().flex_col().gap(px(7.)).mb(px(12.));
+        col = col.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .px(px(2.))
+                .child(widgets::icon(IconName::Bot, p.ink_muted, 14.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink_muted)
+                        .child(format!("SUB-AGENTS · {}", subs.len())),
+                )
+                .when(!summary.is_empty(), |d| {
+                    d.child(div().text_size(px(11.)).text_color(p.ink_faint).child(summary.clone()))
+                }),
+        );
+
+        for (si, nested) in order {
+            let sub = &subs[si];
+            let is_running = sub.is_running();
+            let is_error = sub.status == "error";
+            let accent = if is_error {
+                p.error
+            } else if is_running {
+                p.info
+            } else {
+                p.success
+            };
+            let border: Hsla = if is_error {
+                with_alpha(p.error, 0.35)
+            } else if is_running {
+                with_alpha(p.info, 0.35)
+            } else {
+                p.line.into()
+            };
+            let open = sub.expanded;
+            let key_owned = chat_key.to_string();
+            let head_id: SharedString = format!("sub_head_{}_{}_{}", safe_chat, msg_idx, si).into();
+            let chev = rotating_chevron(
+                SharedString::from(format!("sub_chev_{}_{}_{}", safe_chat, msg_idx, si)),
+                open,
+                p.ink_faint,
+                12.,
+                window,
+                cx,
+            );
+
+            let status_el: AnyElement = if is_running {
+                div()
+                    .flex_none()
+                    .mt(px(5.))
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(accent)
+                    .with_animation(
+                        SharedString::from(format!("sub_pulse_{}_{}_{}", safe_chat, msg_idx, si)),
+                        Animation::new(Duration::from_millis(1100))
+                            .repeat_synced()
+                            .with_easing(|t| t),
+                        |d: Div, t| {
+                            let s = (t * std::f32::consts::TAU - std::f32::consts::PI).cos();
+                            d.opacity(0.35 + 0.6 * (0.5 - 0.5 * s))
+                        },
+                    )
+                    .into_any_element()
+            } else if is_error {
+                widgets::icon(IconName::CircleAlert, p.error, 15.)
+            } else {
+                widgets::icon(IconName::CircleCheck, p.success, 15.)
+            };
+
+            let fmt_ms = |ms: u64| -> String {
+                if ms < 1000 {
+                    format!("{ms}ms")
+                } else if ms < 60_000 {
+                    format!("{:.1}s", ms as f64 / 1000.0)
+                } else {
+                    format!("{}m {:02}s", ms / 60_000, (ms % 60_000) / 1000)
+                }
+            };
+            let meta: String = if is_running {
+                let elapsed = (chrono::Utc::now().timestamp_millis() - sub.started_at).max(0) as u64;
+                let step = sub.activity.trim();
+                if step.is_empty() {
+                    format!("Working on it · {}", fmt_ms(elapsed))
+                } else {
+                    format!("{step} · {}", fmt_ms(elapsed))
+                }
+            } else if is_error {
+                let why = sub
+                    .error
+                    .as_deref()
+                    .and_then(|e| e.lines().map(str::trim).find(|l| !l.is_empty()))
+                    .map(|e| {
+                        let e: String = e.chars().take(160).collect();
+                        format!("Failed: {e}")
+                    })
+                    .unwrap_or_else(|| "Failed".to_string());
+                why
+            } else {
+                let mut parts = vec!["Finished".to_string()];
+                if let Some(ms) = sub
+                    .duration_ms
+                    .or_else(|| sub.finished_at.map(|f| (f - sub.started_at).max(0) as u64))
+                {
+                    parts.push(format!("in {}", fmt_ms(ms)));
+                }
+                if let Some(t) = sub.turns {
+                    parts.push(format!("{t} step{}", if t == 1 { "" } else { "s" }));
+                }
+                parts.join(" · ")
+            };
+            let meta_color = if is_error {
+                p.error
+            } else if is_running {
+                p.info
+            } else {
+                p.ink_muted
+            };
+
+            // One-line result preview on a collapsed, finished sub-agent.
+            let preview: Option<String> = if !open && !is_error && !is_running {
+                let first = sub
+                    .output
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                if first.is_empty() {
+                    None
+                } else {
+                    Some(first.chars().take(170).collect())
+                }
+            } else {
+                None
+            };
+
+            let mut text_col = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(1.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w(px(0.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(sub.title.clone()),
+                        )
+                        .when(!sub.model.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(150.))
+                                    .rounded(px(5.))
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .bg(p.paper_sunken)
+                                    .border_1()
+                                    .border_color(p.line_soft)
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .font_family("Consolas")
+                                    .text_color(p.ink_muted)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(sub.model.clone()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(meta_color)
+                        .when(is_running, |d| {
+                            d.whitespace_nowrap().overflow_hidden().text_ellipsis()
+                        })
+                        .when(!is_running, |d| d.whitespace_normal())
+                        .child(meta),
+                );
+            if let Some(pv) = preview {
+                text_col = text_col.child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(p.ink_faint)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(pv),
+                );
+            }
+
+            let header = div()
+                .id(head_id)
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(9.))
+                .px(px(11.))
+                .py(px(9.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.overlay_hover))
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    this.toggle_subagent(&key_owned, msg_idx, si, cx);
+                }))
+                .child(status_el)
+                .child(text_col)
+                .child(div().flex_none().mt(px(2.)).child(chev));
+
+            let mut card = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(border)
+                .bg(p.paper_raised)
+                .overflow_hidden()
+                .child(header);
+
+            if open {
+                let mut log = sub.output.trim().to_string();
+                if is_running {
+                    // Keep only the tail while streaming so the card stays readable.
+                    const MAX_RUN_CHARS: usize = 1400;
+                    let total = log.chars().count();
+                    if total > MAX_RUN_CHARS {
+                        let tail: String = log.chars().skip(total - MAX_RUN_CHARS).collect();
+                        log = format!("…\n{tail}");
+                    }
+                }
+                let (body_text, body_color) = if is_error {
+                    (
+                        sub.error
+                            .clone()
+                            .filter(|e| !e.trim().is_empty())
+                            .unwrap_or_else(|| "The sub-agent failed.".to_string()),
+                        p.error,
+                    )
+                } else if log.is_empty() {
+                    let text = if is_running {
+                        "Waiting for the first output…".to_string()
+                    } else if sub.output.trim().is_empty() {
+                        "No output.".to_string()
+                    } else {
+                        log
+                    };
+                    (text, p.ink_faint)
+                } else {
+                    (log, p.ink_soft)
+                };
+                let log_id: SharedString = format!("sub_log_{}_{}_{}", safe_chat, msg_idx, si).into();
+                card = card.child(
+                    div().w_full().px(px(11.)).pb(px(10.)).child(
+                        div()
+                            .id(log_id)
+                            .w_full()
+                            .rounded(px(8.))
+                            .bg(p.paper_sunken)
+                            .border_1()
+                            .border_color(p.line_soft)
+                            .px(px(10.))
+                            .py(px(8.))
+                            .text_size(px(12.5))
+                            .line_height(px(19.))
+                            .text_color(body_color)
+                            .whitespace_normal()
+                            .child(body_text),
+                    ),
+                );
+            }
+            let card_el: AnyElement = if nested {
+                div().w_full().pl(px(18.)).child(card).into_any_element()
+            } else {
+                card.into_any_element()
+            };
+            col = col.child(card_el);
+        }
+        col.into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_message(
         &self,
@@ -2079,7 +2478,7 @@ impl Root {
                 div().flex().flex_row().w_full().justify_end().child(animated).into_any_element()
             }
             Role::Assistant => {
-                let has_process = !msg.thinking.trim().is_empty() || !msg.tools.is_empty();
+                let has_process = !msg.thinking.trim().is_empty() || !msg.tools.is_empty() || !msg.subagents.is_empty();
                 let text_trimmed = msg.text.trim();
                 let auto_open = msg.streaming && text_trimmed.is_empty() && has_process;
                 let working_placeholder = msg.streaming && text_trimmed.is_empty() && !has_process;
@@ -2221,6 +2620,10 @@ impl Root {
                         if steps > 0 {
                             bits.push(format!("{steps} step{}", if steps == 1 { "" } else { "s" }));
                         }
+                        if !msg.subagents.is_empty() {
+                            let n = msg.subagents.len();
+                            bits.push(format!("{n} sub-agent{}", if n == 1 { "" } else { "s" }));
+                        }
                         if bits.is_empty() {
                             "Process".to_string()
                         } else {
@@ -2329,6 +2732,19 @@ impl Root {
                         panel_col = panel_col.child(proc);
                     }
                     body = body.child(panel_col);
+                }
+
+                // Sub-agent board: live status, steps and output for every
+                // sub-agent this reply handed work to.
+                if !msg.subagents.is_empty() {
+                    body = body.child(self.render_subagents(
+                        chat_key,
+                        idx,
+                        &msg.subagents,
+                        &p,
+                        window,
+                        cx,
+                    ));
                 }
 
                 // Answer body: plain text with an inline blinking caret while streaming
@@ -2755,7 +3171,7 @@ impl Root {
         };
         let key = self.active_chat_id.as_deref().map(|id| self.resolve_chat_key(id));
         let chat = if landing { None } else { key.as_ref().and_then(|k| self.chats.get(k)) };
-        let streaming_here = !landing && self.streaming_key.as_deref().map(|k| self.resolve_chat_key(k)) == key && key.is_some();
+        let streaming_here = !landing && key.as_deref().is_some_and(|k| self.is_chat_streaming(k));
         let has_text = !self.composer.read(cx).value().trim().is_empty();
         let pressed = |k: &str| self.pressed_btn.as_deref() == Some(k);
         let listening = self.voice_listening;
@@ -3009,7 +3425,6 @@ impl Root {
         // MENU_TRIGGER min-w-0 shrink: model name + chevron; effort lives in its own button.
         let model_label = self.composer_model_display_name();
         let model_brand = self.composer_model_brand();
-        let effort = effort_label(&self.prefs.effort);
         let model_open = self.show_model_picker;
         let model_feel = RowFeel::new("composer.model", window, cx);
         let model_fx = model_feel.sample(window, cx);
@@ -3070,10 +3485,15 @@ impl Root {
 
         // --- Thinking (effort) trigger: its own button next to the model button ---
         let effort_open = self.effort_menu_open;
+        let effort_ultra = self.prefs.effort == "max";
+        let effort_tint = ultra_purple(&p);
         let effort_feel = RowFeel::new("composer.effort", window, cx);
         let effort_fx = effort_feel.sample(window, cx);
         let effort_bg = ghost_trigger_bg(&p, effort_fx, effort_open);
         let effort_fg = ghost_trigger_fg(&p, effort_fx, effort_open);
+        let effort_name = if effort_ultra { "Ultra" } else { effort_label(&self.prefs.effort) };
+        let effort_icon_color = if effort_ultra { effort_tint } else { p.ink_muted };
+        let effort_text_color: Hsla = if effort_ultra { effort_tint.into() } else { effort_fg };
         let effort_trigger = div()
             .id("composer_effort")
             .flex()
@@ -3106,8 +3526,8 @@ impl Root {
             .on_mouse_up(MouseButton::Left, effort_feel.on_up())
             .on_mouse_up_out(MouseButton::Left, effort_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_toggle_menu("effort", cx)))
-            .child(widgets::icon(IconName::Brain, p.ink_muted, 14.))
-            .child(animated_effort_label("composer", effort, effort_fg))
+            .child(widgets::icon(IconName::Brain, effort_icon_color, 14.))
+            .child(animated_effort_label("composer", effort_name, effort_text_color))
             .child(rotating_chevron(
                 "composer_effort_chev".into(),
                 effort_open,
@@ -4042,15 +4462,16 @@ impl Root {
             .flex_col()
             .gap(px(16.))
             .w_full()
-            .px(px(20.))
-            .py(px(14.))
+            .px(px(18.))
+            .pt(px(14.))
+            .pb(px(16.))
             .overflow_y_scroll()
             .max_h(px((vh - 250.0).max(240.)));
 
         let section_label = |text: &'static str| -> Div {
             div()
-                .pb(px(6.))
-                .text_size(px(11.5))
+                .px(px(2.))
+                .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.ink_faint)
                 .child(text)
@@ -4063,14 +4484,22 @@ impl Root {
             ("codex", "openai", "Codex", "codex login"),
             ("opencode", "opencode", "OpenCode", "opencode auth login"),
         ];
-        let mut direct_col = div().flex().flex_col().gap(px(6.)).w_full().child(section_label("Direct connections"));
-        for (key, brand, title, cmd) in direct_rows {
-            let info = direct.get(key).cloned().unwrap_or(Value::Null);
+        let mut direct_card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.line_soft)
+            .bg(p.paper)
+            .overflow_hidden();
+        for (di, (key, brand, title, cmd)) in direct_rows.iter().enumerate() {
+            let info = direct.get(*key).cloned().unwrap_or(Value::Null);
             let connected = info.get("connected").and_then(Value::as_bool).unwrap_or(false);
             let installed = info.get("installed").and_then(Value::as_bool).unwrap_or(false);
             let models_n = info.get("models").and_then(Value::as_u64).unwrap_or(0);
             let sub = if connected {
-                match key {
+                match *key {
                     "claude" => "Your Claude Code sign-in on this computer.".to_string(),
                     "codex" => "Your ChatGPT sign-in through Codex.".to_string(),
                     _ => format!("{} models from your OpenCode sign-in.", models_n),
@@ -4080,120 +4509,212 @@ impl Root {
             } else {
                 format!("Install it and run {} in a terminal.", cmd)
             };
-            direct_col = direct_col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.))
-                    .w_full()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.paper)
-                    .px(px(10.))
-                    .py(px(8.))
-                    .child(widgets::provider_icon(brand, &p, 18.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(p.ink_muted)
-                                    .whitespace_normal()
-                                    .child(sub),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(4.))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if connected { p.success } else { p.ink_faint })
-                            .when(connected, |d| d.child(div().size(px(6.)).rounded_full().bg(p.success)))
-                            .child(if connected { "Connected" } else { "Not connected" }),
-                    ),
-            );
-        }
-        body = body.child(direct_col);
-
-        // Models list.
-        let models = self.models();
-        let mut model_col = div().flex().flex_col().gap(px(4.)).w_full().child(section_label("Model"));
-        let mut by_cred: std::collections::BTreeMap<String, Vec<Value>> = std::collections::BTreeMap::new();
-        let hosted_ids = ["zwork-auto", "zwork-free", "zwork-apex"];
-        let mut models_sorted: Vec<Value> = Vec::new();
-        for id in hosted_ids {
-            if let Some(m) = models.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id)) {
-                models_sorted.push(m.clone());
-            }
-        }
-        for m in &models {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            if !hosted_ids.contains(&id) {
-                let cred = m.get("credential").and_then(Value::as_str).unwrap_or("").to_string();
-                by_cred.entry(cred).or_default().push(m.clone());
-            }
-        }
-        for group in by_cred.values() {
-            models_sorted.extend(group.iter().cloned());
-        }
-        for m in &models_sorted {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let name = m.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
-            let subtitle = m.get("subtitle").and_then(Value::as_str).unwrap_or("").to_string();
-            let cred = m.get("credential").and_then(Value::as_str).unwrap_or("");
-            let brand = widgets::model_brand(&id, cred);
-            let configured = m.get("configured").and_then(Value::as_bool).unwrap_or(true);
-            let selected = id == self.model;
-            let choose = id.clone();
-            let feel = RowFeel::new(format!("connect.model.row.{id}"), window, cx);
-            let fx = feel.sample(window, cx);
-            let base: Hsla = if selected { with_alpha(p.ink, 0.05) } else { with_alpha(p.ink, 0.0) };
-            let hover: Hsla = if selected { with_alpha(p.ink, 0.06) } else { p.overlay_hover.into() };
-            let bg = row_bg(base, hover, fx);
-            let mut row = div()
-                .id(SharedString::from(format!("connect_model_opt_{}", sanitize_id(&id))))
+            let status = div()
+                .flex()
+                .flex_none()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .px(px(7.))
+                .py(px(2.5))
+                .bg(if connected {
+                    with_alpha(p.success, 0.12)
+                } else {
+                    with_alpha(p.ink, 0.05)
+                })
+                .child(
+                    div()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(if connected { p.success } else { p.ink_faint }),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if connected { p.success } else { p.ink_faint })
+                        .child(if connected { "Connected" } else { "Not connected" }),
+                );
+            let row = div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(10.))
                 .w_full()
-                .rounded(px(8.))
-                .px(px(10.))
-                .py(px(7.))
-                .bg(bg)
-                .opacity((if !configured && !selected { 0.55 } else { 1.0 }) * fx.press_opacity())
-                .on_hover(feel.on_hover())
-                .on_mouse_down(MouseButton::Left, feel.on_down())
-                .on_mouse_up(MouseButton::Left, feel.on_up())
-                .on_mouse_up_out(MouseButton::Left, feel.on_up());
-            if configured {
-                row = row.cursor_pointer().on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    this.set_default_model(&choose, cx);
-                    this.model_connect_open = false;
-                    cx.notify();
-                }));
+                .px(px(12.))
+                .py(px(9.))
+                .when(di > 0, |d| d.border_t_1().border_color(p.line_soft))
+                .child(widgets::provider_icon(*brand, &p, 17.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(*title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(15.))
+                                .text_color(p.ink_muted)
+                                .whitespace_normal()
+                                .child(sub),
+                        ),
+                )
+                .child(status);
+            direct_card = direct_card.child(row);
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .w_full()
+                .child(section_label("Direct connections"))
+                .child(direct_card),
+        );
+
+        // Models, grouped by provider so the provider name isn't repeated on
+        // every row (and compact rows keep the list scannable).
+        let models = self.models();
+        let hosted_ids = ["zwork-auto", "zwork-free", "zwork-apex"];
+        let mut groups: Vec<(String, Option<&'static str>, Vec<Value>)> = Vec::new();
+        let hosted_models: Vec<Value> = hosted_ids
+            .iter()
+            .filter_map(|id| {
+                models
+                    .iter()
+                    .find(|m| m.get("id").and_then(Value::as_str) == Some(*id))
+                    .cloned()
+            })
+            .collect();
+        if !hosted_models.is_empty() {
+            groups.push(("zWork".to_string(), None, hosted_models));
+        }
+        let mut by_cred: Vec<(String, Vec<Value>)> = Vec::new();
+        for m in &models {
+            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+            if hosted_ids.contains(&id) {
+                continue;
             }
-            if let Some(b) = brand {
-                row = row.child(widgets::provider_icon(b, &p, 15.));
+            let cred = m.get("credential").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some(slot) = by_cred.iter_mut().find(|(c, _)| *c == cred) {
+                slot.1.push(m.clone());
+            } else {
+                by_cred.push((cred, vec![m.clone()]));
             }
-            row = row.child(
+        }
+        for (cred, list) in by_cred {
+            let label = list
+                .first()
+                .and_then(|m| m.get("subtitle").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| credential_label(&cred));
+            let first = list.first();
+            let brand = first.and_then(|m| {
+                let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+                widgets::model_brand(id, &cred)
+            });
+            groups.push((label, brand, list));
+        }
+
+        let mut models_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .w_full()
+            .child(section_label("Models"));
+        if models.is_empty() {
+            models_col = models_col.child(
                 div()
+                    .w_full()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line_soft)
+                    .bg(p.paper)
+                    .px(px(12.))
+                    .py(px(12.))
+                    .text_size(px(12.))
+                    .text_color(p.ink_muted)
+                    .child("No models yet. Add a provider key in model settings."),
+            );
+        }
+        for (group_label, group_brand, list) in groups {
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .w_full()
+                .p(px(4.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.line_soft)
+                .bg(p.paper)
+                .overflow_hidden();
+            for m in &list {
+                let id = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = m.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+                let subtitle = m.get("subtitle").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let cred = m.get("credential").and_then(Value::as_str).unwrap_or("");
+                let brand = widgets::model_brand(&id, cred);
+                let configured = m.get("configured").and_then(Value::as_bool).unwrap_or(true);
+                let selected = id == self.model;
+                let is_hosted = hosted_ids.contains(&id.as_str());
+                // Only show a second line when it adds information (hosted
+                // descriptions); provider names live in the group heading.
+                let detail: Option<(String, bool)> = if !subtitle.is_empty() && (is_hosted || subtitle != group_label) {
+                    Some((subtitle, is_hosted))
+                } else if !configured && !selected {
+                    Some(("Needs a key".to_string(), false))
+                } else {
+                    None
+                };
+                let choose = id.clone();
+                let feel = RowFeel::new(format!("connect.model.row.{id}"), window, cx);
+                let fx = feel.sample(window, cx);
+                let base: Hsla = if selected { with_alpha(p.ink, 0.06) } else { with_alpha(p.ink, 0.0) };
+                let hover: Hsla = if selected { with_alpha(p.ink, 0.08) } else { p.overlay_hover.into() };
+                let bg = row_bg(base, hover, fx);
+                let mut row = div()
+                    .id(SharedString::from(format!("connect_model_opt_{}", sanitize_id(&id))))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.))
+                    .w_full()
+                    .rounded(px(8.))
+                    .px(px(9.))
+                    .py(px(6.))
+                    .bg(bg)
+                    .opacity((if !configured && !selected { 0.55 } else { 1.0 }) * fx.press_opacity())
+                    .on_hover(feel.on_hover())
+                    .on_mouse_down(MouseButton::Left, feel.on_down())
+                    .on_mouse_up(MouseButton::Left, feel.on_up())
+                    .on_mouse_up_out(MouseButton::Left, feel.on_up());
+                if configured {
+                    row = row.cursor_pointer().on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                        this.set_default_model(&choose, cx);
+                        this.model_connect_open = false;
+                        cx.notify();
+                    }));
+                }
+                if let Some(b) = brand {
+                    row = row.child(widgets::provider_icon(b, &p, 15.));
+                } else if let Some(b) = group_brand {
+                    row = row.child(widgets::provider_icon(b, &p, 15.));
+                }
+                let mut text_col = div()
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -4201,43 +4722,72 @@ impl Root {
                     .child(
                         div()
                             .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(px(16.))
+                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                             .text_color(p.ink)
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .child(name),
-                    )
-                    .when(!subtitle.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(p.ink_faint)
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(subtitle),
-                        )
-                    }),
-            );
-            if selected {
-                row = row.child(widgets::icon(IconName::Check, p.ink, 14.));
+                    );
+                if let Some((detail, wrap)) = detail {
+                    text_col = text_col.child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .text_color(p.ink_faint)
+                            .when(wrap, |d| d.whitespace_normal())
+                            .when(!wrap, |d| d.whitespace_nowrap().text_ellipsis())
+                            .child(detail),
+                    );
+                }
+                row = row.child(text_col);
+                if selected {
+                    row = row.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded_full()
+                            .bg(with_alpha(p.ink, 0.08))
+                            .child(widgets::icon(IconName::Check, p.ink, 11.)),
+                    );
+                }
+                card = card.child(row);
             }
-            model_col = model_col.child(row);
-        }
-        if models.is_empty() {
-            model_col = model_col.child(
+            let mut heading = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .px(px(4.));
+            if let Some(b) = group_brand {
+                heading = heading.child(widgets::provider_icon(b, &p, 13.));
+            }
+            heading = heading.child(
                 div()
-                    .px(px(4.))
-                    .py(px(6.))
-                    .text_size(px(12.))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.ink_muted)
-                    .child("No models yet. Add a provider key in model settings."),
+                    .child(group_label),
+            );
+            models_col = models_col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .w_full()
+                    .child(heading)
+                    .child(card),
             );
         }
-        body = body.child(model_col);
+        body = body.child(models_col);
 
-        // Options: effort + web search.
+        // Options: thinking + web search in one tidy card.
+        let effort_is_ultra = self.prefs.effort == "max";
+        let effort_ultra_tint = ultra_purple(&p);
         let (_, effort_desc) = effort_meta(&self.prefs.effort);
-        let mut options = div().flex().flex_col().gap(px(10.)).w_full().child(section_label("Options"));
         let web_on = self.prefs.web_search;
         let wfeel = RowFeel::new("connect.web_search", window, cx);
         let wfx = wfeel.sample(window, cx);
@@ -4247,11 +4797,10 @@ impl Root {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.))
+            .gap(px(9.))
             .w_full()
-            .rounded(px(8.))
-            .px(px(8.))
-            .py(px(7.))
+            .px(px(12.))
+            .py(px(9.))
             .bg(wbg)
             .opacity(wfx.press_opacity())
             .cursor_pointer()
@@ -4260,14 +4809,29 @@ impl Root {
             .on_mouse_up(MouseButton::Left, wfeel.on_up())
             .on_mouse_up_out(MouseButton::Left, wfeel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.toggle_web_search(cx)))
-            .child(widgets::icon(IconName::Globe, if web_on { p.ink } else { p.ink_muted }, 14.))
+            .child(widgets::icon(IconName::Globe, if web_on { p.ink } else { p.ink_muted }, 15.))
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.ink)
-                    .child("Web search"),
+                    .min_w(px(0.))
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
+                            .child("Web search"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(p.ink_muted)
+                            .child("Look things up online when a question needs fresh info."),
+                    ),
             )
             .child(
                 div()
@@ -4283,48 +4847,86 @@ impl Root {
                     .when(!web_on, |d| d.justify_start())
                     .child(div().size(px(14.)).rounded_full().bg(p.paper)),
             );
-        options = options.child(
+        let thinking_block = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .w_full()
+            .px(px(12.))
+            .pt(px(10.))
+            .pb(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(widgets::icon(
+                                IconName::Brain,
+                                if effort_is_ultra { effort_ultra_tint } else { p.ink_muted },
+                                14.,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .child("Thinking"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if effort_is_ultra { effort_ultra_tint } else { p.ink_muted })
+                            .child(animated_effort_label(
+                                "modal",
+                                if effort_is_ultra { "Ultra" } else { effort_label(&self.prefs.effort) },
+                                if effort_is_ultra { effort_ultra_tint } else { p.ink_muted },
+                            )),
+                    ),
+            )
+            .child(self.effort_slider_control(&p, 518.0, window, cx, effort_is_ultra))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(if effort_is_ultra {
+                        effort_ultra_tint
+                    } else {
+                        p.ink_faint
+                    })
+                    .whitespace_normal()
+                    .child(effort_desc),
+            );
+        let options_card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.line_soft)
+            .bg(p.paper)
+            .overflow_hidden()
+            .child(thinking_block)
+            .child(div().flex_none().h(px(1.)).bg(p.line_soft).mx(px(12.)))
+            .child(web_row);
+        body = body.child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink_soft)
-                                .child("Thinking"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
-                                .child(animated_effort_label(
-                                    "modal",
-                                    effort_label(&self.prefs.effort),
-                                    p.ink,
-                                )),
-                        ),
-                )
-                .child(self.effort_slider_control(&p, 540.0, window, cx))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .line_height(px(17.))
-                        .text_color(if self.prefs.effort == "max" { p.warning } else { p.ink_muted })
-                        .whitespace_normal()
-                        .child(effort_desc),
-                ),
+                .gap(px(7.))
+                .w_full()
+                .child(section_label("Options"))
+                .child(options_card),
         );
-        options = options.child(web_row);
-        body = body.child(options);
 
         let settings_btn = widgets::button(
             "connect_open_settings",
@@ -4453,13 +5055,16 @@ impl Root {
     }
 
     /// Simple thinking slider: pill track with blue fill, stop dots and a white
-    /// thumb, stepped directly across the 5 effort levels.
+    /// thumb, stepped directly across the 5 effort levels. In `ultra` mode (max
+    /// effort) only the fill colour changes — a blue→violet gradient; the
+    /// layout, stop dots and thumb stay identical.
     fn effort_slider_control(
         &self,
         p: &Palette,
         width: f32,
         window: &mut Window,
         cx: &mut Context<Root>,
+        ultra: bool,
     ) -> AnyElement {
         const PAD: f32 = 16.0;
         const TRACK_H: f32 = 30.0;
@@ -4485,7 +5090,7 @@ impl Root {
         let fill_frac = (center_x / width).clamp(0.0, 1.0);
         let blue = rgba(0x6f8df8ff);
 
-        // Visual track: rounded pill, blue fill from the left edge, 5 stop dots.
+        // Visual track: rounded pill, fill from the left edge, 5 stop dots.
         let mut track_visual = div()
             .absolute()
             .top(px((HIT_H - TRACK_H) / 2.0))
@@ -4494,17 +5099,27 @@ impl Root {
             .h(px(TRACK_H))
             .rounded_full()
             .bg(with_alpha(p.ink, 0.14))
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .left(px(0.))
-                    .right(relative(1.0 - fill_frac))
-                    .rounded_l(px(TRACK_H / 2.0))
-                    .bg(blue),
-            );
+            .overflow_hidden();
+        let mut fill = div()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .left(px(0.))
+            .right(relative(1.0 - fill_frac))
+            .rounded_l(px(TRACK_H / 2.0));
+        fill = if ultra {
+            // Start of the gradient takes the active model/company's brand
+            // colour and blends into the Ultra violet at the far end.
+            let brand_start = widgets::brand_color(self.composer_model_brand(), p);
+            fill.bg(linear_gradient(
+                90.0,
+                linear_color_stop(brand_start, 0.0),
+                linear_color_stop(rgba(0xb096fbff), 1.0),
+            ))
+        } else {
+            fill.bg(blue)
+        };
+        track_visual = track_visual.child(fill);
         for i in 0..EFFORTS.len() {
             let x = PAD + (i as f32 / (EFFORTS.len() - 1) as f32) * inner_w;
             let passed = i as f32 <= raw + 0.01;
@@ -4568,8 +5183,12 @@ impl Root {
     fn render_effort_menu(&self, below: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let _ = window;
-        let effort = effort_label(&self.prefs.effort);
+        let ultra = self.prefs.effort == "max";
         let model_name = self.composer_model_display_name();
+        let effort = if ultra { "Ultra" } else { effort_label(&self.prefs.effort) };
+        let effort_color = if ultra { ultra_purple(&p) } else { p.ink_muted };
+        // Same card as always — only the effort label and slider colours change
+        // when the model is at its maximum ("Ultra") level.
         let panel = div()
             .flex()
             .flex_col()
@@ -4611,12 +5230,12 @@ impl Root {
                             .text_size(px(13.5))
                             .line_height(px(19.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink_muted)
-                            .child(animated_effort_label("popover", effort, p.ink_muted)),
+                            .text_color(effort_color)
+                            .child(animated_effort_label("popover", effort, effort_color)),
                     )
                     .child(widgets::icon(IconName::ChevronRight, p.ink_faint, 14.)),
             )
-            .child(self.effort_slider_control(&p, 272.0, window, cx));
+            .child(self.effort_slider_control(&p, 272.0, window, cx, ultra));
         let wrap = div()
             .absolute()
             .right(px(0.))

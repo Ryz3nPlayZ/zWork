@@ -223,6 +223,17 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
         schedulestore::note_email_run(&task_id, &m.ids, now_ms());
     }
 
+    // A job that belongs to a mote naps with it: while the mote is paused its
+    // jobs don't run and post nothing, and the next slot is set so they don't
+    // pile up when it wakes.
+    let mote_id = task.mote_id.trim().to_string();
+    let mote_owner = (!mote_id.is_empty() && crate::motes::exists(&mote_id)).then_some(mote_id.as_str());
+    if mote_owner.is_some() && crate::motes::is_paused(&mote_id) {
+        info!("scheduler: task {} skipped (its mote {mote_id} is paused)", task_id);
+        advance_schedule(&task, now_ms());
+        return;
+    }
+
     // Free-tier task cap: skip defensively if over cap. (Creation also enforces
     // this, but a user could downgrade or hand-edit the file.)
     if !tier_allows_new_run().await {
@@ -256,6 +267,9 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
                 ..Default::default()
             });
         }
+        if let Some(owner) = mote_owner {
+            crate::motes::note_job_finished(owner, &task_id, "", &task_title, "error", NO_MODEL, None);
+        }
         advance_schedule(&task, now_ms());
         return;
     };
@@ -263,6 +277,13 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     chat.crew_id = task.crew_id.clone();
     crate::chatstore::save(&chat);
     crate::schedulestore::set_last_chat(&task_id, &chat.id);
+    // While this job runs, its mote shows as working and its chat can answer
+    // "what are you doing?" from the live step recorded below.
+    let mut work_guard: Option<crate::motes::WorkGuard> = None;
+    if let Some(owner) = mote_owner {
+        crate::motes::note_job_started(owner, &task_id, &chat.id, &task_title);
+        work_guard = crate::motes::begin_work(owner, &task_id, &chat.id, &task_title);
+    }
 
     // 2. Build the scheduled-task system-prompt block: identity, trigger
     //    description, and per-task memory (notes aggregated from prior runs).
@@ -374,6 +395,12 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
         );
     }
 
+    // A job owned by a mote runs in that mote's voice and carries its persona.
+    if let Some(note) = mote_owner.and_then(crate::motes::persona_note) {
+        extra.push_str("\n\n");
+        extra.push_str(&note);
+    }
+
     // 3. Run the agent turn. Drained below — no HTTP SSE involved.
     // Unique per run: the router counts a run's first call against the quota
     // and treats later calls with the same id as continuations.
@@ -399,7 +426,7 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
         false,                  // plan_mode
         false,                  // auto_approve — scheduled runs must NOT auto-run destructive ops
         false,                  // artifact_mode
-        false,                  // web_search_enabled
+        true,                   // web_search_enabled — jobs may search the web to research
         Some(extra),
         saved_notes,
         None,                   // effort: the default
@@ -407,6 +434,8 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
     );
 
     report_run(&task, &chat.id, stream, started_at, mail_from.as_deref()).await;
+    // Release the mote's working indicator only after the result is recorded.
+    drop(work_guard);
     crate::email_triggers::forget_sender(&run_id);
 }
 
@@ -443,10 +472,13 @@ async fn report_run(
 ) {
     let task_id = &task.id;
     let task_title = &task.title;
+    let mote_id = task.mote_id.trim().to_string();
 
     // 4. Drain the stream. Capture assistant text for the summary; watch for
     //    errors. `post_to_inbox` tool calls already wrote to the inbox inside
     //    the tool dispatcher, so we don't double-post those.
+    let mut inbox_id: Option<String> = None;
+    let mut inbox_title: Option<String> = None;
     let mut assistant_text = String::new();
     let mut posted_to_inbox = false;
     // What a `post_to_inbox` call said, in case a watch job posted anyway:
@@ -463,6 +495,20 @@ async fn report_run(
                 Some("delta") => {
                     if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
                         assistant_text.push_str(t);
+                    }
+                }
+                // Live progress for the mote's working indicator / "what are
+                // you doing?" answers: the label of the step being worked on.
+                Some("activity") => {
+                    if val.get("done").and_then(|v| v.as_bool()) == Some(false) {
+                        if let Some(label) = val.get("label").and_then(|v| v.as_str()) {
+                            crate::motes::update_work(task_id, label);
+                        }
+                    }
+                }
+                Some("tool_progress") => {
+                    if let Some(label) = val.get("label").and_then(|v| v.as_str()) {
+                        crate::motes::update_work(task_id, label);
                     }
                 }
                 // Text before a tool call is narration ("I'll check your inbox…");
@@ -518,7 +564,7 @@ async fn report_run(
     if timed_out {
         warn!("scheduler: task {} stopped after {}s", task_id, RUN_CAP.as_secs());
         crate::watchdog::cancel_run(chat_id);
-        crate::inboxstore::create(crate::inboxstore::CreateParams {
+        let item = crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: Some(task_id.clone()),
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
@@ -526,9 +572,11 @@ async fn report_run(
             body: Some(took_too_long()),
             ..Default::default()
         });
+        inbox_id = Some(item.id);
+        inbox_title = Some(item.title);
     } else if had_error {
         let body = friendly_error(&error_text);
-        crate::inboxstore::create(crate::inboxstore::CreateParams {
+        let item = crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: Some(task_id.clone()),
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
@@ -536,8 +584,10 @@ async fn report_run(
             body: Some(body),
             ..Default::default()
         });
+        inbox_id = Some(item.id);
+        inbox_title = Some(item.title);
     } else if !finished {
-        crate::inboxstore::create(crate::inboxstore::CreateParams {
+        let item = crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: Some(task_id.clone()),
             chat_id: Some(chat_id.to_string()),
             kind: Some("error".to_string()),
@@ -545,6 +595,8 @@ async fn report_run(
             body: Some(STOPPED_EARLY.to_string()),
             ..Default::default()
         });
+        inbox_id = Some(item.id);
+        inbox_title = Some(item.title);
     } else {
         // A clean run supersedes this task's earlier failures.
         for old in crate::inboxstore::get_all(true) {
@@ -563,7 +615,7 @@ async fn report_run(
         }
         if !summary.is_empty() && !posted_to_inbox && !unchanged {
             let (title, body) = headline(task_title, summary);
-            crate::inboxstore::create(crate::inboxstore::CreateParams {
+            let item = crate::inboxstore::create(crate::inboxstore::CreateParams {
                 task_id: Some(task_id.clone()),
                 chat_id: Some(chat_id.to_string()),
                 kind: Some("summary".to_string()),
@@ -571,12 +623,63 @@ async fn report_run(
                 body: Some(body),
                 ..Default::default()
             });
+            inbox_title = Some(item.title);
+            inbox_id = Some(item.id);
+        } else if posted_to_inbox && !unchanged {
+            // The run posted through the `post_to_inbox` tool; link that item
+            // so the mote's activity can point at it.
+            if let Some(item) = crate::inboxstore::get_all(false)
+                .into_iter()
+                .find(|i| i.chat_id.as_deref() == Some(chat_id))
+            {
+                inbox_title = Some(item.title);
+                inbox_id = Some(item.id);
+            }
         }
     }
 
     // 6. Advance the schedule and record the run.
     let next = next_after(task, finished_at);
     schedulestore::set_run_state(task_id, started_at, next, chat_id);
+
+    // 7. A job that belongs to a mote lands in that mote's activity feed in
+    //    the state it ended in (the "working" entry from the start is
+    //    completed in place).
+    if crate::motes::exists(&mote_id) {
+        let (status, detail) = if timed_out {
+            ("error", took_too_long())
+        } else if had_error {
+            ("error", friendly_error(&error_text))
+        } else if !finished {
+            ("error", STOPPED_EARLY.to_string())
+        } else {
+            let summary = assistant_text.trim();
+            let unchanged = task.only_when_changed && says_nothing_changed(summary);
+            if unchanged {
+                ("done", "Nothing new — still watching.".to_string())
+            } else {
+                let raw = inbox_title
+                    .clone()
+                    .unwrap_or_else(|| posted_text.clone().unwrap_or_else(|| summary.to_string()));
+                let first = raw.lines().next().unwrap_or("").trim().to_string();
+                let text = if first.is_empty() {
+                    "Finished — nothing to report.".to_string()
+                } else {
+                    first
+                };
+                ("done", text)
+            }
+        };
+        crate::motes::note_job_finished(
+            &mote_id,
+            task_id,
+            chat_id,
+            task_title,
+            status,
+            &detail,
+            inbox_id.as_deref(),
+        );
+    }
 
     info!(
         "scheduler: task «{}» finished in {}s, next run at {}",

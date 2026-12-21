@@ -26,6 +26,11 @@ pub struct ScheduledTask {
     pub title: String,
     /// The objective sent to the agent as the user message on each run.
     pub prompt: String,
+    /// The mote this job belongs to, if any ("" = a plain job from the
+    /// Scheduled page). Jobs created while chatting with a mote inherit it, so
+    /// the mote runs them in its voice and shows their results.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mote_id: String,
     /// `"time"` (interval or daily) or `"email"` (runs when matching mail
     /// arrives in the on-device Gmail cache; see `email_triggers`).
     #[serde(default = "default_trigger_time")]
@@ -144,6 +149,7 @@ pub fn count_enabled() -> usize {
 pub struct CreateParams {
     pub title: String,
     pub prompt: String,
+    pub mote_id: Option<String>,
     pub trigger_type: Option<String>,
     pub interval_minutes: Option<u32>,
     pub daily_time: Option<String>,
@@ -165,6 +171,7 @@ pub fn create(p: CreateParams) -> ScheduledTask {
         id: uid(),
         title: p.title,
         prompt: p.prompt,
+        mote_id: p.mote_id.unwrap_or_default().trim().to_string(),
         trigger_type: p.trigger_type.unwrap_or_else(default_trigger_time),
         interval_minutes: p.interval_minutes,
         daily_time: p.daily_time,
@@ -391,6 +398,18 @@ pub fn set_last_result(task_id: &str, text: &str) {
 /// The scheduled task whose current or latest run is this chat.
 pub fn task_for_chat(chat_id: &str) -> Option<String> {
     get_all().into_iter().find(|t| t.last_chat_id.as_deref() == Some(chat_id)).map(|t| t.id)
+}
+
+/// Detaches a job from its mote (the mote was deleted; the job keeps running
+/// as a plain scheduled task).
+pub fn clear_mote(task_id: &str) {
+    let _write = write_lock();
+    let mut data = load_data();
+    if let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) {
+        task.mote_id.clear();
+        task.updated_at = now_ms();
+        save_data(&data);
+    }
 }
 
 pub fn delete(task_id: &str) -> bool {

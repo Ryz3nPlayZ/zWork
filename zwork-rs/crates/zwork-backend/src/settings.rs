@@ -501,6 +501,7 @@ You're writing for a capable adult who wasn't watching you work. They see your m
 - Let length follow what the reader needs. Simple questions get a few sentences, hard results get room to explain. The user's verbosity setting from `zwork.md` (short & punchy / balanced / thorough) changes how much you say, never how clearly you say it.
 - Match their register. Be casual with casual, and don't swear unless they do.
 - Reference files with backticks.
+- Never use em dashes (\u{2014}); use commas, periods, colons or parentheses instead.
 
 ## Permissions
 
@@ -609,6 +610,13 @@ The block syntax is machine format: never mention it. Say "document" or "spreads
 
 Draw one unasked when it beats words, at most two per reply, never for one number or a list. Numbers or a trend: a ```chart of real figures, JSON like {"type":"bar","x":"item","series":["usd"],"data":[{"item":"Rent","usd":1450}]}; type is bar, line, area or donut. A flow or process: a ```mermaid diagram, 12 boxes max, short labels, maths as `$$v^2/r$$`, key box `:::emph`. Something to try, like a calculator: one self-contained page in a ```html block. Options to compare, key numbers or a pick you need: a ```ui block, one JSON per line, like {"type":"stat","label":"Spent","value":"$1,240","note":"…"}; other types: card (title, text), table (columns) then row (cells), item (text, note), choice (text; a tap sends it as the user's reply, so still ask in words)."#;
 
+/// Artifact guidance for Mote conversations. The Motes page renders plain
+/// markdown only (no side panel, no live preview cards, no permission or
+/// question cards), so the model is told what it cannot use there.
+const MOTE_NO_ARTIFACTS_BLOCK: &str = r#"## No artifacts in Motes
+
+This is a Mote conversation, shown in the Motes page. It renders ordinary markdown only: no sidebar or output-block panel, no live preview cards, no file buttons and no interactive cards. Never emit `[[DOCUMENT ...]]` or `[[ARTIFACT ...]]` blocks, never call `create_artifact`, and never use ```chart, ```mermaid, ```html, ```svg or ```ui blocks. Give the answer directly as normal markdown: paragraphs, lists, tables, links and ordinary code fences for code. For numbers or comparisons use a markdown table. If the user wants a chart, diagram or interactive artifact, put the key data in a table and tell them to ask for the visual in a main chat."#;
+
 pub fn build_system_prompt(
     model_name: &str,
     provider_name: &str,
@@ -625,6 +633,7 @@ pub fn build_system_prompt(
     include_academic: bool,
     connected_apps_block: &str,
     native_artifact_tool: bool,
+    mote_chat: bool,
 ) -> String {
     // Benchmark / coding-only fast path. When ZWORK_CODING_ONLY is set, render
     // the deterministic coding-focused prompt and skip every block that would
@@ -722,7 +731,7 @@ pub fn build_system_prompt(
             "- `ask_user(question, options)` — ask a multiple-choice question when preferences are unclear.",
             "- `read_skill(slug)` — load a skill's playbook.",
             "- `save_skill(…)` — save a finished task as a skill.",
-            "- `spawn_agent(description, model_id?)` — spawn a sub-agent for parallel independent work.",
+            "- `spawn_agent(title?, description, model_id?)` - hand an independent piece of work to a sub-agent with its own context (read/search/web/docs/notes tools, plus coding tools with destructive actions blocked). Call it several times in one turn to run sub-agents in parallel; give a short title and a complete, self-contained brief ending with the exact output you want back.",
             "- `update_todos(todos)` — a live todo list the user sees in a side panel.",
         ];
 
@@ -880,7 +889,9 @@ pub fn build_system_prompt(
         .replace("{connected_apps_block}", connected_apps_block)
         .replace(
             "{artifacts_block}",
-            &if native_artifact_tool {
+            &if mote_chat {
+                MOTE_NO_ARTIFACTS_BLOCK.to_string()
+            } else if native_artifact_tool {
                 format!(
                     "{}\n\n{}",
                     crate::artifact_tool::SYSTEM_PROMPT_SECTION,
@@ -942,7 +953,7 @@ mod size_tests {
             let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let _restore = Restore(std::env::var_os("ZWORK_HOME")); // restores even on panic
             std::env::set_var("ZWORK_HOME", HOME);
-            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", false)
+            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", false, false)
         };
         let tools: Vec<_> = crate::tools::get_tool_schemas(false)
             .into_iter()
@@ -957,7 +968,7 @@ mod size_tests {
             let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let _restore = Restore(std::env::var_os("ZWORK_HOME"));
             std::env::set_var("ZWORK_HOME", HOME);
-            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", true)
+            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", true, false)
         };
         assert!(tool_prompt.contains("create_artifact"));
         assert!(!tool_prompt.contains("## Sidebar output blocks"));

@@ -95,6 +95,77 @@ pub fn model_brand(id: &str, credential: &str) -> Option<&'static str> {
     }
 }
 
+/// Vivid brand colour for the active model family (used for accent gradients
+/// like the "Ultra" effort slider). Falls back to zWork blue when unknown.
+pub fn brand_color(brand: Option<&str>, p: &Palette) -> Rgba {
+    match brand {
+        Some("claude") => rgba(0xd97757ff),
+        Some("openai") => rgba(0x10a37fff),
+        Some("opencode") => rgba(0x3b82f6ff),
+        Some("deepseek") => rgba(0x4d6bfeff),
+        Some("qwen") => rgba(0x615cedff),
+        Some("kimi") => rgba(0x1f6fffff),
+        Some("zai") => rgba(0x3859ffff),
+        Some("minimax") => rgba(0xe63946ff),
+        Some("xiaomi") => rgba(0xff6900ff),
+        Some("grok") => {
+            if p.is_dark {
+                rgba(0xb8bcc9ff)
+            } else {
+                rgba(0x3f3f46ff)
+            }
+        }
+        Some("gemini") | Some("google") => rgba(0x4e8cffff),
+        Some("meta") => rgba(0x0866ffff),
+        Some("mistral") => rgba(0xfa520fff),
+        Some("ollama") => rgba(0x8b8b94ff),
+        Some("bytedance") => rgba(0x1664ffff),
+        Some("baidu") => rgba(0x2932e1ff),
+        Some("perplexity") => rgba(0x20808dff),
+        Some("nvidia") => rgba(0x76b900ff),
+        _ => rgba(0x6f8df8ff),
+    }
+}
+
+/// Circular avatar: the user's custom profile picture when one is set
+/// (cropped to a circle), otherwise an initials badge.
+pub fn avatar(path: Option<&std::path::Path>, initials: &str, size: f32, p: &Palette) -> AnyElement {
+    if let Some(path) = path.filter(|path| path.exists()) {
+        return div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(size))
+            .rounded_full()
+            .overflow_hidden()
+            .border_1()
+            .border_color(p.line)
+            .child(
+                img(std::path::PathBuf::from(path))
+                    .size(px(size))
+                    .rounded_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element();
+    }
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(p.overlay_selected)
+        .border_1()
+        .border_color(p.line)
+        .text_size(px((size * 0.4).max(9.)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.ink)
+        .child(initials.to_string())
+        .into_any_element()
+}
+
 /// Brand-mark icon for a model row / connection card.
 pub fn provider_icon(brand: &str, p: &Palette, size: f32) -> AnyElement {
     let (path, color) = match brand {

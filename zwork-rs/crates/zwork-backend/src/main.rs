@@ -285,6 +285,8 @@ async fn run() {
         .route("/api/motes/save", post(motes::save_handler))
         .route("/api/motes/pause", post(motes::pause_handler))
         .route("/api/motes/delete", post(motes::delete_handler))
+        .route("/api/motes/parties/save", post(motes::save_party_handler))
+        .route("/api/motes/parties/delete", post(motes::delete_party_handler))
         .route("/api/projects", get(server::list_projects).post(server::create_project))
         .route("/api/projects/:project_id", patch(server::update_project).delete(server::delete_project))
         .route("/api/projects/:project_id/context", get(server::get_project_context).put(server::put_project_context))

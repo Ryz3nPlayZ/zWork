@@ -187,21 +187,23 @@ fn pending_prefix(src: &str) -> (&str, Option<PendingArtifact>) {
                 cursor = line_end;
                 continue;
             }
-            if let Some(header) = parse_explicit_header(line) {
-                let body_start = cursor + header.body_start;
-                if find_closing(src, body_start, &header.keyword).is_none() {
-                    let pending = PendingArtifact {
-                        title: pending_title(&header),
-                        kind: pending_kind(&header),
-                    };
-                    return (&src[..cursor], Some(pending));
-                }
-                cursor = line_end;
-                continue;
+        }
+        if let Some((marker_at, header)) = find_explicit_header(line) {
+            let body_start = cursor + header.body_start;
+            if find_closing(src, body_start, &header.keyword).is_none() {
+                let pending = PendingArtifact {
+                    title: pending_title(&header),
+                    kind: pending_kind(&header),
+                };
+                return (&src[..cursor + marker_at], Some(pending));
             }
-            if looks_like_partial_header(trimmed) {
+            cursor = line_end;
+            continue;
+        }
+        if indent <= 3 {
+            if let Some(partial_at) = find_partial_header(line) {
                 return (
-                    &src[..cursor],
+                    &src[..cursor + partial_at],
                     Some(PendingArtifact { title: "Artifact".into(), kind: ArtifactKind::Document }),
                 );
             }
@@ -224,33 +226,47 @@ fn parse_message(src: &str) -> (Vec<MessageSegment>, Option<PendingArtifact>) {
         let trimmed = line.trim_start_matches(' ');
         let indent = line.len() - trimmed.len();
 
-        // Explicit sidebar-document block, outside code fences.
-        if indent <= 3 {
-            if let Some(header) = parse_explicit_header(line) {
-                let body_start = cursor + header.body_start;
-                if let Some((body_end, close_end)) = find_closing(src, body_start, &header.keyword) {
-                    let body = src[body_start..body_end].trim();
-                    if !body.is_empty() {
-                        flush_prose(&mut prose, &mut segments);
-                        let artifact = artifact_from_explicit(&header, body);
-                        segments.push(MessageSegment::Artifact { artifact, index: artifact_index });
-                        artifact_index += 1;
-                    }
-                    cursor = close_end;
-                    if src[cursor..].starts_with('\n') {
-                        cursor += 1;
-                    }
-                    continue;
+        // Explicit sidebar-document block, outside code fences. The opening
+        // marker may start the line or follow prose directly on the same line
+        // (`…filter.[[DOCUMENT …]]`) — e.g. when a reply's text and the block
+        // emitted by the artifact tool end up glued together while streaming.
+        if let Some((marker_at, header)) = find_explicit_header(line) {
+            let body_start = cursor + header.body_start;
+            let before = &line[..marker_at];
+            if let Some((body_end, close_end)) = find_closing(src, body_start, &header.keyword) {
+                if !before.trim().is_empty() {
+                    prose.push_str(before);
                 }
-                // The closing tag hasn't streamed in yet.
-                flush_prose(&mut prose, &mut segments);
-                pending = Some(PendingArtifact {
-                    title: pending_title(&header),
-                    kind: pending_kind(&header),
-                });
-                break;
+                let body = src[body_start..body_end].trim();
+                if !body.is_empty() {
+                    flush_prose(&mut prose, &mut segments);
+                    let artifact = artifact_from_explicit(&header, body);
+                    segments.push(MessageSegment::Artifact { artifact, index: artifact_index });
+                    artifact_index += 1;
+                }
+                cursor = close_end;
+                if src[cursor..].starts_with('\n') {
+                    cursor += 1;
+                }
+                continue;
             }
-            if looks_like_partial_header(trimmed) {
+            // The closing tag hasn't streamed in yet.
+            if !before.trim().is_empty() {
+                prose.push_str(before);
+            }
+            flush_prose(&mut prose, &mut segments);
+            pending = Some(PendingArtifact {
+                title: pending_title(&header),
+                kind: pending_kind(&header),
+            });
+            break;
+        }
+        if indent <= 3 {
+            if let Some(partial_at) = find_partial_header(line) {
+                let before = &line[..partial_at];
+                if !before.trim().is_empty() {
+                    prose.push_str(before);
+                }
                 flush_prose(&mut prose, &mut segments);
                 pending = Some(PendingArtifact { title: "Artifact".into(), kind: ArtifactKind::Document });
                 break;
@@ -463,17 +479,65 @@ fn parse_explicit_header(line: &str) -> Option<ExplicitHeader> {
     })
 }
 
-fn looks_like_partial_header(trimmed: &str) -> bool {
-    let lower = trimmed.to_ascii_lowercase();
-    for prefix in ["[[document", "[[artifact"] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let ok_next = rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') || rest.starts_with(']');
-            if ok_next && !trimmed.contains("]]") {
-                return true;
+/// Finds an explicit `[[DOCUMENT …]]` / `[[ARTIFACT …]]` header anywhere on a
+/// line. The marker may start the line or follow prose directly on the same
+/// line (`…filter.[[DOCUMENT …]]`). Markers inside inline code spans are
+/// ignored. Returns `(byte_offset_of_marker_in_line, header)`, with
+/// `header.body_start` already relative to the start of `line`.
+fn find_explicit_header(line: &str) -> Option<(usize, ExplicitHeader)> {
+    let leading = line.len() - line.trim_start_matches(' ').len();
+    let mut search = 0usize;
+    while let Some(rel) = line[search..].find("[[") {
+        let start = search + rel;
+        let at_line_start = line[..start].trim().is_empty();
+        // A marker that begins the line keeps the 4-space indented-code rule;
+        // mid-line markers can follow prose directly.
+        if !(at_line_start && leading > 3) {
+            // Odd number of backticks before it → inside an inline code span.
+            let ticks = line[..start].bytes().filter(|b| *b == b'`').count();
+            if ticks % 2 == 0 {
+                if let Some(mut header) = parse_explicit_header(&line[start..]) {
+                    header.body_start += start;
+                    return Some((start, header));
+                }
+            }
+        }
+        search = start + 2;
+    }
+    None
+}
+
+/// Finds an unfinished `[[DOCUMENT` / `[[ARTIFACT` marker (no `]]` yet) anywhere
+/// on the line, so raw markup is hidden while the opening tag streams in.
+fn find_partial_header(line: &str) -> Option<usize> {
+    let leading = line.len() - line.trim_start_matches(' ').len();
+    let lower = line.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] != b'[' || bytes.get(i + 1) != Some(&b'[') {
+            continue;
+        }
+        let at_line_start = line[..i].trim().is_empty();
+        if at_line_start && leading > 3 {
+            continue;
+        }
+        let ticks = line[..i].bytes().filter(|b| *b == b'`').count();
+        if ticks % 2 == 1 {
+            continue;
+        }
+        let rest = &lower[i..];
+        for kw in ["[[document", "[[artifact"] {
+            if !rest.starts_with(kw) {
+                continue;
+            }
+            let after = rest.as_bytes().get(kw.len()).copied();
+            let ok_next = matches!(after, None | Some(b' ') | Some(b'\t') | Some(b']'));
+            if ok_next && !rest.contains("]]") {
+                return Some(i);
             }
         }
     }
-    false
+    None
 }
 
 fn parse_attrs(src: &str) -> HashMap<String, String> {
@@ -1338,6 +1402,65 @@ mod tests {
             other => panic!("expected doc, got {other:?}"),
         }
         assert!(matches!(&segs[2], MessageSegment::Markdown(t) if t == "After"));
+    }
+
+    #[test]
+    fn marker_glued_to_prose_on_the_same_line_becomes_artifact() {
+        // Reproduces a live reply where the text before the tool's canonical
+        // block and the block itself ended up on the same line.
+        let src = "I'll build an interactive data explorer you can sort and filter.[[DOCUMENT kind=\"preview\" title=\"Interactive Graph — Monthly Revenue by Channel\" language=\"html\"]]\n<!DOCTYPE html>\n<html><body><h1>Revenue by channel</h1></body></html>\n[[/DOCUMENT]]\n\nHere's an interactive channel graph: sort by value or name, filter by deal type.";
+        let segs = split_message(src);
+        assert_eq!(segs.len(), 3, "{segs:?}");
+        assert!(matches!(
+            &segs[0],
+            MessageSegment::Markdown(t) if t == "I'll build an interactive data explorer you can sort and filter."
+        ));
+        match &segs[1] {
+            MessageSegment::Artifact { artifact, index } => {
+                assert_eq!(*index, 0);
+                assert_eq!(artifact.kind, ArtifactKind::Web);
+                assert_eq!(artifact.title, "Interactive Graph — Monthly Revenue by Channel");
+                assert_eq!(artifact.language, "html");
+                assert_eq!(artifact.filename, "interactive-graph-monthly-revenue-by-channel.html");
+                assert!(artifact.content.starts_with("<!DOCTYPE html>"));
+                assert!(!artifact.content.contains("[[/DOCUMENT]]"));
+            }
+            other => panic!("expected web artifact, got {other:?}"),
+        }
+        assert!(matches!(&segs[2], MessageSegment::Markdown(t) if t.starts_with("Here's an interactive")));
+    }
+
+    #[test]
+    fn glued_marker_while_streaming_is_pending_and_prefix_stays_visible() {
+        let src = "I'll build that for you.[[DOCUMENT kind=\"preview\" title=\"Interactive Graph\" language=\"html\"]]\n<!DOCTYPE html><html><body>";
+        let (segs, pending) = split_streaming(src);
+        assert_eq!(segs.len(), 1, "{segs:?}");
+        assert!(matches!(&segs[0], MessageSegment::Markdown(t) if t == "I'll build that for you."));
+        let pending = pending.expect("pending block");
+        assert_eq!(pending.title, "Interactive Graph");
+        assert_eq!(pending.kind, ArtifactKind::Web);
+
+        let (visible, pending2) = strip_pending_block(src);
+        assert_eq!(visible.trim(), "I'll build that for you.");
+        assert!(pending2.is_some());
+
+        // Partially-streamed opening tag after prose is hidden too.
+        let partial = "Working on it. [[DOCUMENT kind=\"preview\" tit";
+        let (segs, pending) = split_streaming(partial);
+        assert_eq!(segs.len(), 1);
+        assert!(matches!(&segs[0], MessageSegment::Markdown(t) if t == "Working on it."));
+        assert!(pending.is_some());
+        let (visible, p2) = strip_pending_block(partial);
+        assert_eq!(visible.trim(), "Working on it.");
+        assert!(p2.is_some());
+    }
+
+    #[test]
+    fn marker_inside_inline_code_stays_markdown() {
+        let src = "Write `[[DOCUMENT kind=doc title=\"X\"]]` to make a document, or mention `[[DOCUMENT` in prose.";
+        let segs = split_message(src);
+        assert_eq!(segs.len(), 1, "{segs:?}");
+        assert!(matches!(&segs[0], MessageSegment::Markdown(t) if t.starts_with("Write `[[DOCUMENT")));
     }
 
     #[test]
