@@ -138,6 +138,24 @@ pub fn with_names(text: &str, atts: &[Attachment]) -> String {
     out
 }
 
+/// Takes the `[Attached: x]` display lines out of a sent message's text.
+pub fn strip_names(text: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| !(l.starts_with("[Attached: ") && l.ends_with(']')))
+        .collect();
+    kept.join("\n").trim().to_string()
+}
+
+/// What Retry sends: the real text and files of the last send when known,
+/// otherwise the shown text without its `[Attached: x]` lines (and no files).
+pub fn retry_parts(last: Option<&(String, Vec<Attachment>)>, shown: &str) -> (String, Vec<Attachment>) {
+    match last {
+        Some((text, atts)) => (text.clone(), atts.clone()),
+        None => (strip_names(shown), Vec::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +193,22 @@ mod tests {
         let (_, item) = prepare(&b, "id2").unwrap();
         assert!(item["data_url"].as_str().unwrap().starts_with("data:application/pdf;base64,"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn retry_sends_the_real_text_and_same_files() {
+        let sent = ("summarise".to_string(), vec![att("a", Some("/u/a.csv"))]);
+        let (text, atts) = retry_parts(Some(&sent), "summarise\n[Attached: a.csv]");
+        assert_eq!(text, "summarise");
+        assert_eq!(atts.len(), 1);
+        assert_eq!(atts[0].path.as_deref(), Some("/u/a.csv"));
+    }
+
+    #[test]
+    fn retry_without_a_record_drops_the_display_lines() {
+        let (text, atts) = retry_parts(None, "summarise\n[Attached: a.csv]");
+        assert_eq!(text, "summarise");
+        assert!(atts.is_empty());
+        assert_eq!(strip_names("[Attached: a.csv]"), "");
     }
 }

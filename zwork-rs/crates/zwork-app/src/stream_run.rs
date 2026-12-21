@@ -62,6 +62,17 @@ fn run_state(ev: &Value) -> Option<bool> {
         .then(|| ev.get("live").and_then(Value::as_bool).unwrap_or(false))
 }
 
+/// Did the saved chat end with an answer? (If the last message is still the
+/// user's, the run died before replying and the chat is not finished.)
+fn reply_saved(chat: &Value) -> bool {
+    chat.get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.last())
+        .and_then(|m| m.get("role"))
+        .and_then(Value::as_str)
+        == Some("assistant")
+}
+
 /// Pause before reconnect number `attempt` (1-based): 1 s, 2 s, ... up to 5 s.
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(u64::from(attempt.clamp(1, 5)))
@@ -141,6 +152,19 @@ pub async fn run(api: Api, tx: async_channel::Sender<AppEvent>, key: String, sta
         if st.ended() {
             close(None).await;
             return;
+        }
+        // The backend says the run is over and we missed the end (it finished
+        // while we were offline): load the saved chat instead of calling it lost.
+        if gone {
+            if let Some(chat_id) = st.chat_id.clone() {
+                if let Ok(chat) = api.get_chat(&chat_id).await {
+                    if reply_saved(&chat) {
+                        let _ = tx.send(AppEvent::ChatLoaded { key: chat_id, chat }).await;
+                        close(None).await;
+                        return;
+                    }
+                }
+            }
         }
         // Dropped without an end. Without a chat id there is nothing to
         // re-attach to, and re-sending could start a second run.
@@ -230,5 +254,14 @@ mod tests {
         assert_eq!(backoff(1), Duration::from_secs(1));
         assert_eq!(backoff(3), Duration::from_secs(3));
         assert_eq!(backoff(9), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_saved_answer_means_the_run_finished() {
+        let done = json!({ "messages": [{ "role": "user" }, { "role": "assistant" }] });
+        let died = json!({ "messages": [{ "role": "user" }] });
+        assert!(reply_saved(&done));
+        assert!(!reply_saved(&died));
+        assert!(!reply_saved(&json!({})));
     }
 }

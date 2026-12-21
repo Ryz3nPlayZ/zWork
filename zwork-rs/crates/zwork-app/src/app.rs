@@ -1492,7 +1492,8 @@ impl Root {
                 cx.notify();
             }
             AppEvent::ChatLoaded { key, chat } => {
-                let ui = UiChat::from_json(&chat);
+                let mut ui = UiChat::from_json(&chat);
+                ui.last_send = self.chats.get(&key).and_then(|c| c.last_send.clone());
                 // If the chat was deleted while loading, ignore.
                 self.chats.insert(key.clone(), ui);
                 if self.view == View::Motes && self.active_chat_id.as_deref() == Some(key.as_str()) {
@@ -1811,7 +1812,11 @@ impl Root {
                 cx.notify();
             }
             AppEvent::AttachAdded(a) => {
-                self.attachments.push(a);
+                // Fill in the pending chip made when the file was picked.
+                match self.attachments.iter_mut().find(|x| x.id == a.id) {
+                    Some(slot) => *slot = a,
+                    None => {} // removed while it was being read
+                }
                 cx.notify();
             }
             AppEvent::AttachUploaded { id, result } => {
@@ -4062,6 +4067,7 @@ impl Root {
                 chat.push_assistant_placeholder();
             }
             chat.error = None;
+            chat.last_send = Some((text.clone(), atts.clone()));
             chat.updated_at = chrono::Utc::now().timestamp_millis();
         }
 
@@ -4189,8 +4195,11 @@ impl Root {
     /// Retry after a failed reply. If the backend is still running it, pick
     /// that run back up; otherwise send the message again.
     pub(crate) fn retry_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.to_string();
         let key = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        // Send what was really sent (typed text + the same files), not the
+        // bubble text with its `[Attached: x]` lines.
+        let (text, atts) =
+            crate::attach::retry_parts(key.as_ref().and_then(|k| self.chats.get(k)).and_then(|c| c.last_send.as_ref()), text);
         let chat_id = key.as_ref().and_then(|k| {
             self.chats
                 .get(k)
@@ -4198,6 +4207,7 @@ impl Root {
                 .or_else(|| (!k.starts_with("tmp_")).then(|| k.clone()))
         });
         let (Some(key), Some(chat_id)) = (key, chat_id) else {
+            self.attachments = atts;
             return self.send_prompt(&text, window, cx);
         };
         let after = self.stream_seq.get(&key).copied().unwrap_or(-1);
@@ -4210,6 +4220,7 @@ impl Root {
                 .unwrap_or(false);
             let _ = this.update_in(cx, |root, window, cx| {
                 if !live {
+                    root.attachments = atts;
                     return root.send_prompt(&text, window, cx);
                 }
                 if let Some(chat) = root.chats.get_mut(&key) {
@@ -4536,19 +4547,31 @@ impl Root {
     }
 
     /// Reads each file, shows its chip, and uploads it through `/api/uploads`.
-    pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, _cx: &mut Context<Self>) {
+    pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         for path in paths {
             let api = self.api.clone();
             let tx = self.tx.clone();
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            // Show a chip right away (no path yet), so Send waits for it.
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+            self.attachments.push(crate::attach::Attachment {
+                id: id.clone(),
+                mime: crate::attach::mime_for(&name).to_string(),
+                name,
+                kind: "file".into(),
+                size: 0,
+                path: None,
+                data_url: None,
+            });
+            cx.notify();
             runtime().spawn(async move {
-                let id = uuid::Uuid::new_v4().simple().to_string();
                 let p = path.clone();
                 let id2 = id.clone();
                 let prepared = tokio::task::spawn_blocking(move || crate::attach::prepare(&p, &id2)).await;
                 let (chip, item) = match prepared {
                     Ok(Ok(v)) => v,
-                    Ok(Err(msg)) => return drop(tx.send(AppEvent::Toast(msg)).await),
-                    Err(_) => return,
+                    Ok(Err(msg)) => return drop(tx.send(AppEvent::AttachUploaded { id, result: Err(msg) }).await),
+                    Err(_) => return drop(tx.send(AppEvent::AttachUploaded { id, result: Err("That file couldn't be read.".into()) }).await),
                 };
                 let _ = tx.send(AppEvent::AttachAdded(chip)).await;
                 let result = match api.post("/api/uploads", json!({ "files": [item] })).await {
