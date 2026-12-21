@@ -3285,6 +3285,8 @@ impl Root {
                         .or_else(|| item.get("message").and_then(Value::as_str))
                         .unwrap_or("")
                         .to_string();
+                    let entry_id = item.get("entry_id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let chat_key = chat.id.clone();
                     let chip = div()
                         .flex()
                         .flex_row()
@@ -3301,6 +3303,21 @@ impl Root {
                         .text_color(p.ink_muted)
                         .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(p.ink_soft).child(kind_label))
                         .child(div().min_w(px(0.)).whitespace_nowrap().text_ellipsis().child(text))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("queue_chip_x_{i}")))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .cursor_pointer()
+                                .rounded_full()
+                                .p(px(2.))
+                                .hover(move |s| s.bg(p.overlay_hover))
+                                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                    this.cancel_queued(&chat_key, entry_id.clone(), cx);
+                                }))
+                                .child(widgets::icon(IconName::X, p.ink_faint, 12.)),
+                        )
                         .with_animation(
                             SharedString::from(format!("queue_chip_{i}")),
                             Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()),

@@ -64,12 +64,12 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Fork from a reply | ✅ | `POST /api/chats/:id/fork` |
 | Rewind to here / branch history (`/branches`) | ⬜ | The React app has no separate Rewind button: edit is the rewind. Restoring parked branches isn't built |
 | Group chats / Crew members / shared rooms | ⬜ | Sidecar routes exist; UI deferred |
-| Slash templates, dictation mic, Share Window, queue chips (`steer`/`follow-up`/`next-run`) | ⬜ | Queue events are stored but not rendered |
+| Slash templates, dictation mic, Share Window, queue chips (`steer`/`follow-up`/`next-run`) | 🟡 | Sending mid-reply steers into the run (`POST .../steer`); each waiting message shows as a chip with an x (`.../queue/:id/cancel`). Not done: the separate Queue-as-follow-up / next-run buttons, Stop handing queued text back to the composer, Share Window |
 | Model picker (model list, default model persist) | 🟡 | Picker lists models, sets default via `/api/settings`; effort chosen in Settings → General |
 | Security preset chip (Ask first / Auto-edit / Plan only / Full access) | ✅ | Cycles `plan_mode` + `auto_approve_destructive` |
 | Web search toggle | ✅ | Sends `web_search_enabled` |
 | Keyboard shortcuts: Ctrl+N, Ctrl+B, Ctrl+L, Ctrl+, (comma), Ctrl+Q | ✅ | Bound in `main.rs` |
-| Ctrl+K search modal | ⬜ | |
+| Ctrl+K search modal | 🟡 | Ctrl+K (Cmd+K on macOS) and the sidebar search button open it. Searches chat titles and previews, plus New chat, Settings, Today, Inbox, Notes, Scheduled, Projects. Arrows, Enter, Esc. Not done: React's extra entries (Models, Memory, Usage, Connectors, Skills, Plan), result grouping by date |
 
 ## Pages
 

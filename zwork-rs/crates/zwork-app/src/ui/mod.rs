@@ -8,6 +8,7 @@ pub mod chat;
 pub mod markdown_view;
 pub mod motes;
 pub mod motion;
+pub mod palette;
 pub mod selectable_text;
 pub mod settings;
 pub mod sidebar;
@@ -25,7 +26,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionToggleSidebar, Root,
+    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionToggleSidebar, Root,
     Screen, View,
 };
 
@@ -113,6 +114,9 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, _: &ActionOpenSettings, window, cx| {
                 this.open_view(View::Settings, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ActionSearch, window, cx| {
+                this.open_palette(window, cx);
             }))
             .on_action(cx.listener(|_this, _: &ActionQuit, _w, cx| {
                 cx.quit();
@@ -472,8 +476,7 @@ impl Root {
                 .items_center()
                 .gap(px(2.))
                 .child(self.window_icon_button("win_search", IconName::Search, window, cx, |this, _w, cx| {
-                    this.toast("Search (Ctrl+K) is not ported yet.");
-                    cx.notify();
+                    this.open_palette(_w, cx);
                 }))
                 .child(self.window_icon_button(
                     "win_sidebar_toggle",
@@ -501,6 +504,10 @@ impl Root {
         let chat_menu = sidebar::chat_menu_entity(window, cx);
         if let Some(menu) = chat_menu.read(cx).clone() {
             layer = layer.child(sidebar::render_chat_menu_overlay(&menu, chat_menu.clone(), &p, window, cx));
+        }
+
+        if self.palette_open {
+            layer = layer.child(self.render_palette(pane_left, seam, window, cx));
         }
 
         // New project dialog: window-level so it sits above captions and sidebar.

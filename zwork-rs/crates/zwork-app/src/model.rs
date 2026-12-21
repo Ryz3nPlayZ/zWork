@@ -994,10 +994,30 @@ pub fn s(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// Drop one waiting message (the chip's x) from the queue list. Returns the
+/// removed item's text, or None if no chip has that id.
+pub fn remove_queued(items: &mut Vec<Value>, entry_id: &str) -> Option<String> {
+    let at = items.iter().position(|i| i.get("entry_id").and_then(Value::as_str) == Some(entry_id))?;
+    let item = items.remove(at);
+    Some(item.get("text").and_then(Value::as_str).unwrap_or_default().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn remove_queued_drops_only_the_matching_chip() {
+        let mut q = vec![
+            json!({"entry_id": "a", "kind": "steer", "text": "first"}),
+            json!({"entry_id": "b", "kind": "steer", "text": "second"}),
+        ];
+        assert_eq!(remove_queued(&mut q, "a").as_deref(), Some("first"));
+        assert_eq!(q.len(), 1);
+        assert_eq!(remove_queued(&mut q, "nope"), None);
+        assert_eq!(q[0]["entry_id"], "b");
+    }
 
     fn convo() -> UiChat {
         let mut c = UiChat::new_temp("tmp_x".into(), "T".into(), "m".into());

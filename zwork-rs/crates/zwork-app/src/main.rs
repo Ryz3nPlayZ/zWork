@@ -11,6 +11,7 @@ mod cloud_auth;
 mod files;
 mod markdown;
 mod model;
+mod palette;
 mod prefs;
 mod runtime;
 mod stream_run;
@@ -24,7 +25,7 @@ use std::borrow::Cow;
 use gpui_kit::*;
 
 use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionToggleSidebar, Root,
+    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionToggleSidebar, Root,
 };
 
 fn load_fonts(cx: &mut App) {
@@ -61,6 +62,7 @@ fn main() {
                 KeyBinding::new("ctrl-shift-b", ActionToggleSidebar, None),
                 KeyBinding::new("ctrl-l", ActionFocusComposer, None),
                 KeyBinding::new("ctrl-comma", ActionOpenSettings, None),
+                KeyBinding::new("secondary-k", ActionSearch, None),
                 KeyBinding::new("ctrl-q", ActionQuit, None),
             ]);
             let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
