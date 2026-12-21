@@ -407,6 +407,9 @@ impl Root {
         if crate::ui::views::MAIL_VISIBLE {
             nav_items.insert(4, ("nav_mail", "Mail", IconName::Mail, None, self.view == View::Mail, None));
         }
+        if crate::ui::views::finance_visible(self) {
+            nav_items.push(("nav_finance", "Finance", IconName::ChartLine, None, self.view == View::Finance, None));
+        }
         let nav_active = nav_items.iter().position(|r| r.4);
         let nav_hl = nav_glide.highlight(
             |i| i as f32 * (ROW_H + NAV_GAP),
@@ -426,6 +429,7 @@ impl Root {
                 "nav_notes" => NavClick::View(View::Notes),
                 "nav_meetings" => NavClick::View(View::Meetings),
                 "nav_mail" => NavClick::View(View::Mail),
+                "nav_finance" => NavClick::View(View::Finance),
                 _ => NavClick::View(View::Scheduled),
             };
             nav_list = nav_list.child(self.nav_row(

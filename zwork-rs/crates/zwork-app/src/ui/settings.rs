@@ -502,6 +502,7 @@ impl Root {
                 "plan_mode" => this.prefs.plan_mode = val,
                 "auto_approve_destructive" => this.prefs.auto_approve_destructive = val,
                 "notifications" => this.prefs.notifications = val,
+                "show_finance" => this.prefs.show_finance = Some(val),
                 _ => {}
             }
             this.prefs.save(&this.prefs_path);
@@ -1334,6 +1335,15 @@ impl Root {
                 "Show a Windows notification when a chat or Mote reply finishes in the background. Clicking it opens that chat.",
                 "notifications",
                 self.prefs.notifications,
+                cx,
+            ))
+            .child(divider(&p))
+            .child(self.pref_toggle_row(
+                "show_finance",
+                "Show Finance",
+                "Markets, your holdings and practice trading in the sidebar. Off until you use it.",
+                "show_finance",
+                crate::ui::views::finance_visible(self),
                 cx,
             ));
         let model_card = settings_card(&p).child(self.setting_row(

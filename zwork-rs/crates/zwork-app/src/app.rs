@@ -53,6 +53,7 @@ pub enum View {
     Projects,
     Motes,
     Settings,
+    Finance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,6 +572,7 @@ pub struct Root {
     pub(crate) computer_poll: Option<Task<()>>,
     /// Meetings page refresh; keeps running while a meeting records.
     pub(crate) meetings_poll: Option<Task<()>>,
+    pub(crate) finance_poll: Option<Task<()>>,
     /// Mail page refresh while it is open.
     pub(crate) mail_poll: Option<Task<()>>,
     /// The microphone while a meeting records (kept on the main thread).
@@ -954,6 +956,7 @@ impl Root {
             settings_tab: SettingsTab::General,
             computer_poll: None,
             meetings_poll: None,
+            finance_poll: None,
             mail_poll: None,
             meeting_recorder: None,
             connectors_poll: None,
@@ -1296,6 +1299,7 @@ impl Root {
             }
             View::Meetings => self.meetings_open(cx),
             View::Mail => self.mail_open(cx),
+            View::Finance => self.finance_open(cx),
             View::Chat => {}
         }
         let _ = cx;

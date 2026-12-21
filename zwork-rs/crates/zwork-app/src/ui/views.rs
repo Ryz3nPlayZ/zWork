@@ -24,9 +24,11 @@ use crate::theme::Palette;
 use crate::ui::sidebar::rel_time;
 use crate::ui::widgets::{self, BtnKind};
 
+mod finance;
 mod mail;
 mod meetings;
 
+pub(crate) use finance::finance_visible;
 pub(crate) use mail::MAIL_VISIBLE;
 
 // ---------------------------------------------------------------------------

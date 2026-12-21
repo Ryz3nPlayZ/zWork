@@ -16,6 +16,8 @@ pub struct ChatSummaryUi {
     pub project_id: String,
     pub kind: String,
     pub preview: String,
+    /// The crew the chat belongs to ("finance" puts Finance in the sidebar).
+    pub crew_id: String,
 }
 
 impl ChatSummaryUi {
@@ -36,6 +38,7 @@ impl ChatSummaryUi {
                 if k.is_empty() { "chat".into() } else { k }
             },
             preview: s(v, "preview"),
+            crew_id: s(v, "crew_id"),
         }
     }
 }
