@@ -715,7 +715,8 @@ pub fn artifact_from_fence(raw_lang: &str, content: &str, title: Option<&str>) -
         }
         "svg" if lower.contains("<svg") => Some(build_svg(content, title)),
         "mermaid" if non_empty >= 2 => Some(build_mermaid(content, title)),
-        "chart" if content.trim_start().starts_with('{') || content.trim_start().starts_with('[') => Some(build_chart(content, title, None)),
+        // JSON that doesn't parse stays a code block in the reply.
+        "chart" if serde_json::from_str::<serde_json::Value>(content).is_ok() => Some(build_chart(content, title, None)),
         "csv" | "tsv" if non_empty >= 2 => Some(build_sheet(content, title, Some(&lang))),
         "markdown" if non_empty >= 10 || chars >= 520 => Some(build_doc(content, title)),
         "jsx" | "tsx" | "react" => {

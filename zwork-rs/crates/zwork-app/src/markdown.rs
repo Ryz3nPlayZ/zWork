@@ -3,11 +3,13 @@
 //! Covers what chat replies use in practice: headings, paragraphs with
 //! bold/italic/strikethrough/inline code/links, fenced code blocks, (nested /
 //! task) lists, block quotes, rules, standalone images and GFM tables.
-//! Math/mermaid/ui blocks stay as code.
+//! ```ui and ```chart blocks that parse become `Ui` / `Chart`; math and mermaid stay as code.
 
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+use crate::ui_blocks::{parse_chart_spec, parse_ui, ChartSpec, UiPart};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InlineStyle {
@@ -55,6 +57,10 @@ pub enum MdBlock {
     Image { alt: String, url: String },
     Rule,
     Table { headers: Vec<Vec<Inline>>, rows: Vec<Vec<Vec<Inline>>> },
+    /// A ```ui block with at least one valid line.
+    Ui(Vec<UiPart>),
+    /// A ```chart block whose JSON can be drawn.
+    Chart(ChartSpec),
 }
 
 pub fn parse_markdown(src: &str) -> Vec<MdBlock> {
@@ -210,7 +216,23 @@ where
             _ => {}
         }
     }
-    MdBlock::Code { lang, code: code.trim_end_matches('\n').to_string() }
+    let code = code.trim_end_matches('\n').to_string();
+    // Blocks that don't parse stay as code, so nothing in the reply is lost.
+    match lang.as_str() {
+        "ui" => {
+            let parts = parse_ui(&code);
+            if !parts.is_empty() {
+                return MdBlock::Ui(parts);
+            }
+        }
+        "chart" => {
+            if let Some(spec) = parse_chart_spec(&code) {
+                return MdBlock::Chart(spec);
+            }
+        }
+        _ => {}
+    }
+    MdBlock::Code { lang, code }
 }
 
 fn parse_table<'a, I>(it: &mut std::iter::Peekable<I>) -> MdBlock
@@ -327,7 +349,7 @@ fn strip_blocks(blocks: &[MdBlock], text: &mut String) {
                     strip_blocks(&item.children, text);
                 }
             }
-            MdBlock::Rule => {}
+            MdBlock::Rule | MdBlock::Chart(_) | MdBlock::Ui(_) => {}
             MdBlock::Table { headers, rows } => {
                 for r in headers.iter().chain(rows.iter().flatten()) {
                     for c in r {
@@ -391,6 +413,16 @@ mod tests {
             other => panic!("expected list, got {other:?}"),
         }
         assert!(matches!(&blocks[1], MdBlock::Image { alt, url } if alt == "Chart" && url == "https://example.com/a.png"));
+    }
+
+    #[test]
+    fn ui_and_chart_fences_become_blocks_and_bad_ones_stay_code() {
+        let src = "```ui\n{\"type\":\"choice\",\"text\":\"Yes\"}\n```\n\n```chart\n{\"type\":\"bar\",\"x\":\"a\",\"series\":[\"v\"],\"data\":[{\"a\":\"x\",\"v\":1}]}\n```\n\n```ui\nnot json\n```\n\n```chart\n{oops\n```\n";
+        let blocks = parse_markdown(src);
+        assert!(matches!(&blocks[0], MdBlock::Ui(parts) if parts.len() == 1));
+        assert!(matches!(&blocks[1], MdBlock::Chart(_)));
+        assert!(matches!(&blocks[2], MdBlock::Code { lang, code } if lang == "ui" && code == "not json"));
+        assert!(matches!(&blocks[3], MdBlock::Code { lang, .. } if lang == "chart"));
     }
 
     #[test]

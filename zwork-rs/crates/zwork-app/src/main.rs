@@ -19,6 +19,7 @@ mod stream_run;
 mod slash;
 mod theme;
 mod ui;
+mod ui_blocks;
 mod window_lock;
 
 use std::borrow::Cow;

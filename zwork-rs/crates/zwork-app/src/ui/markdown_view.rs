@@ -20,6 +20,7 @@ use crate::app::Root;
 use crate::markdown::{parse_markdown, Inline, ListItem, MdBlock};
 use crate::theme::Palette;
 use crate::ui::selectable_text::SelectableRichText;
+use crate::ui::ui_blocks_view::{render_chart, render_ui_parts};
 use crate::ui::widgets;
 
 pub const BODY_PX: f32 = 15.0;
@@ -219,6 +220,24 @@ fn render_block(
         }
         MdBlock::Image { alt, url } => render_image_chip(&alt, &url, p),
         MdBlock::Rule => div().w_full().h(px(1.)).bg(p.line).my(px(16.)).into_any_element(),
+        MdBlock::Chart(spec) => render_chart(&spec, p),
+        MdBlock::Ui(parts) => {
+            let ui_path = format!("{path}_ui{idx}");
+            let cell = |t: String| vec![Inline { text: t, spans: Vec::new() }];
+            render_ui_parts(
+                parts,
+                p,
+                &ui_path,
+                last,
+                |columns, rows, pi, cx| {
+                    // Same look as a markdown table in the reply.
+                    let headers = columns.into_iter().map(cell).collect();
+                    let rows = rows.into_iter().map(|r| r.into_iter().map(cell).collect()).collect();
+                    render_block(MdBlock::Table { headers, rows }, p, &ui_path, pi, true, copied_key, window, cx)
+                },
+                cx,
+            )
+        }
         MdBlock::Table { headers, rows } => {
             // table text-[0.8667em]; th bg-ink/5 px-3 py-1.5 semibold; td px-3 py-1.5; border-line
             let cols = headers

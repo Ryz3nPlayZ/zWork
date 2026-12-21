@@ -4527,7 +4527,7 @@ impl Root {
     }
 
     /// Sends `text` without losing what was typed in the composer.
-    fn send_keeping_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn send_keeping_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.composer_text(cx);
         self.send_prompt(text, window, cx);
         if !draft.trim().is_empty() {

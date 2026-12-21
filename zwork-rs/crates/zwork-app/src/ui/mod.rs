@@ -13,6 +13,7 @@ pub mod selectable_text;
 pub mod settings;
 pub mod sidebar;
 pub mod thinking_logo;
+pub mod ui_blocks_view;
 pub mod usage;
 pub mod views;
 pub mod voice_aura;
