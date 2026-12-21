@@ -46,6 +46,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Stop generation (`POST /api/chats/:id/stop`) + abort task | ✅ | Composer button switches to Stop |
 | Re-attach dropped stream via `/run/live?after=` | ✅ | A drop re-attaches from the last event seen (no duplicates), up to 5 tries with 1–5 s waits, then shows the error. Retry picks up a run that is still going and only re-sends if it ended. Not yet seen in the window |
 | Retry after error | 🟡 | Retry re-sends last user message |
+| Regenerate a reply | ✅ | Latest reply only. `POST /api/chats/:id/messages/:mid/truncate`, then re-sends the question |
 | Message rendering: roles, bubbles, copy | ✅ | |
 | Markdown: headings, paragraphs, bold/italic/strike/inline code/links, lists, quotes, rules, GFM tables, fenced code w/ copy | ✅ | `pulldown-cmark` + `StyledText` highlights |
 | Artifacts: `[[DOCUMENT]]` blocks and substantial fenced pages/charts/diagrams/sheets/code become cards with a Claude-style side panel (Preview/Table/Chart/Diagram/Source, rendered HTML/SVG preview, syntax-highlighted source, copy, download, open in browser) | yes | `artifacts.rs` (parser + tests), `ui/artifact.rs`; HTML/SVG previews render through headless Edge/Chrome. Native `create_artifact` tool call (real function calling + tool prompt) is enabled for OpenCode and Claude-family models; other models keep the prompt-block fallback. |
@@ -59,7 +60,9 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Ask-question card (options + free-text via composer) | ✅ | `/answer-question` |
 | Todo panel above composer | ✅ | |
 | Attachments: file picker, paste, drag-drop (`/api/uploads`) | 🟡 | + opens the native picker, drop onto the composer works, chips are removable, files go in the send body. Not done: paste, editing a sent message's files, files while a reply streams |
-| Edit/regenerate/rewind/fork/branches UI | ⬜ | API methods exist in sidecar |
+| Edit a sent message | 🟡 | Pencil on hover, inline editor, Save re-sends (`POST .../rewind` with `user_index` + `text`, like the React app). Not done: changing the files on it |
+| Fork from a reply | ✅ | `POST /api/chats/:id/fork` |
+| Rewind to here / branch history (`/branches`) | ⬜ | The React app has no separate Rewind button: edit is the rewind. Restoring parked branches isn't built |
 | Group chats / Crew members / shared rooms | ⬜ | Sidecar routes exist; UI deferred |
 | Slash templates, dictation mic, Share Window, queue chips (`steer`/`follow-up`/`next-run`) | ⬜ | Queue events are stored but not rendered |
 | Model picker (model list, default model persist) | 🟡 | Picker lists models, sets default via `/api/settings`; effort chosen in Settings → General |

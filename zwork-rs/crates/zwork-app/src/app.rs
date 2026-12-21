@@ -363,6 +363,9 @@ pub struct Root {
     landing_task: Option<Task<()>>,
     /// Assistant message row currently hovered (chat key, message index).
     pub hover_msg: Option<(String, usize)>,
+    /// User message being edited in place (chat key, message index).
+    pub editing_msg: Option<(String, usize)>,
+    pub edit_input: Entity<TextareaState>,
     /// Fork transition: source chat + reply index splitting apart while the copy is made.
     pub fork_split: Option<(String, usize)>,
     /// Fork transition: newly opened forked chat + sequence for its merge-in animation.
@@ -600,6 +603,8 @@ impl Root {
                 .placeholder("What paperwork can I take off your plate?")
                 .auto_grow(1, 10)
         });
+        let edit_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10));
+        let edit_sub = cx.subscribe_in(&edit_input, window, Root::on_edit_event);
         let notes_query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
         let key_openai = cx.new(|cx| InputState::new(window, cx).placeholder("sk-…").masked(true));
         let key_anthropic = cx.new(|cx| InputState::new(window, cx).placeholder("sk-ant-…").masked(true));
@@ -698,6 +703,7 @@ impl Root {
             _tick_task: None,
             _subs: vec![
                 composer_sub,
+                edit_sub,
                 email_sub,
                 password_sub,
                 chat_title_sub,
@@ -771,6 +777,8 @@ impl Root {
             landing_exiting: false,
             landing_task: None,
             hover_msg: None,
+            editing_msg: None,
+            edit_input,
             fork_split: None,
             fork_merge: None,
             fork_pending: None,
@@ -4190,6 +4198,152 @@ impl Root {
         self.stream_tasks
             .insert(chat_key.clone(), handle.abort_handle());
         cx.notify();
+    }
+
+    fn on_edit_event(
+        this: &mut Root,
+        _entity: &Entity<TextareaState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        if let InputEvent::PressEnter { shift: false, .. } = event {
+            this.save_edit(window, cx);
+        }
+    }
+
+    fn server_chat_id(&self, key: &str) -> Option<String> {
+        self.chats
+            .get(key)
+            .and_then(|c| c.server_id.clone())
+            .or_else(|| (!key.starts_with("tmp_")).then(|| key.to_string()))
+    }
+
+    /// Opens the inline editor on a sent message, with its text in it.
+    pub(crate) fn start_edit(&mut self, chat_key: &str, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.resolve_chat_key(chat_key);
+        if self.is_chat_streaming(&key) {
+            self.toast("Wait for the reply to finish, or press Stop, then edit.");
+            return cx.notify();
+        }
+        let Some(msg) = self.chats.get(&key).and_then(|c| c.messages.get(idx)).filter(|m| m.role == crate::model::Role::User) else {
+            return;
+        };
+        let text = msg.text.clone();
+        self.edit_input.update(cx, |st, cx| st.set_value(text, window, cx));
+        self.editing_msg = Some((key, idx));
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_msg = None;
+        cx.notify();
+    }
+
+    /// Save an edit: roll the stored chat back to before that message, cut
+    /// it and everything after it here, then send the new text as a fresh turn.
+    pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, idx)) = self.editing_msg.clone() else { return };
+        let new_text = self.edit_input.read(cx).value().trim().to_string();
+        if new_text.is_empty() {
+            return;
+        }
+        let Some(chat) = self.chats.get(&key) else { return };
+        let Some(msg) = chat.messages.get(idx).filter(|m| m.role == crate::model::Role::User) else {
+            self.editing_msg = None;
+            return cx.notify();
+        };
+        if self.is_chat_streaming(&key) {
+            self.toast("Wait for the reply to finish, or press Stop, then edit.");
+            return cx.notify();
+        }
+        let (old_id, old_text, user_index) = (msg.id.clone(), msg.text.clone(), chat.user_index_at(idx));
+        let chat_id = self.server_chat_id(&key);
+        let api = self.api.clone();
+        self.editing_msg = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = match chat_id {
+                Some(id) => {
+                    let (text, mid) = (old_text.clone(), old_id.clone());
+                    runtime()
+                        .spawn(async move { api.rewind_message(&id, &mid, user_index, &text).await })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| api_error_text(&e)))
+                        .map(|v| v.get("success").and_then(Value::as_bool) == Some(true))
+                }
+                None => Ok(true),
+            };
+            let _ = this.update_in(cx, |root, window, cx| {
+                if !matches!(res, Ok(true)) {
+                    root.toast("Couldn't edit that message. Reopen the chat and try again.");
+                    return cx.notify();
+                }
+                let Some(chat) = root.chats.get_mut(&key) else { return };
+                if !chat.cut_from_user(idx) {
+                    return;
+                }
+                root.send_keeping_draft(&new_text, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Regenerate the reply at `idx`: drop it (and anything after), keep the
+    /// question, and ask again.
+    pub(crate) fn regenerate_reply(&mut self, chat_key: &str, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.resolve_chat_key(chat_key);
+        if self.is_chat_streaming(&key) {
+            return;
+        }
+        let Some(chat) = self.chats.get(&key) else { return };
+        let Some((u, uid, utext)) = chat.clone().cut_reply(idx) else { return };
+        let user_index = chat.user_index_at(u);
+        let chat_id = self.server_chat_id(&key);
+        let api = self.api.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = match chat_id {
+                Some(id) => {
+                    let text = utext.clone();
+                    runtime()
+                        .spawn(async move {
+                            // A not-yet-saved id can't be found by id: find it by position.
+                            if uid.is_empty() || uid.starts_with("local_") {
+                                api.rewind_message(&id, &uid, user_index, &text).await
+                            } else {
+                                api.truncate_message(&id, &uid, &text).await
+                            }
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| api_error_text(&e)))
+                        .map(|v| v.get("success").and_then(Value::as_bool) == Some(true))
+                }
+                None => Ok(true),
+            };
+            let _ = this.update_in(cx, |root, window, cx| {
+                if !matches!(res, Ok(true)) {
+                    root.toast("Couldn't regenerate that reply. Reopen the chat and try again.");
+                    return cx.notify();
+                }
+                let Some(chat) = root.chats.get_mut(&key) else { return };
+                // The question goes too: sending it again adds it back.
+                let Some((u, _, text)) = chat.cut_reply(idx) else { return };
+                chat.messages.truncate(u);
+                root.send_keeping_draft(&text, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Sends `text` without losing what was typed in the composer.
+    fn send_keeping_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.composer_text(cx);
+        self.send_prompt(text, window, cx);
+        if !draft.trim().is_empty() {
+            self.set_composer_text(&draft, window, cx);
+        }
     }
 
     /// Retry after a failed reply. If the backend is still running it, pick

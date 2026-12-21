@@ -2475,7 +2475,76 @@ impl Root {
                     Animation::new(Duration::from_millis(240)).with_easing(ease_smooth()),
                     |d: Div, t| d.opacity(t).relative().top(px(4.0 * (1.0 - t))),
                 );
-                div().flex().flex_row().w_full().justify_end().child(animated).into_any_element()
+                if self.editing_msg.as_ref() == Some(&(chat_key.to_string(), idx)) {
+                    let buttons = div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(widgets::button(
+                            SharedString::from(format!("edit_cancel_{prefix}")),
+                            "Cancel",
+                            widgets::BtnKind::Ghost,
+                            &p,
+                            false,
+                            cx,
+                            |this, _w, cx| this.cancel_edit(cx),
+                        ))
+                        .child(widgets::button(
+                            SharedString::from(format!("edit_save_{prefix}")),
+                            "Save and send",
+                            widgets::BtnKind::Primary,
+                            &p,
+                            false,
+                            cx,
+                            |this, window, cx| this.save_edit(window, cx),
+                        ));
+                    return div()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .justify_end()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .w_full()
+                                .max_w(px(560.))
+                                .child(widgets::textarea_box(&p, &self.edit_input, true))
+                                .child(buttons),
+                        )
+                        .into_any_element();
+                }
+                let hovered = self.hover_msg.as_ref() == Some(&(chat_key.to_string(), idx));
+                let can_edit = hovered && !streaming_here;
+                let edit_key = chat_key.to_string();
+                let edit_btn = message_action_button(
+                    format!("edit_msg_{prefix}").into(),
+                    format!("msgact.{prefix}.edit"),
+                    IconName::Pencil,
+                    false,
+                    "Edit",
+                    &p,
+                    window,
+                    cx,
+                    move |this, _ev: &ClickEvent, window, cx| this.start_edit(&edit_key, idx, window, cx),
+                );
+                let key_hover = chat_key.to_string();
+                div()
+                    .id(SharedString::from(format!("msgrow_{prefix}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .w_full()
+                    .justify_end()
+                    .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
+                        this.set_hover_msg(&key_hover, idx, *hovered, cx);
+                    }))
+                    .child(div().opacity(if can_edit { 1.0 } else { 0.0 }).child(edit_btn))
+                    .child(animated)
+                    .into_any_element()
             }
             Role::Assistant => {
                 let has_process = !msg.thinking.trim().is_empty() || !msg.tools.is_empty() || !msg.subagents.is_empty();
@@ -2833,7 +2902,8 @@ impl Root {
                         ));
                     // Regenerate: re-sends the last user message through the retry path (latest reply only).
                     if is_last && !streaming_here {
-                        if let Some(last_user) = last_user_text(chat) {
+                        if last_user_text(chat).is_some() {
+                            let regen_key = chat_key.to_string();
                             let regen_id: SharedString = format!("regen_msg_{}_{}", sanitize_id(chat_key), idx).into();
                             actions = actions.child(message_action_button(
                                 regen_id,
@@ -2845,7 +2915,7 @@ impl Root {
                                 window,
                                 cx,
                                 move |this, _ev: &ClickEvent, window, cx| {
-                                    this.send_prompt(&last_user, window, cx);
+                                    this.regenerate_reply(&regen_key, idx, window, cx);
                                 },
                             ));
                         }
