@@ -53,6 +53,8 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | KaTeX math / ```ui blocks | no | Rendered as code; ```chart / ```mermaid / ```html blocks open as artifacts |
 | Thinking section (collapsible) | ✅ | |
 | Tool cards (status, risk, expandable input/result, action card) | ✅ | `tool_use`, `tool_start`, `tool_progress`, `tool_result`, `tool_complete`, `activity` |
+| Files the agent made: chips under a finished reply for `file.ext` code spans and local links that exist (`/api/files/stat`), click opens in the default app, folder button shows it (`/api/files/open`); `generate_image` results and made pictures (png/jpg/gif/webp/bmp) show inline via `/api/files/output-image`, plain, no WebGL effect | 🟡 | `files.rs`; parsing tested. Not yet: in-app preview of text/web pages (`/api/files/page`), svg inline, pictures from `![](path)` in a reply (still a placeholder chip) |
+| Export a reply to Word / PDF (`/api/export/docx`, `/api/export/pdf`) | ⬜ | The React app has the calls in `api.ts` but no button or menu uses them, so there is nothing to match yet |
 | Permission gate card (Allow / Deny) | ✅ | `/gate/:gate_id/approve|reject` |
 | Ask-question card (options + free-text via composer) | ✅ | `/answer-question` |
 | Todo panel above composer | ✅ | |

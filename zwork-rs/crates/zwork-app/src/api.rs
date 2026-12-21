@@ -106,6 +106,17 @@ impl Api {
         self.send_json(reqwest::Method::DELETE, path, None).await
     }
 
+    /// POST with a JSON body, answer as raw bytes (a picture from `/api/files/output-image`).
+    pub async fn post_bytes(&self, path: &str, body: Value) -> ApiResult<Vec<u8>> {
+        let rb = self.apply_headers(self.client.post(format!("{}{}", self.base, path)), None, None, None);
+        let resp = rb.json(&body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(ApiError::Status { status: status.as_u16(), body: resp.text().await.unwrap_or_default() });
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+
     pub async fn health(&self) -> bool {
         matches!(self.get("/api/health").await, Ok(v) if v.get("ok").and_then(Value::as_bool).unwrap_or(true))
     }
