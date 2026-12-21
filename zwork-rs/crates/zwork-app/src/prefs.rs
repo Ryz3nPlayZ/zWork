@@ -47,6 +47,9 @@ pub struct Prefs {
     /// background (the chat isn't the one on screen).
     #[serde(default = "default_true")]
     pub notifications: bool,
+    /// Finance in the sidebar: None = shown once a Finance chat exists (React's default).
+    #[serde(default)]
+    pub show_finance: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -81,6 +84,7 @@ impl Default for Prefs {
             microphone: String::new(),
             avatar_path: String::new(),
             notifications: true,
+            show_finance: None,
         }
     }
 }
