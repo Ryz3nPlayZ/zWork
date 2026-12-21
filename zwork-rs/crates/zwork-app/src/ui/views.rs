@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::app::{api_error_text, AppEvent, Root, View};
 use crate::model::s;
 use crate::runtime::runtime;
+use crate::schedule;
 use crate::theme::Palette;
 use crate::ui::sidebar::rel_time;
 use crate::ui::widgets::{self, BtnKind};
@@ -2928,42 +2929,312 @@ impl Root {
         });
     }
 
-    fn add_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.schedule_title_input.read(cx).value().trim().to_string();
-        let prompt = self.schedule_prompt_input.read(cx).value().trim().to_string();
-        let minutes = self.schedule_interval_input.read(cx).value().trim().parse::<u32>().unwrap_or(60).max(15);
-        if title.is_empty() || prompt.is_empty() {
-            self.toast("Enter a task name and what zWork should do.");
+    /// Opens the New / Edit scheduled task dialog; `task` None = a blank new one.
+    pub fn open_schedule_form(&mut self, task: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let t = task.cloned().unwrap_or_else(|| json!({}));
+        let timing = schedule::timing_from_task(&t);
+        let title = s(&t, "title");
+        let prompt = s(&t, "prompt");
+        self.sched_form = Some(schedule::Form {
+            edit_id: task.map(|t| s(t, "id")),
+            email: t.get("trigger_type").and_then(Value::as_str) == Some("email"),
+            only_changes: t.get("only_when_changed").and_then(Value::as_bool).unwrap_or(false),
+            enabled: t.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            error: None,
+            busy: false,
+            timing: timing.clone(),
+        });
+        self.schedule_title_input.update(cx, |st, cx| st.set_value(title, window, cx));
+        self.schedule_prompt_input.update(cx, |st, cx| {
+            st.set_value(prompt, window, cx);
+            st.focus(window, cx);
+        });
+        self.schedule_interval_input.update(cx, |st, cx| st.set_value(timing.amount, window, cx));
+        self.schedule_time_input.update(cx, |st, cx| st.set_value(timing.time, window, cx));
+        cx.notify();
+    }
+
+    fn submit_schedule_form(&mut self, cx: &mut Context<Self>) {
+        let Some(mut form) = self.sched_form.clone() else { return };
+        if form.busy {
             return;
+        }
+        let prompt = self.schedule_prompt_input.read(cx).value().trim().to_string();
+        let typed = self.schedule_title_input.read(cx).value().trim().to_string();
+        form.timing.amount = self.schedule_interval_input.read(cx).value().trim().to_string();
+        form.timing.time = self.schedule_time_input.read(cx).value().trim().to_string();
+        let fail = |this: &mut Self, msg: String, cx: &mut Context<Self>| {
+            if let Some(f) = this.sched_form.as_mut() {
+                f.error = Some(msg);
+            }
+            cx.notify();
+        };
+        if prompt.is_empty() {
+            return fail(self, "Say what zWork should do.".into(), cx);
+        }
+        let mut body = json!({
+            "title": if typed.is_empty() { schedule::name_from(&prompt) } else { typed },
+            "prompt": prompt,
+            "enabled": form.enabled,
+            "only_when_changed": form.only_changes,
+        });
+        if !form.email {
+            match schedule::trigger_fields(&form.timing, form.edit_id.is_some()) {
+                Ok(Value::Object(m)) => body.as_object_mut().unwrap().extend(m),
+                Ok(_) => {}
+                Err(e) => return fail(self, e, cx),
+            }
+        }
+        if let Some(f) = self.sched_form.as_mut() {
+            f.busy = true;
+            f.error = None;
         }
         let api = self.api.clone();
         let tx = self.tx.clone();
+        let edit_id = form.edit_id.clone();
         runtime().spawn(async move {
-            match api
-                .post(
-                    "/api/schedules",
-                    json!({ "title": title, "prompt": prompt, "interval_minutes": minutes, "enabled": true }),
-                )
-                .await
-            {
-                Ok(v) => {
-                    if let Some(err) = v.get("error").and_then(Value::as_str) {
-                        let _ = tx.send(AppEvent::Toast(err.to_string())).await;
-                    } else {
-                        let _ = tx.send(AppEvent::Toast("Scheduled task created".into())).await;
-                    }
-                    let r = api.list_schedules().await.map_err(|e| api_error_text(&e));
-                    let _ = tx.send(AppEvent::SchedulesLoaded(r)).await;
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
-                }
+            let res = match &edit_id {
+                Some(id) => api.patch(&format!("/api/schedules/{id}"), body).await,
+                None => api.post("/api/schedules", body).await,
+            };
+            let r = match res {
+                Ok(v) => match v.get("error").and_then(Value::as_str) {
+                    Some(e) => Err(e.to_string()),
+                    None => Ok(if edit_id.is_some() { "Changes saved".to_string() } else { "Scheduled".to_string() }),
+                },
+                Err(e) => Err(api_error_text(&e)),
+            };
+            if r.is_ok() {
+                let l = api.list_schedules().await.map_err(|e| api_error_text(&e));
+                let _ = tx.send(AppEvent::SchedulesLoaded(l)).await;
             }
+            let _ = tx.send(AppEvent::ScheduleSaved(r)).await;
         });
-        self.schedule_title_input.update(cx, |state, cx| state.set_value("", window, cx));
-        self.schedule_prompt_input.update(cx, |state, cx| state.set_value("", window, cx));
-        self.schedule_interval_input.update(cx, |state, cx| state.set_value("60", window, cx));
         cx.notify();
+    }
+
+    pub(crate) fn render_schedule_modal(
+        &self,
+        pane_left: f32,
+        seam: f32,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use schedule::Repeat;
+        let p = self.palette;
+        let Some(form) = self.sched_form.clone() else { return div().into_any_element() };
+        let editing = form.edit_id.is_some();
+        let mut timing = form.timing.clone();
+        timing.amount = self.schedule_interval_input.read(cx).value().trim().to_string();
+        timing.time = self.schedule_time_input.read(cx).value().trim().to_string();
+        let can_save = !form.busy && !self.schedule_prompt_input.read(cx).value().trim().is_empty();
+        let label = |text: &'static str| -> Div {
+            div().text_size(px(12.5)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(text)
+        };
+        let shell = || {
+            div().w_full().rounded(px(9.)).border_1().border_color(p.line).bg(p.paper).overflow_hidden()
+        };
+
+        let mut body = div().flex().flex_col().gap(px(14.)).w_full().px(px(20.)).pt(px(16.)).pb(px(4.));
+        body = body
+            .child(div().flex().flex_col().gap(px(7.)).child(label("Task name")).child(
+                shell().h(px(38.)).flex().items_center().child(
+                    gpui_kit::component::input::Input::new(&self.schedule_title_input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .cleanable(false)
+                        .h(px(36.)),
+                ),
+            ))
+            .child(
+                div().flex().flex_col().gap(px(7.)).child(label("What should zWork do?")).child(
+                    shell().child(
+                        gpui_kit::component::input::Textarea::new(&self.schedule_prompt_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .h(px(96.)),
+                    ),
+                ).child(
+                    div().text_size(px(11.5)).text_color(p.ink_faint).child("Each run starts fresh, so say everything it needs to know."),
+                ),
+            );
+
+        if form.email {
+            body = body.child(
+                div().text_size(px(12.5)).text_color(p.ink_muted).child("This task runs when matching mail arrives. Only its text and switches can be changed here."),
+            );
+        } else {
+            let mut when = div().flex().flex_col().gap(px(10.)).w_full().child(label("Repeat")).child(segmented(
+                "sched_repeat",
+                &[
+                    (Repeat::Daily, "Every day", None),
+                    (Repeat::Weekdays, "Weekdays", None),
+                    (Repeat::Days, "Some days", None),
+                    (Repeat::Interval, "Every few hours", None),
+                ],
+                &timing.repeat,
+                &p,
+                cx,
+                |this, v, _w, cx| {
+                    if let Some(f) = this.sched_form.as_mut() {
+                        f.timing.repeat = v;
+                    }
+                    cx.notify();
+                },
+            ));
+            if timing.repeat == Repeat::Days {
+                let mut days = div().flex().flex_row().flex_wrap().gap(px(4.));
+                for (i, name) in schedule::DAY_NAMES.iter().enumerate() {
+                    let on = timing.days[i];
+                    days = days.child(
+                        div()
+                            .id(SharedString::from(format!("sched_day_{i}")))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded_full()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(p.ink).text_color(p.paper))
+                            .when(!on, |d| d.text_color(p.ink_muted).hover(move |s| s.bg(p.overlay_hover).text_color(p.ink)))
+                            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                if let Some(f) = this.sched_form.as_mut() {
+                                    f.timing.days[i] = !f.timing.days[i];
+                                }
+                                cx.notify();
+                            }))
+                            .child(*name),
+                    );
+                }
+                when = when.child(days);
+            }
+            let line = if timing.repeat == Repeat::Interval {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(13.)).text_color(p.ink).child("Every"))
+                    .child(shell().w(px(84.)).h(px(36.)).child(
+                        gpui_kit::component::input::Input::new(&self.schedule_interval_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .cleanable(false)
+                            .h(px(34.)),
+                    ))
+                    .child(segmented(
+                        "sched_unit",
+                        &[(false, "minutes", None), (true, "hours", None)],
+                        &timing.hours,
+                        &p,
+                        cx,
+                        |this, v, _w, cx| {
+                            if let Some(f) = this.sched_form.as_mut() {
+                                f.timing.hours = v;
+                            }
+                            cx.notify();
+                        },
+                    ))
+            } else {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(13.)).text_color(p.ink).child("At"))
+                    .child(shell().w(px(84.)).h(px(36.)).child(
+                        gpui_kit::component::input::Input::new(&self.schedule_time_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .cleanable(false)
+                            .h(px(34.)),
+                    ))
+                    .child(div().text_size(px(11.5)).text_color(p.ink_faint).child("24-hour clock, like 09:00 or 14:30"))
+            };
+            body = body.child(when.child(line));
+        }
+
+        let switch_row = |text: &'static str, on: bool, key: &'static str, cx: &mut Context<Root>, f: fn(&mut schedule::Form, bool)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .w_full()
+                .child(div().text_size(px(13.)).text_color(p.ink).child(text))
+                .child(widgets::toggle(key, on, &p, cx, move |this, v, _w, cx| {
+                    if let Some(form) = this.sched_form.as_mut() {
+                        f(form, v);
+                    }
+                    cx.notify();
+                }))
+        };
+        body = body.child(switch_row("Only tell me when something changed", form.only_changes, "sched_only_changes", cx, |f, v| f.only_changes = v));
+        if editing {
+            body = body.child(switch_row(if form.enabled { "Runs on schedule" } else { "Paused" }, form.enabled, "sched_enabled", cx, |f, v| f.enabled = v));
+        }
+        let (hint, hint_color) = match (&form.error, schedule::trigger_fields(&timing, false)) {
+            (Some(e), _) => (e.clone(), p.error),
+            (None, Err(e)) if !form.email => (e, p.error),
+            _ => {
+                let when = if form.email { "When matching mail arrives".to_string() } else { schedule::describe(&timing) };
+                (
+                    format!("{when}, while zWork is open and your computer is awake. {}", if form.only_changes { "You hear from it in your Inbox only when something changed." } else { "Results go to your Inbox." }),
+                    p.ink_faint,
+                )
+            }
+        };
+        body = body.child(div().text_size(px(11.5)).line_height(px(17.)).text_color(hint_color).whitespace_normal().child(hint));
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .px(px(20.))
+            .pt(px(18.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink)
+                    .child(if editing { "Edit scheduled task" } else { "New scheduled task" }),
+            );
+        let footer = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .w_full()
+            .px(px(20.))
+            .pt(px(14.))
+            .pb(px(18.))
+            .child(vbtn("sched_modal_cancel", None, "Cancel", VBtn::Secondary, form.busy, &p, cx, |this, _w, cx| {
+                this.sched_form = None;
+                cx.notify();
+            }))
+            .child(vbtn(
+                "sched_modal_save",
+                None,
+                if form.busy { "Saving…" } else if editing { "Save changes" } else { "Schedule it" },
+                VBtn::Primary,
+                !can_save,
+                &p,
+                cx,
+                |this, _w, cx| this.submit_schedule_form(cx),
+            ));
+        dialog_overlay("sched_modal", 540., pane_left, seam, header, body, footer, &p, cx, |this, cx| {
+            if this.sched_form.as_ref().map(|f| !f.busy).unwrap_or(false) {
+                this.sched_form = None;
+                cx.notify();
+            }
+        })
     }
 
     fn schedule_action(&self, path: String, method: &'static str, body: Option<Value>) {
@@ -3022,6 +3293,8 @@ impl Root {
         let k_quick = id.clone();
         let k_chat = last_chat.clone();
         let k_del = id.clone();
+        let task_edit = t.clone();
+        let edit_key = format!("sched_edit_{id}");
         let k_exp_render = exp_key.clone();
         let list_card_bg = p.paper_raised;
         let row_hover = p.paper_raised.blend(p.overlay_hover);
@@ -3094,6 +3367,9 @@ impl Root {
                         .items_center()
                         .gap(px(6.))
                         .flex_none()
+                        .child(row_icon_btn(edit_key, IconName::Pencil, &p, cx, move |this, window, cx| {
+                            this.open_schedule_form(Some(&task_edit), window, cx);
+                        }))
                         .when(running, |d| d.child(badge(&p, "Running", Tone::Info)))
                         .when(!running, |d| {
                             d.child(row_icon_btn(
@@ -3255,110 +3531,22 @@ impl Root {
             None
         };
 
-        // Create card, styled like the upstream ScheduleModal shell: raised paper
-        // card with a hairline ring and labels above each field.
-        let field_label = |text: &str| -> Div {
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.ink)
-                .child(text.to_string())
+        let new_btn = |key: &'static str, cx: &mut Context<Root>| -> AnyElement {
+            vbtn(key, Some(IconName::Plus), "New task", VBtn::Primary, false, &p, cx, |this, window, cx| {
+                this.open_schedule_form(None, window, cx);
+            })
         };
-        let create_card = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .w_full()
-            .p(px(16.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.paper_raised)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .w_full()
-                    .child(widgets::icon(IconName::Sparkles, p.ink_muted, 15.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child("New scheduled task"),
-                    )
-                    .child(div().flex_1())
-                    .child(div().text_size(px(11.5)).text_color(p.ink_muted).child("Results land in your Inbox")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .w_full()
-                    .child(field_label("Task name"))
-                    .child(widgets::input_box(&p, &self.schedule_title_input)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .w_full()
-                    .child(field_label("What should zWork do?"))
-                    .child(widgets::input_box(&p, &self.schedule_prompt_input)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_end()
-                    .gap(px(10.))
-                    .w_full()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.))
-                            .w(px(190.))
-                            .child(field_label("Repeat every (minutes)"))
-                            .child(widgets::input_box(&p, &self.schedule_interval_input)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(130.))
-                            .pb(px(8.))
-                            .text_size(px(11.5))
-                            .line_height(px(17.))
-                            .text_color(p.ink_muted)
-                            .child("Minimum 15 minutes. Hours and days are worked out for you."),
-                    )
-                    .child(vbtn(
-                        "schedule_add",
-                        Some(IconName::Plus),
-                        "Add task",
-                        VBtn::Primary,
-                        false,
-                        &p,
-                        cx,
-                        |this, window, cx| this.add_schedule(window, cx),
-                    )),
-            );
+        let actions = new_btn("schedule_new", cx);
 
         let mut content = div().flex().flex_col().w_full().gap(px(24.));
-        content = content.child(create_card);
 
         if tasks.is_empty() {
             let empty = if self.schedules_loaded {
                 self.empty_state(
                     IconName::CalendarClock,
                     "No scheduled tasks yet",
-                    "Create a recurring task above. Results land in your Inbox so you can approve what needs a decision.",
-                    None,
+                    "Create a recurring task. Results land in your Inbox so you can approve what needs a decision.",
+                    Some(new_btn("schedule_empty_new", cx)),
                 )
             } else {
                 self.empty_state(IconName::CalendarClock, "Loading scheduled tasks…", "Checking what runs on a schedule.", None)
@@ -3398,7 +3586,7 @@ impl Root {
             "scheduled_scroll",
             "Scheduled",
             &subtitle,
-            None,
+            Some(actions),
             toolbar,
             content.into_any_element(),
         )
@@ -3431,7 +3619,9 @@ impl Root {
             .unwrap_or(0);
         let base = p.paper_raised;
         let hover = p.paper_raised.blend(p.overlay_hover);
-        hover_bg(format!("proj_card_{key}"), base, hover, cx, move |el, _cx| {
+        let proj_edit = proj.clone();
+        let edit_key = format!("proj_edit_{key}");
+        hover_bg(format!("proj_card_{key}"), base, hover, cx, move |el, cx| {
             let mut el = el
                 .flex()
                 .flex_col()
@@ -3453,7 +3643,17 @@ impl Root {
                     .justify_between()
                     .w_full()
                     .child(icon_tile(&p, IconName::FolderOpen, Tone::Neutral, false))
-                    .when(starred, |d| d.child(widgets::icon(IconName::StarFill, p.warning, 14.))),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .when(starred, |d| d.child(widgets::icon(IconName::StarFill, p.warning, 14.)))
+                            .child(row_icon_btn(edit_key, IconName::Pencil, &p, cx, move |this, window, cx| {
+                                this.open_edit_project(&proj_edit, window, cx);
+                            })),
+                    ),
             );
             el = el.child(
                 div()
@@ -3665,20 +3865,7 @@ impl Root {
         let name = self.project_name_input.read(cx).value().trim().to_string();
         let can_create = !name.is_empty() && !self.project_creating;
         let preview = project_folder_preview(&name);
-
-        let backdrop = div()
-            .id("project_modal_backdrop")
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .bottom(px(0.))
-            .bg(rgba(0x000000).opacity(0.42))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _ev: &MouseDownEvent, _w, cx| this.close_new_project(cx)),
-            );
+        let editing = self.project_edit_id.clone();
 
         let close_x = div()
             .id("project_modal_close")
@@ -3817,8 +4004,25 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(7.))
-                    .child(label("Folder"))
-                    .child(folder_box),
+                    .child(label(if editing.is_some() { "Instructions" } else { "Folder" }))
+                    .child(if editing.is_some() {
+                        div()
+                            .w_full()
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(p.line)
+                            .bg(p.paper)
+                            .overflow_hidden()
+                            .child(
+                                gpui_kit::component::input::Textarea::new(&self.project_instr_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h(px(110.)),
+                            )
+                            .into_any_element()
+                    } else {
+                        folder_box.into_any_element()
+                    }),
             );
         if let Some(err) = self.project_error.clone().filter(|e| !e.is_empty()) {
             body = body.child(
@@ -3874,7 +4078,7 @@ impl Root {
                             .line_height(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.ink)
-                            .child("New project"),
+                            .child(if editing.is_some() { "Edit project" } else { "New project" }),
                     )
                     .child(
                         div()
@@ -3899,7 +4103,11 @@ impl Root {
         let create = vbtn(
             "project_modal_create",
             None,
-            if self.project_creating { "Creating…" } else { "Create project" },
+            match (self.project_creating, editing.is_some()) {
+                (true, _) => "Saving…",
+                (false, true) => "Save changes",
+                (false, false) => "Create project",
+            },
             VBtn::Primary,
             !can_create,
             &p,
@@ -3916,61 +4124,95 @@ impl Root {
             .px(px(20.))
             .pt(px(14.))
             .pb(px(18.))
+            .when_some(editing.clone(), |d, id| {
+                let k = id.clone();
+                d.child(div().flex().flex_row().gap(px(8.)).mr_auto().children(confirm_delete_button(
+                    "project_modal_del".to_string(),
+                    format!("project_del_confirm_{id}"),
+                    "Delete project",
+                    &p,
+                    cx,
+                    move |this, _w, cx| this.delete_project(k.clone(), cx),
+                )))
+            })
             .child(cancel)
             .child(create);
 
-        let card = div()
-            .relative()
-            .w(px(460.))
-            .flex()
-            .flex_col()
-            .rounded(px(16.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.paper_raised)
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(1.), shadow_hsla(&p, 0.10)).blur_radius(px(2.)),
-                BoxShadow::new(px(0.), px(16.), shadow_hsla(&p, 0.30))
-                    .blur_radius(px(44.))
-                    .spread_radius(px(-8.)),
-            ])
-            .overflow_hidden()
-            .occlude()
-            .child(header)
-            .child(body)
-            .child(footer)
-            .with_animation(
-                "project_modal_card_in",
-                Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
-                |d: Div, t| d.opacity(t).relative().top(px(8.0 * (1.0 - t))),
-            );
-
-        // Two sibling absolute layers: full-window scrim, then the centered card.
-        div()
-            .id("project_modal_overlay")
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .bottom(px(0.))
-            .occlude()
-            .child(backdrop)
-            .child(
-                // Centered over the main pane (not the whole window), so an open
-                // sidebar does not pull the dialog off the page's center line.
-                div()
-                    .absolute()
-                    .top(px(seam))
-                    .left(px(pane_left))
-                    .right(px(seam))
-                    .bottom(px(seam))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(card),
-            )
-            .into_any_element()
+        dialog_overlay("project_modal", 460., pane_left, seam, header, body, footer, &p, cx, |this, cx| this.close_new_project(cx))
     }
+}
+
+/// A centered dialog over a dimmed window; clicking the dim area closes it.
+#[allow(clippy::too_many_arguments)]
+fn dialog_overlay(
+    id: &'static str,
+    width: f32,
+    pane_left: f32,
+    seam: f32,
+    header: impl IntoElement,
+    body: impl IntoElement,
+    footer: impl IntoElement,
+    p: &Palette,
+    cx: &mut Context<Root>,
+    on_close: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let backdrop = div()
+        .id(SharedString::from(format!("{id}_backdrop")))
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .right(px(0.))
+        .bottom(px(0.))
+        .bg(rgba(0x000000).opacity(0.42))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| on_close(this, cx)));
+    let card = div()
+        .relative()
+        .w(px(width))
+        .max_h(px(640.))
+        .flex()
+        .flex_col()
+        .rounded(px(16.))
+        .border_1()
+        .border_color(p.line)
+        .bg(p.paper_raised)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(1.), shadow_hsla(p, 0.10)).blur_radius(px(2.)),
+            BoxShadow::new(px(0.), px(16.), shadow_hsla(p, 0.30)).blur_radius(px(44.)).spread_radius(px(-8.)),
+        ])
+        .overflow_hidden()
+        .occlude()
+        .child(header)
+        .child(body)
+        .child(footer)
+        .with_animation(
+            SharedString::from(format!("{id}_card_in")),
+            Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
+            |d: Div, t| d.opacity(t).relative().top(px(8.0 * (1.0 - t))),
+        );
+    div()
+        .id(SharedString::from(format!("{id}_overlay")))
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .right(px(0.))
+        .bottom(px(0.))
+        .occlude()
+        .child(backdrop)
+        .child(
+            // Centered over the main pane, so an open sidebar doesn't pull it off the page's center line.
+            div()
+                .absolute()
+                .top(px(seam))
+                .left(px(pane_left))
+                .right(px(seam))
+                .bottom(px(seam))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(card),
+        )
+        .into_any_element()
 }
 
 fn with_alpha_local(c: Rgba, alpha: f32) -> Hsla {

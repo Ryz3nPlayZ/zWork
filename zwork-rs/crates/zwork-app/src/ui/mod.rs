@@ -52,6 +52,9 @@ impl Render for Root {
             self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
             self.placeholder_synced.clear();
         }
+        if let Some(text) = self.project_instr_pending.take() {
+            self.project_instr_input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
         // Deferred note text import (set_value needs a window).
         if let Some((title, content)) = self.note_pending.take() {
             self.note_title_input.update(cx, |state, cx| state.set_value(title, window, cx));
@@ -513,6 +516,9 @@ impl Root {
         // New project dialog: window-level so it sits above captions and sidebar.
         if self.project_modal_open {
             layer = layer.child(self.render_new_project_modal(pane_left, seam, window, cx));
+        }
+        if self.sched_form.is_some() {
+            layer = layer.child(self.render_schedule_modal(pane_left, seam, window, cx));
         }
 
         // Connect your model dialog (opened from the composer's model menu).
