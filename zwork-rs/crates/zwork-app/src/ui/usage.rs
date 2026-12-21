@@ -11,7 +11,6 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::app::Root;
-use crate::cloud_auth::open_url;
 use crate::theme::Palette;
 use crate::ui::views::{alpha, ease_smooth, segmented, Tone};
 use crate::ui::widgets::{self, BtnKind};
@@ -861,11 +860,10 @@ impl Root {
             action_label,
             action_kind,
             p,
-            false,
+            self.billing_busy(),
             cx,
-            |_this, _w, _cx| {
-                let _ = open_url("https://app.tryzwork.app/plan");
-            },
+            // Upgrade goes to Stripe checkout, Manage plan to the billing portal, both in the browser.
+            move |this, _w, cx| this.billing_open(is_free, cx),
         );
 
         let mut card = usage_card(p).child(

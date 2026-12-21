@@ -10,6 +10,8 @@ use futures_util::{Stream, StreamExt};
 use serde_json::{json, Value};
 
 pub const CLOUD_BASE: &str = "https://api.tryzwork.app";
+/// The web app, where Stripe sends people back to after checkout or the billing portal.
+pub const WEB_APP_BASE: &str = "https://app.tryzwork.app";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -216,6 +218,18 @@ impl Api {
         let url = format!("{}/api/chat/stream", self.base);
         let mut rb = self.client.post(url).json(&body);
         rb = self.apply_headers(rb, chat_id.as_deref(), project_id.as_deref(), run_id.as_deref());
+        let resp = rb.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(ApiError::Status { status: status.as_u16(), body: text });
+        }
+        Ok(SseStream::new(resp))
+    }
+
+    /// POST with a JSON body and read the answer as SSE (`/api/ollama/pull` progress).
+    pub async fn open_post_stream(&self, path: &str, body: Value) -> ApiResult<SseStream> {
+        let rb = self.apply_headers(self.client.post(format!("{}{}", self.base, path)).json(&body), None, None, None);
         let resp = rb.send().await?;
         let status = resp.status();
         if !status.is_success() {
@@ -607,6 +621,17 @@ impl CloudApi {
 
     pub async fn logout(&self, token: &str) -> ApiResult<Value> {
         self.call(reqwest::Method::POST, "/api/desktop/auth/logout", Some(token), Some(json!({}))).await
+    }
+
+    /// Stripe checkout for a plan; the answer's `url` opens in the browser (cloud.ts createBillingCheckoutSession).
+    pub async fn billing_checkout(&self, token: &str, tier: &str, annual: bool) -> ApiResult<Value> {
+        let body = json!({ "annual": annual, "tier": tier, "success_url": format!("{WEB_APP_BASE}/billing/success?from=desktop"), "cancel_url": format!("{WEB_APP_BASE}/billing/cancel?from=desktop") });
+        self.call(reqwest::Method::POST, "/api/billing/checkout", Some(token), Some(body)).await
+    }
+
+    /// Stripe's billing portal (change or cancel the plan, card, invoices); the answer's `url` opens in the browser.
+    pub async fn billing_portal(&self, token: &str) -> ApiResult<Value> {
+        self.call(reqwest::Method::POST, "/api/billing/portal", Some(token), Some(json!({ "return_url": format!("{WEB_APP_BASE}/billing/portal-return?from=desktop") }))).await
     }
 
     pub async fn redeem(&self, code: &str, token: Option<&str>) -> ApiResult<Value> {

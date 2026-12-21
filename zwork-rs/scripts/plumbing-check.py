@@ -114,8 +114,12 @@ def parity():
     web = ROOT.parent / "app" / "src"
     # In api.ts/store.ts but no React screen calls them, so there is nothing to match.
     # /state is saved by a widget page through its iframe bridge; GPUI opens widget pages in the browser.
+    # /auth/sign-out clears the web cookie session only (`!IS_TAURI`); the desktop signs out with /desktop/auth/logout.
+    # /activity-logs (getActivityLogs), /composio/config (setComposioConfig) and /events/* (createEvent,
+    # deleteEvent) are defined but no screen calls them.
     unused = {"/api/tasks", "/api/tasks/*", "/api/tasks/*/column", "/api/user-md",
-              "/api/projects/*/files/*", "/api/widgets/*/state"}
+              "/api/projects/*/files/*", "/api/widgets/*/state",
+              "/api/auth/sign-out", "/api/activity-logs", "/api/composio/config", "/api/events/*"}
     # A `${` the scan cut off (at a space) is an optional query: `/api/notes${q ? ...`.
     norm = lambda p: re.sub(r"qa-x|[^/]*\$\{[^}]*\}[^/]*", "*", re.sub(r"\$\{[^}]*$", "", p).split("?")[0]).rstrip("/")
     ours = {norm(p) for p in app_paths()}
