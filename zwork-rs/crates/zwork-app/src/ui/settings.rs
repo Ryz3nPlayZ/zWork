@@ -19,6 +19,8 @@ use crate::ui::views::{
 };
 use crate::ui::widgets::{self, BtnKind};
 
+mod computer;
+
 // ---------------------------------------------------------------------------
 // Settings-local UI state (thread local; no Root fields are added)
 // ---------------------------------------------------------------------------
@@ -428,7 +430,7 @@ fn usage_daily_chart(p: &Palette, days: &[(u32, f64)]) -> Div {
 impl Root {
     /// One setting row inside a divided Settings card: `py-3.5`, label 13px
     /// medium + hint 11.5px muted on the left, control on the right.
-    fn setting_row(&self, title: &str, desc: &str, control: AnyElement) -> AnyElement {
+    pub(super) fn setting_row(&self, title: &str, desc: &str, control: AnyElement) -> AnyElement {
         let p = self.palette;
         div()
             .flex()
@@ -490,7 +492,7 @@ impl Root {
             .into_any_element()
     }
 
-    fn pref_toggle_row(&self, id: &'static str, title: &str, desc: &str, key: &'static str, on: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn pref_toggle_row(&self, id: &'static str, title: &str, desc: &str, key: &'static str, on: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let control = widgets::toggle(id, on, &p, cx, move |this, val, _w, cx| {
             match key {
@@ -524,6 +526,9 @@ impl Root {
             clear_hover_state();
             this.settings_tab = tab;
             this.settings_error = None;
+            if tab == SettingsTab::Computer {
+                this.computer_open(cx);
+            }
             cx.notify();
         };
         if active {
@@ -614,7 +619,7 @@ impl Root {
     pub(crate) fn render_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let rail_bg = settings_rail_bg(&p);
-        let groups: [(&str, &[(SettingsTab, &str, IconName)]); 5] = [
+        let groups: [(&str, &[(SettingsTab, &str, IconName)]); 6] = [
             (
                 "YOU",
                 &[
@@ -632,6 +637,7 @@ impl Root {
                 ],
             ),
             ("AI", &[(SettingsTab::Models, "Models", IconName::Cpu)]),
+            ("WHAT ZWORK CAN USE", &[(SettingsTab::Computer, "Computer access", IconName::LayoutDashboard)]),
             ("DATA", &[(SettingsTab::Privacy, "Privacy", IconName::ShieldCheck)]),
             ("HELP", &[(SettingsTab::About, "Help & about", IconName::LifeBuoy)]),
         ];
@@ -740,6 +746,7 @@ impl Root {
             SettingsTab::Appearance => self.settings_appearance(cx),
             SettingsTab::Models => self.settings_models(window, cx),
             SettingsTab::Usage => self.settings_usage(cx),
+            SettingsTab::Computer => self.settings_computer(cx),
             SettingsTab::Privacy => self.settings_privacy(cx),
             SettingsTab::Keys => self.settings_keys(),
             SettingsTab::About => self.settings_about(window, cx),
@@ -1157,7 +1164,13 @@ impl Root {
                         &p,
                         false,
                         cx,
-                        |this, _w, cx| this.sign_out(cx),
+                        |this, _w, cx| {
+                            if this.user.is_some() {
+                                this.sign_out(cx)
+                            } else {
+                                this.login_google(cx)
+                            }
+                        },
                     )),
             );
         div()

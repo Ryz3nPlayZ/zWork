@@ -67,6 +67,7 @@ pub enum SettingsTab {
     Appearance,
     Models,
     Usage,
+    Computer,
     Privacy,
     Keys,
     About,
@@ -543,6 +544,8 @@ pub struct Root {
 
     // Settings forms
     pub settings_tab: SettingsTab,
+    /// Polls desktop-control and Chrome status while Computer access is open.
+    pub(crate) computer_poll: Option<Task<()>>,
     pub key_openai: Entity<InputState>,
     pub key_anthropic: Entity<InputState>,
     pub key_router: Entity<InputState>,
@@ -895,6 +898,7 @@ impl Root {
             thinking_reveal_task: None,
             files: Default::default(),
             settings_tab: SettingsTab::General,
+            computer_poll: None,
             key_openai,
             key_anthropic,
             key_router,
