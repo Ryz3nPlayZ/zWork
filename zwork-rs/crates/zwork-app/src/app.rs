@@ -73,6 +73,7 @@ pub enum SettingsTab {
     Computer,
     Connectors,
     Skills,
+    Memory,
     Privacy,
     Keys,
     About,
@@ -1247,6 +1248,7 @@ impl Root {
                     let r = api.list_today().await.map_err(|e| api_error_text(&e));
                     let _ = tx.send(AppEvent::TodayLoaded(r)).await;
                 });
+                self.widgets_open(cx);
             }
             View::Inbox => {
                 runtime().spawn(async move {
@@ -3158,6 +3160,7 @@ impl Root {
                 let _ = tx.send(AppEvent::ProjectContextLoaded { id, content }).await;
             }
         });
+        self.load_project_extras(self.project_edit_id.clone().unwrap_or_default(), cx);
         cx.notify();
     }
 

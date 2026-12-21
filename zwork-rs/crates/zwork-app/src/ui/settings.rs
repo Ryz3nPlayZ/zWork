@@ -21,6 +21,7 @@ use crate::ui::widgets::{self, BtnKind};
 
 mod computer;
 mod connectors;
+mod memory;
 mod skills;
 
 // ---------------------------------------------------------------------------
@@ -538,6 +539,9 @@ impl Root {
             if tab == SettingsTab::Skills {
                 this.skills_open(cx);
             }
+            if tab == SettingsTab::Memory {
+                this.memory_open(cx);
+            }
             cx.notify();
         };
         if active {
@@ -645,7 +649,7 @@ impl Root {
                     (SettingsTab::Keys, "Keyboard shortcuts", IconName::Keyboard),
                 ],
             ),
-            ("AI", &[(SettingsTab::Models, "Models", IconName::Cpu)]),
+            ("AI", &[(SettingsTab::Models, "Models", IconName::Cpu), (SettingsTab::Memory, "Memory", IconName::Brain)]),
             (
                 "WHAT ZWORK CAN USE",
                 &[
@@ -765,6 +769,7 @@ impl Root {
             SettingsTab::Computer => self.settings_computer(cx),
             SettingsTab::Connectors => self.settings_connectors(window, cx),
             SettingsTab::Skills => self.settings_skills(window, cx),
+            SettingsTab::Memory => self.settings_memory(window, cx),
             SettingsTab::Privacy => self.settings_privacy(cx),
             SettingsTab::Keys => self.settings_keys(),
             SettingsTab::About => self.settings_about(window, cx),
