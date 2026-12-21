@@ -267,6 +267,8 @@ pub struct UiChat {
     pub todos: Vec<TodoItem>,
     pub queued: Vec<Value>,
     pub last_user_message: Option<String>,
+    /// What the last send really was: the typed text and the uploaded files, so Retry can send the same thing.
+    pub last_send: Option<(String, Vec<crate::attach::Attachment>)>,
 }
 
 impl UiChat {
@@ -292,6 +294,7 @@ impl UiChat {
             todos: Vec::new(),
             queued: Vec::new(),
             last_user_message: None,
+            last_send: None,
         }
     }
 
@@ -325,6 +328,7 @@ impl UiChat {
             todos: Vec::new(),
             queued: Vec::new(),
             last_user_message: None,
+            last_send: None,
         }
     }
 
