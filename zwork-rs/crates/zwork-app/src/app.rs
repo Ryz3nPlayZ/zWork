@@ -30,7 +30,7 @@ pub const THINKING_REVEAL_MS: u64 = 700;
 
 gpui_kit::actions!(
     zwork,
-    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit]
+    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit, ActionSearch]
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,6 +453,10 @@ pub struct Root {
     pub projects_expanded: bool,
     /// "New project" dialog state.
     pub project_modal_open: bool,
+    pub palette_open: bool,
+    pub palette_index: usize,
+    pub palette_input: Entity<InputState>,
+    pub palette_scroll: ScrollHandle,
     pub project_name_input: Entity<InputState>,
     pub project_desc_input: Entity<TextareaState>,
     pub project_creating: bool,
@@ -630,6 +634,7 @@ impl Root {
                 .placeholder("Write in Markdown…")
                 .auto_grow(6, 40)
         });
+        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
         let project_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026 tax return"));
         let project_desc_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -681,6 +686,7 @@ impl Root {
         let chat_title_sub = cx.subscribe_in(&chat_title_input, window, Root::on_chat_title_event);
         let chat_question_sub = cx.subscribe_in(&chat_question_input, window, Root::on_chat_question_event);
         let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
+        let palette_sub = cx.subscribe_in(&palette_input, window, Root::on_palette_event);
         let project_name_sub = cx.subscribe_in(&project_name_input, window, Root::on_project_name_event);
         let mote_message_sub = cx.subscribe_in(&mote_message_input, window, Root::on_mote_message_event);
         let effort_slider_sub = cx.subscribe(&effort_slider, Root::on_effort_slider_event);
@@ -710,6 +716,7 @@ impl Root {
                 chat_question_sub,
                 chat_gate_sub,
                 project_name_sub,
+                palette_sub,
                 mote_message_sub,
                 effort_slider_sub,
                 avatar_zoom_sub,
@@ -828,6 +835,10 @@ impl Root {
             projects: Value::Null,
             projects_expanded: true,
             project_modal_open: false,
+            palette_open: false,
+            palette_index: 0,
+            palette_input,
+            palette_scroll: ScrollHandle::new(),
             project_name_input,
             project_desc_input,
             project_creating: false,
@@ -2946,6 +2957,26 @@ impl Root {
             });
         }
         self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Chip x: hide the waiting message now, then tell the run to forget it and
+    /// re-read the real list (if the run already took it, the list says so).
+    pub fn cancel_queued(&mut self, chat_key: &str, entry_id: String, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get_mut(chat_key) else { return };
+        crate::model::remove_queued(&mut chat.queued, &entry_id);
+        let Some(sid) = chat.server_id.clone().or_else(|| (!chat_key.starts_with("tmp_")).then(|| chat_key.to_string())) else {
+            cx.notify();
+            return;
+        };
+        let (api, tx, key) = (self.api.clone(), self.tx.clone(), chat_key.to_string());
+        runtime().spawn(async move {
+            let _ = api.post(&format!("/api/chats/{sid}/queue/{entry_id}/cancel"), json!({})).await;
+            if let Ok(q) = api.get(&format!("/api/chats/{sid}/queue")).await {
+                let items = q.get("items").cloned().unwrap_or_else(|| json!([]));
+                let _ = tx.send(AppEvent::MoteQueueSynced { chat_key: key, items }).await;
+            }
+        });
         cx.notify();
     }
 
