@@ -48,6 +48,10 @@ CLOUD_PATHS = {
     "/api/dev/redeem-coupon",
 }
 TOKEN = "plumbing-check-token"
+# Page routes that exist but answer an unknown id with a bare 404 (they serve
+# HTML, not JSON), so the probe can't tell them from a missing route. Each is
+# registered in zwork-backend: widgets.rs page_handler, fileopen.rs html_page.
+BARE_404_ROUTES = [re.compile(r) for r in (r"^/api/widgets/[^/]+/page$", r"^/api/files/page/[^/]+/.*$")]
 
 
 def expand(path):
@@ -108,6 +112,10 @@ def parity():
     Each one is a feature (or a piece of one) the port hasn't wired yet.
     """
     web = ROOT.parent / "app" / "src"
+    # In api.ts/store.ts but no React screen calls them, so there is nothing to match.
+    # /state is saved by a widget page through its iframe bridge; GPUI opens widget pages in the browser.
+    unused = {"/api/tasks", "/api/tasks/*", "/api/tasks/*/column", "/api/user-md",
+              "/api/projects/*/files/*", "/api/widgets/*/state"}
     # A `${` the scan cut off (at a space) is an optional query: `/api/notes${q ? ...`.
     norm = lambda p: re.sub(r"qa-x|[^/]*\$\{[^}]*\}[^/]*", "*", re.sub(r"\$\{[^}]*$", "", p).split("?")[0]).rstrip("/")
     ours = {norm(p) for p in app_paths()}
@@ -118,7 +126,7 @@ def parity():
                 p = norm(lit[lit.index("/api/"):])
                 # A cut-off literal (`.../gate/${allow ? "approve" : ...`) only fixes a prefix.
                 cut = re.search(r"\$\{[^}]*$", lit) and any(o.startswith(p + "/") for o in ours)
-                if p not in ours and not cut:
+                if p not in ours and p not in unused and not cut:
                     theirs.setdefault(p, f"app/src/{f.relative_to(web)}:{n}")
     groups = {}
     for p, where in sorted(theirs.items()):
@@ -163,6 +171,8 @@ def main():
         for path, where in sorted(local.items()):
             status, body = probe(base, path)
             ok = not (status == 404 and not body.strip())
+            if not ok and any(r.match(path) for r in BARE_404_ROUTES):
+                ok = True
             if not ok:
                 dead.append(("local", path, where))
             elif listing:

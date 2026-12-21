@@ -143,6 +143,11 @@ pub fn is_shown_image(path: &str) -> bool {
     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
 }
 
+/// A web page (`previewKind` "html" in FilePreview.tsx).
+fn is_web_page(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
 fn icon_for(name: &str) -> IconName {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "xlsx" | "xls" | "csv" | "tsv" | "numbers" | "ods" => IconName::FileSpreadsheet,
@@ -269,9 +274,21 @@ impl Root {
     /// Opens a file in the user's own app, or shows it in its folder.
     pub(crate) fn open_file(&mut self, path: &str, reveal: bool, cx: &mut Context<Self>) {
         let api = self.api.clone();
+        let page = !reveal && is_web_page(path);
         let body = json!({ "path": path, "reveal": reveal });
         let (tx, rx) = async_channel::bounded(1);
         runtime().spawn(async move {
+            // A web page zWork made is served by zWork, so its own CSS and pictures load
+            // beside it (FileChip's htmlPageUrl). Files outside zWork's folders open as before.
+            if page {
+                let id = api.post("/api/files/page", json!({ "path": body["path"] })).await.ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string));
+                if let Some(id) = id {
+                    let url = format!("{}/api/files/page/{}/", api.base(), crate::api::urlencode(&id));
+                    if crate::cloud_auth::open_url(&url).is_ok() {
+                        return;
+                    }
+                }
+            }
             let r = api.post("/api/files/open", body).await.map(|_| ()).map_err(|e| api_error_text(&e));
             let _ = tx.send(r).await;
         });
@@ -387,7 +404,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::{generated_image_path, is_shown_image, local_link_path, looks_like_file, reply_file_paths};
+    use super::{generated_image_path, is_shown_image, is_web_page, local_link_path, looks_like_file, reply_file_paths};
     use crate::model::UiTool;
 
     fn tool(name: &str, ok: bool, done: bool, result: &str) -> UiTool {
@@ -437,5 +454,11 @@ mod tests {
     fn only_decodable_pictures_are_shown() {
         assert!(is_shown_image("/a/b.PNG") && is_shown_image("x.webp"));
         assert!(!is_shown_image("x.svg") && !is_shown_image("x.docx"));
+    }
+
+    #[test]
+    fn web_pages_are_html_files() {
+        assert!(is_web_page("/a/Report.HTML") && is_web_page("site/index.htm"));
+        assert!(!is_web_page("notes.md") && !is_web_page("html") && !is_web_page("a.html.zip"));
     }
 }

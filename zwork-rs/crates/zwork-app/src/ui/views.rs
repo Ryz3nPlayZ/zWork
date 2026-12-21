@@ -27,6 +27,8 @@ use crate::ui::widgets::{self, BtnKind};
 mod finance;
 mod mail;
 mod meetings;
+mod project_extras;
+mod today_widgets;
 
 pub(crate) use finance::finance_visible;
 pub(crate) use mail::MAIL_VISIBLE;
@@ -1922,6 +1924,10 @@ impl Root {
                 5,
                 10.0,
             ));
+        }
+
+        if let Some(w) = self.render_today_widgets(cx) {
+            content = content.child(w);
         }
 
         self.pages_shell_wide(
@@ -3966,7 +3972,7 @@ impl Root {
         &self,
         pane_left: f32,
         seam: f32,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette;
@@ -4132,6 +4138,9 @@ impl Root {
                         folder_box.into_any_element()
                     }),
             );
+        if let Some(id) = editing.as_deref() {
+            body = body.child(self.render_project_extras(id, window, cx));
+        }
         if let Some(err) = self.project_error.clone().filter(|e| !e.is_empty()) {
             body = body.child(
                 div()
@@ -4246,6 +4255,8 @@ impl Root {
             .child(cancel)
             .child(create);
 
+        // The folder list and notes can outgrow the dialog: the form scrolls, header and buttons stay.
+        let body = div().id("project_modal_body").min_h(px(0.)).overflow_y_scroll().child(body);
         dialog_overlay("project_modal", 460., pane_left, seam, header, body, footer, &p, cx, |this, cx| this.close_new_project(cx))
     }
 }
