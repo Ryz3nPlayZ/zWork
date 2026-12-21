@@ -24,6 +24,8 @@ use crate::theme::Palette;
 use crate::ui::sidebar::rel_time;
 use crate::ui::widgets::{self, BtnKind};
 
+mod meetings;
+
 // ---------------------------------------------------------------------------
 // Motion + shared visual primitives (also used by settings.rs)
 // ---------------------------------------------------------------------------
@@ -520,6 +522,9 @@ struct ViewUi {
     sched_filter: u8,
     notes_search: Option<Entity<InputState>>,
     projects_search: Option<Entity<InputState>>,
+    meetings_search: Option<Entity<InputState>>,
+    /// The meetings search the list was last fetched for.
+    meetings_last_query: String,
     /// (note id, title, body) as last loaded/saved, to derive "Unsaved changes"
     /// without a Root field.
     note_snapshot: Option<(String, String, String)>,
@@ -571,10 +576,10 @@ fn ui_set_sched_filter(v: u8) {
 fn cached_search_input(kind: u8, placeholder: &'static str, window: &mut Window, cx: &mut Context<Root>) -> Entity<InputState> {
     let existing = VIEW_UI.with(|u| {
         let b = u.borrow();
-        if kind == 0 {
-            b.notes_search.clone()
-        } else {
-            b.projects_search.clone()
+        match kind {
+            0 => b.notes_search.clone(),
+            2 => b.meetings_search.clone(),
+            _ => b.projects_search.clone(),
         }
     });
     if let Some(e) = existing {
@@ -584,10 +589,10 @@ fn cached_search_input(kind: u8, placeholder: &'static str, window: &mut Window,
     cx.observe(&entity, |_this, _e, cx| cx.notify()).detach();
     VIEW_UI.with(|u| {
         let mut b = u.borrow_mut();
-        if kind == 0 {
-            b.notes_search = Some(entity.clone());
-        } else {
-            b.projects_search = Some(entity.clone());
+        match kind {
+            0 => b.notes_search = Some(entity.clone()),
+            2 => b.meetings_search = Some(entity.clone()),
+            _ => b.projects_search = Some(entity.clone()),
         }
     });
     entity

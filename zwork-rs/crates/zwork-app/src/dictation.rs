@@ -7,7 +7,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(target_os = "windows")]
+// cpal: WASAPI on Windows, CoreAudio on macOS (asks for the microphone the
+// first time; the bundle needs an NSMicrophoneUsageDescription), ALSA on Linux.
 mod imp {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -29,6 +30,13 @@ mod imp {
         pub fn duration_secs(&self) -> f32 {
             let n = self.samples.lock().map(|s| s.len()).unwrap_or(0);
             n as f32 / self.sample_rate.max(1) as f32
+        }
+
+        /// Takes what was captured since the last call, as 16 kHz mono PCM16 LE,
+        /// so a long recording can be sent in pieces (meetings).
+        pub fn take_pcm16(&self) -> Vec<u8> {
+            let taken = std::mem::take(&mut *self.samples.lock().unwrap_or_else(|e| e.into_inner()));
+            pcm16_from_mono(&taken, self.sample_rate)
         }
 
         /// Downmixed mono 16 kHz 16-bit LE PCM captured so far.
@@ -56,7 +64,7 @@ mod imp {
         names
     }
 
-    /// Name of the current Windows default input device, if any.
+    /// Name of the default input device, if any.
     pub fn default_input_name() -> Option<String> {
         cpal::default_host().default_input_device().map(|d| d.to_string())
     }
@@ -86,11 +94,11 @@ mod imp {
                 .or_else(|| host.default_input_device())
                 .or_else(|| devices.into_iter().next())
                 .ok_or_else(|| {
-                    "No microphone was found. Plug one in and check Windows microphone settings.".to_string()
+                    "No microphone was found. Plug one in or choose one in your sound settings.".to_string()
                 })?;
             let supported = device
                 .default_input_config()
-                .map_err(|e| format!("Couldn't open the microphone: {e}"))?;
+                .map_err(|e| mic_error("open", e))?;
             let format = supported.sample_format();
             let config = supported.config();
             let sample_rate = config.sample_rate;
@@ -111,10 +119,10 @@ mod imp {
                 }
             };
             let stream = build(format)
-                .map_err(|e| format!("Couldn't start the microphone: {e}"))?;
+                .map_err(|e| mic_error("start", e))?;
             stream
                 .play()
-                .map_err(|e| format!("Couldn't start the microphone: {e}"))?;
+                .map_err(|e| mic_error("start", e))?;
             Ok(Self {
                 stream: Some(stream),
                 tap: MicTap {
@@ -143,6 +151,12 @@ mod imp {
         }
     }
 
+    /// A refused or busy microphone, in words a person can act on.
+    fn mic_error(what: &str, e: impl std::fmt::Display) -> String {
+        eprintln!("microphone {what} failed: {e}");
+        "The microphone couldn't be opened. Check that zWork may use it in your computer's privacy settings and that no other app is holding it, then try again.".into()
+    }
+
     fn build_stream<T>(
         device: &cpal::Device,
         config: &cpal::StreamConfig,
@@ -160,7 +174,7 @@ mod imp {
         let buf = samples.clone();
         let err_fn = |e| eprintln!("microphone stream error: {e}");
         device.build_input_stream::<T, _, _>(
-            config.clone(),
+            *config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
                 let mut out = match buf.lock() {
                     Ok(g) => g,
@@ -183,48 +197,6 @@ mod imp {
         )
     }
 
-}
-
-#[cfg(not(target_os = "windows"))]
-mod imp {
-    use super::*;
-
-    pub fn input_devices() -> Vec<String> {
-        Vec::new()
-    }
-
-    pub fn default_input_name() -> Option<String> {
-        None
-    }
-
-    #[derive(Clone)]
-    pub struct MicTap;
-
-    impl MicTap {
-        pub fn is_active(&self) -> bool {
-            false
-        }
-        pub fn duration_secs(&self) -> f32 {
-            0.0
-        }
-        pub fn pcm16(&self) -> Vec<u8> {
-            Vec::new()
-        }
-    }
-
-    pub struct Recorder;
-
-    impl Recorder {
-        pub fn start(_selected: &str) -> Result<Self, String> {
-            Err("Dictation is only wired up on Windows.".into())
-        }
-        pub fn tap(&self) -> MicTap {
-            MicTap
-        }
-        pub fn stop(self) -> Vec<u8> {
-            Vec::new()
-        }
-    }
 }
 
 pub use imp::{default_input_name, input_devices, MicTap, Recorder};

@@ -381,7 +381,7 @@ impl Root {
         // Main navigation: New chat, Home, Motes, Inbox, Notes, Scheduled. One
         // Glide highlight slides between rows (container `px-2 pt-4 pb-2 gap-0.5`).
         let nav_glide = Glide::new("sidebar.nav.glide", window, cx);
-        let nav_items: [(&'static str, &'static str, IconName, Option<&'static str>, bool, Option<u64>); 6] = [
+        let nav_items: [(&'static str, &'static str, IconName, Option<&'static str>, bool, Option<u64>); 7] = [
             (
                 "nav_new_chat",
                 "New chat",
@@ -401,6 +401,7 @@ impl Root {
                 Some(unread_count(self)),
             ),
             ("nav_notes", "Notes", IconName::NotebookPen, None, self.view == View::Notes, None),
+            ("nav_meetings", "Meetings", IconName::AudioLines, None, self.view == View::Meetings, None),
             ("nav_scheduled", "Scheduled", IconName::Clock, None, self.view == View::Scheduled, None),
         ];
         let nav_active = nav_items.iter().position(|r| r.4);
@@ -420,6 +421,7 @@ impl Root {
                 "nav_motes" => NavClick::View(View::Motes),
                 "nav_inbox" => NavClick::View(View::Inbox),
                 "nav_notes" => NavClick::View(View::Notes),
+                "nav_meetings" => NavClick::View(View::Meetings),
                 _ => NavClick::View(View::Scheduled),
             };
             nav_list = nav_list.child(self.nav_row(

@@ -335,7 +335,16 @@ impl Api {
 
     /// Sends 16 kHz mono PCM16 LE samples to the local whisper model.
     pub async fn transcribe_dictation(&self, pcm: &[u8], lang: &str) -> ApiResult<Value> {
-        let url = format!("{}/api/dictation/transcribe?lang={}", self.base, urlencode(lang));
+        self.post_pcm(&format!("/api/dictation/transcribe?lang={}", urlencode(lang)), pcm).await
+    }
+
+    /// Appends 16 kHz mono PCM16 LE microphone samples to a meeting recording.
+    pub async fn send_meeting_audio(&self, id: &str, pcm: &[u8]) -> ApiResult<Value> {
+        self.post_pcm(&format!("/api/meetings/{id}/audio"), pcm).await
+    }
+
+    async fn post_pcm(&self, path: &str, pcm: &[u8]) -> ApiResult<Value> {
+        let url = format!("{}{path}", self.base);
         let mut rb = self
             .client
             .post(url)
@@ -351,7 +360,7 @@ impl Api {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).map_err(|e| ApiError::Other(format!("bad JSON from dictation: {e}: {text:.200}")))
+        serde_json::from_str(&text).map_err(|e| ApiError::Other(format!("bad JSON from {path}: {e}: {text:.200}")))
     }
 
     pub async fn list_schedules(&self) -> ApiResult<Value> {
