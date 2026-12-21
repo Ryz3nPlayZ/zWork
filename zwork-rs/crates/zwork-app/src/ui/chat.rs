@@ -2767,6 +2767,11 @@ impl Root {
                     ));
                 }
 
+                // Files and pictures this reply made.
+                if let Some(files) = self.render_files(msg, &p, &prefix, cx) {
+                    body = body.child(files);
+                }
+
                 // Live-building artifact canvas (streaming create_artifact args).
                 if let Some(draft) = building {
                     body = body.child(render_artifact_building(

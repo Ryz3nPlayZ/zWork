@@ -8,6 +8,7 @@ pub mod artifacts;
 mod assets;
 mod backend;
 mod cloud_auth;
+mod files;
 mod markdown;
 mod model;
 mod prefs;

@@ -529,6 +529,8 @@ pub struct Root {
     pub mote_mention_dismissed: bool,
     /// One-shot timer that repaints after the thinking-reveal grace period.
     pub thinking_reveal_task: Option<Task<()>>,
+    /// Files the agent made: which exist, and the pictures fetched for the chat.
+    pub files: crate::files::FilesState,
 
     // Settings forms
     pub settings_tab: SettingsTab,
@@ -869,6 +871,7 @@ impl Root {
             mote_mention_index: 0,
             mote_mention_dismissed: false,
             thinking_reveal_task: None,
+            files: Default::default(),
             settings_tab: SettingsTab::General,
             key_openai,
             key_anthropic,
