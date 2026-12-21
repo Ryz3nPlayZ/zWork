@@ -108,7 +108,8 @@ def parity():
     Each one is a feature (or a piece of one) the port hasn't wired yet.
     """
     web = ROOT.parent / "app" / "src"
-    norm = lambda p: re.sub(r"qa-x|[^/]*\$\{[^}]*\}[^/]*", "*", p.split("?")[0]).rstrip("/")
+    # A `${` the scan cut off (at a space) is an optional query: `/api/notes${q ? ...`.
+    norm = lambda p: re.sub(r"qa-x|[^/]*\$\{[^}]*\}[^/]*", "*", re.sub(r"\$\{[^}]*$", "", p).split("?")[0]).rstrip("/")
     ours = {norm(p) for p in app_paths()}
     theirs = {}
     for f in sorted(web.rglob("*.ts*")):

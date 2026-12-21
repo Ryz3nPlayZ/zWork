@@ -47,6 +47,7 @@ pub enum View {
     Today,
     Inbox,
     Notes,
+    Meetings,
     Scheduled,
     Projects,
     Motes,
@@ -560,6 +561,10 @@ pub struct Root {
     pub settings_tab: SettingsTab,
     /// Polls desktop-control and Chrome status while Computer access is open.
     pub(crate) computer_poll: Option<Task<()>>,
+    /// Meetings page refresh; keeps running while a meeting records.
+    pub(crate) meetings_poll: Option<Task<()>>,
+    /// The microphone while a meeting records (kept on the main thread).
+    pub(crate) meeting_recorder: Option<crate::dictation::Recorder>,
     /// Refreshes servers and app connections while Connectors is open.
     pub(crate) connectors_poll: Option<Task<()>>,
     pub key_openai: Entity<InputState>,
@@ -935,6 +940,8 @@ impl Root {
             files: Default::default(),
             settings_tab: SettingsTab::General,
             computer_poll: None,
+            meetings_poll: None,
+            meeting_recorder: None,
             connectors_poll: None,
             key_openai,
             key_anthropic,
@@ -1272,6 +1279,7 @@ impl Root {
                     let _ = tx2.send(AppEvent::CatalogLoaded(catalog.map_err(|e| api_error_text(&e)))).await;
                 });
             }
+            View::Meetings => self.meetings_open(cx),
             View::Chat => {}
         }
         let _ = cx;
