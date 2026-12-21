@@ -47,6 +47,22 @@ People search for the chore, not for "AI agent". Each guide answers the chore by
 | schedule ai tasks, recurring ai tasks, ai that runs every week | low-medium | `/guides/schedule-recurring-ai-tasks` |
 | use ai without uploading files, ai on local files, private ai for documents | medium | `/guides/ai-on-your-files-without-uploading` |
 | bring your own api key, byok ai app, use claude or openai api key in an app | low-medium | `/guides/bring-your-own-ai-key` |
+| combine multiple excel files into one, merge csv files, combine sheets from multiple workbooks | medium | `/guides/combine-excel-files` |
+| remove duplicates in excel, find duplicate rows, fuzzy duplicates excel | hard (crowded) | `/guides/remove-duplicates-excel` |
+| clean data in excel, clean up csv export, fix numbers stored as text | medium | `/guides/clean-up-messy-spreadsheet` |
+| receipts to spreadsheet, scan receipts into excel, receipt tracker | medium | `/guides/receipts-to-spreadsheet` |
+| timesheet to invoice, invoice from hours worked, freelance invoice from timesheet | low-medium | `/guides/timesheet-to-invoice` |
+| monthly sales report excel, sales report template, month over month pivot table | medium-hard | `/guides/monthly-sales-report-excel` |
+| cash flow forecast small business, 13 week cash flow template | medium | `/guides/cash-flow-forecast-small-business` |
+| month end close checklist small business, bookkeeping month end | medium | `/guides/month-end-close-checklist` |
+| meeting notes to action items, follow up email after meeting template | medium | `/guides/meeting-notes-to-action-items` |
+| summarize pdf with ai, summarize contract ai, summarize long document | hard | `/guides/summarize-long-pdf` |
+| daily email summary, gmail daily digest ai, summarize my inbox | medium | `/guides/daily-email-digest` |
+| batch rename files mac, bulk rename windows powerrename, rename files by content | medium | `/guides/bulk-rename-and-organize-files` |
+| convert pdf to editable word, scanned pdf to word | hard (crowded) | `/guides/pdf-to-editable-word` |
+| ai excel formula, chatgpt excel formulas, ai write xlookup | medium | `/guides/ai-excel-formulas` |
+| competitor research small business, competitor analysis template | medium | `/guides/competitor-research-report` |
+| local ai model on documents, ollama for documents, private ai offline | medium | `/guides/use-a-local-ai-model-on-your-files` |
 
 ### 3. Comparisons and alternatives (high intent)
 
@@ -57,6 +73,8 @@ Searchers are already shopping. Pages must be fair, dated and checkable, or they
 | claude cowork alternative, open source claude cowork, cowork with other models | medium | `/guides/claude-cowork-alternative` |
 | chatgpt agent alternative, chatgpt agent local files, chatgpt tasks alternative | hard | `/guides/chatgpt-agent-alternative` |
 | manus alternative, manus credits alternative, manus desktop alternative | medium | `/guides/manus-alternative` |
+| zapier vs ai agent, zapier alternative ai, ai automation for small business | medium | `/guides/zapier-vs-ai-agent` |
+| copilot in excel alternative, copilot excel multiple files | medium | `/guides/copilot-in-excel-alternative` |
 
 ### 4. Category (hard, earn over time)
 
