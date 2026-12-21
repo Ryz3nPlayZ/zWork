@@ -366,6 +366,65 @@ impl Api {
         self.get("/api/today").await
     }
 
+    // --- connectors: MCP servers ---
+
+    pub async fn mcp_servers(&self) -> ApiResult<Value> {
+        self.get("/api/mcp/servers").await
+    }
+
+    /// Adds or replaces servers: `{name, config}` or `{paste}`. Connects before replying.
+    pub async fn mcp_add(&self, body: Value) -> ApiResult<Value> {
+        self.post("/api/mcp/servers", body).await
+    }
+
+    pub async fn mcp_remove(&self, name: &str) -> ApiResult<Value> {
+        self.delete(&format!("/api/mcp/servers/{}", urlencode(name))).await
+    }
+
+    pub async fn mcp_set_enabled(&self, name: &str, enabled: bool) -> ApiResult<Value> {
+        self.post(&format!("/api/mcp/servers/{}/enabled", urlencode(name)), json!({ "enabled": enabled })).await
+    }
+
+    pub async fn mcp_connect(&self, name: &str) -> ApiResult<Value> {
+        self.post(&format!("/api/mcp/servers/{}/connect", urlencode(name)), json!({})).await
+    }
+
+    /// Servers set up in other apps (Claude, Cursor, VS Code, …).
+    pub async fn mcp_discover(&self) -> ApiResult<Value> {
+        self.get("/api/mcp/discover").await
+    }
+
+    pub async fn mcp_import(&self, source: &str, names: &[String]) -> ApiResult<Value> {
+        self.post("/api/mcp/import", json!({ "source": source, "names": names })).await
+    }
+
+    // --- connectors: Composio apps ---
+
+    pub async fn composio_status(&self) -> ApiResult<Value> {
+        self.get("/api/composio/status").await
+    }
+
+    pub async fn composio_accounts(&self) -> ApiResult<Value> {
+        self.get("/api/composio/accounts").await
+    }
+
+    pub async fn composio_apps(&self) -> ApiResult<Value> {
+        self.get("/api/composio/apps").await
+    }
+
+    pub async fn composio_catalog(&self) -> ApiResult<Value> {
+        self.get("/api/composio/catalog").await
+    }
+
+    /// Returns `{url}`: the sign-in page to open in the browser.
+    pub async fn composio_connect(&self, app: &str) -> ApiResult<Value> {
+        self.post("/api/composio/connect", json!({ "app": app })).await
+    }
+
+    pub async fn composio_disconnect(&self, app: &str) -> ApiResult<Value> {
+        self.post("/api/composio/disconnect", json!({ "app": app })).await
+    }
+
     pub async fn list_notes(&self, q: &str) -> ApiResult<Value> {
         if q.is_empty() {
             self.get("/api/notes").await

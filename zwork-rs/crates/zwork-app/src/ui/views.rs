@@ -347,12 +347,29 @@ pub(crate) fn confirm_delete_button<F>(
 where
     F: Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 {
+    confirm_action_button(id, confirm_key, label, "Confirm delete", p, cx, f)
+}
+
+/// Two-step destructive button with its own wording for the second step
+/// (e.g. "Disconnect" then "Yes, disconnect").
+pub(crate) fn confirm_action_button<F>(
+    id: String,
+    confirm_key: String,
+    label: &'static str,
+    confirm_label: &'static str,
+    p: &Palette,
+    cx: &mut Context<Root>,
+    f: F,
+) -> Vec<AnyElement>
+where
+    F: Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+{
     if ui_expanded(&confirm_key) {
         let key = confirm_key.clone();
         vec![
             widgets::button(
                 format!("{id}_confirm"),
-                "Confirm delete",
+                confirm_label,
                 BtnKind::Danger,
                 p,
                 false,
@@ -515,7 +532,7 @@ thread_local! {
     static VIEW_UI: RefCell<ViewUi> = RefCell::new(ViewUi::default());
 }
 
-fn ui_expanded(key: &str) -> bool {
+pub(crate) fn ui_expanded(key: &str) -> bool {
     VIEW_UI.with(|u| u.borrow().expanded.get(key).copied().unwrap_or(false))
 }
 

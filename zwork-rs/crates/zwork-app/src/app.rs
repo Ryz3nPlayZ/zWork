@@ -68,6 +68,7 @@ pub enum SettingsTab {
     Models,
     Usage,
     Computer,
+    Connectors,
     Privacy,
     Keys,
     About,
@@ -559,6 +560,8 @@ pub struct Root {
     pub settings_tab: SettingsTab,
     /// Polls desktop-control and Chrome status while Computer access is open.
     pub(crate) computer_poll: Option<Task<()>>,
+    /// Refreshes servers and app connections while Connectors is open.
+    pub(crate) connectors_poll: Option<Task<()>>,
     pub key_openai: Entity<InputState>,
     pub key_anthropic: Entity<InputState>,
     pub key_router: Entity<InputState>,
@@ -932,6 +935,7 @@ impl Root {
             files: Default::default(),
             settings_tab: SettingsTab::General,
             computer_poll: None,
+            connectors_poll: None,
             key_openai,
             key_anthropic,
             key_router,
