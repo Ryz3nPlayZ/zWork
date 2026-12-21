@@ -15,6 +15,8 @@ import { DownloadPage } from "./pages/Download";
 import { NotFound } from "./pages/NotFound";
 import { JoinPage } from "./pages/Join";
 import { PAGES } from "./lib/seo";
+import { guideAt } from "./lib/guides";
+import { GuidePage, GuidesPage } from "./pages/Guides";
 
 gsap.registerPlugin(ScrollSmoother, ScrollTrigger);
 
@@ -26,6 +28,7 @@ const ROUTES: Record<string, { page: ComponentType; title: string }> = {
   "/open-source": page(OpenSourcePage, "/open-source"),
   "/download": page(DownloadPage, "/download"),
   "/changelog": page(ChangelogPage, "/changelog"),
+  "/guides": page(GuidesPage, "/guides"),
 };
 const NOT_FOUND = { page: NotFound, title: "Not found · zWork" };
 const JOIN = { page: JoinPage, title: "Join a group chat · zWork" };
@@ -36,7 +39,9 @@ export default function App() {
   const path = usePath();
   const hash = useHash();
   const seq = useNavSeq();
-  const route = ROUTES[path] ?? (path.startsWith("/join/") ? JOIN : NOT_FOUND);
+  const guide = guideAt(path);
+  const route =
+    ROUTES[path] ?? (guide ? { page: GuidePage, title: guide.title } : path.startsWith("/join/") ? JOIN : NOT_FOUND);
   const Page = route.page;
   // Every ScrollTrigger must be created after the smoother, so the page only
   // renders once it exists. Child layout effects run before this one.
