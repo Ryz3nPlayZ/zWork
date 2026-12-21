@@ -29,9 +29,9 @@ Send it within a few hours, while people still remember.
 > Thanks for today. Here's what we agreed and who's doing what.
 >
 > **Action items**
-> - Priya: send the revised quote to Acme, by Fri Dec 12
-> - Tom: book the venue for the launch, by Wed Dec 17
-> - Me: share the updated timeline, by Mon Dec 15
+> - Priya: send the revised quote to Acme, by Fri Dec 11
+> - Tom: book the venue for the launch, by Wed Dec 16
+> - Me: share the updated timeline, by Mon Dec 14
 >
 > **Decisions**
 > - Launch date is March 3.

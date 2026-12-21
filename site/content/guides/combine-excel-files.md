@@ -66,7 +66,7 @@ Yes. In Power Query use **Data > Get Data > From File > From Workbook**, select 
 
 ### Does From Folder work on a Mac?
 
-Recent versions of Excel for Mac include Power Query with folder import. If your version doesn't show **From Folder**, update Excel or use the copy and paste method.
+Check whether your Excel for Mac shows **From Folder** under Get Data. If it doesn't, update Excel or use the copy and paste method.
 
 ### Will the combined sheet update by itself?
 

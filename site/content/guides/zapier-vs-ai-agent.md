@@ -39,7 +39,7 @@ The trade-offs: less predictable than a fixed workflow, slower per run, and it c
 
 ## The line is blurring
 
-Workflow tools now include AI steps. Zapier, for example, turned its separate Agents product into an "AI by Zapier" step inside Zaps in October 2026, so a Zap can include a step that reads and decides. And AI assistants can now run on schedules. The practical question is less "which product category" and more "where do my inputs live, and what do I need at the end?"
+Workflow tools now include AI steps. Zapier, for example, [announced in October 2026](https://zapier.com/blog/zapier-agents-is-now-ai-by-zapier/) that its Zapier Agents product is now "AI by Zapier", a step inside Zaps, so a Zap can include a step that reads and decides. And AI assistants can now run on schedules. The practical question is less "which product category" and more "where do my inputs live, and what do I need at the end?"
 
 ## How to choose
 
@@ -54,7 +54,7 @@ Workflow tools now include AI steps. Zapier, for example, turned its separate Ag
 
 ## Where zWork fits
 
-[zWork](/) is an AI assistant that runs on your computer. It suits the right-hand column: a folder of [PDF invoices into one sheet](/guides/pdf-invoices-to-excel), a [weekly report](/guides/automate-weekly-report) from the inbox and a tracker, a [bank export into an expense report](/guides/bank-statement-to-expense-report). It connects to Gmail, Outlook, Slack, Sheets and hundreds of other apps, runs jobs on a schedule while the app is open, and asks before anything is sent, edited or deleted.
+[zWork](/) is an AI assistant that runs on your computer. It suits the right-hand column: a folder of [PDF invoices into one sheet](/guides/pdf-invoices-to-excel), a [weekly report](/guides/automate-weekly-report) from the inbox and a tracker, a [bank export into an expense report](/guides/bank-statement-to-expense-report). It connects to Gmail, Outlook, Slack, Sheets and hundreds of other apps, runs jobs on a schedule while the app is open, and by default asks before anything is sent, edited or deleted.
 
 It isn't a replacement for an always-on cloud workflow: zWork's schedules run on your computer, so an instant trigger at 3am when your laptop is closed is a job for a workflow tool. Many people use both.
 

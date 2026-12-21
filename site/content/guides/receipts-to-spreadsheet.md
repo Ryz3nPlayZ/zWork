@@ -16,7 +16,7 @@ Make a folder per month, for example `Receipts/2026-12`.
 - **Emailed receipts:** save the PDF attachment, or print the email to PDF.
 - **Name files simply:** `2026-12-03 Staples.pdf` makes a folder easy to scan by eye later.
 
-Thermal paper receipts fade within months, so the photo is the record that lasts. Check what your tax authority accepts as a copy.
+Thermal paper receipts can fade within months, so the photo is the record that lasts. Check what your tax authority accepts as a copy.
 
 ## Step 2: set up the sheet
 
@@ -37,7 +37,7 @@ Use these columns:
 
 > Read every receipt in Receipts/2026-12 (photos and PDFs). Add one row per receipt to Expenses 2026.xlsx with date, merchant, net, tax, total, currency and the file name. Pick a category from this list: Meals, Travel, Office, Software, Other. Mark any receipt you couldn't read clearly instead of guessing.
 
-zWork reads the files where they are and writes the rows into a real Excel file. That last sentence in the prompt matters: a blank marked for review is better than a confident wrong amount.
+The rows land in your own Expenses workbook, each with the receipt's file name, so you can open the photo behind any line. That last sentence in the prompt matters: a blank marked for review is better than a confident wrong amount.
 
 ## Step 4: check against your statement
 

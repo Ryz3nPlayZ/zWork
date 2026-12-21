@@ -58,7 +58,7 @@ Copilot is Microsoft's assistant inside Excel, and it can suggest formulas for t
 
 ### Why does the AI's formula give #NAME?
 
-Usually a function your Excel version doesn't have (`XLOOKUP` in Excel 2016, for example), or a sheet name with spaces that needs quotes: `'Order list'!A:A`. Tell the AI your version and ask for an alternative.
+Usually a function your Excel version doesn't have (`XLOOKUP` in Excel 2016, for example) or a misspelled function name. Also check that sheet names with spaces are in quotes: `'Order list'!A:A`. Tell the AI your version and ask for an alternative.
 
 ### Can AI write VBA macros too?
 

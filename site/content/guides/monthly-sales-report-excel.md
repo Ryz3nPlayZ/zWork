@@ -49,7 +49,7 @@ If the export arrives every month and the report always has the same shape, it's
 
 > Use orders_december.csv in my Shop folder. Make a one-page monthly sales report as an Excel file with: total sales, orders and average order value compared with November and with December last year (use orders_2025.xlsx for last year), the top 5 products, sales by category, and a line chart of the last 12 months. Add three sentences on what changed. Save it in Shop/Reports.
 
-zWork reads the files where they are and writes a real `.xlsx` with formulas you can inspect. To have it ready on the first of each month, [put it on a schedule](/guides/schedule-recurring-ai-tasks). A weekly version for a team or client is covered in [automating a weekly status report](/guides/automate-weekly-report).
+The report comes back as an `.xlsx` whose totals are formulas pointing at the order data, so you can click any number and see where it came from. Read its three sentences against the chart before you forward the report. To have it ready on the first of each month, [put it on a schedule](/guides/schedule-recurring-ai-tasks). A weekly version for a team or client is covered in [automating a weekly status report](/guides/automate-weekly-report).
 
 ## FAQ
 

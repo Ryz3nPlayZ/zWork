@@ -39,7 +39,7 @@ Copilot's strength, working inside the open workbook, is also its boundary. Look
 |---|---|---|
 | Works on | the open workbook (and work files it can search, per Microsoft) | folders on your computer: Excel, CSV, PDF, Word, images |
 | Writes | changes inside the workbook | new Excel, Word, PowerPoint and PDF files |
-| Runs on a schedule | you ask it while working in Excel | yes, while the app is open; 3 active on Free, unlimited on Pro |
+| Runs on a schedule | no; it works when you ask in Excel | yes, while the app is open; 3 active on Free, unlimited on Pro |
 | AI model | Microsoft's | zWork's hosted models, your own key, or a local model |
 | Plans | specific Microsoft 365 plans or add-ons | free to start, Pro $12 a month |
 
@@ -59,7 +59,7 @@ Yes. It can open a workbook on your computer, add sheets, formulas and formattin
 
 ### Does zWork need Microsoft 365?
 
-No. It writes standard Office files that open in Excel, Word, LibreOffice, Numbers or Google Sheets.
+No. It writes standard Office files that open in Excel, Word, LibreOffice, Numbers, Google Docs and Google Sheets.
 
 ### Is my data used to train the AI?
 

@@ -19,9 +19,9 @@ A 13-week forecast (one quarter) is the common choice: far enough ahead to act, 
 
 ## Step 2: lay out the sheet
 
-Weeks across the top, starting with this week. Rows down the side:
+Weeks across the top in row 1, each as the real date the week starts, beginning with this week. Rows down the side:
 
-| | Week 1 | Week 2 | Week 3 | ... |
+| Week starting | Dec 21 | Dec 28 | Jan 4 | ... |
 |---|---|---|---|---|
 | **Opening balance** | 24,500 | | | |
 | Customer payments | | | | |
@@ -51,7 +51,7 @@ Put each unpaid invoice in the week you realistically expect payment, not the du
 =SUMIFS(Invoices[Amount], Invoices[Expected date], ">="&B$1, Invoices[Expected date], "<"&B$1+7)
 ```
 
-where row 1 holds each week's start date. Add regular sales you can count on, based on recent weeks. Be cautious: forecasting income too high is the most common mistake.
+where `B$1` is that week's start date in row 1. Add regular sales you can count on, based on recent weeks. Be cautious: forecasting income too high is the most common mistake.
 
 ## Step 4: fill in the cash going out
 
@@ -76,7 +76,7 @@ The slow part is the first build: going through months of transactions to find e
 
 > Using bank_export_2026.csv and unpaid_invoices.xlsx in my Finance folder, build a 13-week cash flow forecast in Excel starting this Monday. Opening balance is $24,500. Find regular payments from the last six months of bank data and put them in the right weeks. Put each invoice in the week it's due, plus the customer's average days late. Highlight any week where the closing balance drops below $5,000, and list the assumptions you made on a second sheet.
 
-zWork reads the files on your computer and writes a real `.xlsx` with formulas, so you can change any number and see the effect. Check the assumptions sheet carefully: it's your forecast, and you know things the bank data doesn't. To refresh it every Monday, [schedule the job](/guides/schedule-recurring-ai-tasks).
+Because the forecast is built from formulas, you can move one customer's payment a week later and watch every closing balance after it change. Check the assumptions sheet carefully: it's your forecast, and you know things the bank data doesn't. To refresh it every Monday, [schedule the job](/guides/schedule-recurring-ai-tasks).
 
 ## FAQ
 

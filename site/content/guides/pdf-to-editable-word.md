@@ -18,7 +18,7 @@ Try to select a sentence. If the text highlights word by word, the PDF contains 
 2. Word warns that it will convert the PDF into an editable document. Click **OK**.
 3. Save the result as `.docx`.
 
-Word handles text, headings, simple tables and images well. Multi-column layouts, forms and complex tables may shift. Word also tries to recognize text in scanned PDFs, with mixed results.
+Word handles text, headings, simple tables and images well. Multi-column layouts, forms and complex tables may shift. Scanned pages often come in as pictures rather than editable text.
 
 ## Option 2: Google Docs (free)
 

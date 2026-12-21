@@ -61,7 +61,7 @@ An AI assistant is good at the last kind, because it reads the names the way a p
 
 > In customers.xlsx, find rows that are probably the same customer: same email, or company names that differ only by spelling, "Ltd", "Inc" or punctuation. Don't delete anything. Make a new sheet listing each group side by side and which row you'd keep, with the reason.
 
-It writes the review sheet and changes nothing in the original until you say so. Deleting rows is one of the steps zWork asks you to approve.
+It writes the review sheet and changes nothing in the original until you say so. By default, zWork asks you to approve before it deletes rows.
 
 ## FAQ
 

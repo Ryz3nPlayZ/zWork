@@ -39,7 +39,7 @@ Typing in a terminal isn't how you want to work on documents. Many apps can use 
 
 ## Using a local model with zWork
 
-[zWork](/) can use Ollama for everything it does. In zWork's settings, add Ollama as the provider; zWork lists the models you've downloaded and can download new ones for you. Then pick the local model in the chat box.
+[zWork](/) can use an Ollama model for any job, though small models struggle with long, multi-step ones (more on that below). In zWork's settings, add Ollama as the provider; zWork lists the models you've downloaded and can download new ones for you. Then pick the local model in the chat box.
 
 From there, jobs work the same way as with a cloud model:
 

@@ -36,7 +36,7 @@ For a digest across the whole inbox, written the same way every morning, an AI a
 
 > Every weekday at 7:30am, read my inbox from the last 24 hours, ignoring newsletters and notifications. Write a digest with: emails that need my reply (sender, one-line summary, why it matters), any deadlines or dates mentioned, threads where I'm waiting on someone for more than three days, and a short FYI list. Draft replies for the simple ones but don't send them.
 
-The digest lands in zWork's inbox each morning, and drafted replies wait for you to approve, edit or delete. Nothing is sent without your OK. Set it up once, watch the first two runs, and adjust the instruction (more detail, fewer FYIs) until it reads right. More on recurring jobs in [scheduling AI tasks](/guides/schedule-recurring-ai-tasks).
+The digest lands in zWork's inbox each morning, and drafted replies wait for you to approve, edit or delete. By default nothing is sent without your OK. The job runs while zWork is open, in the menu bar or tray; if the computer was asleep at 7:30, it runs once when zWork is back. Set it up once, watch the first two runs, and adjust the instruction (more detail, fewer FYIs) until it reads right. More on recurring jobs in [scheduling AI tasks](/guides/schedule-recurring-ai-tasks).
 
 ## Keep it working
 
