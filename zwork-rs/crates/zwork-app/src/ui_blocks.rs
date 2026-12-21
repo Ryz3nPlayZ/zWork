@@ -285,6 +285,10 @@ pub fn format_tick(v: f64, unit: Option<&str>) -> String {
 
 /// Round-number ticks (1, 2, 2.5 or 5 × 10ⁿ apart) covering lo..hi; bars and areas always include zero.
 pub fn nice_ticks(mut lo: f64, mut hi: f64, zero: bool) -> Vec<f64> {
+    // Values too large to subtract (about 1e308) give an infinite step; callers need at least one tick.
+    if !(hi - lo).is_finite() {
+        return vec![lo, hi];
+    }
     if zero {
         lo = lo.min(0.0);
         hi = hi.max(0.0);
@@ -303,6 +307,9 @@ pub fn nice_ticks(mut lo: f64, mut hi: f64, zero: bool) -> Vec<f64> {
     while v < hi + step - 1e-9 && ticks.len() < 20 {
         ticks.push((v * 1e10).round() / 1e10);
         v += step;
+    }
+    if ticks.is_empty() {
+        ticks.push(lo);
     }
     ticks
 }
@@ -438,6 +445,7 @@ mod tests {
         assert_eq!(format_value(12.0, Some("kWh")), "12 kWh");
         assert_eq!(format_value(1234567.0, Some("$B")), "$1,234,567B");
         assert_eq!(format_tick(1500.0, Some("$")), "$1,500");
+        assert!(!nice_ticks(-1e308, 1e308, true).is_empty());
         assert_eq!(format_tick(15000.0, Some("$")), "$15.0K");
         assert_eq!(nice_ticks(0.0, 1450.0, true), vec![0.0, 500.0, 1000.0, 1500.0]);
         assert_eq!(nice_ticks(-3.0, 7.0, false), vec![-4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0]);

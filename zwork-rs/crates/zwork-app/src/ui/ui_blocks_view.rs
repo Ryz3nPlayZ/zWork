@@ -98,9 +98,15 @@ pub fn render_ui_parts(
                 let mut row = div().flex().flex_row().flex_wrap().gap(px(8.));
                 for (i, text) in items.into_iter().enumerate() {
                     let send = text.clone();
+                    // Buttons don't wrap: show a long choice shortened, but send it whole.
+                    let label = if text.chars().count() > 60 {
+                        format!("{}…", text.chars().take(59).collect::<String>())
+                    } else {
+                        text.to_string()
+                    };
                     row = row.child(widgets::button(
                         SharedString::from(format!("ui_choice_{safe}_{pi}_{i}")),
-                        text,
+                        label,
                         BtnKind::Secondary,
                         p,
                         !live,
