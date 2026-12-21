@@ -518,6 +518,31 @@ impl Root {
             layer = layer.child(self.render_avatar_crop_overlay(window, cx));
         }
 
+        // Signed in but the hosted models could not be set up: say so, with a retry.
+        if let Some(msg) = self.cloud_sync_error.clone() {
+            let bar = div()
+                .max_w(px(620.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(p.error.opacity(0.30))
+                .bg(p.paper_raised)
+                .px(px(16.))
+                .py(px(10.))
+                .shadow_sm()
+                .child(widgets::icon(IconName::TriangleAlert, p.error, 14.))
+                .child(div().text_size(px(12.5)).text_color(p.ink).child(msg))
+                .child(widgets::button("cloud_sync_retry", "Try again", widgets::BtnKind::Primary, &p, false, cx, |this, _w, cx| {
+                    this.retry_cloud_sync(cx);
+                }));
+            layer = layer.child(
+                div().absolute().top(px(52.)).left(px(0.)).right(px(0.)).flex().justify_center().child(bar),
+            );
+        }
+
         // Toast (bottom-center, floating; fades and rises in over 180ms).
         if let Some((msg, _)) = &self.toast {
             let msg = msg.clone();

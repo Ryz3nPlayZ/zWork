@@ -32,7 +32,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Stored session restore (`/api/session`) + logout | ✅ | `prefs.json` token; invalid tokens return to Login |
 | Local mode (no cloud account) | ➕ | Added for usability; original gates on cloud sign-in |
 | Onboarding (pick first job + look, skip) | 🟡 | Welcome card, theme picker, Get started / Skip → `/api/onboard/*` |
-| Cloud token synced into sidecar as `zwork_router` key / managed models upsert | ⬜ | Add key manually under Settings → Models for now |
+| Cloud token synced into sidecar as `zwork_router` key / managed models upsert | ✅ | After sign-in and session restore (`spawn_cloud_sync`): key, hosted models, and `default_model` = `zwork-auto` when none is set. A failure shows a banner with Try again. Not synced: team-only models (`syncTeamModels`) and the legacy-router migration |
 | Access-code / team coupon redeem, desktop billing return | ⬜ | |
 
 ## Core chat (P0)
