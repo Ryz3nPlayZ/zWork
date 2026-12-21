@@ -76,3 +76,18 @@ jobs:
           workspaces: zwork-rs
       - name: Build app and backend
         run: cargo build -p zwork-app -p rwork-backend
+
+  macos:
+    name: macOS build
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zwork-rs
+      - name: Build app and backend
+        run: cargo build -p zwork-app -p rwork-backend
+      - name: App tests
+        run: cargo test -p zwork-app -p zwork-voice
