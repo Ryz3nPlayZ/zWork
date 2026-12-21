@@ -70,8 +70,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            // Bytes, not a str slice: the two after '%' may sit inside a multi-byte character.
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -415,6 +417,8 @@ mod tests {
         assert_eq!(local_link_path("file:///C:/Users/a/x.docx").as_deref(), Some("C:/Users/a/x.docx"));
         assert_eq!(local_link_path("C:%5CUsers%5Cx.docx").as_deref(), Some(r"C:\Users\x.docx"));
         assert_eq!(local_link_path("#top"), None);
+        // A '%' next to a multi-byte character must not panic.
+        assert_eq!(local_link_path("%a\u{e9}.txt").as_deref(), Some("%a\u{e9}.txt"));
         assert_eq!(local_link_path("mailto:a@b.c"), None);
     }
 
