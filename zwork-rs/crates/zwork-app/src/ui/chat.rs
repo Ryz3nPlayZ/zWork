@@ -624,7 +624,7 @@ impl Root {
         cx.notify();
     }
 
-    fn send_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn send_prompt(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_composer_text(text, window, cx);
         self.send_message(window, cx);
     }
@@ -1485,7 +1485,7 @@ impl Root {
                         .active(move |s| s.opacity(0.8))
                         .hover(move |s| s.bg(p.overlay_hover))
                         .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                            this.send_prompt(&last, window, cx);
+                            this.retry_reply(&last, window, cx);
                         }))
                         .child(widgets::icon(IconName::RefreshCcw, p.ink_muted, 14.))
                         .child("Retry");
