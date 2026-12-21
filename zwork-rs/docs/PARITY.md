@@ -81,7 +81,10 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Settings → Usage (month spend/plan/limit, by-model bars) | ✅ | `/api/usage/month` |
 | Settings → Privacy (telemetry, error reports, privacy mask, learn, memory) | ✅ | Persisted through `/api/settings` |
 | Settings → Help & about (version, engine, links) | ✅ | |
-| Settings → Account/Profile/Notifications/Voice/Computer access/Connected apps/Keyboard shortcuts | ⬜ | |
+| Settings → Notifications/Voice/Connected apps | ⬜ | |
+| Settings → Account (who is signed in, plan badge, sign out / sign in) | ✅ | Sign in now starts Google sign-in (the button used to call sign out) |
+| Settings → Usage & plan (plan card, Upgrade / Manage plan) | 🟡 | Upgrade opens `app.tryzwork.app/plan` in the browser; React shows its in-app Plan page |
+| Settings → Computer access (macOS desktop-control steps, Chrome extension pairing, skip-risky-check switch) | ✅ | `/api/desktop/status`, `/permissions/grant`, `/api/browser-bridge/status`, `/api/extension/*`. Windows/Linux show browser + safety only, as React does. "Asked" memory lasts until the app closes (React keeps it on disk) |
 | Provider catalog browser + Ollama pull + runtime installer | ⬜ | Catalog fetched, not rendered |
 | Today (greeting, stat tiles, meetings/overnight/waiting, empty state) | 🟡 | `/api/today`; no Bento drag/resize, GenUI or widgets/iframe |
 | Inbox (list, unread badge, mark read/all read, done, delete, approve) | ✅ | `/api/inbox*` |
