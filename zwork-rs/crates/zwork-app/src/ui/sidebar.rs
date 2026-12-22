@@ -38,6 +38,8 @@ pub(crate) struct ChatMenuState {
     pub chat_id: String,
     /// Window-space point where the row's ellipsis button was pressed.
     pub anchor: (f32, f32),
+    /// "Delete chat" was clicked once; the next click deletes.
+    pub confirm_delete: bool,
 }
 
 /// Window-scoped keyed state holding the open chat row menu (same mechanism as
@@ -113,7 +115,7 @@ pub(crate) fn render_chat_menu_overlay(
     let items = [
         ("shell_chat_menu_word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word)),
         ("shell_chat_menu_pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)),
-        ("shell_chat_menu_delete", "Delete chat", IconName::Trash, p.error, ChatMenuAction::Delete),
+        ("shell_chat_menu_delete", if menu.confirm_delete { "Yes, delete" } else { "Delete chat" }, IconName::Trash, p.error, ChatMenuAction::Delete),
     ]
     .map(|(id, label, icon, color, action)| {
         let feel = Feel::new(motion::key("shell.chat_menu", id), window, cx);
@@ -125,6 +127,7 @@ pub(crate) fn render_chat_menu_overlay(
         );
         let item_entity = entity.clone();
         let chat_id = menu.chat_id.clone();
+        let ask_first = matches!(action, ChatMenuAction::Delete) && !menu.confirm_delete;
         div()
             .id(id)
             .flex()
@@ -147,11 +150,16 @@ pub(crate) fn render_chat_menu_overlay(
             .on_mouse_up_out(MouseButton::Left, feel.on_up())
             .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                 item_entity.update(cx, |v, cx| {
-                    if v.is_some() {
+                    if let Some(menu) = v.as_mut().filter(|_| ask_first) {
+                        menu.confirm_delete = true;
+                    } else {
                         *v = None;
-                        cx.notify();
                     }
+                    cx.notify();
                 });
+                if ask_first {
+                    return;
+                }
                 match action {
                     ChatMenuAction::Export(format) => this.export_chat(&chat_id, format, cx),
                     ChatMenuAction::Delete => this.delete_chat(&chat_id, cx),
@@ -1503,7 +1511,7 @@ impl Root {
                     let anchor = (ev.position.x.as_f32(), ev.position.y.as_f32());
                     let chat_id = open_chat_id.clone();
                     open_entity.update(cx, |v, cx| {
-                        *v = Some(ChatMenuState { chat_id, anchor });
+                        *v = Some(ChatMenuState { chat_id, anchor, confirm_delete: false });
                         cx.notify();
                     });
                 },
