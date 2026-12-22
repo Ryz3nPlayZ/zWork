@@ -220,44 +220,48 @@ fn default_mote() -> Value {
     })
 }
 
-fn load_doc() -> Value {
-    let path = store_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Value::Null;
-    };
-    serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
+#[derive(Deserialize, Default)]
+struct Doc {
+    #[serde(default)]
+    motes: Vec<Value>,
+    #[serde(default)]
+    parties: Vec<Value>,
+}
+
+thread_local! {
+    /// Whether this thread's last `load_raw` really read the store. Every
+    /// change loads, edits and saves on one thread, so a save after a failed
+    /// load is refused instead of replacing the person's motes with a default.
+    static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A damaged file is copied aside first; one that can't be read is an error.
+fn load_doc() -> std::io::Result<Doc> {
+    crate::paths::read_json_or_set_aside(&store_path())
+}
+
+fn with_ids(list: Vec<Value>) -> Vec<Value> {
+    list.into_iter().filter(|m| m.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())).collect()
 }
 
 fn load_raw() -> Vec<Value> {
-    load_doc()
-        .get("motes")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter(|m| m.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+    let doc = load_doc();
+    LOADED.set(doc.is_ok());
+    with_ids(doc.unwrap_or_default().motes)
 }
 
 /// Stored mote parties (group chats). Kept separate from `ensure()` so reading
 /// parties never creates the default mote as a side effect.
 fn load_parties_raw() -> Vec<Value> {
-    load_doc()
-        .get("parties")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter(|p| p.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+    with_ids(load_doc().unwrap_or_default().parties)
 }
 
 fn save_doc(motes: &[Value], parties: &[Value]) {
     let path = store_path();
+    if !LOADED.get() || load_doc().is_err() {
+        tracing::warn!("motes.json can't be read right now; not saving over it");
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -708,7 +712,11 @@ async fn payload(list: Vec<Value>) -> Value {
 }
 
 pub async fn list_handler() -> impl IntoResponse {
-    let list = ensure();
+    // `ensure` saves the first mote, so it takes its turn with other changes.
+    let list = {
+        let _w = write_lock();
+        ensure()
+    };
     Json(payload(list).await)
 }
 
@@ -1288,6 +1296,36 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::env::set_var("ZWORK_HOME", &home);
         home
+    }
+
+    #[test]
+    fn a_damaged_or_unreadable_file_is_never_lost() {
+        let _guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = Restore(std::env::var("ZWORK_HOME").ok());
+        let home = temp_home("damaged");
+        let path = store_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // Cut short: the default mote takes over, and every byte is still beside it.
+        let cut = r#"{"motes":[{"id":"mote_a","name":"Ada"},{"id":"mote_b","na"#;
+        std::fs::write(&path, cut).unwrap();
+        assert_eq!(ensure()[0]["name"], "Mote");
+        let kept: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("unreadable")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), cut);
+
+        // Not readable at first, then fine again: the default isn't saved over it.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let list = ensure();
+        std::fs::remove_dir(&path).unwrap();
+        let good = r#"{"motes":[{"id":"mote_a","name":"Ada"}],"parties":[]}"#;
+        std::fs::write(&path, good).unwrap();
+        save_all(&list);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), good);
+        assert_eq!(ensure()[0]["name"], "Ada");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

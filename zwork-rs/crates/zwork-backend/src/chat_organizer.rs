@@ -296,7 +296,7 @@ fn apply_plan(params: &Value) -> Result<String, String> {
         });
         let dir = crate::paths::project_dir(&id);
         let _ = std::fs::create_dir_all(&dir);
-        if let Err(e) = std::fs::write(dir.join("project.json"), serde_json::to_string_pretty(&meta).unwrap_or_default()) {
+        if let Err(e) = crate::paths::replace_file(&dir.join("project.json"), serde_json::to_string_pretty(&meta).unwrap_or_default().as_bytes()) {
             return Err(format!("Couldn't save the new folder \"{}\": {e}", folder.name));
         }
         created.push(folder.name.clone());
@@ -346,7 +346,7 @@ fn apply_plan(params: &Value) -> Result<String, String> {
         if p.meta.get("chat_ids").and_then(Value::as_array).map(|a| a.len()) != Some(ids.len()) {
             p.meta["chat_ids"] = json!(ids);
             p.meta["updated_at"] = json!(now);
-            let _ = std::fs::write(p.dir.join("project.json"), serde_json::to_string_pretty(&p.meta).unwrap_or_default());
+            let _ = crate::paths::replace_file(&p.dir.join("project.json"), serde_json::to_string_pretty(&p.meta).unwrap_or_default().as_bytes());
         }
     }
 

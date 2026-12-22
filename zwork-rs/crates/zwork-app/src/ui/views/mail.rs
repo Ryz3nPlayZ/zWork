@@ -362,7 +362,7 @@ impl Root {
             let r = api.post("/api/mail/connect", json!({})).await;
             let url = r.as_ref().ok().and_then(|v| v.get("url").and_then(Value::as_str)).map(str::to_string);
             let err = match (&r, url) {
-                (_, Some(u)) => crate::cloud_auth::open_url(&u).err().map(|_| "Couldn't open your browser. Try again.".to_string()),
+                (_, Some(u)) => crate::open::open_url(&u).err().map(|_| "Couldn't open your browser. Try again.".to_string()),
                 (r, None) => Some(reply_error(r, "Couldn't start Google sign-in. Try again.").unwrap_or_else(|| "Couldn't start Google sign-in. Try again.".into())),
             };
             with(|s| {
@@ -1001,7 +1001,7 @@ impl Root {
             .child(vbtn("mail_back", Some(IconName::ArrowLeft), "Back", VBtn::Ghost, false, &p, cx, |this, _w, cx| this.mail_back(cx)))
             .child(div().flex_1().min_w(px(0.)).text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(if thread.is_some() { subject } else { String::new() }))
             .child(vbtn("mail_gmail", Some(IconName::ExternalLink), "Open in Gmail", VBtn::Secondary, false, &p, cx, move |this, _w, _cx| {
-                if crate::cloud_auth::open_url(&gmail).is_err() {
+                if crate::open::open_url(&gmail).is_err() {
                     this.toast("Couldn't open your browser. Try again.");
                 }
             }));
