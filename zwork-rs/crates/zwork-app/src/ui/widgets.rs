@@ -242,6 +242,7 @@ pub fn press_feedback(el: Stateful<Div>, pressed_bg: Option<Rgba>) -> Stateful<D
     })
 }
 
+/// Old: new code uses `page::button`.
 pub fn button<F>(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -360,15 +361,11 @@ where
     let spring_id = motion::key("widget.toggle", id.to_string());
     // Critically-ish damped, quick (~160ms) travel with no perceptible bounce.
     let spring = SpringConfig::new(620.0, 47.0, 1.0);
-    // Page.tsx `Switch`: w-8 h-[18px] rounded-full border, 12px knob.
-    //   on:  bg-ink (accent), knob paper, slides 14px
-    //   off: bg-paper-sunken, border-line-strong, knob ink-soft
-    let off_track = p.paper_sunken;
-    let on_track = p.ink;
-    let off_border = p.line_strong;
-    let on_border = p.ink;
-    let off_knob = p.ink_soft;
-    let on_knob = p.paper;
+    // Off is an outline with a muted knob, so it can't be taken for on or for disabled.
+    let (off_track, on_track) = (motion::clear(p.ink), p.ink);
+    let (off_edge, on_edge) = (p.ink_muted, p.ink);
+    let (off_knob, on_knob) = (p.ink_muted, p.paper);
+    let ring = crate::ui::page::focus_ring(p);
     div()
         .id(id)
         .flex()
@@ -376,11 +373,18 @@ where
         .items_center()
         .w(px(32.))
         .h(px(18.))
-        .p(px(2.))
+        .p(px(1.5))
         .rounded_full()
-        .border_1()
+        .border(px(1.5))
         .cursor_pointer()
-        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| f(this, !on, window, cx)))
+        .role(Role::Switch)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .tab_index(0)
+        .focus_visible(move |s| s.shadow(ring))
+        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            f(this, !on, window, cx)
+        }))
         .with_spring(
             spring_id,
             SpringAnimation::new(spring).to(if on { 1.0_f32 } else { 0.0 }).with_epsilon(0.002),
@@ -388,7 +392,7 @@ where
                 let t = phase.clamp(0.0, 1.0);
                 let travel = phase.clamp(0.0, 1.08) * 14.0;
                 this.bg(motion::mix(off_track, on_track, t))
-                    .border_color(motion::mix(off_border, on_border, t))
+                    .border_color(motion::mix(off_edge, on_edge, t))
                     .child(
                         div()
                             .flex()
@@ -403,6 +407,7 @@ where
         .into_any_element()
 }
 
+/// Old: new code uses `page::text_field`.
 pub fn input_box(p: &Palette, state: &Entity<InputState>) -> AnyElement {
     let _ = p;
     div().w_full().child(Input::new(state).cleanable(true)).into_any_element()

@@ -436,8 +436,9 @@ class Stage:
 # --- The walk ----------------------------------------------------------------
 
 NAV = ["new", "home", "motes", "inbox", "notes", "meetings", "scheduled", "crew", "finance"]  # sidebar, top to bottom
-# Settings tabs: how far each sits from the bottom of the window when the list is scrolled down.
-SETTINGS = {"usage": None, "models": -342, "memory": -310, "connectors": -246, "skills": -214, "computer": -182, "privacy": -119, "help": -55}
+# Settings tabs, in the groups they are listed in.
+SETTINGS = [["profile", "account", "usage"], ["general", "appearance", "keys"],
+            ["models", "memory", "connectors", "skills", "computer"], ["privacy", "help"]]
 
 
 def nav(s, name):
@@ -520,10 +521,10 @@ def project(s):
     s.scroll(100, 440, -30)
     s.click(100, 440, 1.5)
     s.shot("project")
-    s.click(*((435, 167) if s.size[0] < 1000 else (1100, 119)), 1.5)
+    s.click(-90, 61, 1.5)
     s.shot("edit-project")
     s.key("Escape")
-    s.click(*((335, 167) if s.size[0] < 1000 else (980, 119)), 1.5)
+    s.click(285, 61, 1.5)  # back
     s.shot("projects")
 
 
@@ -534,29 +535,53 @@ def shortcuts(s):
     s.key("Escape")
 
 
+def settings_tab(s, name):
+    y = 112
+    for group in SETTINGS:
+        if name in group:
+            return s.click(100, y + 32 * group.index(name), 2)
+        y += 32 * len(group) + 12
+
+
 def settings(s):
     nav(s, "home")
     s.key("ctrl+comma")
-    for name, y in SETTINGS.items():
-        s.scroll(339, 300, -30 if name == "usage" else 30)
-        s.click(339, 298 if name == "usage" else y, 2)
-        s.shot("settings-" + name)
+    for name in sum(SETTINGS, []):
+        if name != "appearance":
+            settings_tab(s, name)
+            s.shot("settings-" + name)
+    s.key("Escape")  # back to the page before, with the sidebar
 
 
 def appearance(s):
     nav(s, "home")
     s.key("ctrl+comma")
-    s.scroll(339, 300, -30)
-    s.click(339, 394, 2)
+    settings_tab(s, "appearance")
     s.shot("appearance")
     for part in 2, 3:
         s.scroll(-200, 300, 8 if s.size[1] > 700 else 6)
         s.shot(f"appearance-{part}")
+    s.key("Escape")
+
+
+def keyboard(s):
+    """Notes without the mouse: Tab to a row's menu, choose Delete, look at the question, keep the note."""
+    nav(s, "notes")
+    s.key("Tab")
+    s.shot("keys-1-first")
+    s.key("Tab", "Tab")
+    s.shot("keys-2-row-menu")
+    s.key("Return")
+    s.shot("keys-3-menu")
+    s.key("Return")
+    s.shot("keys-4-question")
+    s.key("Escape")
+    s.shot("keys-5-back")
 
 
 SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes")}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard}
 
 
 def main():

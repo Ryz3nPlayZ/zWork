@@ -166,90 +166,51 @@ impl Root {
         let p = self.palette;
         let id = s(proj, "id");
         let (to_edit, to_add) = (proj.clone(), proj.clone());
-        let actions = div()
-            .flex()
-            .gap(px(8.))
-            .child(vbtn("project_back", Some(IconName::ArrowLeft), "All projects", VBtn::Ghost, false, &p, cx, |this, window, cx| {
-                this.open_view(View::Projects, window, cx)
-            }))
-            .child(vbtn("project_edit", Some(IconName::Pencil), "Edit project", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
-                this.open_edit_project(&to_edit, window, cx)
-            }))
-            .into_any_element();
-
         // Newest first, as the sidebar keeps them.
         let chats: Vec<_> = self.chat_summaries.iter().filter(|c| c.project_id == id).collect();
-        let mut chat_part = div().flex().flex_col().gap(px(10.)).w_full().child(section_heading(&p, "Chats", (!chats.is_empty()).then_some(chats.len()), None));
-        if chats.is_empty() {
-            chat_part = chat_part.child(div().text_size(px(12.5)).line_height(px(19.)).text_color(p.ink_muted).child(
-                "No chats yet. Ask something below to start one. Chats here are kept with this project and use its instructions and files.",
-            ));
+        let chat_list: AnyElement = if chats.is_empty() {
+            hint(&p, "No chats yet. Ask something below to start one. Chats here are kept with this project and use its instructions and files.")
         } else {
             let rows = chats
                 .iter()
-                .enumerate()
-                .map(|(i, c)| {
+                .map(|c| {
                     let chat_id = c.id.clone();
                     let title = if c.title.trim().is_empty() { "New chat".to_string() } else { c.title.clone() };
-                    div()
-                        .id(SharedString::from(format!("project_chat_{}", c.id)))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .w_full()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .when(i > 0, |d| d.border_t_1().border_color(p.line_soft))
-                        .cursor_pointer()
-                        .hover(move |st| st.bg(p.overlay_hover))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| this.open_chat(&chat_id, window, cx)))
-                        .child(widgets::icon(IconName::MessageSquare, p.ink_muted, 15.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.ink)
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(title),
-                        )
-                        .child(div().flex_none().text_size(px(11.5)).text_color(p.ink_muted).child(rel_time(c.updated_at)))
-                        .into_any_element()
+                    page::list_row(format!("project_chat_{}", c.id), title)
+                        .trailing(page::row_note(&p, rel_time(c.updated_at)))
+                        .open(move |this, window, cx| this.open_chat(&chat_id, window, cx))
                 })
                 .collect();
-            chat_part = chat_part.child(self.today_list_card(rows));
-        }
+            page::list_group(rows, &p, window, cx)
+        };
+        let chat_part = page::section(&p, "Chats", (!chats.is_empty()).then_some(chats.len()), None, chat_list);
 
         let instructions = with(|st| if st.id == id { st.instructions.trim().to_string() } else { String::new() });
-        let instructions_part = div().flex().flex_col().items_start().gap(px(6.)).w_full().child(section_heading(&p, "Instructions", None, None)).map(|d| {
-            if instructions.is_empty() {
-                d.child(
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(px(19.))
-                        .text_color(p.ink_muted)
-                        .child("Tell zWork how to work on this project: who it's for, what to include, the tone to use."),
-                )
-                .child(vbtn("project_add_instructions", Some(IconName::Plus), "Add instructions", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
-                    this.open_edit_project(&to_add, window, cx)
-                }))
-            } else {
-                d.child(div().w_full().text_size(px(12.5)).line_height(px(19.)).text_color(p.ink_soft).line_clamp(6).child(instructions))
-            }
-        });
+        let (has_any, words) = if instructions.is_empty() {
+            (false, hint(&p, "Tell zWork how to work on this project: who it's for, what to include, the tone to use."))
+        } else {
+            (true, div().w_full().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).line_clamp(6).child(instructions).into_any_element())
+        };
+        let change = page::button("project_instructions", if has_any { "Change" } else { "Add instructions" }, page::Kind::Quiet)
+            .small()
+            .on(&p, window, cx, move |this, window, cx| this.open_edit_project(&to_add, window, cx));
+        let instructions_part = page::section(&p, "Instructions", None, Some(change), words);
 
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(28.))
+            .gap(px(32.))
             .w_full()
             .child(chat_part)
             .child(instructions_part)
-            .child(self.render_project_extras(&id, window, cx))
-            .into_any_element();
-        let page = self.page_shell_full("project_scroll", &s(proj, "name"), &s(proj, "description"), Some(actions), None, content);
+            .child(self.render_project_extras(&id, window, cx));
+        let edit = page::button("project_edit", "Edit project", page::Kind::Secondary)
+            .icon(IconName::Pencil)
+            .on(&p, window, cx, move |this, window, cx| this.open_edit_project(&to_edit, window, cx));
+        let page = page::page_shell("project_scroll", s(proj, "name"), s(proj, "description"))
+            .back("All projects", page::act(|this, window, cx| this.open_view(View::Projects, window, cx)))
+            .action(edit)
+            .body(self, content, window, cx);
         div()
             .flex()
             .flex_col()
@@ -274,69 +235,47 @@ impl Root {
             }
             (g.files.clone(), g.folder_missing, g.memory.clone(), g.timeline.clone(), g.uploading, g.error.clone())
         };
-        let label = |text: String| div().text_size(px(12.5)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(text);
-        let note = |text: &'static str| div().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_muted).whitespace_normal().child(text);
-
         let count = files.as_ref().map_or(0, Vec::len);
-        let mut head = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .child(label(if count > 0 { format!("Folder · {count}") } else { "Folder".into() }));
-        if !missing {
-            head = head.child(vbtn("project_add_files", Some(IconName::Plus), if uploading { "Adding…" } else { "Add files" }, VBtn::Ghost, uploading, &p, cx, |this, _w, cx| {
-                this.add_project_files(cx)
-            }));
-        }
-        let mut folder = div().flex().flex_col().gap(px(6.)).w_full().child(head);
-        if missing {
-            folder = folder.child(note(
-                "zWork can't find this folder. It may have been moved, renamed or be on a drive that isn't connected. Until it's back, chats here save their work in zWork's own folder.",
-            ));
+        let list: AnyElement = if missing {
+            hint(&p, "zWork can't find this folder. It may have been moved, renamed or be on a drive that isn't connected. Until it's back, chats here save their work in zWork's own folder.")
         } else {
             match files {
-                None => folder = folder.child(note("Loading…")),
+                None => page::loading_row("project_files_loading", "Loading the files…", &p),
                 Some(list) if list.is_empty() => {
-                    folder = folder.child(note("This folder is empty. Add files zWork should use, like PDFs, spreadsheets or documents. They're copied into the folder."))
+                    hint(&p, "This folder is empty. Add files zWork should use, like PDFs, spreadsheets or documents. They're copied into the folder.")
                 }
                 Some(list) => {
-                    let mut rows = div().id("project_files").flex().flex_col().w_full().max_h(px(180.)).overflow_y_scroll();
-                    for (i, f) in list.iter().enumerate() {
-                        let name = pick_str(f, &["display_name", "name"]).unwrap_or_default();
-                        let path = s(f, "path");
-                        let size = f.get("size").and_then(Value::as_u64).unwrap_or(0);
-                        rows = rows.child(
-                            div()
-                                .id(SharedString::from(format!("project_file_{i}")))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .px(px(6.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .hover(move |st| st.bg(p.overlay_hover))
-                                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| this.open_file(&path, false, cx)))
-                                .child(widgets::icon(IconName::FileText, p.ink_faint, 14.))
-                                .child(div().flex_1().min_w(px(0.)).text_size(px(12.5)).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(name))
-                                .child(div().flex_none().text_size(px(11.)).text_color(p.ink_faint).child(file_size(size))),
-                        );
-                    }
-                    folder = folder.child(rows);
+                    let rows = list
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let path = s(f, "path");
+                            page::list_row(format!("project_file_{i}"), pick_str(f, &["display_name", "name"]).unwrap_or_default())
+                                .leading(widgets::icon(IconName::FileText, p.ink_muted, 16.).into_any_element())
+                                .trailing(page::row_note(&p, file_size(f.get("size").and_then(Value::as_u64).unwrap_or(0))))
+                                .open(move |this, _, cx| this.open_file(&path, false, cx))
+                        })
+                        .collect();
+                    page::list_group(rows, &p, window, cx)
                 }
             }
-        }
+        };
+        let add = (!missing).then(|| {
+            page::button("project_add_files", if uploading { "Adding…" } else { "Add files" }, page::Kind::Quiet)
+                .small()
+                .icon(IconName::Plus)
+                .disabled(uploading)
+                .on(&p, window, cx, |this, _w, cx| this.add_project_files(cx))
+        });
+        let mut folder = page::section(&p, "Folder", (count > 0).then_some(count), add, list);
         if let Some(e) = error {
-            folder = folder.child(div().text_size(px(12.)).text_color(p.error).child(e));
+            folder = folder.child(div().text_size(px(12.)).line_height(px(18.)).text_color(p.error_text()).child(e));
         }
 
-        let mut col = div().flex().flex_col().gap(px(16.)).w_full().child(folder);
+        let mut col = div().flex().flex_col().gap(px(32.)).w_full().child(folder);
         // Only shown when there are notes; zWork reads them in every chat here.
         if !memory.trim().is_empty() || !timeline.trim().is_empty() {
-            let mut notes = div().flex().flex_col().gap(px(6.)).w_full().child(label("What zWork remembers".into()));
+            let mut notes = div().flex().flex_col().gap(px(8.)).w_full();
             if !memory.trim().is_empty() {
                 notes = notes.child(
                     div()
@@ -348,29 +287,10 @@ impl Root {
             }
             if !timeline.trim().is_empty() {
                 let open = ui_expanded("project_history");
-                notes = notes.child(
-                    div()
-                        .id("project_history_toggle")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .pt(px(6.))
-                        .border_t_1()
-                        .border_color(p.line)
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink_muted)
-                        .hover(move |st| st.text_color(p.ink))
-                        .on_click(cx.listener(|_this, _ev: &ClickEvent, _w, cx| {
-                            ui_toggle("project_history");
-                            cx.notify();
-                        }))
-                        .child("History")
-                        .child(widgets::icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }, p.ink_muted, 14.)),
-                );
+                notes = notes.child(page::fold("project_history", "History", open, &p, window, cx, |_this, _w, cx| {
+                    ui_toggle("project_history");
+                    cx.notify();
+                }));
                 if open {
                     notes = notes.child(
                         div()
@@ -381,10 +301,14 @@ impl Root {
                     );
                 }
             }
-            col = col.child(notes);
+            col = col.child(page::section(&p, "What zWork remembers", None, None, notes));
         }
         col.into_any_element()
     }
+}
+
+fn hint(p: &Palette, text: &'static str) -> AnyElement {
+    div().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(text).into_any_element()
 }
 
 /// Reads picked files off the UI thread: (upload items, names that couldn't be read or are too big).

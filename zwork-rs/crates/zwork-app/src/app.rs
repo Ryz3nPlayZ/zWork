@@ -493,6 +493,13 @@ pub struct Root {
     pub project_modal_open: bool,
     /// The keyboard shortcuts window (Ctrl+/ or the account menu).
     pub shortcuts_open: bool,
+    /// The question on screen before something that can't be taken back.
+    pub(crate) confirm: Option<crate::ui::page::Confirm>,
+    /// The one open "…" menu of the new page parts.
+    pub(crate) open_menu: Option<crate::ui::page::Menu>,
+    /// The page Settings was opened from, with the open project.
+    pub(crate) settings_from: (View, Option<String>),
+    pub notes_failed: bool,
     /// The project whose page is open; None shows the list of projects.
     pub active_project: Option<String>,
     pub palette_open: bool,
@@ -931,6 +938,10 @@ impl Root {
             projects_expanded: true,
             project_modal_open: false,
             shortcuts_open: false,
+            confirm: None,
+            open_menu: None,
+            settings_from: (View::Chat, None),
+            notes_failed: false,
             active_project: None,
             palette_open: false,
             palette_index: 0,
@@ -1856,11 +1867,13 @@ impl Root {
             }
             AppEvent::NotesLoaded(r) => {
                 self.notes_loaded = true;
+                self.notes_failed = r.is_err();
                 match r {
                     Ok(v) => {
                         self.notes = v.get("notes").and_then(Value::as_array).cloned().unwrap_or_default();
                     }
-                    Err(e) => self.toast(format!("Notes: {e}")),
+                    // The page says so, with a way to try again.
+                    Err(e) => eprintln!("notes: {e}"),
                 }
             }
             AppEvent::NoteLoaded { id, result } => match result {
@@ -2396,15 +2409,29 @@ impl Root {
         }
     }
 
-    /// Escape: closes the dialog on top, or else any open menu.
-    pub(crate) fn close_on_escape(&mut self, cx: &mut Context<Self>) {
-        if self.shortcuts_open {
+    /// Escape: closes what is on top (a question, a menu, a dialog), and with nothing left
+    /// to close it leaves Settings.
+    pub(crate) fn close_on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.take().is_some() {
+            cx.notify();
+        } else if self.open_menu.is_some() {
+            self.close_menu(window, cx);
+        } else if self.shortcuts_open {
             self.shortcuts_open = false;
             cx.notify();
         } else if self.sched_form.is_some() {
             self.close_schedule_form(cx);
         } else if self.project_modal_open {
             self.close_new_project(cx);
+        } else if self.view == View::Settings
+            && !(self.account_menu_open || self.model_connect_open || self.avatar_crop.is_some() || self.palette_open)
+        {
+            // In a text field Escape only leaves the field, so nothing typed gets lost.
+            if window.context_stack().iter().any(|c| c.contains("Input")) {
+                window.focus(&self.focus_handle, cx);
+            } else {
+                self.leave_settings(window, cx);
+            }
         } else {
             self.dismiss_composer_menus(cx);
         }
@@ -3095,7 +3122,11 @@ impl Root {
     }
 
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        if view == View::Settings && self.view != View::Settings {
+            self.settings_from = (self.view, self.active_project.clone());
+        }
         self.view = view;
+        self.open_menu = None;
         crate::ui::views::week::week_reset();
         self.active_project = None;
         self.show_model_picker = false;
