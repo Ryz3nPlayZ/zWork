@@ -80,55 +80,56 @@ impl Root {
     }
 
     /// The "Your widgets" section on Home; nothing until there is one.
-    pub(super) fn render_today_widgets(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_today_widgets(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = WIDGETS.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|l| !l.is_empty())?;
         let p = self.palette;
         let mut rows = Vec::new();
         for w in &list {
             let id = s(w, "id");
             let title = s(w, "title");
-            let mut actions = div().flex().flex_row().flex_none().items_center().gap(px(4.));
+            let updated = w.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
+            let tile = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.paper)
+                .child(widgets::icon(IconName::LayoutDashboard, p.ink_soft, 16.));
+            let mut row = page::list_row(format!("widget_{id}"), title.clone()).leading(tile.into_any_element());
+            if updated > 0 {
+                row = row.second(format!("Updated {}", page::time_or_day(updated)));
+            }
             // A widget drawn from a spec has no page of its own.
             if w.get("ui").and_then(Value::as_str).is_none_or(str::is_empty) {
-                let url = widget_page_url(self.api.base(), &id, w.get("updated_at").and_then(Value::as_i64).unwrap_or(0), p.is_dark);
-                actions = actions.child(vbtn(format!("widget_open_{id}"), Some(IconName::ExternalLink), "Open", VBtn::Ghost, false, &p, cx, move |_this, _w, _cx| {
+                let url = widget_page_url(self.api.base(), &id, updated, p.is_dark);
+                row = row.trailing(page::button(format!("widget_open_{id}"), "Open", page::Kind::Secondary).small().on(&p, window, cx, move |_, _, _| {
                     let _ = crate::open::open_url(&url);
                 }));
             }
             let prompt = format!("Change my \"{title}\" widget (id {id}): ");
-            actions = actions.child(vbtn(format!("widget_change_{id}"), Some(IconName::SquarePen), "Change", VBtn::Ghost, false, &p, cx, move |this, window, cx| {
-                this.ask_in_new_chat(&prompt, window, cx);
-            }));
-            let rid = id.clone();
-            actions = actions.children(confirm_action_button(format!("widget_remove_{id}"), format!("widget_remove:{id}"), "Remove", "Yes, remove", &p, cx, move |this, _w, cx| {
-                this.widget_remove(rid.clone(), cx)
-            }));
-            rows.push(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.))
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child(widgets::icon(IconName::LayoutDashboard, p.ink_faint, 15.))
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(title))
-                    .child(actions)
-                    .into_any_element(),
-            );
+            let change = page::menu_item("Change", IconName::SquarePen, move |this, window, cx| this.ask_in_new_chat(&prompt, window, cx));
+            let (rid, name) = (id.clone(), title.clone());
+            let remove = page::danger_item("Remove from Home…", IconName::Trash, move |this, _, cx| {
+                let id = rid.clone();
+                let question = page::Confirm {
+                    title: format!("Remove {} from Home?", page::quoted(&name)).into(),
+                    body: "zWork deletes this page. You can ask for it again in a chat.".into(),
+                    keep: "Keep it".into(),
+                    confirm: "Remove".into(),
+                    action: page::act(move |this, _, cx| this.widget_remove(id.clone(), cx)),
+                };
+                this.ask(question, cx);
+            });
+            row = row.trailing(page::row_menu(format!("widget_more_{id}"), format!("More for {title}"), vec![change, remove], &p, window, cx));
+            rows.push(row);
         }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .w_full()
-                .pt(px(8.))
-                .child(section_heading(&p, "Your widgets", Some(list.len()), Some("Pages zWork made for your Home. They open in your browser.")))
-                .child(self.today_list_card(rows))
-                .into_any_element(),
-        )
+        let count = rows.len();
+        let list = page::list_group(rows, &p, window, cx);
+        Some(page::section(&p, "Your widgets", Some(count), None, list).into_any_element())
     }
 }
 
