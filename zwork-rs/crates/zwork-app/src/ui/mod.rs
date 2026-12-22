@@ -369,6 +369,7 @@ impl Root {
             .flex_none()
             .items_center()
             .gap(px(8.))
+            .mb(px(12.))
             .pl(px(page::SIDE_PAD))
             .pr(px(12.))
             .py(px(6.))

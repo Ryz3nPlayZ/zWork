@@ -251,6 +251,7 @@ pub(crate) fn badge(p: &Palette, label: &str, _tone: Tone) -> AnyElement {
 }
 
 /// Section heading: 13px semibold ink + count in ink-faint, optional one-line description.
+/// Old: new code uses `page::section`.
 pub(crate) fn section_heading(p: &Palette, title: &str, count: Option<usize>, description: Option<&str>) -> AnyElement {
     let mut col = div()
         .flex()
@@ -345,6 +346,7 @@ pub(crate) fn segmented<V: Clone + PartialEq + 'static>(
 }
 
 /// Two-step destructive button: "Delete" asks once more inline before running.
+/// Old: new code uses `page::danger_item` and `Root::ask`.
 pub(crate) fn confirm_delete_button<F>(
     id: String,
     confirm_key: String,
@@ -361,6 +363,7 @@ where
 
 /// Two-step destructive button with its own wording for the second step
 /// (e.g. "Disconnect" then "Yes, disconnect").
+/// Old: new code uses `page::danger_item` and `Root::ask`.
 pub(crate) fn confirm_action_button<F>(
     id: String,
     confirm_key: String,
@@ -415,6 +418,7 @@ enum VBtn {
 
 /// Icon + label button with a 140ms eased hover fill and press feedback.
 /// `key` must be unique among mounted buttons.
+/// Old: new code uses `page::button`.
 fn vbtn<F>(
     key: impl Into<String>,
     icon: Option<IconName>,
@@ -667,6 +671,7 @@ impl Root {
     /// `PageShell`: centered 960px column, px-6 pt-8 pb-16, 22px title + 13px
     /// subtitle, optional right-hand actions and toolbar, 180ms mount fade.
     #[allow(clippy::too_many_arguments)]
+    /// Old: new code uses `page::page_shell`.
     pub(crate) fn page_shell_full(
         &self,
         scroll_id: &'static str,
@@ -834,6 +839,7 @@ impl Root {
 
 /// A centered dialog over a dimmed window; clicking the dim area closes it.
 #[allow(clippy::too_many_arguments)]
+/// Old: new code uses `Root::dialog`.
 fn dialog_overlay(
     id: &'static str,
     width: f32,

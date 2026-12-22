@@ -242,6 +242,7 @@ pub fn press_feedback(el: Stateful<Div>, pressed_bg: Option<Rgba>) -> Stateful<D
     })
 }
 
+/// Old: new code uses `page::button`.
 pub fn button<F>(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -406,6 +407,7 @@ where
         .into_any_element()
 }
 
+/// Old: new code uses `page::text_field`.
 pub fn input_box(p: &Palette, state: &Entity<InputState>) -> AnyElement {
     let _ = p;
     div().w_full().child(Input::new(state).cleanable(true)).into_any_element()
