@@ -3354,6 +3354,37 @@ impl Root {
         })
     }
 
+    /// The keyboard shortcuts window (`KeybindingsModal` in React).
+    pub(crate) fn render_shortcuts_modal(&self, pane_left: f32, seam: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let header = div()
+            .px(px(20.))
+            .pt(px(18.))
+            .pb(px(12.))
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.ink)
+            .child("Keyboard shortcuts");
+        let body = div().px(px(20.)).child(crate::ui::settings::shortcut_list(&p));
+        let footer = div().flex().justify_end().px(px(20.)).pt(px(14.)).pb(px(18.)).child(vbtn(
+            "shortcuts_close",
+            None,
+            "Close",
+            VBtn::Secondary,
+            false,
+            &p,
+            cx,
+            |this, _w, cx| {
+                this.shortcuts_open = false;
+                cx.notify();
+            },
+        ));
+        dialog_overlay("shortcuts_modal", 540., pane_left, seam, header, body, footer, &p, cx, |this, cx| {
+            this.shortcuts_open = false;
+            cx.notify();
+        })
+    }
+
     fn schedule_action(&self, path: String, method: &'static str, body: Option<Value>) {
         let api = self.api.clone();
         let tx = self.tx.clone();

@@ -28,8 +28,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionToggleSidebar, Root,
-    Screen, View,
+    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
+    ActionToggleSidebar, Root, Screen, View,
 };
 
 const SIDEBAR_W: f32 = 248.0;
@@ -122,6 +122,10 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, _: &ActionSearch, window, cx| {
                 this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ActionShortcuts, _w, cx| {
+                this.shortcuts_open = !this.shortcuts_open && this.screen == Screen::Main;
+                cx.notify();
             }))
             .on_action(cx.listener(|_this, _: &ActionQuit, _w, cx| {
                 cx.quit();
@@ -525,6 +529,10 @@ impl Root {
         }
         if self.sched_form.is_some() {
             layer = layer.child(self.render_schedule_modal(pane_left, seam, window, cx));
+        }
+
+        if self.shortcuts_open {
+            layer = layer.child(self.render_shortcuts_modal(pane_left, seam, cx));
         }
 
         // Connect your model dialog (opened from the composer's model menu).

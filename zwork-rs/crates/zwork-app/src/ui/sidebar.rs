@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::app::{Root, SettingsTab, View};
 use crate::model::ChatSummaryUi;
+use crate::shortcuts;
 use crate::theme::Palette;
 use crate::ui::chat_export::ExportFormat;
 use crate::ui::motion::{self, Feel};
@@ -416,12 +417,13 @@ impl Root {
         // Main navigation: New chat, Home, Motes, Inbox, Notes, Scheduled. One
         // Glide highlight slides between rows (container `px-2 pt-4 pb-2 gap-0.5`).
         let nav_glide = Glide::new("sidebar.nav.glide", window, cx);
-        let mut nav_items: Vec<(&'static str, &'static str, IconName, Option<&'static str>, bool, Option<u64>)> = vec![
+        type NavItem = (&'static str, &'static str, IconName, Option<String>, bool, Option<u64>);
+        let mut nav_items: Vec<NavItem> = vec![
             (
                 "nav_new_chat",
                 "New chat",
                 IconName::SquarePen,
-                Some("Ctrl+N"),
+                Some(shortcuts::hint(shortcuts::NEW_CHAT)),
                 self.view == View::Chat && self.active_chat_id.is_none(),
                 None,
             ),
@@ -684,7 +686,7 @@ impl Root {
                     .line_height(px(18.))
                     .text_color(p.ink_faint)
                     .child("No chats yet. Press")
-                    .child(widgets::kbd("Ctrl+N", &p))
+                    .child(widgets::kbd(shortcuts::hint(shortcuts::NEW_CHAT), &p))
                     .child("to start."),
             );
         }
@@ -879,7 +881,7 @@ impl Root {
                 IconName::Settings,
                 p.ink_muted,
                 "Settings",
-                Some("Ctrl+,"),
+                Some(shortcuts::hint(shortcuts::SETTINGS)),
                 p,
                 window,
                 cx,
@@ -927,11 +929,11 @@ impl Root {
                 IconName::Keyboard,
                 p.ink_muted,
                 "Keyboard shortcuts",
-                Some("Ctrl+/"),
+                Some(shortcuts::hint(shortcuts::SHORTCUTS)),
                 p,
                 window,
                 cx,
-                AccountAction::Settings(SettingsTab::Keys),
+                AccountAction::Shortcuts,
             ))
             .child(self.menu_item(
                 "acct_help",
@@ -981,7 +983,7 @@ impl Root {
         icon: IconName,
         icon_color: Rgba,
         label: &'static str,
-        shortcut: Option<&'static str>,
+        shortcut: Option<String>,
         p: &Palette,
         window: &mut Window,
         cx: &mut Context<Root>,
@@ -1026,6 +1028,7 @@ impl Root {
                         this.settings_tab = SettingsTab::Usage;
                         this.open_view(View::Settings, window, cx);
                     }
+                    AccountAction::Shortcuts => this.shortcuts_open = true,
                     AccountAction::SignOut => this.sign_out(cx),
                 }
                 cx.notify();
@@ -1040,7 +1043,7 @@ impl Root {
                     .text_size(px(10.5))
                     .line_height(px(14.))
                     .text_color(p.ink_faint)
-                    .child(sc.to_string()),
+                    .child(sc),
             );
         }
         el.into_any_element()
@@ -1049,14 +1052,14 @@ impl Root {
     /// Main navigation row: `press group flex w-full items-center gap-2.5
     /// rounded-md px-2 py-1.5 text-[13px] text-ink-muted hover:text-ink`; icon
     /// slot 20px with a 16px icon; active `bg-state-selected font-semibold
-    /// text-ink`; shortcut `Ctrl+N` mono 10.5 ink-faint; badge accent/15.
+    /// text-ink`; shortcut mono 10.5 ink-faint; badge accent/15.
     #[allow(clippy::too_many_arguments)]
     fn nav_row(
         &self,
         id: &'static str,
         label: &'static str,
         icon_name: IconName,
-        shortcut: Option<&'static str>,
+        shortcut: Option<String>,
         active: bool,
         badge: Option<u64>,
         glide: &Glide,
@@ -1601,6 +1604,7 @@ enum NavClick {
 enum AccountAction {
     Settings(SettingsTab),
     Plan,
+    Shortcuts,
     SignOut,
 }
 

@@ -501,6 +501,13 @@ def project(s):
     s.key("Escape")
 
 
+def shortcuts(s):
+    nav(s, "home")
+    s.key("ctrl+slash")
+    s.shot("shortcuts")
+    s.key("Escape")
+
+
 def settings(s):
     nav(s, "home")
     s.key("ctrl+comma")
@@ -511,7 +518,7 @@ def settings(s):
 
 
 SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "group": group, "project": project, "settings": settings,
+           "crew": page("crew"), "group": group, "project": project, "shortcuts": shortcuts, "settings": settings,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes")}
 
 

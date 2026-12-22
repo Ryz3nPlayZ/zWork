@@ -30,7 +30,7 @@ pub const THINKING_REVEAL_MS: u64 = 700;
 
 gpui_kit::actions!(
     zwork,
-    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit, ActionSearch]
+    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts]
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -471,6 +471,8 @@ pub struct Root {
     pub projects_expanded: bool,
     /// "New project" dialog state.
     pub project_modal_open: bool,
+    /// The keyboard shortcuts window (Ctrl+/ or the account menu).
+    pub shortcuts_open: bool,
     pub palette_open: bool,
     pub palette_index: usize,
     pub palette_input: Entity<InputState>,
@@ -897,6 +899,7 @@ impl Root {
             projects: Value::Null,
             projects_expanded: true,
             project_modal_open: false,
+            shortcuts_open: false,
             palette_open: false,
             palette_index: 0,
             palette_input,
