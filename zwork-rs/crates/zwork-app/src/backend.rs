@@ -461,6 +461,13 @@ pub fn append_log(log_file: &Path, msg: &str) {
 /// When the app started; `main` touches it first.
 pub static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
+pub fn temp_mark(what: &str) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    if N.fetch_add(1, Ordering::Relaxed) < 60 {
+        append_log(&BackendPaths::resolve().log_file, &format!("[start] TEMP {what} after {} ms", STARTED.elapsed().as_millis()));
+    }
+}
+
 /// How far the start has come, in backend.log. The package check waits for
 /// "[start] Login shown" and "[start] Main shown" (scripts/smoke-package.py).
 pub fn log_start(backend: &Backend, step: &str) {
@@ -500,10 +507,14 @@ fn log_line_simple(msg: &str) {
 
 /// Mirrors the Tauri host's raw TCP health probe so we never allocate a full
 /// HTTP client for a liveness check.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+
 pub async fn probe_health(host: &str, port: u16, token: &str, timeout: Duration) -> Health {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let connect = tokio::time::timeout(
-        timeout,
+        // A backend that runs accepts at once. Windows can let a connection to a
+        // port nobody listens on yet hang, which held up every start by 5 seconds.
+        timeout.min(CONNECT_TIMEOUT),
         tokio::net::TcpStream::connect((host, port)),
     )
     .await;

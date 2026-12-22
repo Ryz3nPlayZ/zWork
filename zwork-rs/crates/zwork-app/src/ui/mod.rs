@@ -85,6 +85,8 @@ impl Render for Root {
             let next = if cur.trim().is_empty() { text } else { format!("{text}\n{cur}") };
             self.mote_message_input.update(cx, |state, cx| state.set_value(next, window, cx));
         }
+        let temp = self.screen == Screen::Main;
+        if temp { crate::backend::temp_mark("render begin"); }
         if let Some(settings) = self.profile_pending.take() {
             let profile = settings.get("profile").cloned().unwrap_or(serde_json::Value::Null);
             let val = |k: &str| profile.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
@@ -103,6 +105,7 @@ impl Render for Root {
 
         let p = self.palette;
         let screen = self.screen;
+        if temp { crate::backend::temp_mark("inputs set"); }
         // Login is a fixed-size window: no resizing past its opening bounds.
         crate::window_lock::sync_login_lock(window, screen == Screen::Login);
         if screen != Screen::Boot && !std::mem::replace(&mut self.start_logged, true) {
@@ -158,8 +161,9 @@ impl Render for Root {
                 Screen::Boot => self.render_boot(window, cx),
                 Screen::Login => self.render_login(window, cx),
                 Screen::Onboarding => self.render_onboarding(window, cx),
-                Screen::Main => self.render_main(window, cx),
+                Screen::Main => { let e = self.render_main(window, cx); crate::backend::temp_mark("render_main"); e }
             })
+            .when(temp, |d| d.child(canvas(|_, _, _| crate::backend::temp_mark("prepaint"), |_, _, _, _| crate::backend::temp_mark("paint"))))
             .when(screen != Screen::Main && screen != Screen::Login, |d| d.child(self.caption_buttons(window, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -347,7 +351,7 @@ impl Root {
                                 this.dismiss_composer_menus(cx)
                             }),
                         )
-                        .child(self.render_sidebar(window, cx)),
+                        .child({ let e = self.render_sidebar(window, cx); crate::backend::temp_mark("sidebar"); e }),
                 ),
         );
 
