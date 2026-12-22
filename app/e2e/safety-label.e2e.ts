@@ -17,6 +17,17 @@ async function flipSwitch(page: Page, to: boolean) {
   await expect(toggle).toBeHidden();
 }
 
+/** Sends a message and says whether it went out with the check skipped. */
+async function sendsSkipping(page: Page, text: string): Promise<boolean> {
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/chat/stream") && r.method() === "POST");
+  await send(page, text);
+  const skips = (await sent).postDataJSON().auto_approve_destructive;
+  // The reply first: until it starts, the start page may still be fading out.
+  await expect(page.getByText("Hello from the test model. Everything is working.").last()).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  return skips;
+}
+
 async function pick(page: Page, from: string, to: string) {
   await picker(page, from).click();
   await page.getByRole("menuitemradio", { name: new RegExp(`^${to}`) }).click();
@@ -40,20 +51,14 @@ for (const dark of [false, true]) {
     await page.getByRole("menuitemradio", { name: /^Edit automatically/ }).click();
 
     // The label and the message sent say the same.
-    const sent = page.waitForRequest((r) => r.url().endsWith("/api/chat/stream") && r.method() === "POST");
-    await send(page, "hello");
-    expect((await sent).postDataJSON().auto_approve_destructive).toBe(true);
-    await waitForTurnEnd(page);
+    expect(await sendsSkipping(page, "hello")).toBe(true);
 
     // Switched off in Settings, or picked here: both ways it asks again.
     await flipSwitch(page, false);
     await expect(picker(page, "Ask before changes")).toBeVisible();
     await flipSwitch(page, true);
     await pick(page, "Edit automatically", "Ask before changes");
-    const asks = page.waitForRequest((r) => r.url().endsWith("/api/chat/stream") && r.method() === "POST");
-    await send(page, "hello again");
-    expect((await asks).postDataJSON().auto_approve_destructive).toBe(false);
-    await waitForTurnEnd(page);
+    expect(await sendsSkipping(page, "hello again")).toBe(false);
 
     // Plan first changes nothing whatever the switch says; full access keeps its name.
     await pick(page, "Ask before changes", "Plan first");
@@ -66,13 +71,6 @@ for (const dark of [false, true]) {
 }
 
 test("the choice in Settings survives a restart, both ways", async ({ page }) => {
-  const sends = async (text: string) => {
-    const sent = page.waitForRequest((r) => r.url().endsWith("/api/chat/stream") && r.method() === "POST");
-    await send(page, text);
-    const skips = (await sent).postDataJSON().auto_approve_destructive;
-    await waitForTurnEnd(page);
-    return skips;
-  };
   const restart = async (label: string) => {
     await page.reload();
     await expect(picker(page, label)).toBeVisible({ timeout: 30_000 });
@@ -85,16 +83,16 @@ test("the choice in Settings survives a restart, both ways", async ({ page }) =>
     await pick(page, "Ask before changes", looser);
     await flipSwitch(page, false);
     await restart("Ask before changes");
-    expect(await sends("hello")).toBe(false);
+    expect(await sendsSkipping(page, "hello")).toBe(false);
   }
 
   await flipSwitch(page, true);
   await restart("Edit automatically");
-  expect(await sends("hello again")).toBe(true);
+  expect(await sendsSkipping(page, "hello again")).toBe(true);
 
   // Plan first comes back as it was picked, and asking.
   await pick(page, "Edit automatically", "Plan first");
   await flipSwitch(page, true);
   await restart("Plan first");
-  expect(await sends("hello once more")).toBe(false);
+  expect(await sendsSkipping(page, "hello once more")).toBe(false);
 });
