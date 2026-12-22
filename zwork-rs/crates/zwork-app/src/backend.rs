@@ -218,8 +218,8 @@ fn respawn_delay(quick_crashes: u32) -> Duration {
 
 async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
     // A previous app instance may have left its sidecar running on our port
-    // (e.g. the app was force-closed). Kill only our own stale binaries.
-    kill_stale_on_port(backend.inner.port).await;
+    // (e.g. the app was force-closed).
+    end_leftover(backend.paths()).await;
     let mut quick_crashes: u32 = 0;
     loop {
         if backend.inner.quitting.load(Ordering::Relaxed) {
@@ -289,58 +289,40 @@ async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
     backend.inner.pid.store(0, Ordering::Relaxed);
 }
 
-/// Kills a leftover `rwork-backend` / `zwork-backend` still listening on our
-/// port (never an unrelated process). Mirrors the Tauri host's stale-port cleanup.
-async fn kill_stale_on_port(port: u16) {
+/// Ends a backend that an earlier zWork started and left behind (a force quit),
+/// which would keep our port and data folder. Any other backend is left alone.
+async fn end_leftover(paths: &BackendPaths) {
+    // The backend holds this lock while it runs (`paths::lock_data_folder` there).
+    let running = std::fs::File::open(paths.home_dir.join("backend.lock"))
+        .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    let pid = std::fs::read_to_string(pid_file(paths)).ok().and_then(|p| p.trim().parse::<u32>().ok());
+    let (true, Some(pid)) = (running, pid) else { return };
+    let pid = pid.to_string();
     #[cfg(windows)]
     {
-        let out = Command::new("netstat")
-            .args(["-ano", "-p", "tcp"])
+        let list = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .creation_flags(0x0800_0000)
             .output()
             .await;
-        let Ok(out) = out else { return };
-        let text = String::from_utf8_lossy(&out.stdout);
-        let suffix = format!(":{port}");
-        for line in text.lines() {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() >= 5
-                && cols[0].eq_ignore_ascii_case("TCP")
-                && cols[1].ends_with(&suffix)
-                && cols[3].eq_ignore_ascii_case("LISTENING")
-            {
-                let pid = cols[4];
-                if pid.parse::<u32>().is_err() {
-                    continue;
-                }
-                let tl = Command::new("tasklist")
-                    .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-                    .creation_flags(0x0800_0000)
-                    .output()
-                    .await;
-                let name = tl.map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
-                if name.contains("rwork-backend") || name.contains("zwork-backend") {
-                    let _ = Command::new("taskkill")
-                        .args(["/F", "/T", "/PID", pid])
-                        .creation_flags(0x0800_0000)
-                        .status()
-                        .await;
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-            }
+        if list.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("rwork-backend")) {
+            let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).creation_flags(0x0800_0000).status().await;
         }
     }
     #[cfg(not(windows))]
     {
-        // Same cleanup as the Tauri host: without it a backend left by a force
-        // quit keeps the port and every later launch fails.
-        let script = format!(
-            "for pid in $(lsof -ti tcp:{port} -sTCP:LISTEN 2>/dev/null); do \
-               ps -p \"$pid\" -o comm= 2>/dev/null | grep -q rwork-backend && kill -9 \"$pid\"; \
-             done; sleep 0.3"
-        );
-        let _ = Command::new("/bin/sh").args(["-c", &script]).stdin(Stdio::null()).status().await;
+        let name = Command::new("ps").args(["-p", &pid, "-o", "comm="]).stdin(Stdio::null()).output().await;
+        if name.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("rwork-backend")) {
+            let _ = Command::new("kill").args(["-9", &pid]).stdin(Stdio::null()).status().await;
+        }
     }
+    // Let the port and the folder clear.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// Which backend this app started last.
+fn pid_file(paths: &BackendPaths) -> PathBuf {
+    paths.data_dir.join("backend.pid")
 }
 
 /// Sleeps for `delay`, returning false if shutdown was requested meanwhile.
@@ -420,6 +402,9 @@ async fn spawn_child(backend: &Backend) -> Result<Child, String> {
     }
 
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+    if let Some(pid) = child.id() {
+        let _ = std::fs::write(pid_file(paths), pid.to_string());
+    }
     if let Some(stdout) = child.stdout.take() {
         pipe_log(stdout, paths.log_file.clone());
     }
@@ -552,6 +537,34 @@ mod tests {
         assert_eq!(respawn_delay(0), Duration::from_secs(1));
         assert_eq!(respawn_delay(3), RESPAWN_SLOW);
         assert_eq!(respawn_delay(500), RESPAWN_SLOW);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_backend_an_earlier_zwork_left_behind_is_ended() {
+        let dir = std::env::temp_dir().join(format!("zwork-left-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = BackendPaths { data_dir: dir.clone(), home_dir: dir.clone(), workspace: dir.clone(), log_file: dir.join("log") };
+        // Stands in for a backend: `ps` shows its file name.
+        let exe = dir.join("rwork-backend");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let start = || std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let (mut ours, mut other) = (start(), start());
+        std::fs::write(pid_file(&paths), ours.id().to_string()).unwrap();
+
+        // Nothing holds the folder: the number is an old one, whoever has it now.
+        std::fs::write(dir.join("backend.lock"), "").unwrap();
+        end_leftover(&paths).await;
+        assert!(ours.try_wait().unwrap().is_none());
+
+        let lock = std::fs::File::open(dir.join("backend.lock")).unwrap();
+        lock.try_lock().unwrap();
+        end_leftover(&paths).await;
+        assert!(ours.try_wait().unwrap().is_some());
+        assert!(other.try_wait().unwrap().is_none(), "one we didn't start keeps running");
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
