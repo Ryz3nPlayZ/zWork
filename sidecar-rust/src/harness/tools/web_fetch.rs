@@ -448,8 +448,7 @@ mod tests {
                 ("", "<div></foo>"), ("", "<path>"), ("<svg>", "<td>"), ("<svg>", "<tr>"), ("<svg>", "<option>"),
                 ("<svg>", "<link>"), ("<table>", "<b>"), ("<template>", "<div>"), ("", "<template>"),
             ];
-            for (i, (start, tag)) in cases.into_iter().enumerate() {
-                if std::env::var("CASE").is_ok_and(|c| c != i.to_string()) { continue; }
+            for (start, tag) in cases {
                 // Past the limit, and a multi-megabyte page.
                 for times in [MAX_TREE_DEPTH, 3_000_000 / tag.len()] {
                     let began = std::time::Instant::now();
