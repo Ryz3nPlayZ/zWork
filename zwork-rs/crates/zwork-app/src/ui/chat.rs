@@ -5955,7 +5955,7 @@ fn chat_to_json(chat: &UiChat) -> String {
     serde_json::to_string_pretty(&Value::Array(msgs)).unwrap_or_else(|_| "[]".into())
 }
 
-fn chat_to_markdown(chat: &UiChat) -> String {
+pub(crate) fn chat_to_markdown(chat: &UiChat) -> String {
     let mut out = format!("# {}\n\n", chat.display_title());
     for m in &chat.messages {
         match m.role {

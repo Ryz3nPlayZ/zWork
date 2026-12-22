@@ -3315,7 +3315,7 @@ async fn render_preview_png(artifact: &Artifact, cache_dir: &Path, seq: u64, dar
     Ok(png_path)
 }
 
-fn sanitize_file_name(name: &str) -> String {
+pub(crate) fn sanitize_file_name(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars() {
         if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
@@ -3346,19 +3346,23 @@ fn unique_export_path(dir: &Path, filename: &str) -> PathBuf {
     dir.join(format!("{stem} (copy){ext}"))
 }
 
-fn export_artifact(artifact: &Artifact) -> Result<PathBuf, String> {
+/// Saves into Downloads under a name that isn't taken yet.
+pub(crate) fn save_to_downloads(name: &str, content: &[u8]) -> Result<PathBuf, String> {
     let dir = dirs::download_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
         .ok_or_else(|| "Couldn't find your Downloads folder.".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't open Downloads: {e}"))?;
-    let name = sanitize_file_name(&artifact.filename);
-    let path = unique_export_path(&dir, &name);
+    let path = unique_export_path(&dir, name);
+    std::fs::write(&path, content).map_err(|e| format!("couldn't write the file: {e}"))?;
+    Ok(path)
+}
+
+fn export_artifact(artifact: &Artifact) -> Result<PathBuf, String> {
     let mut content = artifact.content.clone();
     if matches!(artifact.kind, ArtifactKind::Document | ArtifactKind::Code | ArtifactKind::React) && !content.ends_with('\n') {
         content.push('\n');
     }
-    std::fs::write(&path, content).map_err(|e| format!("couldn't write the file: {e}"))?;
-    Ok(path)
+    save_to_downloads(&sanitize_file_name(&artifact.filename), content.as_bytes())
 }
 
 fn open_artifact_file(artifact: &Artifact, cache_dir: &Path) -> Result<(), String> {

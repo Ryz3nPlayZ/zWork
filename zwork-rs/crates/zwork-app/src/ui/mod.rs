@@ -5,6 +5,7 @@ pub mod auth;
 pub mod avatar_crop;
 pub mod boot;
 pub mod chat;
+pub mod chat_export;
 pub mod markdown_view;
 pub mod motes;
 pub mod motion;
@@ -506,7 +507,7 @@ impl Root {
             cx,
         ));
 
-        // Chat row menu ("Delete chat"): a window-level popover so the sidebar's
+        // Chat row menu (export, delete): a window-level popover so the sidebar's
         // scroll clip cannot cut it off; anchored to the pressed ellipsis.
         let chat_menu = sidebar::chat_menu_entity(window, cx);
         if let Some(menu) = chat_menu.read(cx).clone() {

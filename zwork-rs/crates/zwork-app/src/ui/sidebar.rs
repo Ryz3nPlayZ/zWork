@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::app::{Root, SettingsTab, View};
 use crate::model::ChatSummaryUi;
 use crate::theme::Palette;
+use crate::ui::chat_export::ExportFormat;
 use crate::ui::motion::{self, Feel};
 use crate::ui::widgets;
 
@@ -46,9 +47,29 @@ pub(crate) fn chat_menu_entity(window: &mut Window, cx: &mut App) -> Entity<Opti
     window.use_keyed_state("shell.chat_row_menu", cx, |_, _| None::<ChatMenuState>)
 }
 
+const CHAT_MENU_ITEM_H: f32 = 34.0;
+/// Three items plus the panel's 4px padding and 1px border on both sides.
+const CHAT_MENU_H: f32 = 3.0 * CHAT_MENU_ITEM_H + 10.0;
+
+/// Below the pressed ellipsis, or above it when the menu would leave the window.
+fn chat_menu_top(anchor_y: f32, window_h: f32) -> f32 {
+    let below = anchor_y + 16.0;
+    if below + CHAT_MENU_H + 8.0 > window_h {
+        (anchor_y - CHAT_MENU_H - 16.0).max(8.0)
+    } else {
+        below
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ChatMenuAction {
+    Export(ExportFormat),
+    Delete,
+}
+
 /// Window-level popover for the chat row menu: a click-away backdrop plus a
 /// 200px `rounded-xl border-line bg-paper-raised p-1 shadow-pop` panel with
-/// "Delete chat" (Trash 14, text-error). Anchored to the pressed ellipsis
+/// the two exports and "Delete chat" (Trash 14, text-error). Anchored to the pressed ellipsis
 /// (`right-0 top-full mt-1`, clamped to stay on screen).
 pub(crate) fn render_chat_menu_overlay(
     menu: &ChatMenuState,
@@ -58,7 +79,6 @@ pub(crate) fn render_chat_menu_overlay(
     cx: &mut Context<Root>,
 ) -> AnyElement {
     const MENU_W: f32 = 200.0;
-    const MENU_H: f32 = 46.0;
     let viewport = window.viewport_size();
     let vw = viewport.width.as_f32();
     let vh = viewport.height.as_f32();
@@ -67,10 +87,7 @@ pub(crate) fn render_chat_menu_overlay(
     // edge at the row's right inset and its top just under the button.
     let right = (ax + 16.0).min(vw - 8.0);
     let left = (right - MENU_W).max(8.0);
-    let mut top = ay + 16.0;
-    if top + MENU_H + 8.0 > vh {
-        top = (ay - MENU_H - 16.0).max(8.0);
-    }
+    let top = chat_menu_top(ay, vh);
 
     // Click-away backdrop.
     let close_entity = entity.clone();
@@ -93,46 +110,56 @@ pub(crate) fn render_chat_menu_overlay(
             },
         );
 
-    let feel = Feel::new(motion::key("shell.chat_menu", "delete"), window, cx);
-    let fx = feel.sample(window, cx);
-    let bg = motion::mix(
-        motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover),
-        p.overlay_selected,
-        fx.press,
-    );
-    let del_entity = entity.clone();
-    let del_chat = menu.chat_id.clone();
-    let item = div()
-        .id("shell_chat_menu_delete")
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.))
-        .w_full()
-        .h(px(34.))
-        .px(px(10.))
-        .rounded(px(8.))
-        .bg(bg)
-        .opacity(fx.press_opacity())
-        .text_size(px(12.5))
-        .line_height(px(18.))
-        .text_color(p.error)
-        .cursor_pointer()
-        .on_hover(feel.on_hover())
-        .on_mouse_down(MouseButton::Left, feel.on_down())
-        .on_mouse_up(MouseButton::Left, feel.on_up())
-        .on_mouse_up_out(MouseButton::Left, feel.on_up())
-        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-            del_entity.update(cx, |v, cx| {
-                if v.is_some() {
-                    *v = None;
-                    cx.notify();
+    let items = [
+        ("shell_chat_menu_word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word)),
+        ("shell_chat_menu_pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)),
+        ("shell_chat_menu_delete", "Delete chat", IconName::Trash, p.error, ChatMenuAction::Delete),
+    ]
+    .map(|(id, label, icon, color, action)| {
+        let feel = Feel::new(motion::key("shell.chat_menu", id), window, cx);
+        let fx = feel.sample(window, cx);
+        let bg = motion::mix(
+            motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover),
+            p.overlay_selected,
+            fx.press,
+        );
+        let item_entity = entity.clone();
+        let chat_id = menu.chat_id.clone();
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .h(px(CHAT_MENU_ITEM_H))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(bg)
+            .opacity(fx.press_opacity())
+            .text_size(px(12.5))
+            .line_height(px(18.))
+            .text_color(color)
+            .cursor_pointer()
+            .on_hover(feel.on_hover())
+            .on_mouse_down(MouseButton::Left, feel.on_down())
+            .on_mouse_up(MouseButton::Left, feel.on_up())
+            .on_mouse_up_out(MouseButton::Left, feel.on_up())
+            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                item_entity.update(cx, |v, cx| {
+                    if v.is_some() {
+                        *v = None;
+                        cx.notify();
+                    }
+                });
+                match action {
+                    ChatMenuAction::Export(format) => this.export_chat(&chat_id, format, cx),
+                    ChatMenuAction::Delete => this.delete_chat(&chat_id, cx),
                 }
-            });
-            this.delete_chat(&del_chat, cx);
-        }))
-        .child(widgets::icon(IconName::Trash, p.error, 14.))
-        .child("Delete chat");
+            }))
+            .child(widgets::icon(icon, color, 14.))
+            .child(label)
+    });
 
     let panel = div()
         .id("shell_chat_menu")
@@ -149,7 +176,7 @@ pub(crate) fn render_chat_menu_overlay(
         .bg(p.paper_raised)
         .shadow_lg()
         .occlude()
-        .child(item)
+        .children(items)
         // Upstream row menu uses `animate-fade-in` (180ms ease-out, opacity +
         // 2px rise), unlike the account menu's 260ms `menu-in`.
         .with_animation(
@@ -1722,5 +1749,21 @@ pub fn rel_time(ts: i64) -> String {
     } else {
         let dt = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_else(chrono::Utc::now);
         dt.with_timezone(&chrono::Local).format("%b %d").to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn chat_menu_stays_on_screen() {
+        assert_eq!(chat_menu_top(100.0, 560.0), 116.0);
+        // Every row position in the shortest window the app allows (560px).
+        for y in 0..=560 {
+            let top = chat_menu_top(y as f32, 560.0);
+            assert!(top >= 8.0 && top + CHAT_MENU_H <= 560.0, "row at {y}: menu top {top}");
+        }
     }
 }
