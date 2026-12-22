@@ -28,8 +28,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionToggleSidebar, Root,
-    Screen, View,
+    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
+    ActionToggleSidebar, Root, Screen, View,
 };
 
 const SIDEBAR_W: f32 = 248.0;
@@ -90,7 +90,7 @@ impl Render for Root {
         // Keep the composer placeholder in step with landing vs. conversation.
         let want_ph = self.composer_placeholder();
         if self.placeholder_synced != want_ph {
-            self.placeholder_synced = want_ph.to_string();
+            self.placeholder_synced = want_ph.clone();
             self.composer.update(cx, |state, cx| state.set_placeholder(want_ph, window, cx));
         }
 
@@ -98,6 +98,7 @@ impl Render for Root {
         let screen = self.screen;
         // Login is a fixed-size window: no resizing past its opening bounds.
         crate::window_lock::sync_login_lock(window, screen == Screen::Login);
+        let chat_menu = sidebar::chat_menu_entity(window, cx);
         div()
             .size_full()
             .relative()
@@ -122,6 +123,21 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, _: &ActionSearch, window, cx| {
                 this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ActionShortcuts, _w, cx| {
+                this.shortcuts_open = !this.shortcuts_open && this.screen == Screen::Main;
+                cx.notify();
+            }))
+            // Text fields and the quick search see Escape first and stop it when they use it.
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
+                if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if chat_menu.read(cx).is_some() {
+                    chat_menu.update(cx, |menu, _| *menu = None);
+                    return cx.notify();
+                }
+                this.close_on_escape(cx);
             }))
             .on_action(cx.listener(|_this, _: &ActionQuit, _w, cx| {
                 cx.quit();
@@ -512,7 +528,7 @@ impl Root {
         // scroll clip cannot cut it off; anchored to the pressed ellipsis.
         let chat_menu = sidebar::chat_menu_entity(window, cx);
         if let Some(menu) = chat_menu.read(cx).clone() {
-            layer = layer.child(sidebar::render_chat_menu_overlay(&menu, chat_menu.clone(), &p, window, cx));
+            layer = layer.child(self.render_chat_menu_overlay(&menu, chat_menu.clone(), &p, window, cx));
         }
 
         if self.palette_open {
@@ -525,6 +541,10 @@ impl Root {
         }
         if self.sched_form.is_some() {
             layer = layer.child(self.render_schedule_modal(pane_left, seam, window, cx));
+        }
+
+        if self.shortcuts_open {
+            layer = layer.child(self.render_shortcuts_modal(pane_left, seam, cx));
         }
 
         // Connect your model dialog (opened from the composer's model menu).
