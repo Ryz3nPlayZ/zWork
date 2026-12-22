@@ -41,16 +41,17 @@ pub async fn google_desktop_auth(cloud: &CloudApi) -> Result<serde_json::Value, 
             continue;
         };
         let params = parse_query(query);
+        // The site sends our own code word back with every answer. Without it
+        // the request came from somewhere else, so keep waiting for ours.
+        if params.get("nonce") != Some(&nonce) {
+            let _ = respond(&mut sock, "This page doesn't match the sign-in zWork started. Go back to zWork and try again.", 400).await;
+            continue;
+        }
         let code = params.get("code").cloned().unwrap_or_default();
-        let got_nonce = params.get("nonce").cloned().unwrap_or_default();
         if code.is_empty() {
             let err = params.get("error").cloned().unwrap_or_else(|| "Sign-in was cancelled.".into());
             let _ = respond(&mut sock, &format!("zWork sign-in failed: {err}"), 400).await;
             return Err(err);
-        }
-        if got_nonce != nonce {
-            let _ = respond(&mut sock, "Invalid sign-in state. Please try again.", 400).await;
-            return Err("Sign-in state did not match. Try again.".into());
         }
         let _ = respond(&mut sock, "You're signed in to zWork. You can close this tab and return to the app.", 200).await;
         break match cloud.exchange_code(&code).await {
@@ -91,8 +92,9 @@ fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    out.push(v);
+                let hex = |b: u8| (b as char).to_digit(16);
+                if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((high * 16 + low) as u8);
                     i += 3;
                     continue;
                 }
@@ -139,5 +141,17 @@ pub fn cloud_error_text(e: &ApiError) -> String {
         }
         ApiError::Network(_) => "Can't reach the zWork service. Check your internet connection.".into(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_any_text_without_stopping() {
+        for (given, want) in [("a%20b+c", "a b c"), ("%C3%A9", "é"), ("%é", "%é"), ("%aé", "%aé"), ("%+1", "% 1"), ("%", "%"), ("%4", "%4")] {
+            assert_eq!(percent_decode(given), want);
+        }
     }
 }
