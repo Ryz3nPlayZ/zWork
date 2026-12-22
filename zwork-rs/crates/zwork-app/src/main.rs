@@ -8,6 +8,7 @@ mod appearance;
 pub mod artifacts;
 mod assets;
 mod backend;
+mod clock;
 mod cloud_auth;
 mod files;
 mod markdown;

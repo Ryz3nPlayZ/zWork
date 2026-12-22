@@ -1,14 +1,15 @@
 //! What you can do with an Inbox message (InboxPage.tsx `Message`).
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use serde_json::{json, Value};
 
 use super::*;
 use crate::app::{AppEvent, Root};
 use crate::model::s;
-use crate::ui::widgets::{self, BtnKind};
+use crate::ui::page::{act, button, Confirm, Kind};
 
 pub(super) const OK_PREFIX: &str = "Needs your OK: ";
 
@@ -16,11 +17,11 @@ thread_local! {
     /// Messages being approved now, and ones whose job was started again.
     static BUSY: RefCell<HashSet<String>> = RefCell::default();
     static RERUN: RefCell<HashSet<String>> = RefCell::default();
+    static GONE: RefCell<HashMap<String, (Gone, Instant)>> = RefCell::default();
 }
 
-/// The list was read again, so whatever was being approved is over.
-pub(crate) fn loaded() {
-    BUSY.with(|b| b.borrow_mut().clear());
+fn is_read(item: &Value) -> bool {
+    item.get("read").and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn has(item: &Value, key: &str) -> bool {
@@ -94,10 +95,55 @@ fn chat_label(kind: &str) -> &'static str {
     }
 }
 
+/// What just happened to a message; its row says so for a few seconds.
+#[derive(Clone, Copy, PartialEq)]
+enum Gone {
+    Approved,
+    Stopped,
+    Done,
+}
+
+const SAY_FOR: Duration = Duration::from_secs(5);
+
+/// The request that opens by itself when you come to the Inbox: the first one, until
+/// any request was opened, closed or answered. After an answer nothing opens by itself,
+/// so a second click on Approve can't land on a request nobody has read.
+fn opens_itself(items: &[Value], touched: impl Fn(&str) -> bool) -> Option<String> {
+    if items.iter().any(|i| touched(&s(i, "id"))) {
+        return None;
+    }
+    items.iter().find(|i| !has(i, "done_at") && asks_ok(i)).map(|i| s(i, "id"))
+}
+
 impl Root {
     fn inbox_set_done(&self, id: &str, done: bool) {
-        hover_reset(&format!("inbox_row_{id}"));
         self.inbox_action("/api/inbox/done".into(), json!({ "ids": [id], "done": done }));
+    }
+
+    /// Says for five seconds what happened to a message, in its place.
+    fn inbox_say(&self, id: &str, what: Gone, cx: &mut Context<Self>) {
+        GONE.with(|g| g.borrow_mut().insert(id.to_string(), (what, Instant::now())));
+        ui_set_expanded(&format!("inbox_{id}"), false);
+        cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(SAY_FOR + Duration::from_millis(50)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The list was read again, so whatever was being approved went through or failed.
+    pub(crate) fn inbox_arrived(&mut self, cx: &mut Context<Self>) {
+        let ids = BUSY.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        if self.inbox_failed {
+            return;
+        }
+        let items = self.inbox.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        for id in ids {
+            if !items.iter().any(|i| s(i, "id") == id && asks_ok(i) && !has(i, "done_at")) {
+                self.inbox_say(&id, Gone::Approved, cx);
+            }
+        }
     }
 
     /// Opens the conversation; the message is handled then. `draft` is filled in, not sent.
@@ -109,117 +155,6 @@ impl Root {
         if let Some(text) = draft {
             let _ = self.tx.try_send(AppEvent::ComposerRestore(text));
         }
-    }
-
-    /// Buttons under a message. The rarer ones show when it is expanded.
-    pub(super) fn inbox_buttons(&self, item: &Value, expanded: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = &self.palette;
-        let (id, kind) = (s(item, "id"), s(item, "kind"));
-        let done = has(item, "done_at");
-        let pending = has(item, "pending_action") && !done;
-        let asks = asks_ok(item) && !done;
-        let skipped = asks && !pending;
-        let has_chat = !s(item, "chat_id").is_empty();
-        let mut row: Vec<AnyElement> = Vec::new();
-
-        if pending {
-            let busy = BUSY.with(|b| b.borrow().contains(&id));
-            let k = id.clone();
-            let label = if busy { "Working…" } else { "Approve" };
-            row.push(widgets::button(format!("inbox_approve_{id}"), label, BtnKind::Primary, p, busy, cx, move |this, _w, cx| {
-                hover_reset(&format!("inbox_row_{k}"));
-                BUSY.with(|b| b.borrow_mut().insert(k.clone()));
-                this.inbox_action(format!("/api/inbox/{k}/approve"), json!({}));
-                cx.notify();
-            }));
-        }
-        if skipped && has_chat {
-            let it = item.clone();
-            row.push(widgets::button(format!("inbox_do_{id}"), "Do it in the chat", BtnKind::Primary, p, false, cx, move |this, w, cx| {
-                this.inbox_open_chat(&it, Some(go_ahead(&it)), w, cx);
-            }));
-        }
-        if asks {
-            let k = id.clone();
-            row.push(widgets::button(format!("inbox_skip_{id}"), "Don't do this", BtnKind::Secondary, p, false, cx, move |this, _w, _cx| {
-                this.inbox_set_done(&k, true);
-            }));
-        }
-        let task_id = s(item, "task_id");
-        if kind == "error" && !task_id.is_empty() && !done {
-            let started = RERUN.with(|r| r.borrow().contains(&id));
-            let k = id.clone();
-            let label = if started { "Started again" } else { "Try again" };
-            row.push(widgets::button(format!("inbox_rerun_{id}"), label, BtnKind::Primary, p, started, cx, move |this, _w, cx| {
-                RERUN.with(|r| r.borrow_mut().insert(k.clone()));
-                this.inbox_mark_read(k.clone());
-                this.schedule_action(format!("/api/schedules/{task_id}/run"), "POST", None);
-                cx.notify();
-            }));
-        }
-        for path in item.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-            let file = path.to_string();
-            row.push(widgets::button(format!("inbox_file_{id}_{path}"), file_label(path), BtnKind::Secondary, p, false, cx, move |this, _w, cx| {
-                this.open_file(&file, false, cx);
-            }));
-        }
-        if has_chat && !skipped {
-            let it = item.clone();
-            let look = if kind == "question" && !done { BtnKind::Primary } else { BtnKind::Secondary };
-            row.push(widgets::button(format!("inbox_chat_{id}"), chat_label(&kind), look, p, false, cx, move |this, w, cx| {
-                this.inbox_open_chat(&it, None, w, cx);
-            }));
-        }
-        if expanded {
-            if done {
-                let k = id.clone();
-                row.push(widgets::button(format!("inbox_back_{id}"), "Move back to Inbox", BtnKind::Secondary, p, false, cx, move |this, _w, _cx| {
-                    this.inbox_set_done(&k, false);
-                }));
-            } else if !asks {
-                if !item.get("read").and_then(Value::as_bool).unwrap_or(false) {
-                    let k = id.clone();
-                    row.push(widgets::button(format!("inbox_read_{id}"), "Mark read", BtnKind::Secondary, p, false, cx, move |this, _w, _cx| {
-                        hover_reset(&format!("inbox_row_{k}"));
-                        this.inbox_mark_read(k.clone());
-                    }));
-                }
-                let k = id.clone();
-                row.push(widgets::button(format!("inbox_done_{id}"), "Done", BtnKind::Secondary, p, false, cx, move |this, _w, _cx| {
-                    this.inbox_set_done(&k, true);
-                }));
-            }
-            row.push(inbox_delete_controls(&id, p, cx));
-        }
-        (!row.is_empty()).then(|| div().mt(px(12.)).flex().flex_row().flex_wrap().items_center().gap(px(8.)).children(row).into_any_element())
-    }
-}
-
-fn inbox_delete_controls(id: &str, p: &Palette, cx: &mut Context<Root>) -> AnyElement {
-    let del_id = id.to_string();
-    let controls = confirm_delete_button(
-        format!("inbox_del_{del_id}"),
-        format!("inbox_del_confirm_{del_id}"),
-        "Delete",
-        p,
-        cx,
-        move |this, _w, _cx| {
-            hover_reset(&format!("inbox_row_{del_id}"));
-            this.inbox_action("/api/inbox/delete".into(), json!({ "ids": [del_id.clone()] }));
-        },
-    );
-    div().flex().flex_row().items_center().gap(px(6.)).children(controls).into_any_element()
-}
-
-impl Root {
-    #[allow(dead_code)]
-    fn refresh_inbox(&self) {
-        let api = self.api.clone();
-        let tx = self.tx.clone();
-        runtime().spawn(async move {
-            let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
-            let _ = tx.send(AppEvent::InboxLoaded(r)).await;
-        });
     }
 
     fn inbox_action(&self, path: String, body: Value) {
@@ -260,478 +195,295 @@ impl Root {
             .unwrap_or_else(|| if s(item, "chat_id").is_empty() { "From zWork".into() } else { "From a conversation".into() })
     }
 
-    fn inbox_row(&self, item: &Value, last: bool, cx: &mut Context<Root>) -> AnyElement {
-        let p = self.palette;
-        let id = s(item, "id");
-        let asks_ok = inbox::asks_ok(item);
-        let (title, body) = if asks_ok {
-            let (title, detail) = inbox::step_plain(item);
-            let note = inbox::ok_note(item);
-            (title, detail.map(|d| crate::plain::keep_paths_whole(&d)).into_iter().chain((!note.is_empty()).then_some(note)).collect::<Vec<_>>().join("\n"))
-        } else {
-            (pick_str(item, &["title"]).unwrap_or_else(|| "Untitled".into()), pick_str(item, &["body"]).unwrap_or_default())
-        };
-        let kind = pick_str(item, &["kind"]).unwrap_or_default();
-        let read = item.get("read").and_then(Value::as_bool).unwrap_or(false);
-        let created = item.get("created_at").and_then(Value::as_i64).unwrap_or(0);
-        let done = item.get("done_at").map(|v| !v.is_null()).unwrap_or(false);
-        let base_source = self.inbox_source(item);
-        let exp_key = format!("inbox_{id}");
-        let expanded = ui_expanded(&exp_key);
-        let unread = !read && !done;
-        let asks = asks_ok && !done;
-        let strong = unread || asks;
-        let buttons = self.inbox_buttons(item, expanded, cx);
-        let is_error = kind == "error";
-        let (icon, icon_color) = match kind.as_str() {
-            "error" => (IconName::TriangleAlert, p.error),
-            "question" => (IconName::MessageCircleQuestionMark, p.info),
-            _ => (IconName::Sparkles, p.ink),
-        };
-        let exp_click = exp_key.clone();
-        let list_card_bg = p.paper_raised;
-        let row_hover = p.paper_raised.blend(p.overlay_hover);
+    /// Buttons under an open message.
+    fn inbox_buttons(&self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = &self.palette;
+        let (id, kind) = (s(item, "id"), s(item, "kind"));
+        let done = has(item, "done_at");
+        let pending = has(item, "pending_action") && !done;
+        let asks = asks_ok(item) && !done;
+        let skipped = asks && !pending;
+        let has_chat = !s(item, "chat_id").is_empty();
+        let mut row: Vec<AnyElement> = Vec::new();
 
-        hover_bg(format!("inbox_row_{id}"), list_card_bg, row_hover, cx, move |el, cx| {
-            // Left gutter: unread accent dot (upstream `bg-accent` 6px dot).
-            let dot = div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .w(px(6.))
-                .pt(px(12.))
-                .when(unread, |d| d.child(div().size(px(6.)).rounded_full().bg(p.accent)));
-
-            // 30px round icon: sunken circle with hairline; glyph carries the tone.
-            let badge_icon = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(30.))
-                .mt(px(1.))
-                .rounded_full()
-                .border_1()
-                .border_color(p.line)
-                .bg(p.paper_sunken)
-                .child(widgets::icon(icon, icon_color, 16.));
-
-            // Message body: title, source line, clamped text; click toggles expansion.
-            let mut clickable = div()
-                .id(SharedString::from(format!("inbox_head_{id}")))
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .cursor_pointer()
-                .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
-                    ui_toggle(&exp_click);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .font_weight(if strong { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                        .text_color(if strong { p.ink } else { p.ink_soft })
-                        .whitespace_normal()
-                        .child(title.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .w_full()
-                        .when(is_error, |d| {
-                            d.child(widgets::icon(IconName::TriangleAlert, p.error, 14.))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(p.ink_muted)
-                                        .child("Didn't finish,"),
-                                )
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(p.ink_muted)
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(base_source.clone()),
-                        ),
-                );
-            if !body.is_empty() {
-                if expanded {
-                    clickable = clickable.child(
-                        div().mt(px(8.)).max_w(px(620.)).child(fade_in(
-                            div()
-                                .text_size(px(13.))
-                                .line_height(px(21.))
-                                .text_color(p.ink_soft)
-                                .whitespace_normal()
-                                .child(body.clone()),
-                            format!("inbox_body_{id}"),
-                            180,
-                            4.0,
-                        )),
-                    );
-                } else {
-                    clickable = clickable.child(
-                        div()
-                            .mt(px(8.))
-                            .max_w(px(620.))
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .text_color(p.ink_soft)
-                            .line_clamp(2)
-                            .child(body.clone()),
-                    );
-                }
-            }
-
-            // Right cluster: quiet row actions + time + chevron.
-            let mut right = div().flex().flex_none().flex_row().items_center().gap(px(2.));
-            if !asks {
-                if done {
-                    let k = id.clone();
-                    right = right.child(row_icon_btn(
-                        format!("inbox_quick_undo_{id}"),
-                        IconName::Undo2,
-                        &p,
-                        cx,
-                        move |this, _w, _cx| {
-                            hover_reset(&format!("inbox_row_{k}"));
-                            this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": false }));
-                        },
-                    ));
-                } else {
-                    let k = id.clone();
-                    right = right.child(row_icon_btn(
-                        format!("inbox_quick_done_{id}"),
-                        IconName::Check,
-                        &p,
-                        cx,
-                        move |this, _w, _cx| {
-                            hover_reset(&format!("inbox_row_{k}"));
-                            this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": true }));
-                        },
-                    ));
-                }
-            }
-            right = right.child(
-                div()
-                    .ml(px(6.))
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(p.ink_muted)
-                    .whitespace_nowrap()
-                    .child(rel_time(created)),
-            );
-            right = right.child(widgets::icon(
-                if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
-                p.ink_faint,
-                14.,
-            ));
-
-            let mut col = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .child(div().flex().flex_row().items_start().gap(px(8.)).w_full().child(clickable).child(right));
-
-            col = col.children(buttons);
-
-            el.flex()
-                .flex_row()
-                .items_start()
-                .gap(px(12.))
-                .w_full()
-                .px(px(20.))
-                .py(px(16.))
-                .when(!last, |d| d.border_b_1().border_color(p.line_soft))
-                .child(dot)
-                .child(badge_icon)
-                .child(col)
-        })
+        if pending {
+            let busy = BUSY.with(|b| b.borrow().contains(&id));
+            let k = id.clone();
+            let label = if busy { "Approving…" } else { "Approve" };
+            row.push(button(format!("inbox_approve_{id}"), label, Kind::Primary).disabled(busy).on(p, window, cx, move |this, _w, cx| {
+                BUSY.with(|b| b.borrow_mut().insert(k.clone()));
+                this.inbox_action(format!("/api/inbox/{k}/approve"), json!({}));
+                cx.notify();
+            }));
+        }
+        if skipped && has_chat {
+            let it = item.clone();
+            row.push(button(format!("inbox_do_{id}"), "Do it in the chat", Kind::Primary).on(p, window, cx, move |this, w, cx| {
+                this.inbox_open_chat(&it, Some(go_ahead(&it)), w, cx);
+            }));
+        }
+        if asks {
+            let k = id.clone();
+            row.push(button(format!("inbox_skip_{id}"), "Don't do this", Kind::Secondary).on(p, window, cx, move |this, _w, cx| {
+                this.inbox_set_done(&k, true);
+                this.inbox_say(&k, Gone::Stopped, cx);
+            }));
+        }
+        let task_id = s(item, "task_id");
+        if kind == "error" && !task_id.is_empty() && !done {
+            let started = RERUN.with(|r| r.borrow().contains(&id));
+            let k = id.clone();
+            let label = if started { "Started again" } else { "Try again" };
+            row.push(button(format!("inbox_rerun_{id}"), label, Kind::Primary).disabled(started).on(p, window, cx, move |this, _w, cx| {
+                RERUN.with(|r| r.borrow_mut().insert(k.clone()));
+                this.inbox_mark_read(k.clone());
+                this.schedule_action(format!("/api/schedules/{task_id}/run"), "POST", None);
+                cx.notify();
+            }));
+        }
+        for path in item.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            let file = path.to_string();
+            row.push(button(format!("inbox_file_{id}_{path}"), file_label(path), Kind::Secondary).on(p, window, cx, move |this, _w, cx| {
+                this.open_file(&file, false, cx);
+            }));
+        }
+        if has_chat && !skipped {
+            let it = item.clone();
+            let look = if kind == "question" && !done { Kind::Primary } else { Kind::Secondary };
+            row.push(button(format!("inbox_chat_{id}"), chat_label(&kind), look).on(p, window, cx, move |this, w, cx| {
+                this.inbox_open_chat(&it, None, w, cx);
+            }));
+        }
+        row
     }
 
-    pub(crate) fn render_inbox(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// "…" of one message.
+    fn inbox_menu(&self, item: &Value, title: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = s(item, "id");
+        let done = has(item, "done_at");
+        let mut menu = Vec::new();
+        if !done && !is_read(item) {
+            let k = id.clone();
+            menu.push(page::menu_item("Mark as read", IconName::CheckCheck, move |this, _, _| this.inbox_mark_read(k.clone())));
+        }
+        if done {
+            let k = id.clone();
+            menu.push(page::menu_item("Move back to Inbox", IconName::Undo2, move |this, _, _| this.inbox_set_done(&k, false)));
+        } else if !asks_ok(item) {
+            let k = id.clone();
+            menu.push(page::menu_item("Move to Done", IconName::Check, move |this, _, cx| this.inbox_move_to_done(&k, cx)));
+        }
+        let k = id.clone();
+        menu.push(page::danger_item("Delete…", IconName::Trash, move |this, _, cx| {
+            let ids = vec![k.clone()];
+            let question = Confirm {
+                title: "Delete this message?".into(),
+                body: "It can't be brought back.".into(),
+                keep: "Keep it".into(),
+                confirm: "Delete".into(),
+                action: act(move |this, _, _| this.inbox_action("/api/inbox/delete".into(), json!({ "ids": ids }))),
+            };
+            this.ask(question, cx);
+        }));
+        page::row_menu(format!("inbox_more_{id}"), format!("More for {title}"), menu, &self.palette, window, cx)
+    }
+
+    fn inbox_move_to_done(&self, id: &str, cx: &mut Context<Self>) {
+        self.inbox_set_done(id, true);
+        self.inbox_say(id, Gone::Done, cx);
+    }
+
+    /// What an open message shows: the exact step for a request, else its text, then its buttons.
+    fn inbox_body(&self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let id = s(item, "id");
+        let text = if asks_ok(item) {
+            let note = ok_note(item);
+            let detail = step_plain(item).1.map(|d| crate::plain::keep_paths_whole(&d));
+            let text = detail.into_iter().chain((!note.is_empty()).then_some(note)).collect::<Vec<_>>().join("\n");
+            (!text.is_empty()).then(|| {
+                div()
+                    .w_full()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper)
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(div().max_w(px(620.)).text_size(px(13.)).line_height(px(20.)).text_color(p.ink).child(text))
+                    .into_any_element()
+            })
+        } else {
+            let body = s(item, "body");
+            (!body.trim().is_empty()).then(|| {
+                let words = crate::ui::markdown_view::render_markdown(&body, &p, &format!("inbox_text_{id}"), None, window, cx);
+                div().max_w(px(620.)).child(words).into_any_element()
+            })
+        };
+        let buttons = self.inbox_buttons(item, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .w_full()
+            .children(text)
+            .when(!buttons.is_empty(), |d| d.child(div().flex().flex_wrap().gap(px(8.)).children(buttons)))
+            .into_any_element()
+    }
+
+    fn inbox_row(&self, item: &Value, gone: Option<Gone>, open_first: Option<&str>, window: &mut Window, cx: &mut Context<Root>) -> page::Row {
+        let p = self.palette;
+        let id = s(item, "id");
+        let asks = asks_ok(item);
+        let title = if asks { step_plain(item).0 } else { pick_str(item, &["title"]).unwrap_or_else(|| "Untitled".into()) };
+        let row = page::list_row(format!("inbox_{id}"), title.clone());
+        if let Some(gone) = gone {
+            let text = match gone {
+                Gone::Approved => "Approved. zWork is carrying on.",
+                Gone::Stopped => "Stopped.",
+                Gone::Done => "Moved to Done.",
+            };
+            if gone == Gone::Approved {
+                let said = div().flex().items_center().w_full().min_h(px(52.)).px(px(12.)).text_size(px(13.)).text_color(p.ink_soft).child(text);
+                return row.instead(said.into_any_element());
+            }
+            return row.instead(page::undo_row(format!("inbox_undo_{id}"), text, &p, window, cx, move |this, _, cx| {
+                GONE.with(|g| g.borrow_mut().remove(&id));
+                this.inbox_set_done(&id, false);
+                cx.notify();
+            }));
+        }
+        let done = has(item, "done_at");
+        let unread = !done && !is_read(item);
+        let created = item.get("created_at").and_then(Value::as_i64).unwrap_or(0);
+        let day = day_word(created);
+        let when = if day == "today" { time_of_ms(created) } else { day };
+        let key = format!("inbox_{id}");
+        let open = ui_opened(&key).unwrap_or(open_first == Some(&id));
+        let body = open.then(|| self.inbox_body(item, window, cx));
+        let k = id.clone();
+        let mut row = row.strong(unread || (asks && !done)).body(body).open(move |this, _, cx| {
+            ui_set_expanded(&key, !open);
+            if unread && !open {
+                this.inbox_mark_read(k.clone());
+            }
+            cx.notify();
+        });
+        row = if asks {
+            let source = self.inbox_source(item);
+            let from = if source.starts_with("From ") { "" } else { "From " };
+            row.second(format!("{from}{source}, {when}"))
+        } else {
+            row.second(self.inbox_source(item)).trailing(page::row_note(&p, capital(&when)))
+        };
+        if s(item, "kind") == "error" {
+            row = row.problem("Didn't finish.");
+        }
+        if !asks && !done {
+            let mark = div().id(SharedString::from(format!("inbox_new_{id}"))).flex_none().size(px(7.)).rounded_full();
+            let mark = if unread { mark.role(Role::Image).aria_label("Unread").bg(p.ink) } else { mark };
+            row = row.leading(mark.into_any_element());
+            let k = id.clone();
+            row = row.trailing(page::icon_button(format!("inbox_done_{id}"), IconName::Check, "Move to Done", &p, window, cx, move |this, _, cx| {
+                this.inbox_move_to_done(&k, cx)
+            }));
+        }
+        row.trailing(self.inbox_menu(item, &title, window, cx))
+    }
+
+    pub(crate) fn render_inbox(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let items = self.inbox.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-        let unread = self.inbox.get("unread_count").and_then(Value::as_u64).unwrap_or(0);
         let tab = ui_inbox_tab();
-
-        let open_items: Vec<&Value> = items
-            .iter()
-            .filter(|i| i.get("done_at").map(|v| v.is_null()).unwrap_or(true))
-            .collect();
-        let done_items: Vec<&Value> = items
-            .iter()
-            .filter(|i| i.get("done_at").map(|v| !v.is_null()).unwrap_or(false))
-            .collect();
-        let needs_ok: Vec<&Value> = open_items
-            .iter()
-            .copied()
-            .filter(|i| inbox::asks_ok(i))
-            .collect();
-        let waiting_count = needs_ok.len();
-        let unread_open = open_items
-            .iter()
-            .filter(|i| !i.get("read").and_then(Value::as_bool).unwrap_or(false))
-            .count();
-
-        let subtitle = if tab == 1 {
-            "What you've handled. Move a message back if it needs another look.".to_string()
-        } else if waiting_count > 0 {
-            if waiting_count == 1 {
-                "One step is waiting for your OK.".to_string()
-            } else {
-                format!("{waiting_count} steps are waiting for your OK.")
-            }
-        } else if unread_open > 0 || unread > 0 {
-            let n = unread_open.max(unread as usize);
-            format!("{n} new {} from zWork.", if n == 1 { "message" } else { "messages" })
-        } else {
-            "What zWork has to tell you: results from scheduled tasks and steps that need your OK.".to_string()
+        let gone = |i: &Value| GONE.with(|g| g.borrow().get(&s(i, "id")).filter(|(_, at)| at.elapsed() < SAY_FOR).map(|(what, _)| *what));
+        let (done, open): (Vec<&Value>, Vec<&Value>) = items.iter().partition(|i| has(i, "done_at"));
+        let first = opens_itself(&items, |id| ui_opened(&format!("inbox_{id}")).is_some());
+        let mut list = |rows: Vec<&Value>, window: &mut Window, cx: &mut Context<Self>| {
+            let rows = rows.into_iter().map(|i| self.inbox_row(i, gone(i).filter(|_| tab == 0), first.as_deref(), window, cx)).collect();
+            page::list_group(rows, &p, window, cx)
         };
 
-        // Header actions: Mark all read (when unread) + Clear inbox / Clear done
-        // (two-step confirm, upstream `useConfirm` stand-in).
-        let clear_targets: Vec<String> = if tab == 1 {
-            done_items.iter().map(|i| s(i, "id")).filter(|x| !x.is_empty()).collect()
-        } else {
-            open_items.iter().map(|i| s(i, "id")).filter(|x| !x.is_empty()).collect()
-        };
-        let show_mark_all = tab == 0 && (unread > 0 || unread_open > 0) && !open_items.is_empty();
-        let clear_label = if tab == 1 { "Clear done" } else { "Clear inbox" };
-        let actions: Option<AnyElement> = if show_mark_all || !clear_targets.is_empty() {
-            let mut row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.));
-            if show_mark_all {
-                row = row.child(vbtn(
-                    "inbox_all_read",
-                    Some(IconName::CheckCheck),
-                    "Mark all read",
-                    VBtn::Secondary,
-                    false,
-                    &p,
-                    cx,
-                    |this, _w, _cx| {
-                        clear_hover_state();
-                        this.inbox_action("/api/inbox/all-read".into(), json!({}));
-                    },
-                ));
-            }
-            if !clear_targets.is_empty() {
-                if ui_expanded("inbox_clear_confirm") {
-                    row = row.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(p.ink_muted)
-                            .child(format!("Clear {} messages?", clear_targets.len())),
-                    );
-                    let ids = clear_targets.clone();
-                    row = row.child(vbtn(
-                        "inbox_clear_yes",
-                        None,
-                        clear_label,
-                        VBtn::Danger,
-                        false,
-                        &p,
-                        cx,
-                        move |this, _w, cx| {
-                            ui_set_expanded("inbox_clear_confirm", false);
-                            clear_hover_state();
-                            this.inbox_action("/api/inbox/delete".into(), json!({ "ids": ids.clone() }));
-                            cx.notify();
-                        },
-                    ));
-                    row = row.child(vbtn(
-                        "inbox_clear_cancel",
-                        None,
-                        "Cancel",
-                        VBtn::Ghost,
-                        false,
-                        &p,
-                        cx,
-                        |_this, _w, cx| {
-                            ui_set_expanded("inbox_clear_confirm", false);
-                            cx.notify();
-                        },
-                    ));
-                } else {
-                    row = row.child(vbtn(
-                        "inbox_clear",
-                        Some(IconName::Trash),
-                        clear_label,
-                        VBtn::Danger,
-                        false,
-                        &p,
-                        cx,
-                        |_this, _w, cx| {
-                            ui_set_expanded("inbox_clear_confirm", true);
-                            cx.notify();
-                        },
-                    ));
-                }
-            }
-            Some(row.into_any_element())
-        } else {
-            None
-        };
-
-        let toolbar = if !items.is_empty() {
-            Some(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .w_full()
-                    .child(segmented(
-                        "inbox_tab",
-                        &[
-                            (0u8, "Inbox", Some(open_items.len())),
-                            (1u8, "Done", Some(done_items.len())),
-                        ],
-                        &tab,
-                        &p,
-                        cx,
-                        |_this, v, _w, cx| {
-                            ui_set_inbox_tab(v);
-                            cx.notify();
-                        },
-                    ))
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
-
-        let mut content = div().flex().flex_col().w_full().gap(px(24.));
-
+        let mut content = div().flex().flex_col().w_full().gap(px(32.));
+        if !items.is_empty() {
+            let tabs = [(0u8, "Inbox", Some(open.len())), (1u8, "Done", Some(done.len()))];
+            content = content.child(div().flex().child(segmented("inbox_tab", &tabs, &tab, &p, cx, |_this, v, _w, cx| {
+                ui_set_inbox_tab(v);
+                cx.notify();
+            })));
+        }
         if items.is_empty() {
-            let empty = if self.inbox_loaded {
-                self.empty_state(
-                    IconName::Inbox,
-                    "Nothing new",
-                    "When a scheduled task finishes, or zWork needs a decision from you, it writes to you here.",
-                    Some(widgets::button(
-                        "inbox_empty_schedule",
-                        "Schedule a task",
-                        BtnKind::Secondary,
-                        &p,
-                        false,
-                        cx,
-                        |this, window, cx| {
-                            clear_hover_state();
-                            this.open_view(View::Scheduled, window, cx);
-                        },
-                    )),
-                )
+            content = content.child(if self.inbox_failed {
+                page::error_note("inbox_retry", "zWork couldn't load your inbox.", &p, window, cx, |this, _, cx| this.spawn_load_view(View::Inbox, cx))
+            } else if !self.inbox_loaded {
+                page::loading_row("inbox_loading", "Loading your inbox…", &p)
             } else {
-                self.empty_state(IconName::Inbox, "Loading inbox…", "Checking what zWork has for you.", None)
-            };
-            content = content.child(empty);
+                let go = button("inbox_empty_schedule", "Schedule a task", Kind::Secondary).on(&p, window, cx, |this, window, cx| {
+                    this.open_view(View::Scheduled, window, cx);
+                    this.open_schedule_form(None, window, cx);
+                });
+                page::empty_state(&p, "Nothing here yet", "When a scheduled task finishes, its result arrives here.", Some(go))
+            });
         } else if tab == 1 {
-            if done_items.is_empty() {
-                content = content.child(self.empty_state(
-                    IconName::Check,
-                    "Nothing done yet",
-                    "A message moves here once you approve it, turn it down, open its conversation or mark it done.",
-                    None,
-                ));
+            content = content.child(if done.is_empty() {
+                page::empty_state(&p, "Nothing done yet", "Messages you have dealt with move here.", None)
             } else {
-                let total = done_items.len();
-                let rows: Vec<AnyElement> = done_items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, it)| self.inbox_row(it, i + 1 == total, cx))
-                    .collect();
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .w_full()
-                        .child(section_heading(&p, "Done", Some(total), None))
-                        .child(self.today_list_card(rows)),
-                );
-            }
+                list(done.clone(), window, cx)
+            });
         } else {
-            let rest: Vec<&Value> = open_items
-                .iter()
-                .copied()
-                .filter(|i| !inbox::asks_ok(i))
-                .collect();
-            if open_items.is_empty() {
-                content = content.child(self.empty_state(
-                    IconName::CheckCheck,
-                    "All caught up",
-                    "Everything zWork sent you is handled. It stays under Done if you need it again.",
-                    None,
-                ));
-            } else {
-                if !needs_ok.is_empty() {
-                    let total = needs_ok.len();
-                    let rows: Vec<AnyElement> = needs_ok
-                        .iter()
-                        .enumerate()
-                        .map(|(i, it)| self.inbox_row(it, i + 1 == total, cx))
-                        .collect();
-                    content = content.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .w_full()
-                            .child(section_heading(
-                                &p,
-                                "Needs your OK",
-                                None,
-                                Some("zWork stopped before these steps because nobody was there to say yes."),
-                            ))
-                            .child(self.today_list_card(rows)),
-                    );
-                }
-                let today: Vec<&Value> = rest.iter().copied().filter(|i| is_today_ms(i.get("created_at").and_then(Value::as_i64).unwrap_or(0))).collect();
-                let earlier: Vec<&Value> = rest.iter().copied().filter(|i| !is_today_ms(i.get("created_at").and_then(Value::as_i64).unwrap_or(0))).collect();
-                for (label, group) in [("Today", today), ("Earlier", earlier)] {
-                    if group.is_empty() {
-                        continue;
-                    }
-                    let total = group.len();
-                    let rows: Vec<AnyElement> = group
-                        .iter()
-                        .enumerate()
-                        .map(|(i, it)| self.inbox_row(it, i + 1 == total, cx))
-                        .collect();
-                    content = content.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .w_full()
-                            .child(section_heading(&p, label, Some(total), None))
-                            .child(self.today_list_card(rows)),
-                    );
+            // A message that was just dealt with keeps its place for a moment.
+            let request = |i: &Value| match gone(i) {
+                Some(what) => what != Gone::Done,
+                None => asks_ok(i),
+            };
+            let shown: Vec<&Value> = items.iter().filter(|i| !has(i, "done_at") || gone(i).is_some()).collect();
+            let (asks, rest): (Vec<&Value>, Vec<&Value>) = shown.iter().partition(|i| request(i));
+            let (today, earlier): (Vec<&Value>, Vec<&Value>) = rest.into_iter().partition(|i| is_today_ms(i.get("created_at").and_then(Value::as_i64).unwrap_or(0)));
+            if shown.is_empty() {
+                content = content.child(page::empty_state(&p, "All caught up", "What you have dealt with stays under Done.", None));
+            }
+            let count = |rows: &[&Value]| Some(rows.iter().filter(|i| gone(i).is_none()).count());
+            if !asks.is_empty() {
+                let why = "zWork stops here and waits, because nobody was there to say yes.";
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(div().mt(px(-4.)).text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(why))
+                    .child(list(asks.clone(), window, cx));
+                content = content.child(page::section(&p, "Needs your OK", count(&asks), None, body));
+            }
+            for (label, group) in [("Today", today), ("Earlier", earlier)] {
+                if !group.is_empty() {
+                    content = content.child(page::section(&p, label, count(&group), None, list(group.clone(), window, cx)));
                 }
             }
         }
 
-        self.page_shell_full("inbox_scroll", "Inbox", &subtitle, actions, toolbar, content.into_any_element())
+        let mut shell = page::page_shell("inbox_scroll", "Inbox", "Results from scheduled tasks, and steps that need your OK.");
+        if tab == 0 && open.iter().any(|i| !is_read(i)) {
+            shell = shell.action(button("inbox_all_read", "Mark all read", Kind::Secondary).on(&p, window, cx, |this, _w, _cx| {
+                this.inbox_action("/api/inbox/all-read".into(), json!({}));
+            }));
+        }
+        let ids: Vec<String> = if tab == 1 { &done } else { &open }.iter().map(|i| s(i, "id")).filter(|x| !x.is_empty()).collect();
+        let waiting = tab == 0 && open.iter().any(|i| asks_ok(i));
+        if !ids.is_empty() {
+            let (label, word) = if tab == 1 { ("Clear done…", "Clear done") } else { ("Clear inbox…", "Clear inbox") };
+            let clear = page::danger_item(label, IconName::Trash, move |this, _, cx| {
+                let ids = ids.clone();
+                let n = ids.len();
+                let question = Confirm {
+                    title: format!("Clear {n} {}?", if n == 1 { "message" } else { "messages" }).into(),
+                    body: if waiting { "They are deleted for good, also the ones that wait for your OK." } else { "They are deleted for good." }.into(),
+                    keep: "Keep them".into(),
+                    confirm: word.into(),
+                    action: act(move |this, _, _| this.inbox_action("/api/inbox/delete".into(), json!({ "ids": ids }))),
+                };
+                this.ask(question, cx);
+            });
+            shell = shell.action(page::row_menu("inbox_more", "More for the Inbox", vec![clear], &p, window, cx));
+        }
+        shell.body(self, content, window, cx)
     }
 }
 
@@ -760,6 +512,15 @@ mod tests {
         // A command can hold ** itself.
         let glob = json!({ "kind": "flag", "title": "Needs your OK: x", "body": "A scheduled job stopped:\n\n**rm -r a/**/b**" });
         assert_eq!(step_of(&glob), "rm -r a/**/b");
+    }
+
+    #[test]
+    fn only_the_first_request_opens_itself_and_never_after_an_answer() {
+        let items = [json!({ "id": "a", "kind": "summary" }), json!({ "id": "b", "pending_action": {} }), json!({ "id": "c", "pending_action": {} })];
+        assert_eq!(opens_itself(&items, |_| false).as_deref(), Some("b"));
+        assert_eq!(opens_itself(&items, |id| id == "b"), None);
+        let handled = [json!({ "id": "b", "pending_action": {}, "done_at": 1 })];
+        assert_eq!(opens_itself(&handled, |_| false), None);
     }
 
     #[test]

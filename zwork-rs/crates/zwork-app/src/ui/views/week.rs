@@ -137,11 +137,11 @@ fn week_items<Z: TimeZone>(tz: &Z, tasks: &[Value], events: &[Value], week: Naiv
     out
 }
 
-fn enabled(t: &Value) -> bool {
+pub(super) fn enabled(t: &Value) -> bool {
     t.get("enabled").and_then(Value::as_bool).unwrap_or(true)
 }
 
-fn by_email(t: &Value) -> bool {
+pub(super) fn by_email(t: &Value) -> bool {
     s(t, "trigger_type") == "email"
 }
 
@@ -340,25 +340,22 @@ impl Root {
         })
     }
 
-    pub(super) fn render_week(&self, page_max: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_week(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
         let (saved, failed, offset) = with(|s| (s.events.clone(), s.failed, s.offset));
         if !(self.schedules_loaded && (saved.is_some() || failed)) {
-            return div().py(px(24.)).text_size(px(13.)).text_color(p.ink_muted).child("Loading your week…").into_any_element();
+            return page::loading_row("week_loading", "Loading your week…", &p);
         }
         let mut events = saved.unwrap_or_default();
         events.extend(google_events(&self.today));
         if !failed && events.is_empty() && !tasks.iter().any(on_the_clock) {
-            return self.empty_state(
-                IconName::CalendarDays,
-                "Nothing on your calendar yet",
-                "Ask zWork in a chat, like “every Monday at 9, list my unpaid invoices”, or press New task. It shows up here on the days it runs.",
-                Some(vbtn("week_empty_chat", None, "Start a chat", VBtn::Secondary, false, &p, cx, |this, window, cx| {
-                    this.new_chat(cx);
-                    this.open_view(View::Chat, window, cx);
-                })),
-            );
+            let chat = page::button("week_empty_chat", "Start a chat", page::Kind::Secondary).on(&p, window, cx, |this, window, cx| {
+                this.new_chat(cx);
+                this.open_view(View::Chat, window, cx);
+            });
+            let how = "Ask zWork in a chat, like “every Monday at 9, list my unpaid invoices”, or press New task. It shows up here on the days it runs.";
+            return page::empty_state(&p, "Nothing on your calendar yet", how, Some(chat));
         }
 
         let now = Local::now();
@@ -379,7 +376,7 @@ impl Root {
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(6.));
         let this_week = start_of_week(today);
         let prompt = plan_prompt(&week_items(&Local, &tasks, &events, this_week, now.timestamp_millis()), this_week);
-        buttons = buttons.child(vbtn("week_plan", Some(IconName::CalendarRange), "Plan my week", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
+        buttons = buttons.child(page::button("week_plan", "Plan my week", page::Kind::Secondary).on(&p, window, cx, move |this, window, cx| {
             this.ask_in_new_chat(&prompt, window, cx);
         }));
         let toolbar = div()
@@ -391,12 +388,12 @@ impl Root {
             .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(range_label(week)))
             .child(
                 buttons
-                    .child(vbtn("week_today", None, "Today", VBtn::Secondary, offset == 0, &p, cx, move_to(None)))
-                    .child(square_icon_btn("week_prev", IconName::ChevronLeft, &p, cx, move_to(Some(-1))))
-                    .child(square_icon_btn("week_next", IconName::ChevronRight, &p, cx, move_to(Some(1)))),
+                    .child(page::button("week_today", "This week", page::Kind::Secondary).disabled(offset == 0).on(&p, window, cx, move_to(None)))
+                    .child(page::icon_button("week_prev", IconName::ChevronLeft, "Previous week", &p, window, cx, move_to(Some(-1))))
+                    .child(page::icon_button("week_next", IconName::ChevronRight, "Next week", &p, window, cx, move_to(Some(1)))),
             );
 
-        let wide = self.page_width(page_max, window) >= GRID_MIN_WIDTH;
+        let wide = self.page_width(page::PAGE_W + 48., window) >= GRID_MIN_WIDTH;
         let mut grid = div().flex().w_full().rounded(px(16.)).border_1().border_color(p.line).bg(p.paper).overflow_hidden().when(!wide, |d| d.flex_col());
         for (i, items) in days.iter().enumerate() {
             let day = add_days(week, i as i64);

@@ -142,7 +142,7 @@ pub enum AppEvent {
     /// Rename/instructions saved (Ok) or the project removed; closes the dialog.
     ProjectSaved(Result<String, String>),
     ProjectContextLoaded { id: String, content: String },
-    ScheduleSaved(Result<String, String>),
+    ScheduleSaved(Result<(), String>),
     MotesLoaded(Result<Value, String>),
     /// Background poll of `/api/motes` (keeps the working indicator and the
     /// job activity/updates fresh without disturbing any open form).
@@ -462,6 +462,8 @@ pub struct Root {
     voice_recorder: Option<crate::dictation::Recorder>,
     /// Composer text waiting to be applied in `Render::render` (which has a Window).
     pub pending_composer_set: Option<String>,
+    /// What a chat was just started with: Home's box still holds it, and lets go of it now.
+    pub home_ask_arrived: Option<String>,
     /// The open chat just finished loading: put the cursor back in its message box.
     pub pending_composer_focus: bool,
     composer_voice_task: Option<Task<()>>,
@@ -522,6 +524,8 @@ pub struct Root {
     pub today_failed: bool,
     pub home_ask_input: Entity<InputState>,
     pub inbox_loaded: bool,
+    pub inbox_failed: bool,
+    pub schedules_failed: bool,
     pub schedules_loaded: bool,
     pub notes_loaded: bool,
     pub projects_loaded: bool,
@@ -941,6 +945,7 @@ impl Root {
             voice_seq: 0,
             voice_recorder: None,
             pending_composer_set: None,
+            home_ask_arrived: None,
             pending_composer_focus: false,
             composer_voice_task: None,
             globe_linger: None,
@@ -980,6 +985,8 @@ impl Root {
             today_failed: false,
             home_ask_input,
             inbox_loaded: false,
+            inbox_failed: false,
+            schedules_failed: false,
             schedules_loaded: false,
             notes_loaded: false,
             projects_loaded: false,
@@ -1574,6 +1581,7 @@ impl Root {
                     let title = s(&event, "title");
                     if !new_id.is_empty() && !new_id.starts_with("tmp_") {
                         self.rekey_chat(&key, &new_id, &title, cx);
+                        self.home_ask_arrived = self.chats.get(&new_id).and_then(|c| c.last_send.clone()).map(|(text, _)| text);
                         if self.stop_wanted.remove(&key) {
                             if let Some(handle) = self.stream_tasks.remove(&new_id) {
                                 handle.abort();
@@ -1836,27 +1844,23 @@ impl Root {
             }
             AppEvent::InboxLoaded(r) => {
                 self.inbox_loaded = true;
-                crate::ui::views::inbox::loaded();
-                match r {
-                    Ok(v) => self.inbox = v,
-                    Err(e) => self.toast(format!("Inbox: {e}")),
+                // The page says so itself, and keeps what it already had.
+                self.inbox_failed = r.is_err();
+                if let Ok(v) = r {
+                    self.inbox = v;
                 }
+                self.inbox_arrived(cx);
             }
             AppEvent::SchedulesLoaded(r) => {
                 self.schedules_loaded = true;
-                match r {
-                    Ok(v) => self.schedules = v,
-                    Err(e) => self.toast(format!("Scheduled: {e}")),
+                self.schedules_failed = r.is_err();
+                if let Ok(v) = r {
+                    self.schedules = v;
                 }
             }
             AppEvent::ScheduleSaved(r) => {
                 match r {
-                    Ok(msg) => {
-                        self.sched_form = None;
-                        if !msg.is_empty() {
-                            self.toast(msg);
-                        }
-                    }
+                    Ok(()) => self.sched_form = None,
                     Err(e) => {
                         if let Some(f) = self.sched_form.as_mut() {
                             f.busy = false;
@@ -4390,15 +4394,19 @@ impl Root {
     }
 
     /// Starts a new chat with `text`. What was typed or attached in the message box waits there.
-    pub(crate) fn ask_now(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// False when it could not be sent at all; `text` is the caller's to keep then.
+    pub(crate) fn ask_now(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let draft = self.composer_text(cx);
         let files = std::mem::take(&mut self.attachments);
         self.new_chat(cx);
         self.open_view(View::Chat, window, cx);
         self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
         self.send_message(window, cx);
+        // Sending empties the box; a refusal leaves the text in it.
+        let sent = self.composer_text(cx).is_empty();
         self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
         self.attachments = files;
+        sent
     }
 
     /// Home's day; quietly, because the page itself says when it fails.

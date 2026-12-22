@@ -57,6 +57,13 @@ impl Render for Root {
         if std::mem::take(&mut self.pending_composer_focus) {
             self.focus_composer(window, cx);
         }
+        if let Some(asked) = self.home_ask_arrived.take() {
+            self.home_ask_input.update(cx, |i, cx| {
+                if i.value().trim() == asked {
+                    i.set_value("", window, cx);
+                }
+            });
+        }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
             // Writing goes on after the text. Placing the cursor also focuses the box,
@@ -524,9 +531,7 @@ impl Root {
         if self.project_modal_open {
             layer = layer.child(self.render_new_project_modal(pane_left, seam, window, cx));
         }
-        if self.sched_form.is_some() {
-            layer = layer.child(self.render_schedule_modal(pane_left, seam, window, cx));
-        }
+        layer = layer.children(self.render_schedule_modal(window, cx));
 
         if self.shortcuts_open {
             layer = layer.child(self.render_shortcuts_modal(window, cx));

@@ -14,7 +14,7 @@ pub(super) fn schedule_summary(t: &Value) -> String {
         }
         return format!("Every {m} minutes");
     }
-    if let Some(time) = t.get("daily_time").and_then(Value::as_str) {
+    if let Some(time) = t.get("daily_time").and_then(Value::as_str).map(crate::clock::clock_text) {
         let days = t.get("daily_weekdays").and_then(Value::as_array).map(|a| a.len()).unwrap_or(7);
         if days >= 7 {
             return format!("Every day at {time}");
@@ -59,35 +59,7 @@ pub(super) fn how_often(t: &Value) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn says_how_often_in_words() {
-        let on = |days: &[u64]| how_often(&json!({ "daily_time": "09:00", "daily_weekdays": days, "interval_minutes": null }));
-        assert_eq!(on(&[]), "Every day");
-        assert_eq!(on(&[0, 1, 2, 3, 4, 5, 6]), "Every day");
-        assert_eq!(on(&[5, 4, 3, 2, 1]), "Every weekday");
-        assert_eq!(on(&[0, 6]), "Weekends");
-        assert_eq!(on(&[5]), "Fridays");
-        assert_eq!(on(&[3, 1]), "Mon, Wed");
-        assert_eq!(how_often(&json!({ "interval_minutes": 360 })), "Every 6 hours");
-    }
-}
-
 impl Root {
-    #[allow(dead_code)]
-    fn refresh_schedules(&self) {
-        let api = self.api.clone();
-        let tx = self.tx.clone();
-        runtime().spawn(async move {
-            let r = api.list_schedules().await.map_err(|e| api_error_text(&e));
-            let _ = tx.send(AppEvent::SchedulesLoaded(r)).await;
-        });
-    }
-
     /// Opens the New / Edit scheduled task dialog; `task` None = a blank new one.
     pub fn open_schedule_form(&mut self, task: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         let t = task.cloned().unwrap_or_else(|| json!({}));
@@ -104,10 +76,7 @@ impl Root {
             timing: timing.clone(),
         });
         self.schedule_title_input.update(cx, |st, cx| st.set_value(title, window, cx));
-        self.schedule_prompt_input.update(cx, |st, cx| {
-            st.set_value(prompt, window, cx);
-            st.focus(window, cx);
-        });
+        self.schedule_prompt_input.update(cx, |st, cx| st.set_value(prompt, window, cx));
         self.schedule_interval_input.update(cx, |st, cx| st.set_value(timing.amount, window, cx));
         self.schedule_time_input.update(cx, |st, cx| st.set_value(timing.time, window, cx));
         cx.notify();
@@ -159,7 +128,7 @@ impl Root {
             let r = match res {
                 Ok(v) => match v.get("error").and_then(Value::as_str) {
                     Some(e) => Err(e.to_string()),
-                    None => Ok(if edit_id.is_some() { "Changes saved".to_string() } else { "Scheduled".to_string() }),
+                    None => Ok(()),
                 },
                 Err(e) => Err(api_error_text(&e)),
             };
@@ -172,222 +141,116 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn render_schedule_modal(
-        &self,
-        pane_left: f32,
-        seam: f32,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(crate) fn render_schedule_modal(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use schedule::Repeat;
         let p = self.palette;
-        let Some(form) = self.sched_form.clone() else { return div().into_any_element() };
+        let form = self.sched_form.clone()?;
         let editing = form.edit_id.is_some();
         let mut timing = form.timing.clone();
         timing.amount = self.schedule_interval_input.read(cx).value().trim().to_string();
         timing.time = self.schedule_time_input.read(cx).value().trim().to_string();
-        let can_save = !form.busy && !self.schedule_prompt_input.read(cx).value().trim().is_empty();
-        let label = |text: &'static str| -> Div {
-            div().text_size(px(12.5)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(text)
-        };
-        let shell = || {
-            div().w_full().rounded(px(9.)).border_1().border_color(p.line).bg(p.paper).overflow_hidden()
-        };
+        let prompt = self.schedule_prompt_input.read(cx).value().trim().to_string();
+        let gap = |d: Div| d.flex().flex_wrap().items_center().gap(px(8.));
+        let word = |text: &'static str| div().text_size(px(13.)).text_color(p.ink).child(text);
 
-        let mut body = div().flex().flex_col().gap(px(14.)).w_full().px(px(20.)).pt(px(16.)).pb(px(4.));
-        body = body
-            .child(div().flex().flex_col().gap(px(7.)).child(label("Task name")).child(
-                shell().h(px(38.)).flex().items_center().child(
-                    gpui_kit::component::input::Input::new(&self.schedule_title_input)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .cleanable(false)
-                        .h(px(36.)),
-                ),
-            ))
-            .child(
-                div().flex().flex_col().gap(px(7.)).child(label("What should zWork do?")).child(
-                    shell().child(
-                        gpui_kit::component::input::Textarea::new(&self.schedule_prompt_input)
-                            .appearance(false)
-                            .bordered(false)
-                            .h(px(96.)),
-                    ),
-                ).child(
-                    div().text_size(px(11.5)).text_color(p.ink_faint).child("Each run starts fresh, so say everything it needs to know."),
-                ),
-            );
+        let what = page::text_area(&self.schedule_prompt_input, 96., &p, window, cx);
+        let name = page::text_field(&self.schedule_title_input, &p, window, cx);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .w_full()
+            .child(page::labelled(&p, "What should zWork do?", what, Some(page::hint(&p, "Each run starts fresh, so say everything it needs to know."))))
+            .child(page::labelled(&p, "Name", name, Some(page::hint(&p, "Leave empty and zWork picks one."))));
 
         if form.email {
-            body = body.child(
-                div().text_size(px(12.5)).text_color(p.ink_muted).child("This task runs when matching mail arrives. Only its text and switches can be changed here."),
-            );
+            body = body.child(page::hint(&p, "This task runs when matching mail arrives. Only its text and switches can be changed here."));
         } else {
-            let mut when = div().flex().flex_col().gap(px(10.)).w_full().child(label("Repeat")).child(segmented(
-                "sched_repeat",
-                &[
-                    (Repeat::Daily, "Every day", None),
-                    (Repeat::Weekdays, "Weekdays", None),
-                    (Repeat::Days, "Some days", None),
-                    (Repeat::Interval, "Every few hours", None),
-                ],
-                &timing.repeat,
-                &p,
-                cx,
-                |this, v, _w, cx| {
-                    if let Some(f) = this.sched_form.as_mut() {
-                        f.timing.repeat = v;
-                    }
-                    cx.notify();
-                },
-            ));
+            let repeat = [
+                (Repeat::Daily, "Every day", None),
+                (Repeat::Weekdays, "Weekdays", None),
+                (Repeat::Days, "Some days", None),
+                (Repeat::Interval, "Every few hours", None),
+            ];
+            let mut when = div().flex().flex_col().items_start().gap(px(10.)).child(segmented("sched_repeat", &repeat, &timing.repeat, &p, cx, |this, v, _w, cx| {
+                if let Some(f) = this.sched_form.as_mut() {
+                    f.timing.repeat = v;
+                }
+                cx.notify();
+            }));
             if timing.repeat == Repeat::Days {
-                let mut days = div().flex().flex_row().flex_wrap().gap(px(4.));
+                let mut days = gap(div());
                 for (i, name) in schedule::DAY_NAMES.iter().enumerate() {
                     let on = timing.days[i];
-                    days = days.child(
-                        div()
-                            .id(SharedString::from(format!("sched_day_{i}")))
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded_full()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .when(on, |d| d.bg(p.ink).text_color(p.paper))
-                            .when(!on, |d| d.text_color(p.ink_muted).hover(move |s| s.bg(p.overlay_hover).text_color(p.ink)))
-                            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                                if let Some(f) = this.sched_form.as_mut() {
-                                    f.timing.days[i] = !f.timing.days[i];
-                                }
-                                cx.notify();
-                            }))
-                            .child(*name),
-                    );
+                    let kind = if on { page::Kind::Primary } else { page::Kind::Secondary };
+                    days = days.child(page::button(format!("sched_day_{i}"), *name, kind).small().pressed(on).on(&p, window, cx, move |this, _w, cx| {
+                        if let Some(f) = this.sched_form.as_mut() {
+                            f.timing.days[i] = !f.timing.days[i];
+                        }
+                        cx.notify();
+                    }));
                 }
                 when = when.child(days);
             }
             let line = if timing.repeat == Repeat::Interval {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().text_size(px(13.)).text_color(p.ink).child("Every"))
-                    .child(shell().w(px(84.)).h(px(36.)).child(
-                        gpui_kit::component::input::Input::new(&self.schedule_interval_input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .cleanable(false)
-                            .h(px(34.)),
-                    ))
-                    .child(segmented(
-                        "sched_unit",
-                        &[(false, "minutes", None), (true, "hours", None)],
-                        &timing.hours,
-                        &p,
-                        cx,
-                        |this, v, _w, cx| {
-                            if let Some(f) = this.sched_form.as_mut() {
-                                f.timing.hours = v;
-                            }
-                            cx.notify();
-                        },
-                    ))
+                gap(div())
+                    .child(word("Every"))
+                    .child(div().w(px(84.)).child(page::text_field(&self.schedule_interval_input, &p, window, cx)))
+                    .child(segmented("sched_unit", &[(false, "minutes", None), (true, "hours", None)], &timing.hours, &p, cx, |this, v, _w, cx| {
+                        if let Some(f) = this.sched_form.as_mut() {
+                            f.timing.hours = v;
+                        }
+                        cx.notify();
+                    }))
             } else {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().text_size(px(13.)).text_color(p.ink).child("At"))
-                    .child(shell().w(px(84.)).h(px(36.)).child(
-                        gpui_kit::component::input::Input::new(&self.schedule_time_input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false)
-                            .cleanable(false)
-                            .h(px(34.)),
-                    ))
-                    .child(div().text_size(px(11.5)).text_color(p.ink_faint).child("24-hour clock, like 09:00 or 14:30"))
+                gap(div())
+                    .child(word("At"))
+                    .child(div().w(px(84.)).child(page::text_field(&self.schedule_time_input, &p, window, cx)))
+                    .child(page::hint(&p, "24-hour clock, like 09:00 or 14:30"))
             };
-            body = body.child(when.child(line));
+            body = body.child(page::labelled(&p, "When", when.child(line), None));
         }
 
-        let switch_row = |text: &'static str, on: bool, key: &'static str, cx: &mut Context<Root>, f: fn(&mut schedule::Form, bool)| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .w_full()
-                .child(div().text_size(px(13.)).text_color(p.ink).child(text))
-                .child(widgets::toggle(key, on, &p, cx, move |this, v, _w, cx| {
-                    if let Some(form) = this.sched_form.as_mut() {
-                        f(form, v);
-                    }
-                    cx.notify();
-                }))
-        };
-        body = body.child(switch_row("Only tell me when something changed", form.only_changes, "sched_only_changes", cx, |f, v| f.only_changes = v));
-        if editing {
-            body = body.child(switch_row(if form.enabled { "Runs on schedule" } else { "Paused" }, form.enabled, "sched_enabled", cx, |f, v| f.enabled = v));
-        }
-        let (hint, hint_color) = match (&form.error, schedule::trigger_fields(&timing, false)) {
-            (Some(e), _) => (e.clone(), p.error),
-            (None, Err(e)) if !form.email => (e, p.error),
-            _ => {
-                let when = if form.email { "When matching mail arrives".to_string() } else { schedule::describe(&timing) };
-                (
-                    format!("{when}, while zWork is open and your computer is awake. {}", if form.only_changes { "You hear from it in your Inbox only when something changed." } else { "Results go to your Inbox." }),
-                    p.ink_faint,
-                )
-            }
-        };
-        body = body.child(div().text_size(px(11.5)).line_height(px(17.)).text_color(hint_color).whitespace_normal().child(hint));
-
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .px(px(20.))
-            .pt(px(18.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.ink)
-                    .child(if editing { "Edit scheduled task" } else { "New scheduled task" }),
-            );
-        let footer = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .gap(px(8.))
-            .w_full()
-            .px(px(20.))
-            .pt(px(14.))
-            .pb(px(18.))
-            .child(vbtn("sched_modal_cancel", None, "Cancel", VBtn::Secondary, form.busy, &p, cx, |this, _w, cx| {
-                this.close_schedule_form(cx);
+        let switch = |text: &'static str, on: bool, key: &'static str, cx: &mut Context<Root>, f: fn(&mut schedule::Form, bool)| {
+            div().flex().items_center().justify_between().gap(px(12.)).w_full().pr(px(2.)).child(word(text)).child(widgets::toggle(key, on, &p, cx, move |this, v, _w, cx| {
+                if let Some(form) = this.sched_form.as_mut() {
+                    f(form, v);
+                }
+                cx.notify();
             }))
-            .child(vbtn(
-                "sched_modal_save",
-                None,
-                if form.busy { "Saving…" } else if editing { "Save changes" } else { "Schedule it" },
-                VBtn::Primary,
-                !can_save,
-                &p,
-                cx,
-                |this, _w, cx| this.submit_schedule_form(cx),
-            ));
-        dialog_overlay("sched_modal", 540., pane_left, seam, header, body, footer, &p, cx, |this, cx| this.close_schedule_form(cx))
+        };
+        body = body.child(switch("Only tell me when something changed", form.only_changes, "sched_only_changes", cx, |f, v| f.only_changes = v));
+        if editing {
+            body = body.child(switch("On", form.enabled, "sched_enabled", cx, |f, v| f.enabled = v));
+        }
+        let wrong = form.error.clone().or_else(|| if form.email { None } else { schedule::trigger_fields(&timing, false).err() });
+        body = body.child(match wrong {
+            Some(e) => div().text_size(px(12.)).line_height(px(18.)).text_color(p.error_text()).child(e).into_any_element(),
+            None => {
+                let when = if form.email { "When matching mail arrives".to_string() } else { schedule::describe(&timing) };
+                let result = if form.only_changes { "You hear from it in your Inbox only when something changed." } else { "Results go to your Inbox." };
+                page::hint(&p, format!("{when}, while zWork is open and your computer is awake. {result}"))
+            }
+        });
+
+        let d = page::Dialog {
+            id: "schedule_form",
+            title: if editing { "Edit task" } else { "New task" }.into(),
+            width: 540.,
+            // A click beside it would throw away what was typed.
+            scrim_closes: prompt.is_empty(),
+            close: page::act(|this, _, cx| this.close_schedule_form(cx)),
+            field: Some(self.schedule_prompt_input.read(cx).focus_handle(cx)),
+        };
+        let save = if form.busy { "Saving…" } else if editing { "Save changes" } else { "Schedule it" };
+        Some(self.dialog(d, body.pb(px(4.)), window, cx, |_, window, cx| {
+            vec![
+                page::button("sched_modal_cancel", "Cancel", page::Kind::Secondary).disabled(form.busy).on(&p, window, cx, |this, _w, cx| this.close_schedule_form(cx)),
+                page::button("sched_modal_save", save, page::Kind::Primary)
+                    .disabled(form.busy)
+                    .on(&p, window, cx, |this, _w, cx| this.submit_schedule_form(cx)),
+            ]
+        }))
     }
 
     /// Closes the scheduled task dialog, unless it is busy saving.
@@ -423,328 +286,224 @@ impl Root {
         });
     }
 
-    fn schedule_row(&self, t: &Value, cx: &mut Context<Self>) -> AnyElement {
+    fn run_task(&self, id: &str) {
+        self.schedule_action(format!("/api/schedules/{id}/run"), "POST", Some(json!({})));
+    }
+
+    /// Opens or closes a task's row; one is open at a time.
+    pub(super) fn show_task(&self, id: &str, open: bool) {
+        for t in self.schedules.get("tasks").and_then(Value::as_array).into_iter().flatten() {
+            let other = s(t, "id");
+            ui_set_expanded(&format!("sched_{other}"), open && other == id);
+        }
+    }
+
+    fn task_menu(&self, t: &Value, title: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = s(t, "id");
+        let mut menu = Vec::new();
+        if !is_running(t) {
+            let k = id.clone();
+            menu.push(page::menu_item("Run now", IconName::Play, move |this, _, _| this.run_task(&k)));
+        }
+        let task = t.clone();
+        menu.push(page::menu_item("Edit", IconName::Pencil, move |this, window, cx| this.open_schedule_form(Some(&task), window, cx)));
+        let (k, name) = (id.clone(), title.to_string());
+        menu.push(page::danger_item("Delete task…", IconName::Trash, move |this, _, cx| {
+            let k = k.clone();
+            let question = page::Confirm {
+                title: format!("Delete {}?", page::quoted(&name)).into(),
+                body: "It stops running. Results already in your Inbox stay.".into(),
+                keep: "Keep task".into(),
+                confirm: "Delete task".into(),
+                action: page::act(move |this, _, _| this.schedule_action(format!("/api/schedules/{k}"), "DELETE", None)),
+            };
+            this.ask(question, cx);
+        }));
+        page::row_menu(format!("sched_more_{id}"), format!("More for {title}"), menu, &self.palette, window, cx)
+    }
+
+    /// What an open task shows: its instructions, what you can do, and when it last ran.
+    fn task_body(&self, t: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let id = s(t, "id");
+        let running = is_running(t);
+        let last = t.get("last_run_at").and_then(Value::as_i64).unwrap_or(0);
+        let ran = match (running, last) {
+            (true, _) => "Running now. The result arrives in your Inbox.".to_string(),
+            (_, 0) => "Hasn't run yet".to_string(),
+            (_, ms) => format!("Last ran {}, {}", day_word(ms), time_of_ms(ms)),
+        };
+        let (run, task) = (id.clone(), t.clone());
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .child(
+                page::button(format!("sched_run_{id}"), "Run now", page::Kind::Secondary)
+                    .icon(IconName::Play)
+                    .disabled(running)
+                    .on(&p, window, cx, move |this, _w, _cx| this.run_task(&run)),
+            )
+            .child(page::button(format!("sched_edit_{id}"), "Edit", page::Kind::Secondary).on(&p, window, cx, move |this, window, cx| {
+                this.open_schedule_form(Some(&task), window, cx)
+            }));
+        let chat = s(t, "last_chat_id");
+        if !chat.is_empty() {
+            actions = actions.child(page::button(format!("sched_result_{id}"), "See last result", page::Kind::Quiet).on(&p, window, cx, move |this, window, cx| {
+                clear_hover_state();
+                this.open_chat(&chat, window, cx);
+            }));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .w_full()
+            // Under the name; in a narrow window it needs the whole row.
+            .when(!self.is_narrow(window), |d| d.pl(px(WHEN_W + 12.)))
+            .child(div().max_w(px(620.)).text_size(px(13.)).line_height(px(20.)).text_color(p.ink).child(s(t, "prompt")))
+            .child(actions.child(div().ml_auto().child(page::row_note(&p, ran))))
+            .into_any_element()
+    }
+
+    fn task_row(&self, t: &Value, window: &mut Window, cx: &mut Context<Self>) -> page::Row {
         let p = self.palette;
         let id = s(t, "id");
         let title = pick_str(t, &["title"]).unwrap_or_else(|| "Scheduled task".into());
-        let prompt = pick_str(t, &["prompt"]).unwrap_or_default();
-        let enabled = t.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let running = t.get("running").and_then(Value::as_bool).unwrap_or(false);
-        let summary = schedule_summary(t);
-        let next_run = t.get("next_run_at").and_then(Value::as_i64).unwrap_or(0);
-        let last_run = t.get("last_run_at").and_then(Value::as_i64).unwrap_or(0);
-        let last_chat = s(t, "last_chat_id");
-        let is_interval = t.get("interval_minutes").and_then(Value::as_u64).is_some();
-        let meta = if enabled {
-            if running {
-                format!("{summary} · running now")
-            } else if next_run > 0 {
-                format!("{summary} · next {}", future_time(next_run))
-            } else {
-                summary.clone()
-            }
+        let on = week::enabled(t);
+        let next = t.get("next_run_at").and_then(Value::as_i64).unwrap_or(0);
+        let (top, bottom) = if is_running(t) {
+            ("Now".to_string(), "Running".to_string())
+        } else if !on {
+            (String::new(), "Not running".into())
+        } else if week::by_email(t) {
+            ("New email".into(), "Any time".into())
+        } else if next > 0 {
+            (time_of_ms(next), capital(&day_word(next)))
         } else {
-            format!("Paused · {summary}")
+            ("Soon".into(), String::new())
         };
-        let exp_key = format!("sched_{id}");
-        let expanded = ui_expanded(&exp_key);
-        let k_head = exp_key.clone();
-        let k_toggle = id.clone();
-        let k_run = id.clone();
-        let k_quick = id.clone();
-        let k_chat = last_chat.clone();
-        let k_del = id.clone();
-        let task_edit = t.clone();
-        let edit_key = format!("sched_edit_{id}");
-        let k_exp_render = exp_key.clone();
-        let list_card_bg = p.paper_raised;
-        let row_hover = p.paper_raised.blend(p.overlay_hover);
-
-        hover_bg(format!("sched_row_{id}"), list_card_bg, row_hover, cx, move |el, cx| {
-            let mut el = el.flex().flex_col().w_full();
-            let head = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .w_full()
-                .px(px(14.))
-                .py(px(10.))
-                .child(icon_tile(
-                    &p,
-                    if is_interval { IconName::Repeat } else { IconName::CalendarDays },
-                    if running { Tone::Info } else { Tone::Neutral },
-                    false,
-                ))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("sched_head_{k_head}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .flex_1()
-                        .min_w(px(0.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
-                            ui_toggle(&k_head);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.))
-                                .flex_1()
-                                .min_w(px(0.))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(if enabled { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                        .text_color(if enabled { p.ink } else { p.ink_muted })
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(p.ink_muted)
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(meta.clone()),
-                                ),
-                        )
-                        .child(widgets::icon(
-                            if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
-                            p.ink_faint,
-                            14.,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .flex_none()
-                        .child(row_icon_btn(edit_key, IconName::Pencil, &p, cx, move |this, window, cx| {
-                            this.open_schedule_form(Some(&task_edit), window, cx);
-                        }))
-                        .when(running, |d| d.child(badge(&p, "Running", Tone::Info)))
-                        .when(!running, |d| {
-                            d.child(row_icon_btn(
-                                format!("sched_quick_run_{k_quick}"),
-                                IconName::Play,
-                                &p,
-                                cx,
-                                move |this, _w, _cx| {
-                                    this.schedule_action(
-                                        format!("/api/schedules/{}/run", k_quick.clone()),
-                                        "POST",
-                                        Some(json!({})),
-                                    );
-                                },
-                            ))
-                        })
-                        .child(widgets::toggle(
-                            format!("sched_toggle_{k_toggle}"),
-                            enabled,
-                            &p,
-                            cx,
-                            move |this, on, _w, _cx| {
-                                this.schedule_action(
-                                    format!("/api/schedules/{}", k_toggle.clone()),
-                                    "PATCH",
-                                    Some(json!({ "enabled": on })),
-                                );
-                            },
-                        )),
-                );
-            el = el.child(head);
-            if expanded {
-                let mut body = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .pl(px(58.))
-                    .pr(px(14.))
-                    .pb(px(14.));
-                if !prompt.is_empty() {
-                    body = body.child(
-                        div()
-                            .max_w(px(620.))
-                            .text_size(px(13.))
-                            .line_height(px(21.))
-                            .text_color(p.ink_soft)
-                            .whitespace_normal()
-                            .child(prompt.clone()),
-                    );
-                }
-                let run_line = if last_run > 0 {
-                    format!("Last ran {}", rel_time(last_run))
-                } else {
-                    "Hasn't run yet".to_string()
-                };
-                let run_line = if running {
-                    format!("{run_line} · running now, the result will show up in your Inbox")
-                } else {
-                    run_line
-                };
-                body = body.child(div().text_size(px(12.)).text_color(p.ink_faint).child(run_line));
-                let mut actions = div().flex().flex_row().flex_wrap().items_center().gap(px(8.));
-                if !k_chat.is_empty() {
-                    let chat_id = k_chat.clone();
-                    actions = actions.child(vbtn(
-                        format!("sched_last_result_{id}"),
-                        Some(IconName::ArrowRight),
-                        "See last result",
-                        VBtn::Primary,
-                        false,
-                        &p,
-                        cx,
-                        move |this, window, cx| {
-                            clear_hover_state();
-                            this.open_chat(&chat_id, window, cx);
-                        },
-                    ));
-                }
-                actions = actions.child(vbtn(
-                    format!("sched_run_{k_run}"),
-                    Some(IconName::Play),
-                    "Run now",
-                    VBtn::Secondary,
-                    running,
-                    &p,
-                    cx,
-                    move |this, _w, _cx| {
-                        this.schedule_action(format!("/api/schedules/{}/run", k_run.clone()), "POST", Some(json!({})));
-                    },
-                ));
-                let del_controls = confirm_delete_button(
-                    format!("sched_del_{k_del}"),
-                    format!("sched_del_confirm_{k_del}"),
-                    "Delete",
-                    &p,
-                    cx,
-                    move |this, _w, _cx| {
-                        hover_reset(&format!("sched_row_{k_del}"));
-                        this.schedule_action(format!("/api/schedules/{}", k_del.clone()), "DELETE", None);
-                    },
-                );
-                actions = actions.children(del_controls);
-                body = body.child(actions);
-                el = el.child(fade_in(body, format!("sched_exp_{k_exp_render}"), 180, 4.0));
-            }
-            el
-        })
+        let mut how = how_often(t);
+        if t.get("only_when_changed").and_then(Value::as_bool).unwrap_or(false) {
+            how.push_str(", only when something changes");
+        }
+        let when = if top.is_empty() { div().flex_none().w(px(WHEN_W)).child(page::row_note(&p, bottom)).into_any_element() } else { page::time_col(&p, top, bottom, WHEN_W) };
+        let open = ui_expanded(&format!("sched_{id}"));
+        let body = open.then(|| self.task_body(t, window, cx));
+        let (k, name) = (id.clone(), title.clone());
+        let switch = widgets::toggle(format!("sched_toggle_{id}"), on, &p, cx, move |this, on, _w, _cx| {
+            this.schedule_action(format!("/api/schedules/{k}"), "PATCH", Some(json!({ "enabled": on })));
+        });
+        let menu = self.task_menu(t, &name, window, cx);
+        page::list_row(format!("sched_row_{id}"), title)
+            .second(how)
+            .leading(when)
+            .strong(open)
+            .trailing(switch)
+            .trailing(menu)
+            .body(body)
+            .open(move |this, _, cx| {
+                this.show_task(&id, !open);
+                cx.notify();
+            })
     }
 
     pub(crate) fn render_scheduled(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
-        let active_count = tasks
-            .iter()
-            .filter(|t| t.get("enabled").and_then(Value::as_bool).unwrap_or(true))
-            .count();
-        let paused_count = tasks.len().saturating_sub(active_count);
-
-        let subtitle = if tasks.is_empty() {
-            "Work zWork does on its own, on a schedule. What it finds lands in your Inbox.".to_string()
-        } else if active_count == 0 {
-            "Everything is paused. Turn a task on to let zWork run it again.".to_string()
-        } else {
-            format!("{active_count} running on a schedule. What they find lands in your Inbox.")
-        };
-
+        let (on, paused) = in_order(&tasks);
         let filter = ui_sched_filter();
-        let show_filter = tasks.len() >= 4 && active_count > 0 && paused_count > 0;
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .child(self.week_switch(cx))
-            .when(show_filter && !week::week_shown(), |d| {
-                d.child(segmented(
-                        "sched_filter",
-                        &[
-                            (0u8, "All", Some(tasks.len())),
-                            (1u8, "On", Some(active_count)),
-                            (2u8, "Paused", Some(paused_count)),
-                        ],
-                        &filter,
-                        &p,
-                        cx,
-                        |_this, v, _w, cx| {
-                            ui_set_sched_filter(v);
-                            cx.notify();
-                        },
-                    ))
-            });
-
-        let new_btn = |key: &'static str, cx: &mut Context<Root>| -> AnyElement {
-            vbtn(key, Some(IconName::Plus), "New task", VBtn::Primary, false, &p, cx, |this, window, cx| {
-                this.open_schedule_form(None, window, cx);
-            })
+        // Both parts are on screen, so choosing one only helps in a long list.
+        let filters = tasks.len() > 5 && !on.is_empty() && !paused.is_empty();
+        let show = |part: u8| !filters || filter == 0 || filter == part;
+        let new = |id: &'static str, kind: page::Kind, window: &mut Window, cx: &mut Context<Self>| {
+            page::button(id, "New task", kind).icon(IconName::Plus).on(&p, window, cx, |this, window, cx| this.open_schedule_form(None, window, cx))
         };
-        let actions = new_btn("schedule_new", cx);
 
-        let mut content = div().flex().flex_col().w_full().gap(px(24.));
-
-        if week::week_shown() {
-            content = content.child(self.render_week(960., window, cx));
+        let mut content = div().flex().flex_col().w_full().gap(px(32.));
+        let mut bar = div().flex().flex_wrap().items_center().gap(px(8.)).child(self.week_switch(cx));
+        if filters && !week::week_shown() {
+            let parts = [(0u8, "All", Some(tasks.len())), (1u8, "On", Some(on.len())), (2u8, "Paused", Some(paused.len()))];
+            bar = bar.child(segmented("sched_filter", &parts, &filter, &p, cx, |_this, v, _w, cx| {
+                ui_set_sched_filter(v);
+                cx.notify();
+            }));
+        }
+        let failed = tasks.is_empty() && self.schedules_failed;
+        if self.schedules_loaded && !failed {
+            content = content.child(bar);
+        }
+        if failed {
+            content = content.child(page::error_note("sched_retry", "zWork couldn't load your scheduled tasks.", &p, window, cx, |this, _, cx| {
+                this.spawn_load_view(View::Scheduled, cx)
+            }));
+        } else if !self.schedules_loaded {
+            content = content.child(page::loading_row("sched_loading", "Loading your tasks…", &p));
+        } else if week::week_shown() {
+            content = content.child(self.render_week(window, cx));
         } else if tasks.is_empty() {
-            let empty = if self.schedules_loaded {
-                self.empty_state(
-                    IconName::CalendarClock,
-                    "No scheduled tasks yet",
-                    "Create a recurring task. Results land in your Inbox so you can approve what needs a decision.",
-                    Some(new_btn("schedule_empty_new", cx)),
-                )
-            } else {
-                self.empty_state(IconName::CalendarClock, "Loading scheduled tasks…", "Checking what runs on a schedule.", None)
-            };
-            content = content.child(empty);
+            let new = new("schedule_empty_new", page::Kind::Secondary, window, cx);
+            let why = "Give zWork a job to do at a set time, like a summary of the news every morning.";
+            content = content.child(page::empty_state(&p, "Nothing scheduled", why, Some(new)));
         } else {
-            let visible: Vec<&Value> = tasks
-                .iter()
-                .filter(|t| {
-                    let enabled = t.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                    match filter {
-                        1 if show_filter => enabled,
-                        2 if show_filter => !enabled,
-                        _ => true,
-                    }
-                })
-                .collect();
-            if visible.is_empty() {
-                content = content.child(div().w_full().py(px(24.)).flex().justify_center().child(
-                    div().text_size(px(13.)).text_color(p.ink_muted).child("No tasks match this filter."),
-                ));
-            } else {
-                let rows: Vec<AnyElement> = visible.iter().map(|t| self.schedule_row(t, cx)).collect();
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .w_full()
-                        .child(section_heading(&p, "Your tasks", Some(tasks.len()), Some("Click a task to see its instructions and actions.")))
-                        .child(self.today_list_card(rows)),
-                );
+            let any_on = !on.is_empty();
+            for (part, label, list) in [(1u8, "Coming up", on), (2u8, "Paused", paused)] {
+                if list.is_empty() || !show(part) {
+                    continue;
+                }
+                let rows = list.iter().map(|t| self.task_row(t, window, cx)).collect();
+                let mut body = div().flex().flex_col().gap(px(8.)).child(page::list_group(rows, &p, window, cx));
+                if part == 1 && any_on {
+                    body = body.child(page::hint(&p, "Tasks run while zWork is open and your computer is awake."));
+                }
+                content = content.child(page::section(&p, label, Some(list.len()), None, body));
             }
         }
+        let new = new("schedule_new", page::Kind::Primary, window, cx);
+        page::page_shell("scheduled_scroll", "Scheduled", "Tasks zWork does on its own. Results arrive in your Inbox.").action(new).body(self, content, window, cx)
+    }
+}
 
-        self.page_shell_full(
-            "scheduled_scroll",
-            "Scheduled",
-            &subtitle,
-            Some(actions),
-            Some(toolbar.into_any_element()),
-            content.into_any_element(),
-        )
+/// Room for "Fri, Dec 25".
+const WHEN_W: f32 = 76.;
+
+fn is_running(t: &Value) -> bool {
+    t.get("running").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The tasks that are on, by what runs next (email tasks have no time, so they come last), and the paused ones.
+fn in_order(tasks: &[Value]) -> (Vec<&Value>, Vec<&Value>) {
+    let (mut on, paused): (Vec<&Value>, Vec<&Value>) = tasks.iter().partition(|t| week::enabled(t));
+    on.sort_by_key(|t| if is_running(t) { 0 } else { t.get("next_run_at").and_then(Value::as_i64).filter(|_| !week::by_email(t)).unwrap_or(i64::MAX) });
+    (on, paused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn says_how_often_in_words() {
+        let on = |days: &[u64]| how_often(&json!({ "daily_time": "09:00", "daily_weekdays": days, "interval_minutes": null }));
+        assert_eq!(on(&[]), "Every day");
+        assert_eq!(on(&[0, 1, 2, 3, 4, 5, 6]), "Every day");
+        assert_eq!(on(&[5, 4, 3, 2, 1]), "Every weekday");
+        assert_eq!(on(&[0, 6]), "Weekends");
+        assert_eq!(on(&[5]), "Fridays");
+        assert_eq!(on(&[3, 1]), "Mon, Wed");
+        assert_eq!(how_often(&json!({ "interval_minutes": 360 })), "Every 6 hours");
+    }
+
+    #[test]
+    fn what_runs_next_comes_first() {
+        let t = |id: &str, next: i64| json!({ "id": id, "next_run_at": next });
+        let tasks = [t("late", 900), t("soon", 500), json!({ "id": "mail", "trigger_type": "email" }), json!({ "id": "off", "enabled": false }), json!({ "id": "now", "next_run_at": 950, "running": true })];
+        let (on, paused) = in_order(&tasks);
+        let ids = |l: &[&Value]| l.iter().map(|t| s(t, "id")).collect::<Vec<_>>();
+        assert_eq!(ids(&on), ["now", "soon", "late", "mail"]);
+        assert_eq!(ids(&paused), ["off"]);
     }
 }

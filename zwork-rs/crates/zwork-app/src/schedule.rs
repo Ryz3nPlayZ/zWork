@@ -138,7 +138,7 @@ pub fn describe(t: &Timing) -> String {
         Repeat::Weekdays => "Weekdays".to_string(),
         _ => days.iter().map(|d| DAY_NAMES[*d as usize]).collect::<Vec<_>>().join(", "),
     };
-    format!("{when} at {}", normalize_time(&t.time).unwrap_or_else(|| t.time.clone()))
+    format!("{when} at {}", crate::clock::clock_text(&normalize_time(&t.time).unwrap_or_else(|| t.time.clone())))
 }
 
 /// A name for a task nobody named: the first six words of the plan.

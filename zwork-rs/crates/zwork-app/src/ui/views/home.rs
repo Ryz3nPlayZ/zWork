@@ -233,8 +233,10 @@ impl Root {
         if text.is_empty() {
             return self.home_ask_input.update(cx, |i, cx| i.focus(window, cx));
         }
-        self.home_ask_input.update(cx, |i, cx| i.set_value("", window, cx));
-        self.ask_now(&text, window, cx);
+        // The question stays in the box until a chat has it (`home_ask_arrived`).
+        if !self.ask_now(&text, window, cx) {
+            self.open_view(View::Today, window, cx);
+        }
     }
 
     fn prep_button(&self, m: &Value, key: usize, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -330,7 +332,7 @@ impl Root {
         let id = id.to_string();
         page::open_line(format!("due_{id}"), e.title.clone(), None, two_lines(&p, e.title.clone(), p.ink, plain(second)), &p, window, cx, move |this, w, cx| {
             this.go(View::Scheduled, w, cx);
-            ui_set_expanded(&format!("sched_{id}"), true);
+            this.show_task(&id, true);
         })
     }
 
