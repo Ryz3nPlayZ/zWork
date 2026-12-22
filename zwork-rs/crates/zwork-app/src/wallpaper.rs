@@ -268,8 +268,8 @@ fn fit(img: &RgbaImage, job: &Job) -> Fit {
     let p = job.palette;
     let mut seen: Vec<Rgba> = img.pixels().step_by((img.len() / 4 / 20_000).max(1)).map(color_of).collect();
     seen.sort_by(|a, b| luminance(*a).total_cmp(&luminance(*b)));
-    // Skip the last half percent: one odd pixel shouldn't make the panels solid.
-    let edge = seen.len() / 200;
+    // In a photo, skip the last half percent: one odd pixel shouldn't make the panels solid.
+    let edge = if job.picture.is_some() { seen.len() / 200 } else { 0 };
     let ends = [seen[edge], seen[seen.len() - 1 - edge]];
 
     let solid_enough = |surface: Rgba, behind: [Rgba; 2], wanted: f32| {
@@ -286,8 +286,9 @@ fn fit(img: &RgbaImage, job: &Job) -> Fit {
     let panes = sides.map(|b| mix(b, p.paper, pane));
 
     let mut palette = p;
-    // Quieter text gets closer to the main text color where it needs to.
-    for (c, min) in [(&mut palette.ink_muted, TEXT), (&mut palette.ink_faint, UI)] {
+    // Quieter text gets closer to the main text color where it needs to. The 0.1
+    // is for colors between the two ends, which can come out slightly worse.
+    for (c, min) in [(&mut palette.ink_muted, TEXT + 0.1), (&mut palette.ink_faint, UI)] {
         for _ in 0..20 {
             if sides.iter().chain(&panes).all(|b| contrast(*c, *b) >= min) {
                 break;
@@ -376,8 +377,7 @@ mod tests {
                 }
             }
             println!("{name}: side {:.2} pane {:.2} worst {worst:.2?}", f.side, f.pane);
-            // 4.4: the half percent of odd pixels `fit` skips.
-            if worst.iter().any(|w| *w < 4.4) {
+            if worst.iter().any(|w| *w < TEXT - 0.02) {
                 low.push(format!("{name}: {worst:.2?}"));
             }
         }
@@ -411,10 +411,13 @@ mod tests {
     fn a_picked_picture_is_shrunk_and_anything_else_is_refused() {
         let dir = std::env::temp_dir().join(format!("zwork-wp-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (big, notes, out) = (dir.join("big.png"), dir.join("notes.png"), dir.join("wallpaper.jpg"));
+        let (big, notes, out) = (dir.join("big.png"), dir.join("notes.txt"), dir.join("wallpaper.jpg"));
         RgbaImage::from_pixel(3000, 30, Px([200, 40, 40, 255])).save(&big).unwrap();
         std::fs::write(&notes, "just some text").unwrap();
         assert_eq!(keep_picture(&notes, &out).unwrap_err(), "That file isn't a picture.");
+        let fake = dir.join("fake.png");
+        std::fs::write(&fake, "just some text").unwrap();
+        assert_eq!(keep_picture(&fake, &out).unwrap_err(), "zWork couldn't open that picture. Try a JPEG or PNG.");
         assert!(!out.exists());
         keep_picture(&big, &out).unwrap();
         assert_eq!(image::image_dimensions(&out).unwrap().0, 2560);
