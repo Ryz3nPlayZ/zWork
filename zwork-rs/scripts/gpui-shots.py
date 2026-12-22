@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""Run the native (GPUI) app on Linux with no display, and take screenshots.
+
+    apt-get install -y xvfb openbox xdotool imagemagick mesa-vulkan-drivers \
+        libxkbcommon-x11-dev libwayland-dev libasound2-dev
+    cd zwork-rs && cargo build -p zwork-app -p rwork-backend
+    python3 scripts/gpui-shots.py OUT_DIR                 # walk every screen
+    python3 scripts/gpui-shots.py OUT_DIR --size 860x560  # the smallest window
+    python3 scripts/gpui-shots.py OUT_DIR --dark --only home,chat
+    python3 scripts/gpui-shots.py OUT_DIR --serve         # start it, then drive it
+                                                          # yourself with xdotool
+
+Xvfb is the screen and Mesa's lavapipe draws on it (Vulkan in software). The app
+gets a throwaway home folder with made-up data, a random port (never 8787), a
+model server in this script that streams fixed answers, and made-up market data.
+Everything else on the network goes to a dead proxy, so no real account or
+service is touched. It clicks fixed places in the window: if the sidebar or the
+Settings list changes, update NAV and SETTINGS below, and look at every picture.
+"""
+import argparse
+import base64
+import json
+import math
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent  # zwork-rs/
+TOKEN = "gpui-shots"
+LONG_TITLE = "Compare the three venue quotes for the regional planning offsite and draft a reply to each"
+
+REPLY = """Here is where the budget stands after this week's invoices.
+
+## What changed
+
+- Catering came in **$420 under** the estimate because two people dropped out
+- The venue added a cleaning fee that wasn't in the first quote, so check it before you sign
+- Travel is unchanged
+
+| Item | Planned | Actual |
+| --- | --- | --- |
+| Venue | $3,200 | $3,450 |
+| Catering | $1,900 | $1,480 |
+| Travel | $2,100 | $2,100 |
+
+You are still **$170 under** the total. Want me to write to the venue about the cleaning fee?"""
+
+
+def free_port():
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port != 8787:
+            return port
+
+
+def serve(handler, port):
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+# --- The stand-in model ------------------------------------------------------
+
+
+def answer(text):
+    if "MEMORY NOTES START" in text:
+        return '<skip_summary reason="noise" />'
+    if "launch" in text.lower():
+        return "Friday works. I'll have the page copy ready by Thursday noon, so there's time for one round of changes."
+    if "budget" in text:
+        return REPLY
+    return "Done. I checked it against your notes and nothing is missing."
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        users = [m["content"] for m in req.get("messages", []) if m["role"] == "user"]
+        last = users[-1] if users else ""
+        text = answer(last if isinstance(last, str) else " ".join(p.get("text", "") for p in last))
+        base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": req.get("model")}
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for delta, end in (({"role": "assistant", "content": text}, None), ({}, "stop")):
+            chunk = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": end}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+# --- Made-up market data, in front of the real backend -----------------------
+
+STOCKS = [
+    ("NWND", "Northwind Traders", "Consumer Staples", 142.31, 1.84, 310e9),
+    ("CNTS", "Contoso", "Information Technology", 418.07, -0.62, 2.1e12),
+    ("FABR", "Fabrikam Industries", "Industrials", 88.4, 0.35, 95e9),
+    ("ADVW", "Adventure Works International Holdings", "Consumer Discretionary", 61.92, -2.71, 44e9),
+    ("WIDE", "Wide World Importers", "Health Care", 233.1, 0.0, 180e9),
+    ("TAIL", "Tailspin Toys", "Communication Services", 19.55, 6.2, 12e9),
+    ("LITW", "Litware", "Financials", 171.8, -1.12, 260e9),
+    ("PROS", "Proseware", "Energy", 104.6, 2.4, 130e9),
+]
+
+
+def quote(sym):
+    known = {s[0]: s for s in STOCKS}
+    _, name, _, price, pct, _ = known.get(sym, (sym, sym.strip("^"), "", 5120.4, 0.42, 0))
+    prev = price / (1 + pct / 100)
+    return {"symbol": sym, "name": name, "currency": "USD", "price": price, "previousClose": prev,
+            "change": price - prev, "changePct": pct, "dayHigh": price * 1.01, "dayLow": price * 0.98,
+            "yearHigh": price * 1.3, "yearLow": price * 0.7, "volume": 18_400_000, "exchange": "NYSE",
+            "type": "INDEX" if sym.startswith("^") else "EQUITY", "marketTime": int(time.time()),
+            "points": [prev + (price - prev) * i / 26 + price * 0.004 * math.sin(i) for i in range(27)]}
+
+
+def market(path):
+    """The answer to a /api/finance call that needs the internet, or None to ask the backend."""
+    url = urllib.request.urlparse(path)
+    q = dict(urllib.parse.parse_qsl(url.query))
+    now = int(time.time())
+    what = url.path.removeprefix("/api/finance/")
+    if what == "quotes":
+        return [quote(s) for s in q.get("symbols", "").split(",") if s]
+    if what == "chart":
+        d = quote(q["symbol"])
+        d["range"] = q.get("range")
+        d["points"] = [{"t": now - (60 - i) * 86400, "o": c * 0.995, "h": c * 1.01, "l": c * 0.98, "c": c, "v": 1.5e7 + 4e6 * math.sin(i)}
+                       for i in range(60) for c in [d["price"] * (0.9 + i / 600 + 0.02 * math.sin(i / 4))]]
+        return d
+    if what == "news":
+        return [{"title": t, "url": "https://example.com/", "source": s, "published": now - h * 3600} for t, s, h in (
+            ("Northwind raises its outlook after a strong holiday quarter", "Example Wire", 1),
+            ("Why grocery margins are holding up better than anyone expected, and which chains could be next to raise prices", "Example Business Daily", 5),
+            ("Contoso slips as investors weigh spending plans", "Example Times", 22))]
+    if what == "universe":
+        rows = [{"symbol": s, "name": n, "sector": sec, "industry": "Example", "price": p, "changePct": c, "marketCap": cap,
+                 "pe": 21.4, "revenueGrowth": 8.1, "netMargin": 12.5, "dividendYield": 1.9, "change1m": c * 2, "changeYtd": c * 5}
+                for s, n, sec, p, c, cap in STOCKS]
+        return {"asOf": now, "complete": True, "fiscalYear": date.today().year - 1, "rows": rows}
+    if what == "calendar":
+        day = date.today().isoformat()
+        return {"earnings": [{"date": day, "symbol": s[0], "name": s[1], "time": "after close", "estimate": 1.42, "eps": None, "surprisePct": None, "marketCap": s[5]} for s in STOCKS[:4]],
+                "economy": [{"date": day, "time": "08:30", "event": "Initial jobless claims", "actual": "", "consensus": "225K", "previous": "219K"}]}
+    return None
+
+
+def front(real_port):
+    """Answers market data itself and passes every other call to the backend."""
+
+    class Front(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def forward(self):
+            fake = market(self.path) if self.command == "GET" and self.path.startswith("/api/finance/") else None
+            if fake is not None:
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.end_headers()
+                return self.wfile.write(json.dumps(fake).encode())
+            body = self.rfile.read(int(self.headers.get("content-length") or 0)) or None
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
+            req = urllib.request.Request(f"http://127.0.0.1:{real_port}{self.path}", body, headers, method=self.command)
+            try:
+                res = OPENER.open(req)
+            except urllib.error.HTTPError as e:
+                res = e
+            except OSError:
+                return  # not up yet: the app sees a dropped connection and retries
+            self.send_response(res.status)
+            self.send_header("content-type", res.headers.get("content-type") or "application/octet-stream")
+            self.end_headers()
+            try:
+                while data := res.read1(65536):
+                    self.wfile.write(data)
+                    self.wfile.flush()
+            except OSError:
+                pass
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = forward
+
+    return Front
+
+
+# --- Made-up data ------------------------------------------------------------
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def call(port, method, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", None if body is None else json.dumps(body).encode(),
+                                 {"x-zwork-token": TOKEN, "content-type": "application/json"}, method=method)
+    with OPENER.open(req, timeout=60) as r:
+        raw = r.read()
+    try:
+        out = json.loads(raw or b"null")
+    except ValueError:
+        return raw.decode()  # a streamed reply
+    if isinstance(out, dict) and out.get("error"):
+        sys.exit(f"seeding failed: {method} {path}: {out['error']}")
+    return out
+
+
+def wait_healthy(port, seconds=60):
+    for _ in range(seconds * 4):
+        try:
+            return call(port, "GET", "/api/health")
+        except OSError:
+            time.sleep(0.25)
+    sys.exit("the backend didn't start")
+
+
+def seed(port, home):
+    def post(path, body):
+        return call(port, "POST", path, body)
+
+    project = post("/api/projects", {"name": "Spring offsite", "description": "Venue, travel and agenda for the regional planning offsite in April."})
+    pid = project.get("id") or project["project"]["id"]
+    post(f"/api/projects/{pid}/files", {"files": [
+        {"name": n, "text_content": t, "data_url": "data:text/plain;base64," + base64.b64encode(t.encode()).decode()} for n, t in (
+            ("Agenda draft.md", "# Agenda\n\nDay one: planning.\n"),
+            ("Venue quotes with cleaning fees and cancellation terms, final version (2).csv", "Venue,Price\nHarbour Hall,3450\n"),
+            ("Travel bookings.txt", "Two trains, one flight.\n"))]})
+    call(port, "PUT", f"/api/projects/{pid}/context", {"content": "Keep the total under $8,000. Dana signs off on anything above $500."})
+    post("/api/projects", {"name": "Home renovation"})
+
+    crew = [post("/api/crew", {"name": n, "color": c, "instructions": i}) for n, c, i in (
+        ("Maxine", "#d97757", "Runs operations. Keeps an eye on budgets, suppliers and deadlines."),
+        ("Orla", "#5b8c6e", "Writes clear, friendly copy and tidies up meeting notes."),
+        ("Bartholomew Featherstonehaugh", "#6b7fb8", "Checks numbers twice. Explains what changed since last week, and says so when something in a report doesn't add up."))]
+    crew = [c.get("member", c)["id"] for c in crew]
+
+    for title, text, extra in (
+            ("Birthday ideas for Sam", "Ideas for a birthday dinner?", {}),
+            ("Weekly numbers", "Summarise the weekly numbers", {}),
+            ("Lisbon flights in May", "Find a morning flight to Lisbon", {}),
+            ("Rewrite the welcome email", "Make this email warmer", {}),
+            ("Agenda for day one", "Draft an agenda", {"project_id": pid}),
+            ("Invoice reminder to the printing company about the overdue brochures", "Write a polite reminder", {}),
+            (LONG_TITLE, "Where does the offsite budget stand after this week's invoices?", {})):
+        chat = post("/api/chats", {"title": title, "model": "test", **extra})
+        post("/api/chat/stream", {"chat_id": chat["id"], "message": text, "model": "test", **extra})
+    post("/api/chat/stream", {"chat_id": chat["id"], "message": "Yes, write to the venue. Keep it short.", "model": "test"})
+
+    group = post("/api/chats", {"title": "Launch week", "crew_ids": crew, "model": "test"})["id"]
+    for text in ("Can we move the launch to Friday?", "@Orla is the launch page ready?"):
+        post(f"/api/chats/{group}/group/send", {"message": text, "model": "test"})
+        for _ in range(120):
+            if not call(port, "GET", f"/api/chats/{group}").get("group_busy"):
+                break
+            time.sleep(0.5)
+
+    for title, body, kind in (
+            ("Dana runs the Lisbon office", "Dana Reyes, operations lead. Prefers a call to a long email.", "person"),
+            ("Write dates day first", "Use 14 April, not April 14.", "preference"),
+            ("The offsite budget is $8,000 and Dana signs off on any single cost above $500 before it is booked", "Agreed in March.", "fact")):
+        post("/api/memory", {"title": title, "body": body, "kind": kind})
+
+    today = date.today()
+    post("/api/events", {"title": "Design review", "date": today.isoformat(), "start_time": "14:00", "end_time": "14:45"})
+    post("/api/events", {"title": "Dentist", "date": (today + timedelta(1)).isoformat(), "start_time": "10:00", "end_time": "10:30"})
+    post("/api/tasks", {"title": "Send the signed venue contract back", "due_date": today.isoformat()})
+    post("/api/schedules", {"title": "Morning summary", "prompt": "Summarise what needs me today", "daily_time": "08:30"})
+    post("/api/notes", {"title": "Offsite packing list", "body": "- Badges\n- Adapters\n"})
+    call(port, "PUT", "/api/finance/watchlist", {"watchlist": ["NWND", "CNTS", "ADVW"]})
+    call(port, "PUT", "/api/finance/portfolio", {"holdings": [{"symbol": "NWND", "shares": 40, "cost": 120.5}, {"symbol": "ADVW", "shares": 12.5, "cost": 70}]})
+
+    for minutes in (32, 7):
+        mid = post("/api/meetings/start", {})
+        mid = mid.get("id") or mid["meeting"]["id"]
+        # Half a second of silence; the backend's fake transcript stands in for speech.
+        OPENER.open(urllib.request.Request(f"http://127.0.0.1:{port}/api/meetings/{mid}/audio", b"\0" * 16000, {"x-zwork-token": TOKEN}, method="POST")).read()
+        post(f"/api/meetings/{mid}/stop", {})
+        time.sleep(1)
+
+    # Widgets are only ever saved by the assistant's own tool, so write them where it does.
+    (home / "widgets").mkdir(exist_ok=True)
+    now = int(time.time() * 1000)
+    for title, ui in (
+            ("Reading list for the quarterly planning offsite with the whole regional team",
+             'root = Stack([kpis, books])\nkpis = Stack([Metric("Pages read", "1,240", "+8%"), Metric("Books left", "3", "-1")], "row")\n'
+             'books = List([Item("Thinking in Systems", "Donella Meadows", "Done"), Item("An unusually long book title that keeps going well past the edge of a small card", "Somebody with a long name too", "Next")])'),
+            ("Steps this month", 'root = Stack([chart])\nchart = BarChart(["Oct", "Nov", "Dec"], [Series("Steps", [380, 420, 440]), Series("Goal", [400, 400, 400])])')):
+        wid = uuid.uuid4().hex
+        (home / "widgets" / f"{wid}.json").write_text(json.dumps(
+            {"id": wid, "title": title, "html": "", "ui": ui, "state": None, "created_at": now, "updated_at": now}))
+
+
+# --- The app on a virtual screen ---------------------------------------------
+
+
+class Stage:
+    def __init__(self, args):
+        self.args, self.procs = args, []
+        self.tmp = Path(tempfile.mkdtemp(prefix="gpui-shots-"))
+        self.size = tuple(map(int, args.size.split("x")))
+        target = Path(args.bin).resolve() if args.bin else ROOT / "target" / "debug"
+        self.app, self.backend = target / "zwork", target / "rwork-backend"
+        for tool in ("Xvfb", "openbox", "xdotool", "import"):
+            if not shutil.which(tool):
+                sys.exit(f"{tool} is missing: see the apt-get line at the top of this file")
+        for f in (self.app, self.backend):
+            if not f.is_file():
+                sys.exit(f"{f} is missing: cargo build -p zwork-app -p rwork-backend")
+
+    def spawn(self, cmd, env, log):
+        p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=open(self.tmp / log, "wb"),
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        self.procs.append(p)
+        return p
+
+    def start(self):
+        model_port, port, real = free_port(), free_port(), free_port()
+        serve(Model, model_port)
+        serve(front(real), port)
+        home, data = self.tmp / "state", self.tmp / "data"
+        for d in (home, data):
+            d.mkdir()
+        url = f"http://127.0.0.1:{model_port}/v1"
+        (home / "settings.json").write_text(json.dumps({
+            "default_model": "test", "telemetry_enabled": False, "use_claude_code_config": False,
+            "custom_models": [{"id": "test", "name": "Test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
+        (data / "prefs.json").write_text(json.dumps({
+            "theme": "dark" if self.args.dark else "light", "local_mode": True, "onboarding_done": True,
+            "model": "test", "show_finance": True}))
+        dead = "http://127.0.0.1:9"
+        env = {**os.environ, "HOME": str(self.tmp), "ZWORK_HOME": str(home), "ZWORK_APP_HOME": str(data), "ZWORK_HOST": "127.0.0.1",
+               "ZWORK_SIDECAR_TOKEN": TOKEN, "ZWORK_DISABLE_MODELS_FETCH": "1", "ZWORK_NO_RUNTIME": "1", "ZWORK_ERROR_REPORTS": "0",
+               "ZWORK_FAKE_TRANSCRIPT": "We agreed to move the launch to Friday. Sam will send the deck by Wednesday.",
+               "HTTP_PROXY": dead, "HTTPS_PROXY": dead, "ALL_PROXY": dead, "http_proxy": dead, "https_proxy": dead, "all_proxy": dead,
+               "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+        env.pop("WAYLAND_DISPLAY", None)
+
+        seeding = self.spawn([str(self.backend)], {**env, "ZWORK_PORT": str(real)}, "seed.log")
+        wait_healthy(real)
+        seed(real, home)
+        seeding.terminate()
+        seeding.wait()
+
+        # The app starts its own backend on ZWORK_PORT. Put it on `real` instead, behind the market data.
+        wrapper = self.tmp / "backend.sh"
+        wrapper.write_text(f'#!/bin/sh\nZWORK_PORT={real} exec "{self.backend}"\n')
+        wrapper.chmod(0o755)
+        read, write = os.pipe()
+        xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
+                                pass_fds=[write], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.procs.append(xvfb)
+        os.close(write)
+        display = os.read(read, 16).decode().strip()
+        self.env = {**env, "DISPLAY": f":{display}"}
+        self.spawn(["openbox"], self.env, "openbox.log")
+        self.proc = self.spawn([str(self.app)], {**self.env, "ZWORK_PORT": str(port), "ZWORK_BACKEND_BIN": str(wrapper)}, "app.log")
+        for _ in range(120):
+            self.win = self.x("search", "--onlyvisible", "--name", "zWork", check=False).split("\n")[0]
+            if self.win:
+                break
+            if self.proc.poll() is not None:
+                sys.exit(f"the app stopped: {(self.tmp / 'app.log').read_text()[-2000:]}")
+            time.sleep(0.5)
+        else:
+            sys.exit("no window after a minute")
+        wait_healthy(port)
+        self.x("windowsize", self.win, *self.size)
+        self.x("windowmove", self.win, 40, 40)
+        self.x("windowfocus", self.win)
+        time.sleep(4)
+
+    def x(self, *cmd, check=True):
+        return subprocess.run(["xdotool", *map(str, cmd)], env=self.env, check=check, capture_output=True, text=True).stdout.strip()
+
+    def click(self, x, y, wait=1.0):
+        """Click a place in the window. Negative numbers count from the right or bottom edge."""
+        w, h = self.size
+        self.x("mousemove", "--window", self.win, x if x >= 0 else w + x, y if y >= 0 else h + y)
+        time.sleep(0.25)  # some buttons only appear under the pointer
+        self.x("click", 1)
+        time.sleep(wait)
+
+    def key(self, *keys):
+        self.x("key", *keys)
+        time.sleep(0.8)
+
+    def scroll(self, x, y, clicks):
+        self.x("mousemove", "--window", self.win, x if x >= 0 else self.size[0] + x, y)
+        self.x("click", "--repeat", abs(clicks), "--delay", 30, 5 if clicks > 0 else 4)
+        time.sleep(0.8)
+
+    def shot(self, name):
+        if self.proc.poll() is not None:
+            sys.exit(f"the app crashed before '{name}': {(self.tmp / 'app.log').read_text()[-3000:]}")
+        w, h = self.size
+        tag = f"{w}x{h}{'-dark' if self.args.dark else ''}"
+        subprocess.run(["import", "-window", self.win, str(Path(self.args.out) / f"{name}-{tag}.png")], env=self.env, check=True)
+        print(f"{name}-{tag}.png", flush=True)
+
+    def stop(self):
+        # The app's backend is its own child, so end each whole process group.
+        for p in reversed(self.procs):
+            try:
+                os.killpg(p.pid, 15)
+            except ProcessLookupError:
+                pass
+        for p in self.procs:
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, 9)
+        if not self.args.keep:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+# --- The walk ----------------------------------------------------------------
+
+NAV = ["new", "home", "motes", "inbox", "notes", "meetings", "scheduled", "crew", "finance"]  # sidebar, top to bottom
+# Settings tabs: how far each sits from the bottom of the window when the list is scrolled down.
+SETTINGS = {"usage": None, "models": -342, "memory": -310, "connectors": -246, "skills": -214, "computer": -182, "privacy": -119, "help": -55}
+
+
+def nav(s, name):
+    s.click(100, 84 + 34 * NAV.index(name), 2)
+
+
+def find_chat(s, title):
+    """Open a chat through quick search, wherever it sits in the sidebar."""
+    nav(s, "home")
+    s.key("ctrl+k")
+    s.x("type", "--delay", 15, title)
+    time.sleep(0.8)
+    s.key("Return")
+    time.sleep(1.5)
+
+
+def page(name):
+    def walk(s):
+        nav(s, name)
+        s.shot(name)
+        s.scroll(-200, 300, 30)
+        s.shot(name + "-end")
+    return walk
+
+
+def chat(s):
+    find_chat(s, LONG_TITLE[:20])
+    s.shot("chat")
+
+
+def chat_menu(s):
+    nav(s, "home")
+    small = s.size[1] < 700
+    s.scroll(100, 440, 30 if small else -30)
+    s.click(221, -170 if small else 606)
+    s.shot("chat-menu-first")
+    s.click(-300, 90)  # away
+    s.scroll(100, 440, 30)
+    s.click(221, -80)
+    s.shot("chat-menu-last")
+    s.click(-300, 90)
+    s.scroll(100, 440, -30)
+
+
+def finance(s):
+    page("finance")(s)
+    s.scroll(-200, 300, -30)
+    for name, x in ("screener", 380), ("calendar", 452), ("portfolio", 523):
+        s.click(x, 170, 1.5)
+        s.shot("finance-" + name)
+
+
+def group(s):
+    find_chat(s, "Launch week")
+    s.shot("group-chat")
+    s.click(-391, 30)
+    s.shot("group-members")
+    s.click(-391, 30)
+
+
+def project(s):
+    nav(s, "home")
+    s.scroll(100, 440, -30)
+    s.click(100, 440, 1.5)
+    s.shot("projects")
+    s.click(*((776, 450) if s.size[0] < 1000 else (1124, 251)), 1.5)
+    s.shot("edit-project")
+    s.key("Escape")
+
+
+def settings(s):
+    nav(s, "home")
+    s.key("ctrl+comma")
+    for name, y in SETTINGS.items():
+        s.scroll(339, 300, -30 if name == "usage" else 30)
+        s.click(339, 298 if name == "usage" else y, 2)
+        s.shot("settings-" + name)
+
+
+SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
+           "crew": page("crew"), "group": group, "project": project, "settings": settings,
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes")}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out")
+    ap.add_argument("--size", default="1180x760", help="window size; the app allows 860x560 and up")
+    ap.add_argument("--dark", action="store_true")
+    ap.add_argument("--only", default="", help="comma-separated: " + ", ".join(SCREENS))
+    ap.add_argument("--bin", help="folder with zwork and rwork-backend (default target/debug)")
+    ap.add_argument("--serve", action="store_true", help="start the app and wait for Ctrl+C")
+    ap.add_argument("--keep", action="store_true", help="keep the throwaway home folder and logs")
+    args = ap.parse_args()
+    Path(args.out).mkdir(parents=True, exist_ok=True)
+    stage = Stage(args)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # so `kill` cleans up too
+    try:
+        stage.start()
+        if args.serve:
+            print(f"DISPLAY={stage.env['DISPLAY']} window={stage.win} files={stage.tmp}", flush=True)
+            threading.Event().wait()
+        for name in filter(None, args.only.split(",")) if args.only else SCREENS:
+            SCREENS[name](stage)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stage.stop()
+
+
+if __name__ == "__main__":
+    main()
