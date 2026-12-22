@@ -26,7 +26,7 @@ BACKEND = "rwork-backend"
 OUT = RS / "smoke"
 # Seconds until a screen must be drawn. The first start gets longer: the system
 # checks a new app, and a slow Mac runner needed 12. A later start took 11 on
-# Windows while the app froze itself, and at most 4 elsewhere.
+# Windows while the app froze itself, and at most 6 on the slowest Mac runner.
 START_LIMIT = {"Login": 30, "Main": 10}
 OUT.mkdir(exist_ok=True)
 
