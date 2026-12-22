@@ -1,13 +1,15 @@
 # Native app: test builds and updates
 
 The native app (`zwork-rs/`) can be downloaded as **zWork Test** and opened next
-to the zWork you already use. It is unsigned and never released.
+to the zWork you already use. It has no developer certificate and is never
+released.
 
 ## Get a build
 
-GitHub → Actions → **Native app test builds** → **Run workflow**, or put the
-`test build` label on a pull request. When it finishes, open the run and
-download one of these (kept for 7 days):
+Every change to the native app that lands on the `gpui` branch makes a new build.
+For a pull request, add the `test build` label. Open GitHub → Actions →
+**Native app test builds**, pick the newest finished run and download one of
+these (kept for 7 days):
 
 | Computer | Download |
 | --- | --- |
@@ -15,23 +17,33 @@ download one of these (kept for 7 days):
 | Mac with an Intel chip, macOS 12+ | `zWork-Test-mac-intel` |
 | Windows 10 or 11, 64-bit | `zWork-Test-windows-x64` |
 
-"Run workflow" only appears once the workflow file is on the default branch.
+The **Run workflow** button only appears once the workflow file is on the default
+branch.
 
 ## Open it on a Mac
 
 1. Double-click the download, then double-click `zWork-Test.zip` inside it, if
    your browser didn't already unpack them. You get **zWork Test**.
 2. Drag **zWork Test** into **Applications**.
-3. The build isn't signed, so macOS says it is damaged or can't be checked, and
-   offers to move it to the Trash. Click **Cancel**. It isn't damaged.
-4. Open **Terminal** (press Cmd+Space, type Terminal, press Return), paste this
-   line and press Return:
+3. Double-click **zWork Test**. macOS says it can't check the app, because the
+   build has no developer certificate. Click **Done**, not Move to Trash.
+4. Open **System Settings → Privacy & Security**, scroll down to the line about
+   zWork Test, click **Open Anyway** and confirm. (On macOS 14 or older you can
+   instead right-click the app and choose **Open**.)
 
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/zWork Test.app"
-   ```
+Do steps 3 and 4 again for each new build.
 
-5. Open **zWork Test** from Applications. Do step 4 again for each new build.
+**If macOS says the app is damaged, or there is no Open Anyway button:** open
+**Terminal** (press Cmd+Space, type Terminal, press Return), paste this line,
+press Return, then open the app again:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/zWork Test.app"
+```
+
+CI checks that the app's seal is intact after unpacking and that the app opens.
+It can't show the messages in steps 3 and 4: they describe what macOS normally
+does with such an app, and nobody has clicked through them on a real Mac yet.
 
 macOS asks for the microphone and folders again, because this is a separate app
 to it, and may ask again after each new build.

@@ -7,13 +7,14 @@
 macOS:   dist/zWork Test.app (and dist/*.zip of it)
 Windows: dist/zWork Test/ (exe, backend, Resources)
 
-Unsigned on purpose. See docs/NATIVE_PACKAGING.md in the repo root.
+No certificate, on purpose. See docs/NATIVE_PACKAGING.md in the repo root.
 """
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 NAME = "zWork Test"  # same as APP_NAME in crates/zwork-app/src/backend.rs
@@ -71,8 +72,16 @@ assert any((res / "zWork-Skills").rglob("SKILL.md")), "no skills in the package"
 assert not list(app.rglob("zwork-backend*")), "that name belongs to the shipped app"
 
 if MAC:
-    # ditto keeps the "can be run" bits, which a plain CI artifact drops.
-    subprocess.run(["ditto", "-c", "-k", "--keepParent", app, dist / f"{NAME.replace(' ', '-')}.zip"], check=True)
+    # An ad-hoc seal: no certificate, no account. Without it macOS calls a
+    # downloaded copy "damaged" and offers no way to open it by clicking.
+    for part in (bin_dir / "rwork-backend", app):  # inside first
+        subprocess.run(["codesign", "--force", "--sign", "-", part], check=True)
+    # ditto keeps the seal and the "can be run" bits, which a plain CI artifact drops.
+    archive = dist / f"{NAME.replace(' ', '-')}.zip"
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", app, archive], check=True)
+    with tempfile.TemporaryDirectory() as tmp:  # check what people will unpack
+        subprocess.run(["ditto", "-x", "-k", archive, tmp], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", Path(tmp) / app.name], check=True)
 for f in sorted(app.rglob("*")):
     if f.is_file() and "zWork-Skills" not in f.parts:
         print(f"{f.stat().st_size:>12,}  {f.relative_to(dist)}")
