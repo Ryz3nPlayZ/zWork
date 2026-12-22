@@ -41,6 +41,27 @@ pub enum Screen {
     Main,
 }
 
+/// What became of the sign-in saved on this computer.
+#[derive(Debug)]
+pub enum SavedSession {
+    None,
+    Valid(Value),
+    /// The service refused it (401 or 403): the only reason to forget it.
+    Refused(String),
+    /// No answer, or the service is having trouble. Says nothing about the sign-in.
+    Unknown,
+}
+
+impl SavedSession {
+    fn from_answer(answer: Result<Value, crate::api::ApiError>) -> Self {
+        match answer {
+            Ok(v) => SavedSession::Valid(v.get("user").cloned().unwrap_or(v)),
+            Err(e @ crate::api::ApiError::Status { status: 401 | 403, .. }) => SavedSession::Refused(cloud_error_text(&e)),
+            Err(_) => SavedSession::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Chat,
@@ -82,7 +103,9 @@ pub enum SettingsTab {
 
 pub enum AppEvent {
     BackendReady { healthy: bool, crashed: bool, detail: Option<String> },
-    SessionChecked { result: Result<Value, String>, had_token: bool },
+    /// The backend stopped answering, or answers again, after the app had started.
+    BackendUp(bool),
+    SessionChecked { session: SavedSession, token: String },
     Boot {
         settings: Result<Value, String>,
         providers: Result<Value, String>,
@@ -1077,6 +1100,12 @@ impl Root {
         self._tick_task = Some(task);
     }
 
+    /// "Reconnect" and "Try again": start the backend now instead of waiting for the next automatic try.
+    pub(crate) fn reconnect(&self) {
+        let backend = self.backend.clone();
+        runtime().spawn(async move { backend.ensure().await });
+    }
+
     pub(crate) fn spawn_boot(&self) {
         let backend = self.backend.clone();
         let tx = self.tx.clone();
@@ -1105,17 +1134,23 @@ impl Root {
         let tx = self.tx.clone();
         runtime().spawn(async move {
             if token.trim().is_empty() {
-                let _ = tx.send(AppEvent::SessionChecked { result: Err("no stored sign-in".into()), had_token: false }).await;
+                let _ = tx.send(AppEvent::SessionChecked { session: SavedSession::None, token }).await;
                 return;
             }
-            let result = match cloud.session(&token).await {
-                Ok(v) => {
-                    let user = v.get("user").cloned().unwrap_or(v);
-                    Ok(user)
+            let mut told = false;
+            loop {
+                let session = SavedSession::from_answer(cloud.session(&token).await);
+                let unknown = matches!(session, SavedSession::Unknown);
+                // Offline: start with what is saved, and ask again until there is an answer.
+                if !(unknown && told) && tx.send(AppEvent::SessionChecked { session, token: token.clone() }).await.is_err() {
+                    return;
                 }
-                Err(e) => Err(cloud_error_text(&e)),
-            };
-            let _ = tx.send(AppEvent::SessionChecked { result, had_token: true }).await;
+                if !unknown {
+                    return;
+                }
+                told = true;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
         });
     }
 
@@ -1340,6 +1375,7 @@ impl Root {
     pub fn handle_event(&mut self, evt: AppEvent, cx: &mut Context<Self>) {
         match evt {
             AppEvent::BackendReady { healthy, crashed, detail } => {
+                let first = !self.backend_ready;
                 self.backend_ready = healthy;
                 self.offline = !healthy;
                 if !healthy {
@@ -1354,45 +1390,64 @@ impl Root {
                 } else {
                     self.boot_error = None;
                     self.spawn_session_check();
+                    self.notes_restore_unsaved(cx);
+                    if first {
+                        runtime().spawn(self.backend.clone().watch(self.tx.clone()));
+                    }
                 }
             }
-            AppEvent::SessionChecked { result, had_token } => {
-                match result {
-                    Ok(user) => {
-                        self.user = Some(user.clone());
-                        self.analytics = Value::Null;
-                        self.analytics_loaded = false;
-                        self.analytics_failed = false;
-                        let token = self.prefs.cloud_token.clone();
-                        let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
-                        self.spawn_cloud_sync(token, tier);
-                        self.prefs.cloud_user = Some(user);
+            AppEvent::BackendUp(up) => {
+                self.backend_ready = up;
+                self.offline = !up;
+                if up {
+                    self.spawn_bootstrap();
+                    self.spawn_load_view(self.view, cx);
+                    // A chat that couldn't be opened meanwhile opens now.
+                    let active = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+                    if let Some(key) = active.filter(|k| self.chats.get(k).is_some_and(|c| !c.loaded)) {
+                        self.load_chat(&key);
+                    }
+                    self.notes_save_now(cx);
+                }
+            }
+            // Signed out or in as someone else since the question was asked.
+            AppEvent::SessionChecked { token, .. } if token != self.prefs.cloud_token => {}
+            AppEvent::SessionChecked { session, .. } => match session {
+                SavedSession::Valid(user) => {
+                    self.user = Some(user.clone());
+                    self.analytics = Value::Null;
+                    self.analytics_loaded = false;
+                    self.analytics_failed = false;
+                    let token = self.prefs.cloud_token.clone();
+                    let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
+                    self.spawn_cloud_sync(token, tier);
+                    self.prefs.cloud_user = Some(user);
+                    self.prefs.save(&self.prefs_path);
+                    self.local_mode = false;
+                    self.spawn_bootstrap();
+                }
+                SavedSession::Unknown => {
+                    self.user = self.prefs.cloud_user.clone();
+                    self.local_mode = false;
+                    self.spawn_bootstrap();
+                }
+                SavedSession::Refused(_) | SavedSession::None => {
+                    if let SavedSession::Refused(msg) = &session {
+                        self.prefs.cloud_token.clear();
+                        self.prefs.cloud_user = None;
                         self.prefs.save(&self.prefs_path);
-                        self.local_mode = false;
-                        self.spawn_bootstrap();
+                        self.user = None;
+                        self.auth_error = Some(format!("Your session expired. Sign in again. ({msg})"));
                     }
-                    Err(msg) => {
-                        if had_token {
-                            // Stored token is no longer valid.
-                            self.prefs.cloud_token.clear();
-                            self.prefs.cloud_user = None;
-                            self.prefs.save(&self.prefs_path);
-                            if self.prefs.local_mode {
-                                self.local_mode = true;
-                                self.spawn_bootstrap();
-                            } else {
-                                self.screen = Screen::Login;
-                                self.auth_error = Some(format!("Your session expired. Sign in again. ({msg})"));
-                            }
-                        } else if self.prefs.local_mode {
-                            self.local_mode = true;
-                            self.spawn_bootstrap();
-                        } else {
-                            self.screen = Screen::Login;
-                        }
+                    if self.prefs.local_mode {
+                        self.auth_error = None;
+                        self.local_mode = true;
+                        self.spawn_bootstrap();
+                    } else {
+                        self.screen = Screen::Login;
                     }
                 }
-            }
+            },
             AppEvent::Boot { settings, providers, chats, onboard, me } => {
                 match settings {
                     Ok(v) => self.settings = v,
@@ -4741,11 +4796,15 @@ impl Root {
             return self.send_prompt(&text, window, cx);
         };
         let after = self.stream_seq.get(&key).copied().unwrap_or(-1);
-        let api = self.api.clone();
+        let (api, backend) = (self.api.clone(), self.backend.clone());
         cx.spawn_in(window, async move |this, cx| {
             let probe = chat_id.clone();
             let live = runtime()
-                .spawn(async move { crate::stream_run::is_live(&api, &probe, after).await })
+                .spawn(async move {
+                    // Trying again is no use while the backend is down.
+                    backend.ensure().await;
+                    crate::stream_run::is_live(&api, &probe, after).await
+                })
                 .await
                 .unwrap_or(false);
             let _ = this.update_in(cx, |root, window, cx| {
@@ -5839,3 +5898,22 @@ fn system_prefers_dark() -> bool {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn only_a_refusal_forgets_the_saved_sign_in() {
+        use crate::api::ApiError;
+        let status = |status| SavedSession::from_answer(Err(ApiError::Status { status, body: String::new() }));
+        assert!(matches!(status(401), SavedSession::Refused(_)));
+        assert!(matches!(status(403), SavedSession::Refused(_)));
+        for other in [404, 429, 500, 502, 503] {
+            assert!(matches!(status(other), SavedSession::Unknown), "{other}");
+        }
+        assert!(matches!(SavedSession::from_answer(Err(ApiError::Other("timed out".into()))), SavedSession::Unknown));
+        assert!(matches!(SavedSession::from_answer(Ok(json!({"user":{"id":"u"}}))), SavedSession::Valid(u) if u["id"] == "u"));
+    }
+}

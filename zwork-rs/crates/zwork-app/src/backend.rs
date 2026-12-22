@@ -24,6 +24,8 @@ const RESPAWN_DELAYS: [Duration; 3] = [
     Duration::from_secs(5),
     Duration::from_secs(30),
 ];
+/// After that it keeps trying, but only this often.
+const RESPAWN_SLOW: Duration = Duration::from_secs(60);
 /// A backend that ran at least this long resets the crash backoff.
 const RESPAWN_RESET_AFTER: Duration = Duration::from_secs(120);
 
@@ -150,9 +152,33 @@ impl Backend {
         probe_health(HOST, self.inner.port, &self.inner.token, Duration::from_secs(5)).await
     }
 
+    /// Restarts the backend if it is down and waits until it answers (at most 15 seconds).
     pub async fn ensure(&self) {
-        if self.health().await == Health::Down {
-            self.restart().await;
+        if self.health().await != Health::Down {
+            return;
+        }
+        self.restart().await;
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if self.health().await != Health::Down {
+                return;
+            }
+        }
+    }
+
+    /// Reports when the backend goes away and when it is back, for as long as the app runs.
+    pub async fn watch(self, tx: async_channel::Sender<crate::app::AppEvent>) {
+        let (mut up, mut misses) = (true, 0);
+        loop {
+            // Two misses in a row: a quick restart isn't worth a banner.
+            tokio::time::sleep(Duration::from_secs(if up && misses == 0 { 5 } else { 2 })).await;
+            misses = if self.health().await == Health::Down { misses + 1 } else { 0 };
+            if up != (misses < 2) {
+                up = misses < 2;
+                if tx.send(crate::app::AppEvent::BackendUp(up)).await.is_err() {
+                    return;
+                }
+            }
         }
     }
 
@@ -174,6 +200,10 @@ impl Backend {
         }
         let _ = tokio::time::timeout(Duration::from_secs(4), stopped).await;
     }
+}
+
+fn respawn_delay(quick_crashes: u32) -> Duration {
+    RESPAWN_DELAYS.get(quick_crashes as usize).copied().unwrap_or(RESPAWN_SLOW)
 }
 
 async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
@@ -237,21 +267,7 @@ async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                 if lived >= RESPAWN_RESET_AFTER {
                     quick_crashes = 0;
                 }
-                let delay = match RESPAWN_DELAYS.get(quick_crashes as usize) {
-                    Some(d) => *d,
-                    None => {
-                        log_line(&backend, "backend crash loop: staying down until restart");
-                        // Wait for an explicit restart/shutdown command.
-                        match rx.recv().await {
-                            Some(Cmd::Restart) => {
-                                quick_crashes = 0;
-                                backend.inner.crashed.store(false, Ordering::Relaxed);
-                                continue;
-                            }
-                            _ => break,
-                        }
-                    }
-                };
+                let delay = respawn_delay(quick_crashes);
                 quick_crashes += 1;
                 log_line(&backend, &format!("respawn in {delay:?}"));
                 if !sleep_or_cmd(&mut rx, delay).await {
@@ -504,5 +520,12 @@ mod tests {
     fn respawn_backoff_wraps_reasonable_values() {
         assert_eq!(RESPAWN_DELAYS.len(), 3);
         assert!(RESPAWN_RESET_AFTER > RESPAWN_DELAYS[2]);
+    }
+
+    #[test]
+    fn a_backend_that_keeps_crashing_is_still_tried_again() {
+        assert_eq!(respawn_delay(0), Duration::from_secs(1));
+        assert_eq!(respawn_delay(3), RESPAWN_SLOW);
+        assert_eq!(respawn_delay(500), RESPAWN_SLOW);
     }
 }
