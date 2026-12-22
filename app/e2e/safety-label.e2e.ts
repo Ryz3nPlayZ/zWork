@@ -64,3 +64,37 @@ for (const dark of [false, true]) {
     await expect(picker(page, "Ask before changes")).toBeVisible();
   });
 }
+
+test("the choice in Settings survives a restart, both ways", async ({ page }) => {
+  const sends = async (text: string) => {
+    const sent = page.waitForRequest((r) => r.url().endsWith("/api/chat/stream") && r.method() === "POST");
+    await send(page, text);
+    const skips = (await sent).postDataJSON().auto_approve_destructive;
+    await waitForTurnEnd(page);
+    return skips;
+  };
+  const restart = async (label: string) => {
+    await page.reload();
+    await expect(picker(page, label)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: /E2E model/ }).first()).toBeVisible({ timeout: 30_000 });
+  };
+  await openApp(page);
+
+  // Off in Settings after a looser pick in the menu: it asks, also after a restart.
+  for (const looser of ["Edit automatically", "Full access"]) {
+    await pick(page, "Ask before changes", looser);
+    await flipSwitch(page, false);
+    await restart("Ask before changes");
+    expect(await sends("hello")).toBe(false);
+  }
+
+  await flipSwitch(page, true);
+  await restart("Edit automatically");
+  expect(await sends("hello again")).toBe(true);
+
+  // Plan first comes back as it was picked, and asking.
+  await pick(page, "Edit automatically", "Plan first");
+  await flipSwitch(page, true);
+  await restart("Plan first");
+  expect(await sends("hello once more")).toBe(false);
+});

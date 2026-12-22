@@ -326,13 +326,7 @@ export function ChatInput({
   const clearDraftInject = useApp((s) => s.clearDraftInject);
   const focusChatInput = useApp((s) => s.focusChatInput);
   const openSettings = useApp((s) => s.openSettings);
-  // Settings can also switch the check before risky actions, so show what will
-  // really happen on the next message, not the last pick in this menu.
-  const securityPreset = useApp((s): SecurityPreset => {
-    if (s.planMode) return "plan";
-    if (!s.autoApproveDestructive) return "ask";
-    return s.securityPreset === "full" ? "full" : "edit";
-  });
+  const securityPreset = useApp((s) => s.securityPreset);
   const setSecurityPreset = useApp((s) => s.setSecurityPreset);
   const openLanding = useApp((s) => s.openLanding);
   const activeChatId = useApp((s) => s.activeChatId);
