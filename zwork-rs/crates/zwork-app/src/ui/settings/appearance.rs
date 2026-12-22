@@ -15,11 +15,9 @@ use crate::wallpaper::{keep_picture, picture_path, thumbnail};
 /// The kit's own parts (text cursor, selection, the color picker) in the
 /// chosen palette. The default palette keeps the kit's look.
 pub fn paint_kit(theme: &mut Theme, p: &Palette) {
-    if *p == Palette::light() || *p == Palette::dark() {
-        return;
-    }
     let (raised, ink) = (p.paper_raised.into(), p.ink.into());
-    theme.background = p.paper.into();
+    // The fill of text fields.
+    theme.background = p.paper_sunken.into();
     theme.foreground = ink;
     theme.caret = ink;
     theme.selection = Rgba { a: 0.3, ..p.accent }.into();
@@ -29,7 +27,7 @@ pub fn paint_kit(theme: &mut Theme, p: &Palette) {
     theme.popover_foreground = ink;
     theme.border = p.line.into();
     theme.input = p.line_strong.into();
-    theme.ring = p.accent.into();
+    theme.ring = ink;
     theme.accent = raised;
     theme.accent_foreground = ink;
     theme.primary = ink;

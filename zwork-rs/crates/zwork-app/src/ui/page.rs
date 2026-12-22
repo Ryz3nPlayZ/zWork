@@ -1,0 +1,1142 @@
+//! The parts every page is built from: page frame, lists, buttons, fields,
+//! menus, dialogs and the states in between. Values follow design.md.
+//!
+//! Everything clickable here goes through [`clickable`], so it can be reached
+//! with Tab, shows a focus ring and answers to Enter and Space.
+// Pages move over one by one; until the last one has, some parts have no user yet.
+#![allow(dead_code)]
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{A11yDisabledExt, FocusTrapElement, Scrollbar, ScrollbarAxis};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::Sizable;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::app::Root;
+use crate::theme::Palette;
+use crate::ui::motion::{self, Feel};
+use crate::ui::widgets;
+
+pub(crate) const PAGE_W: f32 = 960.;
+pub(crate) const SETTINGS_W: f32 = 720.;
+pub(super) const SIDE_PAD: f32 = 24.;
+/// Below this much content width, columns stack and the search gets its own row.
+const NARROW: f32 = 640.;
+const MENU_W: f32 = 208.;
+const MENU_ROW: f32 = 32.;
+const SCRIM: f32 = 0.42;
+
+pub(crate) type Act = Rc<dyn Fn(&mut Root, &mut Window, &mut Context<Root>)>;
+
+pub(crate) fn act(f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> Act {
+    Rc::new(f)
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard
+// ---------------------------------------------------------------------------
+
+/// Two rings without blur: a gap in the surface color, then 2px of ink.
+pub(crate) fn focus_ring(p: &Palette) -> Vec<BoxShadow> {
+    let ring = |color: Rgba, spread: f32| BoxShadow::new(px(0.), px(0.), color.into()).spread_radius(px(spread));
+    vec![ring(p.ink, 4.), ring(p.paper, 2.)]
+}
+
+/// The ring for something inside a list, where an outer one would be cut off.
+pub(crate) fn focus_ring_inside(p: &Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(0.), p.ink.into()).spread_radius(px(2.)).inset()]
+}
+
+/// A box that works like a button with the mouse and the keyboard. Finish it with [`done`].
+pub(crate) fn clickable(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    p: &Palette,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> Stateful<Div> {
+    let ring = focus_ring(p);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.into())
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(move |s| s.shadow(ring))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            // A button inside a clickable row must not also open the row.
+            cx.stop_propagation();
+            f(this, window, cx)
+        }))
+}
+
+/// Ends a [`clickable`]: Tab scrolls it into view.
+pub(crate) fn done(el: Stateful<Div>) -> AnyElement {
+    el.a11y_disabled(false).into_any_element()
+}
+
+fn feel_on(el: Stateful<Div>, feel: &Feel) -> Stateful<Div> {
+    el.on_hover(feel.on_hover())
+        .on_mouse_down(MouseButton::Left, feel.on_down())
+        .on_mouse_up(MouseButton::Left, feel.on_up())
+        .on_mouse_up_out(MouseButton::Left, feel.on_up())
+}
+
+// ---------------------------------------------------------------------------
+// Buttons
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Primary,
+    Secondary,
+    Quiet,
+    /// Only for the last step in [`confirm`].
+    Danger,
+}
+
+pub(crate) struct Btn {
+    id: SharedString,
+    label: SharedString,
+    kind: Kind,
+    icon: Option<IconName>,
+    small: bool,
+    disabled: bool,
+    focus: Option<FocusHandle>,
+}
+
+pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, kind: Kind) -> Btn {
+    Btn { id: id.into(), label: label.into(), kind, icon: None, small: false, disabled: false, focus: None }
+}
+
+impl Btn {
+    pub(crate) fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    pub(crate) fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    /// Gives it the handle a [`Root::dialog`] focuses first.
+    pub(crate) fn focus(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
+    }
+
+    pub(crate) fn on(
+        self,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+        f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+    ) -> AnyElement {
+        let feel = Feel::new(motion::key("page.button", self.id.clone()), window, cx);
+        let fx = feel.sample(window, cx);
+        let clear = motion::clear(p.overlay_hover);
+        let (bg, hover, fg, border) = match self.kind {
+            Kind::Primary => (p.ink, p.ink_soft, p.paper, p.ink),
+            Kind::Secondary => (p.paper, p.paper.blend(p.overlay_hover), p.ink, p.line_strong),
+            Kind::Quiet => (clear, p.overlay_hover, p.ink_soft, clear),
+            Kind::Danger => (p.error_text(), motion::mix_rgb(p.error_text(), p.ink, 0.15), p.paper, p.error_text()),
+        };
+        let look = |d: Stateful<Div>| {
+            d.flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .h(px(if self.small { 28. } else { 32. }))
+                .px(px(if self.small { 10. } else { 12. }))
+                .rounded(px(if self.small { 7. } else { 8. }))
+                .border_1()
+                .border_color(border)
+                .bg(if self.disabled { bg.into() } else { fx.mix(bg, hover) })
+                .text_size(px(if self.small { 12. } else { 12.5 }))
+                .line_height(px(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .whitespace_nowrap()
+                .children(self.icon.map(|i| widgets::icon(i, fg, 14.)))
+                .child(self.label.clone())
+        };
+        if self.disabled {
+            let el = div().id(self.id.clone()).role(Role::Button).aria_label(self.label.clone());
+            return look(el).opacity(0.4).cursor_not_allowed().a11y_disabled(true).into_any_element();
+        }
+        let mut el = feel_on(clickable(self.id.clone(), self.label.clone(), p, cx, f), &feel);
+        if let Some(handle) = &self.focus {
+            el = el.track_focus(&handle.clone().tab_stop(true));
+        }
+        done(look(el).opacity(fx.press_opacity()))
+    }
+}
+
+/// A 32px icon with a tooltip that also names it for screen readers.
+pub(crate) fn icon_button(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    done(icon_box(id.into(), icon, label.into(), p, window, cx, f))
+}
+
+fn icon_box(
+    id: SharedString,
+    icon: IconName,
+    label: SharedString,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> Stateful<Div> {
+    let feel = Feel::new(motion::key("page.icon", id.clone()), window, cx);
+    let fx = feel.sample(window, cx);
+    feel_on(clickable(id, label.clone(), p, cx, f), &feel)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .rounded(px(8.))
+        .bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover))
+        .opacity(fx.press_opacity())
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+        .child(widgets::icon(icon, motion::mix_rgb(p.ink_muted, p.ink, fx.hover), 16.))
+}
+
+// ---------------------------------------------------------------------------
+// Page frame
+// ---------------------------------------------------------------------------
+
+/// Title row (with an optional way back, search and actions), subtitle, content.
+pub(crate) struct Page {
+    id: &'static str,
+    title: SharedString,
+    subtitle: SharedString,
+    back: Option<(SharedString, Act)>,
+    search: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    width: f32,
+}
+
+pub(crate) fn page_shell(id: &'static str, title: impl Into<SharedString>, subtitle: impl Into<SharedString>) -> Page {
+    Page { id, title: title.into(), subtitle: subtitle.into(), back: None, search: None, actions: Vec::new(), width: PAGE_W }
+}
+
+impl Page {
+    pub(crate) fn back(mut self, label: impl Into<SharedString>, f: Act) -> Self {
+        self.back = Some((label.into(), f));
+        self
+    }
+    pub(crate) fn search(mut self, field: Option<AnyElement>) -> Self {
+        self.search = field;
+        self
+    }
+    pub(crate) fn action(mut self, el: AnyElement) -> Self {
+        self.actions.push(el);
+        self
+    }
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    pub(crate) fn body(self, root: &Root, content: impl IntoElement, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
+        let p = root.palette;
+        let narrow = root.is_narrow(window);
+        let (beside, below) = if narrow { (None, self.search) } else { (self.search, None) };
+        let title = self.title.clone();
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .h(px(32.))
+            .when_some(self.back, |d, (label, go)| {
+                let id = format!("{}_back", self.id);
+                let go = move |this: &mut Root, w: &mut Window, cx: &mut Context<Root>| go(this, w, cx);
+                // Without a title the button says where it goes.
+                let back = if title.is_empty() {
+                    button(id, label, Kind::Quiet).icon(IconName::ArrowLeft).on(&p, window, cx, go)
+                } else {
+                    icon_button(id, IconName::ArrowLeft, label, &p, window, cx, go)
+                };
+                d.child(div().flex_none().ml(px(-8.)).child(back))
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}_title", self.id)))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(22.))
+                    .line_height(px(32.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink)
+                    .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .child(title),
+            )
+            .children(beside)
+            .children(self.actions);
+        let col = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(self.width + 2. * SIDE_PAD))
+            .px(px(SIDE_PAD))
+            // Room for the focus ring of what is in the title row.
+            .pt(px(4.))
+            .pb(px(64.))
+            .child(head)
+            .when(!self.subtitle.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(px(2.))
+                        .w_full()
+                        .truncate()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(p.ink_muted)
+                        .child(self.subtitle.clone()),
+                )
+            })
+            .children(below.map(|s| div().mt(px(12.)).child(s)))
+            .child(div().w_full().mt(px(24.)).child(content));
+        let scroll = window.use_keyed_state(self.id, cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        // Tab brings the title row back to the very edge, which would cut its focus ring.
+        if (-4. ..0.).contains(&scroll.offset().y.as_f32()) {
+            scroll.set_offset(point(px(0.), px(0.)));
+        }
+        let area = div()
+            .id(self.id)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(div().w_full().flex().justify_center().child(motion::fade_in(col, SharedString::from(format!("{}_in", self.id)))));
+        Scrollbar::bind_scroll_parent(area, Rc::new(scroll), ScrollbarAxis::Vertical).into_any_element()
+    }
+}
+
+impl Root {
+    /// Decided by the room the content has, not by the window.
+    pub(crate) fn is_narrow(&self, window: &Window) -> bool {
+        let sidebar = if self.sidebar_open || self.view == crate::app::View::Settings { super::SIDEBAR_W } else { 0. };
+        window.viewport_size().width.as_f32() - sidebar - 10. - 2. * SIDE_PAD < NARROW
+    }
+}
+
+/// A heading with an optional count and action, and what belongs under it. Leave 32 between sections.
+pub(crate) fn section(p: &Palette, title: impl Into<SharedString>, count: Option<usize>, action: Option<AnyElement>, body: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .min_h(px(20.))
+                .child(div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(title.into()))
+                .children(count.map(|n| div().text_size(px(12.)).text_color(p.ink_muted).child(n.to_string())))
+                .child(div().flex_1())
+                .children(action),
+        )
+        .child(body)
+}
+
+// ---------------------------------------------------------------------------
+// Lists and cards
+// ---------------------------------------------------------------------------
+
+pub(crate) struct Row {
+    id: SharedString,
+    title: SharedString,
+    strong: bool,
+    second: SharedString,
+    leading: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
+    open: Option<Act>,
+}
+
+pub(crate) fn list_row(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Row {
+    Row {
+        id: id.into(),
+        title: title.into(),
+        strong: false,
+        second: SharedString::default(),
+        leading: None,
+        trailing: Vec::new(),
+        open: None,
+    }
+}
+
+impl Row {
+    pub(crate) fn second(mut self, text: impl Into<SharedString>) -> Self {
+        self.second = text.into();
+        self
+    }
+    /// Unread or open.
+    pub(crate) fn strong(mut self, strong: bool) -> Self {
+        self.strong = strong;
+        self
+    }
+    pub(crate) fn leading(mut self, el: AnyElement) -> Self {
+        self.leading = Some(el);
+        self
+    }
+    pub(crate) fn trailing(mut self, el: impl IntoElement) -> Self {
+        self.trailing.push(el.into_any_element());
+        self
+    }
+    pub(crate) fn open(mut self, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> Self {
+        self.open = Some(act(f));
+        self
+    }
+}
+
+/// One card of rows. The line between two rows goes away next to the row under the pointer.
+pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
+    let feels: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            let feel = Feel::new(motion::key("page.row", r.id.clone()), window, cx);
+            let fx = feel.sample(window, cx);
+            (feel, fx)
+        })
+        .collect();
+    let mut card = card_box(p).flex().flex_col().p(px(4.));
+    for (i, row) in rows.into_iter().enumerate() {
+        let (feel, fx) = &feels[i];
+        if i > 0 {
+            let near = row.open.is_some() && (fx.hovered || feels[i - 1].1.hovered);
+            let line = if p.is_dark { p.line } else { p.line_soft };
+            card = card.child(div().mx(px(12.)).h(px(1.)).flex_none().when(!near, |d| d.bg(line)));
+        }
+        let weight = if row.strong { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM };
+        let look = |d: Stateful<Div>| {
+            d.flex()
+                .items_center()
+                .gap(px(12.))
+                .w_full()
+                .min_h(px(52.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(12.))
+                .children(row.leading)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(div().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(weight).text_color(p.ink).child(row.title.clone()))
+                        .when(!row.second.is_empty(), |d| {
+                            d.child(div().truncate().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(row.second.clone()))
+                        }),
+                )
+                .children(row.trailing)
+        };
+        card = card.child(match row.open {
+            Some(open) => {
+                let ring = focus_ring_inside(p);
+                let el = clickable(row.id.clone(), row.title.clone(), p, cx, move |this, w, cx| open(this, w, cx));
+                done(look(feel_on(el, feel)).bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover)).focus_visible(move |s| s.shadow(ring)))
+            }
+            None => look(div().id(row.id.clone())).into_any_element(),
+        });
+    }
+    card.into_any_element()
+}
+
+/// Muted text at the end of a row, such as when it happened.
+pub(crate) fn row_note(p: &Palette, text: impl Into<SharedString>) -> Div {
+    div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(text.into())
+}
+
+/// A fixed column at the start of a row: a time, and a smaller word under it.
+pub(crate) fn time_col(p: &Palette, top: impl Into<SharedString>, bottom: impl Into<SharedString>, width: f32) -> AnyElement {
+    let bottom = bottom.into();
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w(px(width))
+        .child(div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(top.into()))
+        .when(!bottom.is_empty(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(bottom)))
+        .into_any_element()
+}
+
+fn card_box(p: &Palette) -> Div {
+    div().w_full().rounded(px(16.)).border_1().border_color(p.line).bg(p.paper_raised)
+}
+
+/// Two columns of cards with the same height per row; one when `single`.
+pub(crate) fn card_grid(cards: Vec<AnyElement>, single: bool) -> AnyElement {
+    let cols = if single { 1 } else { 2 };
+    div().grid().grid_cols(cols).gap(px(12.)).w_full().children(cards).into_any_element()
+}
+
+/// A card that opens something; all of it is the button.
+pub(crate) fn open_card(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    content: impl IntoElement,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let feel = Feel::new(motion::key("page.card", id.clone()), window, cx);
+    let fx = feel.sample(window, cx);
+    done(
+        feel_on(clickable(id, label, p, cx, f), &feel)
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_h(px(132.))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(fx.mix(p.line, p.line_strong))
+            .bg(p.paper_raised)
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(14.))
+            .opacity(fx.press_opacity())
+            .child(content),
+    )
+}
+
+/// A line that shows or hides what is under it.
+pub(crate) fn fold(
+    id: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    open: bool,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let (id, title) = (id.into(), title.into());
+    let feel = Feel::new(motion::key("page.fold", id.clone()), window, cx);
+    let fx = feel.sample(window, cx);
+    let fg = motion::mix_rgb(p.ink_soft, p.ink, fx.hover);
+    done(
+        feel_on(clickable(id, title.clone(), p, cx, f), &feel)
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(32.))
+            .rounded(px(8.))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .child(widgets::icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, fg, 14.))
+            .child(title),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Fields
+// ---------------------------------------------------------------------------
+
+fn field_box(focused: bool, p: &Palette) -> Div {
+    div()
+        .w_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if focused { p.ink } else { p.line_strong })
+        .bg(p.paper_sunken)
+        // With the border this makes a 2px edge, without moving the text.
+        .when(focused, |d| d.shadow(vec![BoxShadow::new(px(0.), px(0.), p.ink.into()).spread_radius(px(1.))]))
+}
+
+pub(crate) fn text_field(state: &Entity<InputState>, p: &Palette, window: &Window, cx: &App) -> AnyElement {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    field_box(focused, p)
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .child(Input::new(state).appearance(false).bordered(false).focus_bordered(false))
+        .into_any_element()
+}
+
+pub(crate) fn text_area(state: &Entity<TextareaState>, height: f32, p: &Palette, window: &Window, cx: &App) -> AnyElement {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    field_box(focused, p).child(Textarea::new(state).appearance(false).bordered(false).h(px(height))).into_any_element()
+}
+
+/// Whether a list of this length gets a search field.
+pub(crate) fn wants_search(items: usize, query: &str) -> bool {
+    items > 5 || !query.is_empty()
+}
+
+/// Escape clears it first; see [`Root::clear_focused_search`].
+pub(crate) fn search_field(
+    id: &'static str,
+    state: &Entity<InputState>,
+    label: &'static str,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    let filled = !state.read(cx).value().is_empty();
+    let clear = state.clone();
+    let on_key = state.clone();
+    field_box(focused, p)
+        .id(id)
+        .flex_none()
+        .w(px(240.))
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .pl(px(10.))
+        .on_key_down(cx.listener(move |_this, ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" && !on_key.read(cx).value().is_empty() {
+                on_key.update(cx, |s, cx| s.set_value("", window, cx));
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .child(widgets::icon(IconName::Search, p.ink_muted, 14.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(Input::new(state).appearance(false).bordered(false).focus_bordered(false).cleanable(false).aria_label(label)),
+        )
+        .when(filled, |d| {
+            d.child(icon_button(format!("{id}_clear"), IconName::X, "Clear search", p, window, cx, move |_this, window, cx| {
+                clear.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                    s.focus(window, cx);
+                });
+                cx.notify();
+            }))
+        })
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Nothing, not yet, went wrong, undo
+// ---------------------------------------------------------------------------
+
+/// Dashed box: what is missing, one sentence, and the button that fills it.
+pub(crate) fn empty_state(p: &Palette, title: impl Into<SharedString>, sentence: impl Into<SharedString>, action: Option<AnyElement>) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_center()
+        .gap(px(2.))
+        .px(px(24.))
+        .py(px(32.))
+        .rounded(px(16.))
+        .border_1()
+        .border_dashed()
+        .border_color(p.line_strong)
+        .child(div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(title.into()))
+        .child(div().max_w(px(440.)).text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(sentence.into()))
+        .children(action.map(|a| div().mt(px(12.)).child(a)))
+        .into_any_element()
+}
+
+/// A search that finds nothing.
+pub(crate) fn no_match(id: &'static str, query: &str, state: &Entity<InputState>, p: &Palette, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
+    let clear = state.clone();
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(4.))
+        .w_full()
+        .child(div().w_full().truncate().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(format!("Nothing matches “{query}”.")))
+        .child(div().ml(px(-12.)).child(button(id, "Clear search", Kind::Quiet).on(p, window, cx, move |_this, window, cx| {
+            clear.update(cx, |s, cx| s.set_value("", window, cx));
+            cx.notify();
+        })))
+        .into_any_element()
+}
+
+/// Says what is loading, but only once it takes longer than a blink.
+pub(crate) fn loading_row(id: &'static str, text: impl Into<SharedString>, p: &Palette) -> AnyElement {
+    let icon = svg_spinner(p.ink_muted);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .h(px(52.))
+        .text_size(px(13.))
+        .text_color(p.ink_soft)
+        .child(icon)
+        .child(text.into())
+        .with_animation(id, Animation::new(Duration::from_millis(400)), |d, t| d.opacity(((t - 0.5) * 2.).clamp(0., 1.)))
+        .into_any_element()
+}
+
+fn svg_spinner(color: Rgba) -> AnyElement {
+    gpui_kit::component::spinner::Spinner::new().icon(IconName::LoaderCircle).with_size(px(14.)).color(color.into()).into_any_element()
+}
+
+/// What failed, what is still safe, and a way to try again.
+pub(crate) fn error_note(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    retry: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .w_full()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(p.line_strong)
+        .bg(p.paper_raised)
+        .pl(px(12.))
+        .pr(px(8.))
+        .py(px(8.))
+        .child(widgets::icon(IconName::TriangleAlert, p.error_text(), 16.))
+        .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).line_height(px(20.)).text_color(p.ink).child(text.into()))
+        .child(button(id, "Try again", Kind::Secondary).small().on(p, window, cx, retry))
+        .into_any_element()
+}
+
+/// Takes the place of a row for five seconds after something that is easy to take back.
+pub(crate) fn undo_row(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    undo: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .min_h(px(52.))
+        .px(px(12.))
+        .text_size(px(13.))
+        .text_color(p.ink_soft)
+        .child(text.into())
+        .child(button(id, "Undo", Kind::Quiet).small().on(p, window, cx, undo))
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// The one menu
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub(crate) struct MenuItem {
+    label: SharedString,
+    icon: IconName,
+    danger: bool,
+    action: Act,
+}
+
+pub(crate) fn menu_item(label: impl Into<SharedString>, icon: IconName, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> MenuItem {
+    MenuItem { label: label.into(), icon, danger: false, action: act(f) }
+}
+
+/// Deletes or disconnects: goes last, and asks first through [`Root::ask`].
+pub(crate) fn danger_item(label: impl Into<SharedString>, icon: IconName, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> MenuItem {
+    MenuItem { danger: true, ..menu_item(label, icon, f) }
+}
+
+/// The menu that is open; there is never more than one.
+pub(crate) struct Menu {
+    anchor: Bounds<Pixels>,
+    items: Vec<(MenuItem, FocusHandle)>,
+    trap: FocusHandle,
+    opener: Option<FocusHandle>,
+}
+
+/// The "…" button of a row. `label` names what the menu is for ("More for Trip ideas").
+pub(crate) fn row_menu(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    items: Vec<MenuItem>,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let at = Rc::new(Cell::new(Bounds::default()));
+    let seen = at.clone();
+    let el = icon_box(id.into(), IconName::Ellipsis, label.into(), p, window, cx, move |this, window, cx| {
+        this.open_menu = Some(Menu {
+            anchor: at.get(),
+            items: items.iter().map(|i| (i.clone(), cx.focus_handle().tab_stop(true))).collect(),
+            trap: cx.focus_handle(),
+            opener: window.focused(cx),
+        });
+        cx.defer_in(window, |this, window, cx| {
+            if let Some((_, first)) = this.open_menu.as_ref().and_then(|m| m.items.first()) {
+                window.focus(first, cx);
+            }
+        });
+        cx.notify();
+    });
+    done(el.child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().size_full()))
+}
+
+fn menu_height(items: usize, divider: bool) -> f32 {
+    items as f32 * MENU_ROW + if divider { 9. } else { 0. } + 10.
+}
+
+/// Top-left corner and height of a menu: its right edge under the button's, above it
+/// when there is more room there, and always inside the window.
+fn menu_place(anchor: Bounds<Pixels>, height: f32, window: Size<Pixels>) -> (f32, f32, f32) {
+    let (top, bottom) = (anchor.top().as_f32(), anchor.bottom().as_f32());
+    let (w, h) = (window.width.as_f32(), window.height.as_f32());
+    let (above, below) = (top - 12., h - bottom - 12.);
+    let up = height > below && above > below;
+    let height = height.min(if up { above } else { below }).max(MENU_ROW);
+    let left = (anchor.right().as_f32() - MENU_W).min(w - MENU_W - 8.).max(8.);
+    (left, if up { top - 4. - height } else { bottom + 4. }, height)
+}
+
+impl Root {
+    /// Closes the menu and gives the focus back to the button that opened it.
+    pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(opener) = self.open_menu.take().and_then(|m| m.opener) {
+            window.focus(&opener, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.open_menu.as_ref()?;
+        let p = self.palette;
+        let divider_at = menu.items.iter().position(|(i, _)| i.danger).filter(|i| *i > 0);
+        let (left, top, height) = menu_place(menu.anchor, menu_height(menu.items.len(), divider_at.is_some()), window.viewport_size());
+        let mut list = div().id("page_menu_list").size_full().p(px(4.)).overflow_y_scroll();
+        for (i, (item, focus)) in menu.items.iter().enumerate() {
+            let feel = Feel::new(motion::key("page.menu", item.label.clone()), window, cx);
+            let fx = feel.sample(window, cx);
+            let fg = if item.danger { p.error_text() } else { p.ink };
+            let run = item.action.clone();
+            let ring = focus_ring_inside(&p);
+            if divider_at == Some(i) {
+                list = list.child(div().my(px(4.)).mx(px(8.)).h(px(1.)).bg(p.line));
+            }
+            let el = clickable(SharedString::from(format!("page_menu_{i}")), item.label.clone(), &p, cx, move |this, window, cx| {
+                this.close_menu(window, cx);
+                run(this, window, cx);
+            });
+            list = list.child(done(
+                feel_on(el, &feel)
+                    .role(Role::MenuItem)
+                    .track_focus(focus)
+                    .focus_visible(move |s| s.shadow(ring))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(MENU_ROW))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover))
+                    .text_size(px(13.))
+                    .text_color(fg)
+                    .child(widgets::icon(item.icon, if item.danger { fg } else { p.ink_muted }, 16.))
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(item.label.clone())),
+            ));
+        }
+        let panel = div()
+            .id("page_menu_panel")
+            .role(Role::Menu)
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(MENU_W))
+            .h(px(height))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.paper)
+            .shadow_lg()
+            .occlude()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let Some(menu) = &this.open_menu else { return };
+                let n = menu.items.len();
+                let at = menu.items.iter().position(|(_, f)| f.is_focused(window));
+                let next = match (ev.keystroke.key.as_str(), at) {
+                    ("down", Some(i)) => (i + 1) % n,
+                    ("up", Some(i)) => (i + n - 1) % n,
+                    ("home", _) | ("down", None) => 0,
+                    ("end", _) | ("up", None) => n - 1,
+                    _ => return,
+                };
+                window.focus(&menu.items[next].1, cx);
+                cx.stop_propagation();
+            }))
+            .child(list)
+            .focus_trap("page_menu", &menu.trap)
+            .with_animation("page_menu_in", Animation::new(motion::DUR_FADE).with_easing(motion::ease_snap), move |el, t| {
+                el.opacity(t).top(px(top - 4. * (1. - t)))
+            });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .id("page_menu_backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_menu(window, cx))),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs
+// ---------------------------------------------------------------------------
+
+struct DialogFocus {
+    trap: FocusHandle,
+    first: FocusHandle,
+    opener: Option<FocusHandle>,
+}
+
+/// The dialog's own focus, and the control that has it first. Lives as long as the
+/// dialog is on screen; after that the focus goes back to where it was.
+fn dialog_focus(id: &'static str, home: FocusHandle, window: &mut Window, cx: &mut App) -> (FocusHandle, FocusHandle) {
+    let state = window.use_keyed_state(id, cx, move |window, cx| {
+        cx.defer_in(window, |s: &mut DialogFocus, window, cx| {
+            let first = if s.trap.contains(&s.first, window) { &s.first } else { &s.trap };
+            window.focus(first, cx);
+        });
+        cx.on_release_in(window, move |s: &mut DialogFocus, window, cx| {
+            // Unless what the dialog did already put it somewhere else. `home` has it when
+            // it was in the dialog: the window gives a lost focus to the app itself.
+            let now = window.focused(cx);
+            let ours = now.is_none_or(|f| f == home || f == s.trap || f == s.first);
+            if let Some(opener) = s.opener.take().filter(|_| ours) {
+                window.focus(&opener, cx);
+                // Deleting can take the opener away before it is drawn with the focus. The
+                // window doesn't report that as lost, and shortcuts would stop working.
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        if opener.is_focused(window) && !home.contains(&opener, window) {
+                            window.focus(&home, cx);
+                        }
+                    })
+                });
+            }
+        })
+        .detach();
+        DialogFocus { trap: cx.focus_handle(), first: cx.focus_handle(), opener: window.focused(cx) }
+    });
+    let s = state.read(cx);
+    (s.trap.clone(), s.first.clone())
+}
+
+pub(crate) struct Dialog {
+    pub id: &'static str,
+    pub title: SharedString,
+    pub width: f32,
+    /// A click beside the dialog closes it. Not once something has been typed.
+    pub scrim_closes: bool,
+    pub close: Act,
+}
+
+impl Root {
+    /// A dialog over the page: title and buttons stay, the body scrolls. `footer` gets the
+    /// focus handle for the control that should have the focus first.
+    pub(crate) fn dialog(
+        &self,
+        d: Dialog,
+        body: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        footer: impl FnOnce(FocusHandle, &mut Window, &mut Context<Self>) -> Vec<AnyElement>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let (trap, first) = dialog_focus(d.id, self.focus_handle.clone(), window, cx);
+        let max_h = window.viewport_size().height.as_f32() - 58.;
+        let buttons = footer(first, window, cx);
+        let card = div()
+            .id(d.id)
+            .role(Role::Dialog)
+            .aria_label(d.title.clone())
+            .w(px(d.width))
+            .max_h(px(max_h))
+            .flex()
+            .flex_col()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.paper)
+            .shadow_xl()
+            .occlude()
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink)
+                    .child(d.title.clone()),
+            )
+            .child(div().id(SharedString::from(format!("{}_body", d.id))).min_h(px(0.)).px(px(20.)).pt(px(8.)).overflow_y_scroll().child(body))
+            .child(div().flex().flex_none().justify_end().gap(px(8.)).px(px(20.)).pt(px(16.)).pb(px(20.)).children(buttons))
+            .focus_trap(d.id, &trap)
+            .with_animation(SharedString::from(format!("{}_in", d.id)), Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |el, t| {
+                el.opacity(t)
+            });
+        let (close, scrim_closes) = (d.close, d.scrim_closes);
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}_scrim", d.id)))
+                    .absolute()
+                    .inset_0()
+                    .bg(black().opacity(SCRIM))
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            if scrim_closes {
+                                close(this, window, cx)
+                            }
+                        }),
+                    ),
+            )
+            // Centered over the page, not over the sidebar.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pl(px(if self.sidebar_open || self.view == crate::app::View::Settings { super::SIDEBAR_W } else { 0. }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(card),
+            )
+            .into_any_element()
+    }
+
+    /// Asks before something that can't be taken back.
+    pub(crate) fn ask(&mut self, spec: Confirm, cx: &mut Context<Self>) {
+        self.confirm = Some(spec);
+        cx.notify();
+    }
+
+    pub(super) fn render_confirm(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = self.confirm.as_ref()?;
+        let p = self.palette;
+        let close = act(|this, _, cx| {
+            this.confirm = None;
+            cx.notify();
+        });
+        let body = div().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(c.body.clone());
+        let d = Dialog { id: "confirm", title: c.title.clone(), width: 420., scrim_closes: true, close: close.clone() };
+        Some(self.dialog(d, body, window, cx, |first, window, cx| {
+            let run = c.action.clone();
+            vec![
+                button("confirm_keep", c.keep.clone(), Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx)),
+                button("confirm_yes", c.confirm.clone(), Kind::Danger).on(&p, window, cx, move |this, window, cx| {
+                    this.confirm = None;
+                    run(this, window, cx);
+                    cx.notify();
+                }),
+            ]
+        }))
+    }
+}
+
+/// A question naming the thing, what happens to what, a button that says what stays
+/// ("Keep note") and one that repeats the verb ("Delete note").
+pub(crate) struct Confirm {
+    pub title: SharedString,
+    pub body: SharedString,
+    pub keep: SharedString,
+    pub confirm: SharedString,
+    pub action: Act,
+}
+
+/// A name inside a sentence, cut so a question stays readable.
+pub(crate) fn quoted(name: &str) -> String {
+    let mut short: String = name.chars().take(60).collect();
+    if short.len() < name.len() {
+        short = format!("{}…", short.trim_end());
+    }
+    format!("“{short}”")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn button_at(x: f32, y: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(32.), px(32.)))
+    }
+
+    #[test]
+    fn a_menu_stays_inside_the_window() {
+        let window = size(px(860.), px(560.));
+        let h = menu_height(3, true);
+        for y in [0., 40., 250., 400., 528.] {
+            for x in [0., 400., 828.] {
+                let (left, top, height) = menu_place(button_at(x, y), h, window);
+                assert!(left >= 8. && left + MENU_W <= 860., "{x},{y}: left {left}");
+                assert!(top >= 0. && top + height <= 560., "{x},{y}: {top}+{height}");
+            }
+        }
+        // Under the button with its right edges in line; above it near the bottom.
+        assert_eq!(menu_place(button_at(400., 100.), h, window), (432. - MENU_W, 136., h));
+        assert_eq!(menu_place(button_at(400., 500.), h, window).1, 496. - h);
+        // More items than fit: it gets shorter and scrolls.
+        assert!(menu_place(button_at(400., 250.), 2000., window).2 < 560.);
+    }
+
+    #[test]
+    fn long_names_are_cut_in_a_question() {
+        assert_eq!(quoted("Trip"), "“Trip”");
+        assert_eq!(quoted(&"é".repeat(80)), format!("“{}…”", "é".repeat(60)));
+    }
+
+    #[test]
+    fn search_shows_only_when_it_helps() {
+        assert!(!wants_search(5, ""));
+        assert!(wants_search(6, ""));
+        assert!(wants_search(1, "tax"));
+    }
+}
