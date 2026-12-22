@@ -14,9 +14,9 @@ gsap.registerPlugin(ScrollToPlugin);
 function Welcome({ s }: { s: CloneState }) {
   return (
     <div className="flex h-full flex-1 flex-col items-center justify-center px-6 pb-16">
-      <h1 className="text-center font-serif text-[42px] font-light leading-tight tracking-tight text-ink">
+      <p className="text-center font-serif text-[42px] font-light leading-tight tracking-tight text-ink">
         Welcome back, <span className="italic text-ink-soft">Sam</span>.
-      </h1>
+      </p>
       <div className="mt-8 w-full max-w-[720px]">
         <Composer s={s} placeholder="What can I help with?" />
       </div>
