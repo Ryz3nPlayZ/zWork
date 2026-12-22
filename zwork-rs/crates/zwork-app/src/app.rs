@@ -1154,14 +1154,13 @@ impl Root {
     pub(crate) fn spawn_bootstrap(&self) {
         let api = self.api.clone();
         let tx = self.tx.clone();
-        let backend = self.backend.clone();
         runtime().spawn(async move {
             let (settings, providers, chats, onboard, me) = tokio::join!(
-                timed(&backend, "settings", api.settings()),
-                timed(&backend, "providers", api.providers()),
-                timed(&backend, "chats", api.list_chats()),
-                timed(&backend, "onboard", api.onboard_status()),
-                timed(&backend, "me", api.me()),
+                api.settings(),
+                api.providers(),
+                api.list_chats(),
+                api.onboard_status(),
+                api.me(),
             );
             let _ = tx
                 .send(AppEvent::Boot {
@@ -1450,7 +1449,6 @@ impl Root {
                 }
             },
             AppEvent::Boot { settings, providers, chats, onboard, me } => {
-                crate::backend::log_start(&self.backend, "TEMP boot event handled");
                 match settings {
                     Ok(v) => self.settings = v,
                     Err(e) => self.toast(format!("Settings: {e}")),
@@ -1480,9 +1478,7 @@ impl Root {
                         self.prefs.save(&self.prefs_path);
                     }
                 }
-                crate::backend::temp_mark("before theme");
                 self.apply_theme(cx);
-                crate::backend::temp_mark("after theme");
             }
             AppEvent::AuthSuccess { token, user } => {
                 self.auth_busy = false;
@@ -5853,27 +5849,10 @@ pub fn api_error_text(e: &ApiError) -> String {
     }
 }
 
+// GPUI asks the system itself. Never start a program for this: on Windows, `reg`
+// took 5 seconds, twice in every start, with the window frozen.
 fn system_prefers_dark(cx: &App) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = cx;
-        // AppsUseLightTheme = 0 means dark.
-        if let Ok(out) = std::process::Command::new("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(idx) = text.find("REG_DWORD") {
-                let rest = text[idx + "REG_DWORD".len()..].trim();
-                return rest.starts_with("0x0");
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
-    }
+    matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
 
@@ -5895,10 +5874,4 @@ mod tests {
         assert!(matches!(SavedSession::from_answer(Err(ApiError::Other("timed out".into()))), SavedSession::Unknown));
         assert!(matches!(SavedSession::from_answer(Ok(json!({"user":{"id":"u"}}))), SavedSession::Valid(u) if u["id"] == "u"));
     }
-}
-
-async fn timed<T>(backend: &Backend, name: &str, f: impl std::future::Future<Output = T>) -> T {
-    let r = f.await;
-    crate::backend::log_start(backend, &format!("TEMP {name}"));
-    r
 }

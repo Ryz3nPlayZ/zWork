@@ -24,7 +24,10 @@ BASE = Path.home() / "Library/Application Support" if MAC else Path(os.environ["
 DATA, SHIPPED_DATA = BASE / NAME, BASE / "zWork"
 BACKEND = "rwork-backend"
 OUT = RS / "smoke"
-START_LIMIT = 60
+# Seconds until a screen must be drawn. The first start gets longer: the system
+# checks a new app, and a slow Mac runner needed 12. A later start took 11 on
+# Windows while the app froze itself, and at most 4 elsewhere.
+START_LIMIT = {"Login": 30, "Main": 10}
 OUT.mkdir(exist_ok=True)
 
 
@@ -99,7 +102,7 @@ def start_app(screen):
         new = log.read_bytes()[seen:].decode("utf-8", "replace") if log.exists() else ""
         return re.search(rf"\[start\] {screen} shown after \d+ ms", new)
 
-    wait_until(f"it shows the {screen} screen within {START_LIMIT} seconds", reached, START_LIMIT)
+    wait_until(f"it shows the {screen} screen within {START_LIMIT[screen]} seconds", reached, START_LIMIT[screen])
     print(f"start time, {screen}: {time.time() - opened:.1f} s from opening it; its log:")
     for line in log.read_bytes()[seen:].decode("utf-8", "replace").splitlines():
         if "[start]" in line:
