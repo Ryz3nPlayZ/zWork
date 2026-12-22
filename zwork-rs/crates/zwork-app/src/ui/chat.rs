@@ -3333,6 +3333,14 @@ impl Root {
         let listening = self.voice_listening;
         let writing = self.voice_writing;
         let voice_active = listening || writing;
+        // Too narrow for every label: two buttons go icon-only, like the desktop app, so nothing overlaps.
+        let compact = {
+            let pane = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 };
+            let panel_open = !landing && self.artifact_open.as_ref().is_some_and(|o| Some(o.chat_key.as_str()) == key.as_deref());
+            // The side panel takes up to 560px (render_chat), and covers the chat instead below 760px.
+            let chat_w = if panel_open && pane >= 760.0 { pane - (pane * 0.46).clamp(400.0, 560.0) } else { pane };
+            chat_w < 660.0
+        };
 
         let mut outer = div().flex().flex_col().w_full();
 
@@ -3551,7 +3559,7 @@ impl Root {
             .on_mouse_up_out(MouseButton::Left, preset_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_toggle_menu("preset", cx)))
             .child(widgets::icon(preset_icon, p.ink_muted, 16.))
-            .child(preset_label)
+            .when(!compact, |d| d.child(preset_label))
             .child(rotating_chevron(
                 "composer_preset_chev".into(),
                 preset_open,
@@ -3742,7 +3750,7 @@ impl Root {
             .on_mouse_up_out(MouseButton::Left, effort_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_toggle_menu("effort", cx)))
             .child(widgets::icon(IconName::Brain, effort_icon_color, 14.))
-            .child(animated_effort_label("composer", effort_name, effort_text_color))
+            .when(!compact, |d| d.child(animated_effort_label("composer", effort_name, effort_text_color)))
             .child(rotating_chevron(
                 "composer_effort_chev".into(),
                 effort_open,

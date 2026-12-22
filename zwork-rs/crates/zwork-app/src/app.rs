@@ -668,7 +668,7 @@ impl Root {
         let schedule_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Task name (e.g. Weekly invoice summary)"));
         let schedule_prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Look through the emails I got since yesterday. List the ones that need a reply and what they need.")
+                .placeholder("Look through the emails I got since yesterday.\nList the ones that need a reply and what they need.")
                 .auto_grow(4, 8)
         });
         let schedule_time_input = cx.new(|cx| InputState::new(window, cx).placeholder("09:00").default_value("09:00"));
@@ -753,6 +753,10 @@ impl Root {
             }
         });
 
+        // Leaving a page can take the focused field with it. Shortcuts only reach
+        // the app while something in it has focus, so hand focus back to the root.
+        let focus_lost_sub = cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus_handle, cx));
+
         let mut root = Root {
             backend,
             api: api.clone(),
@@ -762,6 +766,7 @@ impl Root {
             _events_task: None,
             _tick_task: None,
             _subs: vec![
+                focus_lost_sub,
                 composer_sub,
                 edit_sub,
                 email_sub,
@@ -1252,6 +1257,8 @@ impl Root {
                     let r = api.list_today().await.map_err(|e| api_error_text(&e));
                     let _ = tx.send(AppEvent::TodayLoaded(r)).await;
                 });
+                // Home counts the scheduled tasks too.
+                self.spawn_load_view(View::Scheduled, cx);
                 self.widgets_open(cx);
             }
             View::Inbox => {
@@ -1598,6 +1605,10 @@ impl Root {
                 }
                 if self.view == View::Motes && self.active_chat_id.as_deref() == Some(key.as_str()) {
                     self.mote_thread_scroll.scroll_to_bottom();
+                }
+                // A chat opens on its newest message.
+                if here && self.view == View::Chat && self.stream_follow {
+                    self.scroll.scroll_to_bottom();
                 }
             }
             AppEvent::ChatLoadFailed { key, error } => {
@@ -2697,6 +2708,8 @@ impl Root {
             Some(chat) => {
                 if chat.pending_question.is_some() {
                     "Other — type your own answer…"
+                } else if !chat.crew_ids.is_empty() {
+                    "Message the group, or @name someone"
                 } else if chat.loaded || !chat.messages.is_empty() {
                     "Reply to zWork"
                 } else {
@@ -3060,6 +3073,7 @@ impl Root {
         self.todo_collapsed_chat = None;
         self.slash_close_state();
         self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
         let need_load = match self.chats.get(&id) {
             Some(c) => !c.loaded && !c.loading,
             None => true,
