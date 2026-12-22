@@ -1,0 +1,90 @@
+name: Native app test builds
+
+# Packages of the native app (zwork-rs/) that a person can download and open,
+# to test it next to the shipped zWork. No certificate, never released.
+# How to open one: docs/NATIVE_PACKAGING.md.
+#
+# Runs when work lands on gpui, by hand, or on a pull request that has the
+# "test build" label.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+  push:
+    branches: [gpui]
+    paths: ["zwork-rs/**", "zWork-Skills/**", ".github/workflows/zwork-rs-package.yml"]
+
+concurrency:
+  group: zwork-rs-package-${{ github.ref }}
+  # On gpui a build finishes even if more work merges meanwhile, so there is always a recent one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: zwork-rs
+
+jobs:
+  package:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'test build')
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mac-apple-silicon
+            os: macos-15
+            path: zwork-rs/dist/*.zip
+          - name: mac-intel
+            os: macos-15-intel
+            path: zwork-rs/dist/*.zip
+          - name: windows-x64
+            os: windows-latest
+            path: zwork-rs/dist
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      # Windows: build the C runtime in, so a PC without the Visual C++ package can open it.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zwork-rs
+          cache-on-failure: true
+      - name: Build
+        run: cargo build --release -p zwork-app -p rwork-backend --features rwork-backend/whisper
+      - name: Package and check the contents
+        run: python3 scripts/package.py
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: zWork-Test-${{ matrix.name }}
+          path: ${{ matrix.path }}
+          retention-days: 7
+          if-no-files-found: error
+      # Only for the log: a rejection is expected, there is no certificate.
+      - name: What macOS says about the app
+        if: runner.os == 'macOS'
+        run: |
+          codesign -d --verbose=2 "dist/zWork Test.app"
+          spctl -a -vv "dist/zWork Test.app" || true
+      - name: Open it, quit it, open it again
+        run: python3 scripts/smoke-package.py
+      - name: Upload logs and screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.name }}
+          path: zwork-rs/smoke
+          retention-days: 3
+          if-no-files-found: ignore

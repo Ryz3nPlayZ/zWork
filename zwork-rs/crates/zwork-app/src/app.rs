@@ -208,12 +208,12 @@ pub fn avatar_crop_layout(image_w: u32, image_h: u32, zoom: f32, pan: (f32, f32)
     (dw, dh, left, top)
 }
 
-/// Registers zWork's AppUserModelID under HKCU so Windows toasts show "zWork"
+/// Registers zWork's AppUserModelID under HKCU so Windows toasts show our name
 /// as the source app (unpackaged desktop apps need this for their own name).
 #[cfg(target_os = "windows")]
 fn ensure_notification_app_id(app_id: &str) {
     if let Ok(key) = windows_registry::CURRENT_USER.create(format!("SOFTWARE\\Classes\\AppUserModelId\\{app_id}")) {
-        let _ = key.set_string("DisplayName", "zWork");
+        let _ = key.set_string("DisplayName", crate::backend::APP_NAME);
         let _ = key.set_string("IconBackgroundColor", "0");
         if let Ok(exe) = std::env::current_exe() {
             let _ = key.set_hstring("IconUri", &exe.as_path().into());
@@ -283,7 +283,6 @@ pub struct Root {
     _events_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
-    _quit_sub: Option<Subscription>,
 
     pub prefs: Prefs,
     pub prefs_path: PathBuf,
@@ -729,12 +728,15 @@ impl Root {
         let focus_handle = cx.focus_handle();
         let palette = Palette::light();
         let quit_backend = backend.clone();
-        let quit_sub = cx.on_app_quit(move |_this, _cx| {
-            let backend = quit_backend.clone();
-            async move {
-                backend.shutdown().await;
-            }
-        });
+        // On the app, not on this view: closing the window drops the view before
+        // the quit handlers run. Blocks on purpose: GPUI gives the returned future
+        // 200 ms, too short to save replies and stop the backend, which would
+        // then outlive the app.
+        App::on_app_quit(cx, move |_cx| {
+            runtime().block_on(quit_backend.shutdown());
+            async {}
+        })
+        .detach();
 
         // Composer Enter submits; Shift+Enter inserts a newline (handled by the textarea).
         let composer_sub = cx.subscribe_in(&composer, window, Root::on_composer_event);
@@ -788,7 +790,6 @@ impl Root {
                 avatar_zoom_sub,
                 activation_sub,
             ],
-            _quit_sub: Some(quit_sub),
             prefs,
             prefs_path,
             palette,
@@ -2952,7 +2953,7 @@ impl Root {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 use tauri_winrt_notification::{Duration, Toast};
-                const APP_ID: &str = "com.zwork.desktop";
+                use crate::backend::APP_ID;
                 ensure_notification_app_id(APP_ID);
                 // WinRT needs COM initialized on this worker thread.
                 unsafe {
