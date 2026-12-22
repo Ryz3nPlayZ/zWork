@@ -704,7 +704,9 @@ fn read_one(link: &mut Link, m: &RoomMessage) -> Step {
                 link.rekey = true;
             }
             "removed" if !ev.user.is_empty() => {
-                link.gone.insert(ev.user.clone(), link.epoch);
+                // The key it was sent with: ours may be newer by now, and a link made since then is good.
+                let gone = link.gone.entry(ev.user.clone()).or_insert(e);
+                *gone = (*gone).max(e);
                 link.removed.insert(ev.user.clone());
             }
             // Back with a link made after they went: they have the new key, so they're in again.
@@ -1743,6 +1745,31 @@ mod tests {
         let back = said(&mut bo2, 6, event_sealed(&Event::new("joined", "")));
         assert!(matches!(read_one(&mut sam, &back), Step::Show(_)));
         assert!(!sam.removed.contains("b") && !sam.gone.contains_key("b"));
+    }
+
+    /// The starter reads its own "removed" back after it already made the next key.
+    #[test]
+    fn someone_removed_can_come_back_with_a_new_link_but_not_the_old_one() {
+        let (key0, key1) = (new_key(), new_key());
+        let mut sam = person("s", &key0);
+        // As remove_with does: gone at the old key, the news sealed with it, then a new key.
+        sam.gone.insert("b".into(), 0);
+        sam.removed.insert("b".into());
+        let removed = said(&mut sam, 1, event_sealed(&Event { kind: "removed".into(), value: "Bo".into(), user: "b".into() }));
+        sam.old_keys.insert(0, std::mem::replace(&mut sam.key, key1.clone()));
+        sam.epoch = 1;
+        body_of(read_one(&mut sam, &removed));
+
+        let mut old = person("b", &key0);
+        let joined = said(&mut old, 2, event_sealed(&Event::new("joined", "")));
+        assert_eq!(read_one(&mut sam, &joined), Step::Skip, "the old link stays shut");
+        assert!(sam.kick.contains("b"));
+
+        let mut new = person("b", &key1);
+        new.epoch = 1;
+        let joined = said(&mut new, 3, event_sealed(&Event::new("joined", "")));
+        assert!(matches!(read_one(&mut sam, &joined), Step::Show(_)), "a new link lets them in");
+        assert_eq!(body_of(read_one(&mut sam, &said(&mut new, 4, text("i'm back")))), "i'm back");
     }
 
     #[derive(Default)]
