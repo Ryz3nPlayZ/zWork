@@ -40,6 +40,43 @@ pub(super) fn schedule_summary(t: &Value) -> String {
     "Manual".into()
 }
 
+/// How often a task runs, without the time: "Every weekday", "Fridays", "Every 6 hours".
+pub(super) fn how_often(t: &Value) -> String {
+    let summary = schedule_summary(t);
+    if s(t, "daily_time").is_empty() || t.get("interval_minutes").is_some_and(|m| !m.is_null()) {
+        return summary;
+    }
+    let mut days: Vec<u64> = t.get("daily_weekdays").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|d| d % 7).collect();
+    days.sort_by_key(|d| (d + 6) % 7);
+    days.dedup();
+    let names = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
+    match days.as_slice() {
+        [] | [_, _, _, _, _, _, _] => "Every day".into(),
+        [1, 2, 3, 4, 5] => "Every weekday".into(),
+        [6, 0] => "Weekends".into(),
+        [d] => names[*d as usize].into(),
+        _ => summary.split(" at ").next().unwrap_or_default().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn says_how_often_in_words() {
+        let on = |days: &[u64]| how_often(&json!({ "daily_time": "09:00", "daily_weekdays": days, "interval_minutes": null }));
+        assert_eq!(on(&[]), "Every day");
+        assert_eq!(on(&[0, 1, 2, 3, 4, 5, 6]), "Every day");
+        assert_eq!(on(&[5, 4, 3, 2, 1]), "Every weekday");
+        assert_eq!(on(&[0, 6]), "Weekends");
+        assert_eq!(on(&[5]), "Fridays");
+        assert_eq!(on(&[3, 1]), "Mon, Wed");
+        assert_eq!(how_often(&json!({ "interval_minutes": 360 })), "Every 6 hours");
+    }
+}
+
 impl Root {
     #[allow(dead_code)]
     fn refresh_schedules(&self) {
@@ -658,7 +695,7 @@ impl Root {
         let mut content = div().flex().flex_col().w_full().gap(px(24.));
 
         if week::week_shown() {
-            content = content.child(self.render_week(false, 960., window, cx));
+            content = content.child(self.render_week(960., window, cx));
         } else if tasks.is_empty() {
             let empty = if self.schedules_loaded {
                 self.empty_state(
