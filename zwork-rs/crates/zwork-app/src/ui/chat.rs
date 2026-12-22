@@ -1280,6 +1280,9 @@ impl Root {
         }
         // With the artifact panel open the chat column is narrow: keep just the
         // Export menu and drop the cost caption + Versions pill so the title has room.
+        if !chat.crew_ids.is_empty() {
+            right = right.child(self.render_group_members(chat_key, chat, cx));
+        }
         right = if panel_open {
             right.child(export_wrap)
         } else {
@@ -1408,6 +1411,7 @@ impl Root {
                 || self.chat_export_open
                 || self.chat_versions_open
                 || self.account_menu_open
+                || self.group_menu_open()
                 || (open_artifact.is_some() && !split);
             InlineArtifactLayout {
                 width: self.chat_body_width(window),
@@ -1432,6 +1436,7 @@ impl Root {
             let prefix = format!("md_{}_{}", sanitize_id(chat_key), idx);
             let row = div()
                 .w_full()
+                .children(self.group_reply_label(chat, idx))
                 .child(self.render_message(chat_key, chat, idx, msg, streaming_here, is_last, inline_layout, window, cx));
             let row = if let Some(split_idx) = fork_split_idx {
                 if idx <= split_idx {
@@ -4501,10 +4506,9 @@ impl Root {
                 .on_mouse_down(MouseButton::Left, mfeel.on_down())
                 .on_mouse_up(MouseButton::Left, mfeel.on_up())
                 .on_mouse_up_out(MouseButton::Left, mfeel.on_up())
-                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
                     this.crew_menu_open = false;
-                    this.toast("Crew management isn't ported yet.");
-                    cx.notify();
+                    this.open_view(View::Crew, window, cx);
                 }))
                 .child("Manage crew"),
         );

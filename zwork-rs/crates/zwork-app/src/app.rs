@@ -54,6 +54,7 @@ pub enum View {
     Motes,
     Settings,
     Finance,
+    Crew,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -574,6 +575,8 @@ pub struct Root {
     /// Meetings page refresh; keeps running while a meeting records.
     pub(crate) meetings_poll: Option<Task<()>>,
     pub(crate) finance_poll: Option<Task<()>>,
+    /// The group chat being refreshed while its crew reply, and its timer.
+    pub(crate) group_poll: Option<(String, Task<()>)>,
     /// Mail page refresh while it is open.
     pub(crate) mail_poll: Option<Task<()>>,
     /// The microphone while a meeting records (kept on the main thread).
@@ -958,6 +961,7 @@ impl Root {
             computer_poll: None,
             meetings_poll: None,
             finance_poll: None,
+            group_poll: None,
             mail_poll: None,
             meeting_recorder: None,
             connectors_poll: None,
@@ -1133,7 +1137,7 @@ impl Root {
         });
     }
 
-    fn spawn_refresh_chats(&self) {
+    pub(crate) fn spawn_refresh_chats(&self) {
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
@@ -1302,6 +1306,7 @@ impl Root {
             View::Meetings => self.meetings_open(cx),
             View::Mail => self.mail_open(cx),
             View::Finance => self.finance_open(cx),
+            View::Crew => self.crew_open(cx),
             View::Chat => {}
         }
         let _ = cx;
@@ -1584,8 +1589,13 @@ impl Root {
             AppEvent::ChatLoaded { key, chat } => {
                 let mut ui = UiChat::from_json(&chat);
                 ui.last_send = self.chats.get(&key).and_then(|c| c.last_send.clone());
+                let group_busy = !ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat);
                 // If the chat was deleted while loading, ignore.
                 self.chats.insert(key.clone(), ui);
+                let here = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key.as_str());
+                if group_busy && here && self.view == View::Chat {
+                    self.group_watch(key.clone(), cx);
+                }
                 if self.view == View::Motes && self.active_chat_id.as_deref() == Some(key.as_str()) {
                     self.mote_thread_scroll.scroll_to_bottom();
                 }
@@ -2283,7 +2293,7 @@ impl Root {
         }
     }
 
-    fn slash_close_state(&mut self) {
+    pub(crate) fn slash_close_state(&mut self) {
         self.slash_open = false;
         self.slash_matches.clear();
         self.slash_index = 0;
@@ -4253,6 +4263,16 @@ impl Root {
         if pending_question {
             self.composer.update(cx, |state, cx| state.set_value("", window, cx));
             self.answer_question(&text, cx);
+            return;
+        }
+        // A crew group chat answers through its own route, member by member.
+        let group_key = self
+            .active_chat_id
+            .as_deref()
+            .map(|k| self.resolve_chat_key(k))
+            .filter(|k| self.chats.get(k).is_some_and(|c| !c.crew_ids.is_empty()));
+        if let Some(gk) = group_key {
+            self.group_send(&gk, text, window, cx);
             return;
         }
         // Sending in a chat that is still streaming: steer into its live run

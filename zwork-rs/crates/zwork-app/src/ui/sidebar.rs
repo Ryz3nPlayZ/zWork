@@ -430,6 +430,7 @@ impl Root {
             ("nav_notes", "Notes", IconName::NotebookPen, None, self.view == View::Notes, None),
             ("nav_meetings", "Meetings", IconName::AudioLines, None, self.view == View::Meetings, None),
             ("nav_scheduled", "Scheduled", IconName::Clock, None, self.view == View::Scheduled, None),
+            ("nav_crew", "Crew", IconName::Bot, None, self.view == View::Crew, None),
         ];
         if crate::ui::views::MAIL_VISIBLE {
             nav_items.insert(4, ("nav_mail", "Mail", IconName::Mail, None, self.view == View::Mail, None));
@@ -457,6 +458,7 @@ impl Root {
                 "nav_meetings" => NavClick::View(View::Meetings),
                 "nav_mail" => NavClick::View(View::Mail),
                 "nav_finance" => NavClick::View(View::Finance),
+                "nav_crew" => NavClick::View(View::Crew),
                 _ => NavClick::View(View::Scheduled),
             };
             nav_list = nav_list.child(self.nav_row(
