@@ -112,7 +112,8 @@ pub enum AppEvent {
     SchedulesLoaded(Result<Value, String>),
     NotesLoaded(Result<Value, String>),
     NoteLoaded { id: String, result: Result<Value, String> },
-    NoteSaved { result: Result<Value, String> },
+    /// `saved_as` is the note's id now, or None when the save failed.
+    NoteSaved { id: String, saved_as: Option<String> },
     ProjectsLoaded(Result<Value, String>),
     ProjectCreated(Result<Value, String>),
     /// Rename/instructions saved (Ok) or the project removed; closes the dialog.
@@ -508,12 +509,10 @@ pub struct Root {
     pub project_instr_orig: Option<String>,
     pub project_instr_pending: Option<String>,
     pub note_editing: Option<String>,
-    pub note_title: String,
     pub note_editor: Entity<TextareaState>,
     pub note_title_input: Entity<InputState>,
     /// (title, content) waiting to be applied to the note editor in render.
     pub note_pending: Option<(String, String)>,
-    pub note_dirty: bool,
 
     // Motes (always-on helpers, our take on ChatGPT's dots)
     pub motes: Value,
@@ -731,6 +730,11 @@ impl Root {
         });
 
         let focus_handle = cx.focus_handle();
+        // Before `quit_sub`: notes need the backend that one stops.
+        let quit_notes = cx.on_app_quit(|this, _cx| {
+            this.notes_save_on_quit();
+            async {}
+        });
         let palette = Palette::light();
         let quit_backend = backend.clone();
         // Blocks on purpose: GPUI gives the returned future 200 ms, too short to
@@ -775,6 +779,7 @@ impl Root {
             _events_task: None,
             _tick_task: None,
             _subs: vec![
+                quit_notes,
                 focus_lost_sub,
                 composer_sub,
                 edit_sub,
@@ -935,11 +940,9 @@ impl Root {
             project_instr_orig: None,
             project_instr_pending: None,
             note_editing: None,
-            note_title: String::new(),
             note_editor,
             note_title_input,
             note_pending: None,
-            note_dirty: false,
             motes: Value::Null,
             motes_loaded: false,
             motes_poll_at: None,
@@ -1806,34 +1809,14 @@ impl Root {
                             let body = s(note, "body");
                             if body.is_empty() { s(note, "content") } else { body }
                         };
-                        self.note_editing = Some(id);
-                        self.note_title = title.clone();
-                        self.note_pending = Some((title, content));
-                        self.note_dirty = false;
+                        self.note_show(id, (title, content), cx);
                     } else if let Some(err) = v.get("error").and_then(Value::as_str) {
                         self.toast(format!("Note: {err}"));
                     }
                 }
                 Err(e) => self.toast(format!("Note: {e}")),
             },
-            AppEvent::NoteSaved { result } => match result {
-                Ok(_) => {
-                    self.note_dirty = false;
-                    self.toast("Note saved");
-                    self.notes_loaded = false;
-                    if self.view == View::Notes {
-                        // refresh list lazily on next open or immediately
-                        self.notes_loaded = false;
-                        let api = self.api.clone();
-                        let tx = self.tx.clone();
-                        runtime().spawn(async move {
-                            let r = api.list_notes("").await.map_err(|e| api_error_text(&e));
-                            let _ = tx.send(AppEvent::NotesLoaded(r)).await;
-                        });
-                    }
-                }
-                Err(e) => self.toast(format!("Couldn't save note: {e}")),
-            },
+            AppEvent::NoteSaved { id, saved_as } => self.note_saved(id, saved_as, cx),
             AppEvent::ProjectsLoaded(r) => {
                 self.projects_loaded = true;
                 match r {
