@@ -97,4 +97,47 @@ impl Palette {
             is_dark: true,
         }
     }
+
+    /// Green for text. The status tokens are too pale to read on the light
+    /// theme's beige, so there they are deepened toward ink.
+    pub fn success_text(&self) -> Rgba {
+        self.status_text(self.success, 0.55)
+    }
+
+    /// Red for text, see [`Palette::success_text`].
+    pub fn error_text(&self) -> Rgba {
+        self.status_text(self.error, 0.4)
+    }
+
+    fn status_text(&self, c: Rgba, toward_ink: f32) -> Rgba {
+        if self.is_dark { c } else { c.blend(self.ink.opacity(toward_ink)) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn luminance(c: Rgba) -> f32 {
+        let f = |x: f32| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
+
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn gain_and_loss_text_is_readable_on_cards() {
+        for p in [Palette::light(), Palette::dark()] {
+            for bg in [p.paper, p.paper_raised, p.paper_raised.blend(p.overlay_hover)] {
+                for text in [p.success_text(), p.error_text()] {
+                    let ratio = contrast(text, bg);
+                    assert!(ratio >= 4.5, "{ratio:.2}:1 for {text:?} on {bg:?}");
+                }
+            }
+        }
+    }
 }
