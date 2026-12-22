@@ -625,20 +625,6 @@ impl CloudApi {
         self.call(reqwest::Method::POST, "/api/desktop/auth/exchange", None, Some(json!({ "code": code }))).await
     }
 
-    pub async fn email_sign_in(&self, email: &str, password: &str) -> ApiResult<Value> {
-        self.call(reqwest::Method::POST, "/api/desktop/auth/email/sign-in", None, Some(json!({ "email": email, "password": password }))).await
-    }
-
-    pub async fn email_sign_up(&self, name: &str, email: &str, password: &str) -> ApiResult<Value> {
-        let payload = json!({
-            "name": name,
-            "email": email,
-            "password": password,
-            "callback_url": "zwork://auth-callback",
-        });
-        self.call(reqwest::Method::POST, "/api/desktop/auth/email/sign-up", None, Some(payload)).await
-    }
-
     pub async fn logout(&self, token: &str) -> ApiResult<Value> {
         self.call(reqwest::Method::POST, "/api/desktop/auth/logout", Some(token), Some(json!({}))).await
     }

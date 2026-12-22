@@ -56,7 +56,12 @@ fn load_fonts(cx: &mut App) {
 }
 
 fn main() {
-    let Some(single) = single::claim(&backend::BackendPaths::resolve().data_dir) else { return };
+    std::sync::LazyLock::force(&backend::STARTED);
+    let single = match single::claim(&backend::BackendPaths::resolve().data_dir, single::WAIT) {
+        Ok(single) => single,
+        Err(single::Open::Shown) => return,
+        Err(single::Open::Stuck) => return single::say_stuck(),
+    };
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)

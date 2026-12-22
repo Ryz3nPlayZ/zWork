@@ -79,12 +79,6 @@ pub enum View {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoginMode {
-    SignIn,
-    SignUp,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
     Profile,
     Account,
@@ -316,16 +310,14 @@ pub struct Root {
     pub view: View,
     pub boot_error: Option<String>,
     pub backend_ready: bool,
+    /// The first screen after the start screen is in the log.
+    pub start_logged: bool,
     pub offline: bool,
     pub local_mode: bool,
     pub user: Option<Value>,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
-    pub login_mode: LoginMode,
     pub onboard_job: Option<String>,
-    pub login_email: Entity<InputState>,
-    pub login_password: Entity<InputState>,
-    pub login_name: Entity<InputState>,
 
     // Core data
     pub settings: Value,
@@ -680,9 +672,6 @@ impl Root {
         let artifact_webviews = crate::ui::webview::ArtifactWebviews::new(parent_hwnd, webview_dir, tx.clone());
 
         // Text inputs.
-        let login_email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
-        let login_password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
-        let login_name = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("What paperwork can I take off your plate?")
@@ -782,8 +771,6 @@ impl Root {
 
         // Composer Enter submits; Shift+Enter inserts a newline (handled by the textarea).
         let composer_sub = cx.subscribe_in(&composer, window, Root::on_composer_event);
-        let email_sub = cx.subscribe_in(&login_email, window, Root::on_login_enter);
-        let password_sub = cx.subscribe_in(&login_password, window, Root::on_login_enter);
         let chat_title_sub = cx.subscribe_in(&chat_title_input, window, Root::on_chat_title_event);
         let chat_question_sub = cx.subscribe_in(&chat_question_input, window, Root::on_chat_question_event);
         let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
@@ -826,8 +813,6 @@ impl Root {
                 focus_lost_sub,
                 composer_sub,
                 edit_sub,
-                email_sub,
-                password_sub,
                 chat_title_sub,
                 chat_question_sub,
                 chat_gate_sub,
@@ -850,14 +835,11 @@ impl Root {
             backend_ready: false,
             offline: false,
             local_mode: false,
+            start_logged: false,
             user: None,
             auth_busy: false,
             auth_error: None,
-            login_mode: LoginMode::SignIn,
             onboard_job: None,
-            login_email,
-            login_password,
-            login_name,
             settings: Value::Null,
             providers: Value::Null,
             me: Value::Null,
@@ -1143,6 +1125,7 @@ impl Root {
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
+            crate::backend::log_start(&backend, "backend answered");
             let _ = tx
                 .send(AppEvent::BackendReady {
                     healthy,
@@ -4154,18 +4137,6 @@ impl Root {
         }
     }
 
-    fn on_login_enter(
-        this: &mut Root,
-        _entity: &Entity<InputState>,
-        event: &InputEvent,
-        _window: &mut Window,
-        cx: &mut Context<Root>,
-    ) {
-        if matches!(event, InputEvent::PressEnter { .. }) && !this.auth_busy {
-            this.login_submit(cx);
-        }
-    }
-
     fn on_chat_title_event(
         this: &mut Root,
         _entity: &Entity<InputState>,
@@ -5539,54 +5510,6 @@ impl Root {
 
     // --- auth ---
 
-    pub fn login_submit(&mut self, cx: &mut Context<Self>) {
-        if self.auth_busy {
-            return;
-        }
-        let email = self.login_email.read(cx).value().trim().to_string();
-        let password = self.login_password.read(cx).value().to_string();
-        let name = self.login_name.read(cx).value().trim().to_string();
-        if email.is_empty() || password.is_empty() {
-            self.auth_error = Some("Enter your email and password.".into());
-            cx.notify();
-            return;
-        }
-        if self.login_mode == LoginMode::SignUp && name.is_empty() {
-            self.auth_error = Some("Enter your name.".into());
-            cx.notify();
-            return;
-        }
-        self.auth_busy = true;
-        self.auth_error = None;
-        let cloud = self.cloud.clone();
-        let tx = self.tx.clone();
-        let mode = self.login_mode;
-        runtime().spawn(async move {
-            let res = if mode == LoginMode::SignIn {
-                cloud.email_sign_in(&email, &password).await
-            } else {
-                cloud.email_sign_up(&name, &email, &password).await
-            };
-            match res {
-                Ok(v) => {
-                    // Sign-up may require email verification instead of returning a token.
-                    let token = s(&v, "token");
-                    if token.is_empty() {
-                        let msg = s(&v, "message");
-                        let _ = tx.send(AppEvent::AuthError(if msg.is_empty() { "Check your inbox to verify your email, then sign in.".into() } else { msg })).await;
-                    } else {
-                        let user = v.get("user").cloned().unwrap_or_else(|| json!({}));
-                        let _ = tx.send(AppEvent::AuthSuccess { token, user }).await;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::AuthError(cloud_error_text(&e))).await;
-                }
-            }
-        });
-        cx.notify();
-    }
-
     pub fn login_google(&mut self, cx: &mut Context<Self>) {
         if self.auth_busy {
             return;
@@ -5611,16 +5534,6 @@ impl Root {
                 }
             }
         });
-        cx.notify();
-    }
-
-    pub fn continue_local(&mut self, cx: &mut Context<Self>) {
-        self.prefs.local_mode = true;
-        self.prefs.save(&self.prefs_path);
-        self.local_mode = true;
-        self.user = None;
-        self.auth_error = None;
-        self.spawn_bootstrap();
         cx.notify();
     }
 
@@ -5967,27 +5880,10 @@ pub fn api_error_text(e: &ApiError) -> String {
     }
 }
 
+// GPUI asks the system itself. Never start a program for this: on Windows, `reg`
+// took 5 seconds, twice in every start, with the window frozen.
 fn system_prefers_dark(cx: &App) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = cx;
-        // AppsUseLightTheme = 0 means dark.
-        if let Ok(out) = std::process::Command::new("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(idx) = text.find("REG_DWORD") {
-                let rest = text[idx + "REG_DWORD".len()..].trim();
-                return rest.starts_with("0x0");
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
-    }
+    matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
 }
 
 

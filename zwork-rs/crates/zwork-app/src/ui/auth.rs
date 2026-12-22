@@ -18,7 +18,7 @@ use gpui_kit::base::motion::{self, Transition as MotionTransition};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app::{LoginMode, Root};
+use crate::app::Root;
 use crate::theme::Palette;
 use crate::ui::widgets;
 
@@ -599,7 +599,6 @@ impl Root {
 
     pub(crate) fn render_login(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let signing_up = self.login_mode == LoginMode::SignUp;
         let busy = self.auth_busy;
         let viewport = window.viewport_size();
         let vw: f32 = f32::from(viewport.width);
@@ -659,13 +658,13 @@ impl Root {
             .flex()
             .flex_col()
             .w_full()
-            .mb(px(18.))
+            .mb(px(24.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .mb(px(10.))
+                    .mb(px(12.))
                     .child(div().w(px(16.)).h(px(1.)).bg(p.line_strong))
                     .child(
                         div()
@@ -681,49 +680,16 @@ impl Root {
                     .line_height(px(33.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.ink)
-                    .child(if signing_up { "Create your account" } else { "Welcome back" }),
+                    .child("Sign in to continue"),
             )
             .child(
                 div()
-                    .mt(px(8.))
+                    .mt(px(10.))
                     .text_size(px(14.))
                     .line_height(px(24.))
                     .text_color(p.ink_muted)
-                    .child(if signing_up {
-                        "Start free. Sync your plan, settings and usage."
-                    } else {
-                        "Pick up where you left off."
-                    }),
+                    .child("Pick up where you left off"),
             );
-
-        // Fields.
-        let field = |label: &'static str, input: AnyElement| -> Div {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink)
-                        .child(label),
-                )
-                .child(input)
-        };
-        let mut fields = div().flex().flex_col().gap(px(12.)).w_full();
-        if signing_up {
-            let name_field = field("Name", widgets::input_box(&p, &self.login_name))
-                .with_animation(
-                    "login_name_field",
-                    Animation::new(Duration::from_millis(240)).with_easing(ease_house()),
-                    |el: Div, d| el.opacity(d).mt(px(-4.0 * (1.0 - d))),
-                );
-            fields = fields.child(name_field);
-        }
-        fields = fields
-            .child(field("Email", widgets::input_box(&p, &self.login_email)))
-            .child(field("Password", widgets::input_box(&p, &self.login_password)));
 
         // Error banner (line-strong on paper-sunken, ink text — upstream error style).
         let error_box = self.auth_error.as_ref().map(|err| {
@@ -742,75 +708,10 @@ impl Root {
                 .with_animation(
                     "login_error_in",
                     Animation::new(Duration::from_millis(200)).with_easing(ease_house()),
-                    |el: Div, d| el.opacity(d).mt(px(12.0 * d)),
+                    |el: Div, d| el.opacity(d).mt(px(16.0 * d)),
                 )
                 .into_any_element()
         });
-
-        // Primary submit: h-44 rounded-xl bg-ink, hover ink-soft, press shrinks to ~0.97.
-        let submit_label: SharedString = if busy {
-            if signing_up { "Creating account…" } else { "Signing in…" }
-        } else if signing_up {
-            "Create account"
-        } else {
-            "Sign in"
-        }
-        .into();
-        let submit_bg = hover_color(
-            "sbg",
-            "login_submit",
-            p.ink,
-            if busy { p.ink } else { p.ink_soft },
-            window,
-            cx,
-        );
-        let press = press_amount("login_submit", window, cx);
-        let mut submit = div()
-            .id("login_submit")
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            // Press = shrink to ~0.97 inside a constant footprint (margins grow, box shrinks).
-            .w(px(BTN_W - 13.4 * press))
-            .h(px(44.0 - 1.32 * press))
-            .ml(px(6.7 * press))
-            .mr(px(6.7 * press))
-            .mt(px(12.0 + 0.66 * press))
-            .mb(px(0.66 * press))
-            .rounded(px(12.))
-            .bg(submit_bg)
-            .text_color(p.paper)
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM);
-        if !busy {
-            submit = submit
-                .cursor_pointer()
-                .on_hover(on_hover_change!("login_submit", cx))
-                .on_mouse_down(MouseButton::Left, press_down!("login_submit", cx))
-                .on_mouse_up(MouseButton::Left, press_up!("login_submit", cx))
-                .on_mouse_up_out(MouseButton::Left, press_up!("login_submit", cx))
-                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.login_submit(cx)));
-        } else {
-            submit = submit.opacity(0.6);
-        }
-        if busy {
-            submit = submit
-                .child(animated_spinner("login_submit_spin", 16.0, p.paper))
-                .child(submit_label);
-        } else {
-            submit = submit.child(submit_label);
-        }
-
-        // Divider "or".
-        let or_row = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .mt(px(12.))
-            .child(div().flex_1().h(px(1.)).bg(p.line))
-            .child(div().text_size(px(11.5)).text_color(p.ink_faint).child("or"))
-            .child(div().flex_1().h(px(1.)).bg(p.line));
 
         // Google button: rounded-xl border-line bg-paper-raised, hover line-strong + sunken.
         let g_bg = hover_color(
@@ -837,10 +738,10 @@ impl Root {
             .justify_center()
             .gap(px(10.))
             .w(px(BTN_W - 13.4 * g_press))
-            .h(px(44.0 - 1.32 * g_press))
+            .h(px(46.0 - 1.32 * g_press))
             .ml(px(6.7 * g_press))
             .mr(px(6.7 * g_press))
-            .mt(px(12.0 + 0.66 * g_press))
+            .mt(px(0.66 * g_press))
             .mb(px(0.66 * g_press))
             .rounded(px(12.))
             .border_1()
@@ -868,104 +769,9 @@ impl Root {
             google = google.child(google_g_icon(20.)).child("Continue with Google");
         }
 
-        // Mode toggle.
-        let toggle_bg = hover_color(
-            "tbg",
-            "login_toggle_mode",
-            rgba(0x00000000),
-            p.overlay_hover,
-            window,
-            cx,
-        );
-        let toggle_link = div()
-            .id("login_toggle_mode")
-            .px(px(6.))
-            .py(px(2.))
-            .rounded(px(6.))
-            .bg(toggle_bg)
-            .cursor_pointer()
-            .text_color(p.ink)
-            .font_weight(FontWeight::MEDIUM)
-            .on_hover(on_hover_change!("login_toggle_mode", cx))
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.login_mode = if this.login_mode == LoginMode::SignUp {
-                    LoginMode::SignIn
-                } else {
-                    LoginMode::SignUp
-                };
-                this.auth_error = None;
-                cx.notify();
-            }))
-            .child(if signing_up { "Sign in" } else { "Create an account" });
-        let toggle_row = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .mt(px(12.))
-            .text_size(px(12.5))
-            .text_color(p.ink_muted)
-            .child(if signing_up { "Already have an account?" } else { "New to zWork?" })
-            .child(toggle_link);
-
-        // Local mode: ghost link + note.
-        let local_bg = hover_color(
-            "lbg",
-            "login_local",
-            rgba(0x00000000),
-            if busy { rgba(0x00000000) } else { p.overlay_hover },
-            window,
-            cx,
-        );
-        let local_fg = hover_color(
-            "lfg",
-            "login_local",
-            p.ink_soft,
-            if busy { p.ink_soft } else { p.ink },
-            window,
-            cx,
-        );
-        let mut local_btn = div()
-            .id("login_local")
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(14.))
-            .py(px(7.))
-            .rounded(px(10.))
-            .bg(local_bg)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(local_fg)
-            .child("Continue without an account");
-        if !busy {
-            local_btn = local_btn
-                .cursor_pointer()
-                .on_hover(on_hover_change!("login_local", cx))
-                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.continue_local(cx)));
-        } else {
-            local_btn = local_btn.opacity(0.45);
-        }
-        let local = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(6.))
-            .mt(px(12.))
-            .child(local_btn)
-            .child(
-                div()
-                    .px(px(6.))
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(p.ink_faint)
-                    .text_center()
-                    .child("Local mode skips cloud sign-in. Add your own model API key in Settings."),
-            );
-
         // Footer note.
         let footer_note = div()
-            .mt(px(16.))
+            .mt(px(24.))
             .text_size(px(11.5))
             .text_color(p.ink_faint)
             .text_center()
@@ -977,14 +783,8 @@ impl Root {
             .flex_col()
             .w_full()
             .child(header_copy)
-            .child(fields)
-            .when_some(error_box, |d, e| d.child(e))
-            .child(submit)
-            .child(or_row)
             .child(google)
-            .child(toggle_row)
-            .child(div().mt(px(16.)).h(px(1.)).w_full().bg(p.line_soft))
-            .child(local)
+            .when_some(error_box, |d, e| d.child(e))
             .child(footer_note)
             .with_animations(
                 "login_body_in",
@@ -1017,7 +817,7 @@ impl Root {
                     .w_full()
                     .min_h(px(body_h))
                     .px(px(CARD_PAD_X))
-                    .py(px(22.))
+                    .py(px(32.))
                     .child(body_block),
             );
 

@@ -439,8 +439,18 @@ pub fn append_log(log_file: &Path, msg: &str) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_file) {
         use std::io::Write;
-        let _ = writeln!(f, "[{}] {}", timestamp(), msg);
+        // One write, so a backend line written at the same moment can't split it.
+        let _ = f.write_all(format!("[{}] {}\n", timestamp(), msg).as_bytes());
     }
+}
+
+/// When the app started; `main` touches it first.
+pub static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// How far the start has come, in backend.log. The package check waits for
+/// "[start] Login shown" and "[start] Main shown" (scripts/smoke-package.py).
+pub fn log_start(backend: &Backend, step: &str) {
+    log_line(backend, &format!("[start] {step} after {} ms", STARTED.elapsed().as_millis()));
 }
 
 fn timestamp() -> String {

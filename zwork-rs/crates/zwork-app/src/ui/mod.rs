@@ -115,6 +115,11 @@ impl Render for Root {
         let screen = self.screen;
         // Login is a fixed-size window: no resizing past its opening bounds.
         crate::window_lock::sync_login_lock(window, screen == Screen::Login);
+        if screen != Screen::Boot && !std::mem::replace(&mut self.start_logged, true) {
+            // On the next frame, so this one has really been drawn.
+            let backend = self.backend.clone();
+            window.on_next_frame(move |_, _| crate::backend::log_start(&backend, &format!("{screen:?} shown")));
+        }
         let chat_menu = sidebar::chat_menu_entity(window, cx);
         div()
             .size_full()

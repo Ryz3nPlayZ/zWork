@@ -1030,6 +1030,7 @@ pub async fn patch_chat(
 pub async fn delete_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
     let ok = chatstore::delete(&chat_id);
     crate::crewgroup::forget(&chat_id);
+    crate::motes::stop_party_talk(&chat_id);
     Json(json!({ "success": ok }))
 }
 
@@ -1588,8 +1589,9 @@ pub async fn chat_stream_route(
                 responders.iter().cloned().map(|m| (m, None)).collect();
             let mut turns = 0usize;
             while let Some((m, handed_from)) = queue.pop_front() {
-                // Stop, a newer message or a closed window ends the exchange here.
-                if turns >= MAX_PARTY_TURNS || tx.is_closed() || !crate::motes::party_talk_goes_on(&chat_id, &talk) {
+                // Stop, a newer message or deleting the chat ends the exchange here.
+                // Not a lost connection: the app reconnects to the chat by itself.
+                if turns >= MAX_PARTY_TURNS || !crate::motes::party_talk_goes_on(&chat_id, &talk) {
                     break;
                 }
                 if turns > 0 {

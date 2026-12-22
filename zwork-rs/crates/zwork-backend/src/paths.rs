@@ -22,7 +22,8 @@ pub fn home_dir() -> PathBuf {
 /// frees the lock when this program ends, however it ends.
 pub fn lock_data_folder() -> Result<Option<std::fs::File>, String> {
     let path = home_dir().join("backend.lock");
-    let lock = std::fs::File::create(&path).map_err(std::fs::TryLockError::Error).and_then(|f| f.try_lock().map(|()| f));
+    // Without emptying it: Windows may refuse that while another backend holds the lock.
+    let lock = std::fs::File::options().write(true).create(true).truncate(false).open(&path).map_err(std::fs::TryLockError::Error).and_then(|f| f.try_lock().map(|()| f));
     match lock {
         Ok(file) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(format!("another zWork is already using {}", home_dir().display())),
