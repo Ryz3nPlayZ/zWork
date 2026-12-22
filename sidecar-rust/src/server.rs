@@ -1692,7 +1692,8 @@ pub struct DeleteProjectQuery {
 }
 
 /// Removes the project's own data (instructions, notes). Its chats move out of
-/// it unless `delete_chats` is set. The folder the user chose is never touched.
+/// it unless `delete_chats` is set. The folder the user chose is never touched;
+/// files kept in zWork's own data (older projects) are copied out first.
 pub async fn delete_project(
     Path(project_id): Path<String>,
     Query(q): Query<DeleteProjectQuery>,
@@ -1702,6 +1703,18 @@ pub async fn delete_project(
     };
     if !dir.exists() {
         return Json(json!({ "ok": false, "error": "Project not found" }));
+    }
+    // First, so a failed copy leaves the project as it was.
+    let files = dir.join("files");
+    if std::fs::read_dir(&files).is_ok_and(|mut d| d.next().is_some()) {
+        let name = std::fs::read_to_string(dir.join("project.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|p| p.get("name").and_then(|v| v.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        if let Err(e) = copy_project_files(&files, &default_project_folder(&name)) {
+            return Json(json!({ "ok": false, "error": format!("Couldn't keep the project's files: {e}") }));
+        }
     }
     for summary in chatstore::list_all() {
         if summary.get("project_id").and_then(|v| v.as_str()) != Some(project_id.as_str()) {
@@ -2373,6 +2386,22 @@ fn default_project_folder(name: &str) -> std::path::PathBuf {
         return first;
     }
     (2..1000).map(|n| base.join(format!("{clean} ({n})"))).find(|p| free(p)).unwrap_or(first)
+}
+
+/// Copies a project's own files folder to `to`, giving old uploads their real names back.
+fn copy_project_files(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let stored = entry.file_name();
+        let target = free_file_path(to, display_file_name(&stored.to_string_lossy()));
+        if entry.file_type()?.is_dir() {
+            copy_project_files(&entry.path(), &target)?;
+        } else if entry.path().is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Why a folder can't hold a project, or None when it can.
@@ -4017,6 +4046,24 @@ mod project_file_tests {
         assert_eq!(display_file_name("5745b3e87cae40f4942e66a319160c11_receipts.csv"), "receipts.csv");
         assert_eq!(display_file_name("my_notes.txt"), "my_notes.txt");
         assert_eq!(display_file_name("receipts.csv"), "receipts.csv");
+    }
+
+    #[test]
+    fn a_deleted_projects_own_files_are_kept_under_their_real_names() {
+        let dir = std::env::temp_dir().join(format!("zwork-pk-{}", uuid::Uuid::new_v4().simple()));
+        let (from, to) = (dir.join("files"), dir.join("kept"));
+        std::fs::create_dir_all(from.join("2026")).unwrap();
+        std::fs::write(from.join("5745b3e87cae40f4942e66a319160c11_a.csv"), b"old").unwrap();
+        std::fs::write(from.join("a.csv"), b"new").unwrap();
+        std::fs::write(from.join("2026/tax.pdf"), b"tax").unwrap();
+        copy_project_files(&from, &to).unwrap();
+        let mut both = [std::fs::read(to.join("a.csv")).unwrap(), std::fs::read(to.join("a (2).csv")).unwrap()];
+        both.sort();
+        assert_eq!(both, [b"new".to_vec(), b"old".to_vec()]);
+        assert_eq!(std::fs::read(to.join("2026/tax.pdf")).unwrap(), b"tax");
+        // A place that can't be written to is an error, so nothing gets deleted.
+        assert!(copy_project_files(&from, &from.join("a.csv")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
