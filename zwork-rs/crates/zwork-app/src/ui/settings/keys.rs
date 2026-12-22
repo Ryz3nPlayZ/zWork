@@ -36,7 +36,7 @@ fn key_combo(p: &Palette, keys: &[String]) -> AnyElement {
 
 /// Every shortcut, grouped. Shared by Settings and the Ctrl+/ window.
 pub(crate) fn shortcut_list(p: &Palette) -> AnyElement {
-    let mut col = div().flex().flex_col().gap(px(28.)).w_full();
+    let mut col = div().flex().flex_col().gap(px(24.)).w_full();
     for (title, rows) in crate::shortcuts::groups() {
         let mut card = settings_card(p);
         for (i, (label, keys)) in rows.iter().enumerate() {
@@ -51,7 +51,7 @@ pub(crate) fn shortcut_list(p: &Palette) -> AnyElement {
                     .justify_between()
                     .gap(px(16.))
                     .w_full()
-                    .py(px(12.))
+                    .py(px(8.))
                     .child(
                         div()
                             .text_size(px(13.))

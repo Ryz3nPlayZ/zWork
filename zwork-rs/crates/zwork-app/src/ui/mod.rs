@@ -9,6 +9,7 @@ pub mod chat_export;
 pub mod markdown_view;
 pub mod motes;
 pub mod motion;
+pub(crate) mod page;
 pub mod palette;
 pub mod selectable_text;
 pub mod settings;
@@ -145,7 +146,7 @@ impl Render for Root {
                 cx.notify();
             }))
             // Text fields and the quick search see Escape first and stop it when they use it.
-            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
@@ -153,7 +154,7 @@ impl Render for Root {
                     chat_menu.update(cx, |menu, _| *menu = None);
                     return cx.notify();
                 }
-                this.close_on_escape(cx);
+                this.close_on_escape(window, cx);
             }))
             .on_action(cx.listener(|_this, _: &ActionQuit, _w, cx| {
                 cx.quit();
@@ -176,6 +177,10 @@ impl Root {
     /// Toggle the sidebar and persist the preference. The width / pane / controls
     /// transitions pick the new target up on the next render.
     fn toggle_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Settings puts its own list there, so there is nothing to hide.
+        if self.view == View::Settings {
+            return;
+        }
         self.sidebar_open = !self.sidebar_open;
         self.account_menu_open = false;
         self.prefs.sidebar_open = self.sidebar_open;
@@ -298,7 +303,8 @@ impl Root {
         let wallpaper = self.wallpaper_layer(window, cx);
         let p = self.palette;
         let offline = self.offline;
-        let sidebar_open = self.sidebar_open;
+        let in_settings = self.view == View::Settings;
+        let sidebar_open = self.sidebar_open || in_settings;
         let is_active_chat = self.view == View::Chat && self.active_chat_id.is_some();
 
         // One 200ms house-smooth curve drives the sidebar width, the pane's left
@@ -313,6 +319,8 @@ impl Root {
         let pane_left = seam + SIDEBAR_W * t;
         // macOS: just right of its window buttons and centered on them, sidebar open or not.
         let (controls_left, controls_top) = if TRAFFIC_LIGHTS { (80.0, 18.0) } else { (12.0 + 170.0 * t, 14.0) };
+        // In Settings the search button is alone there, so it takes the last place.
+        let controls_left = if in_settings { controls_left + 32.0 } else { controls_left };
 
         let mut layer = div().size_full().relative();
         let mut pane_bg = p.paper;
@@ -351,88 +359,36 @@ impl Root {
                                 this.dismiss_composer_menus(cx)
                             }),
                         )
-                        .child(self.render_sidebar(window, cx)),
+                        .child(if in_settings { self.render_settings_rail(window, cx) } else { self.render_sidebar(window, cx) }),
                 ),
         );
 
         // Floating main pane.
-        // Offline banner (App.tsx:104-121): `border-b border-warning/20
-        // bg-warning/5 px-4 py-2 text-[11px]`, AlertTriangle 14 warning, ink text, "Reconnect" pill
-        // (`bg-warning/10 hover:bg-warning/20 border-warning/30 rounded-lg`).
-        let offline_banner = {
-            let retry_feel = motion::Feel::new(motion::key("shell.offline", "retry"), window, cx);
-            let retry_fx = retry_feel.sample(window, cx);
-            let retry_bg = motion::mix(
-                motion::mix(p.warning.opacity(0.10), p.warning.opacity(0.20), retry_fx.hover),
-                p.warning.opacity(0.28),
-                retry_fx.press,
-            );
-            div()
-                .flex()
-                .flex_none()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .px(px(16.))
-                .py(px(8.))
-                .bg(p.warning.opacity(0.05))
-                .border_b_1()
-                .border_color(p.warning.opacity(0.20))
-                .child(widgets::icon(IconName::TriangleAlert, p.warning, 14.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(px(11.))
-                        .line_height(px(16.))
-                        .text_color(p.ink)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child("zWork can't reach its helper program. Trying again…"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("offline_retry")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .h(px(24.))
-                        .px(px(10.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.warning.opacity(0.30))
-                        .bg(retry_bg)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .opacity(retry_fx.press_opacity())
-                        .cursor_pointer()
-                        .on_hover(retry_feel.on_hover())
-                        .on_mouse_down(MouseButton::Left, retry_feel.on_down())
-                        .on_mouse_up(MouseButton::Left, retry_feel.on_up())
-                        .on_mouse_up_out(MouseButton::Left, retry_feel.on_up())
-                        .on_click(cx.listener(|this, _ev: &ClickEvent, _w, _cx| {
-                            this.reconnect();
-                        }))
-                        .child("Reconnect"),
-                )
-                .with_animation(
-                    "offline_banner_in",
-                    Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth),
-                    |el, d| el.opacity(d),
-                )
-        };
+        let offline_banner = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .mb(px(12.))
+            .pl(px(page::SIDE_PAD))
+            .pr(px(12.))
+            .py(px(6.))
+            .bg(p.paper_raised)
+            .border_y_1()
+            .border_color(p.line)
+            .child(widgets::icon(IconName::TriangleAlert, p.warning_text(), 16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(p.ink)
+                    .child("zWork can't reach its helper program. Trying again…"),
+            )
+            .child(page::button("offline_retry", "Reconnect", page::Kind::Secondary).small().on(&p, window, cx, |this, _w, _cx| this.reconnect()))
+            .with_animation("offline_banner_in", Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |el, d| el.opacity(d));
 
         // View body: `fade-in 180ms` when the active view changes.
         let view_key = match self.view {
@@ -530,13 +486,15 @@ impl Root {
                 .child(self.window_icon_button("win_search", IconName::Search, window, cx, |this, _w, cx| {
                     this.open_palette(_w, cx);
                 }))
-                .child(self.window_icon_button(
-                    "win_sidebar_toggle",
-                    IconName::PanelLeft,
-                    window,
-                    cx,
-                    |this, window, cx| this.toggle_sidebar(window, cx),
-                )),
+                .when(!in_settings, |d| {
+                    d.child(self.window_icon_button(
+                        "win_sidebar_toggle",
+                        IconName::PanelLeft,
+                        window,
+                        cx,
+                        |this, window, cx| this.toggle_sidebar(window, cx),
+                    ))
+                }),
         );
 
         // Windows caption buttons, floating over the pane's top-right corner.
@@ -571,12 +529,19 @@ impl Root {
         }
 
         if self.shortcuts_open {
-            layer = layer.child(self.render_shortcuts_modal(pane_left, seam, cx));
+            layer = layer.child(self.render_shortcuts_modal(window, cx));
         }
 
         // Connect your model dialog (opened from the composer's model menu).
         if self.model_connect_open {
             layer = layer.child(self.render_model_connect_modal(pane_left, seam, window, cx));
+        }
+
+        if let Some(menu) = self.render_menu(window, cx) {
+            layer = layer.child(menu);
+        }
+        if let Some(question) = self.render_confirm(window, cx) {
+            layer = layer.child(question);
         }
 
         // Full-screen profile picture crop editor (after choosing an image).

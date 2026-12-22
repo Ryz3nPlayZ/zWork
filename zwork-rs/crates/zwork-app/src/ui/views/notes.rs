@@ -14,6 +14,7 @@ use crate::api::Api;
 use crate::app::{AppEvent, Root};
 use crate::model::s;
 use crate::runtime::runtime;
+use crate::ui::page::{quoted, Confirm};
 
 const AFTER_TYPING: Duration = Duration::from_millis(800);
 const TRY_AGAIN: Duration = Duration::from_secs(5);
@@ -262,267 +263,104 @@ impl Root {
         let tx = self.tx.clone();
         let id = id.to_string();
         runtime().spawn(async move {
-            let _ = api.delete(&format!("/api/notes/{id}")).await;
+            if let Err(e) = api.delete(&format!("/api/notes/{id}")).await {
+                let _ = tx.send(AppEvent::Toast(format!("That note wasn't deleted. {}", api_error_text(&e)))).await;
+            }
             if let Ok(list) = api.list_notes("").await {
                 if let Some(arr) = list.get("notes").and_then(Value::as_array) {
                     let _ = tx.send(AppEvent::NotesLoaded(Ok(json!({ "notes": arr })))).await;
                 }
             }
-            let _ = tx.send(AppEvent::Toast("Note deleted".into())).await;
         });
         self.note_editing = None;
         cx.notify();
     }
 
-    /// One note row in the Notes ListGroup: 32px icon tile, semibold title,
-    /// excerpt/meta, trailing Meeting badge + time, hover trash with inline
-    /// confirm. Clicking the title/meta opens the note editor page.
-    fn note_list_row(&self, n: &Value, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn ask_delete_note(&mut self, id: String, title: &str, cx: &mut Context<Self>) {
+        let question = Confirm {
+            title: format!("Delete {}?", quoted(title)).into(),
+            body: "It's removed from this computer for good.".into(),
+            keep: "Keep note".into(),
+            confirm: "Delete note".into(),
+            action: page::act(move |this, _, cx| this.delete_note(&id, cx)),
+        };
+        self.ask(question, cx);
+    }
+
+    fn note_menu(&self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (note, name) = (id.to_string(), title.to_string());
+        let delete = page::danger_item("Delete note…", IconName::Trash, move |this, _, cx| this.ask_delete_note(note.clone(), &name, cx));
+        page::row_menu(format!("note_more_{id}"), format!("More for {title}"), vec![delete], &self.palette, window, cx)
+    }
+
+    fn note_row(&self, n: &Value, window: &mut Window, cx: &mut Context<Self>) -> page::Row {
         let p = self.palette;
         let id = s(n, "id");
-        let raw_title = s(n, "title");
-        let title = if raw_title.trim().is_empty() { "Untitled note".to_string() } else { raw_title };
-        let excerpt = pick_str(n, &["excerpt", "preview"]).unwrap_or_default();
-        let meeting = n.get("meeting").filter(|m| !m.is_null());
-        let is_meeting = meeting.is_some();
-        let meta = if !excerpt.is_empty() {
-            excerpt
-        } else if let Some(m) = meeting {
-            let label = meeting_label(m);
-            if label.is_empty() { "Meeting".to_string() } else { label }
-        } else {
-            "Empty".to_string()
-        };
+        let title = note_title(n);
         let updated = n.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
-        let confirming = ui_expanded(&format!("note_del_confirm_{id}"));
-        let choose = id.clone();
-        let row_base = p.paper_raised;
-        let row_hover = p.paper_raised.blend(p.overlay_hover);
-        hover_bg(format!("note_row_{id}"), row_base, row_hover, cx, move |el, cx| {
-            let mut el = el
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.))
-                .w_full()
-                .px(px(14.))
-                .py(px(10.))
-                .when(!last, |d| d.border_b_1().border_color(p.line_soft));
-            let tile = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(32.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.paper)
-                .child(widgets::icon(
-                    if is_meeting { IconName::CalendarDays } else { IconName::NotebookPen },
-                    p.ink_muted,
-                    16.,
-                ));
-            let open_id = choose.clone();
-            let confirm_off = format!("note_del_confirm_{open_id}");
-            let body = div()
-                .id(SharedString::from(format!("note_open_{open_id}")))
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(1.))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    ui_set_expanded(&confirm_off, false);
-                    this.load_note(&open_id);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.ink_muted)
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(meta.clone()),
-                );
-            el = el.child(tile).child(body);
-            if confirming {
-                let del_id = choose.clone();
-                let yes_key = format!("note_del_confirm_{choose}");
-                el = el.child(vbtn(
-                    format!("note_del_yes_{choose}"),
-                    None,
-                    "Confirm delete",
-                    VBtn::Danger,
-                    false,
-                    &p,
-                    cx,
-                    move |this, _w, cx| {
-                        ui_set_expanded(&yes_key, false);
-                        hover_reset(&format!("note_row_{del_id}"));
-                        this.delete_note(&del_id, cx);
-                    },
-                ));
-                let cancel_key = format!("note_del_confirm_{choose}");
-                el = el.child(vbtn(
-                    format!("note_del_cancel_{choose}"),
-                    None,
-                    "Cancel",
-                    VBtn::Ghost,
-                    false,
-                    &p,
-                    cx,
-                    move |_this, _w, cx| {
-                        ui_set_expanded(&cancel_key, false);
-                        cx.notify();
-                    },
-                ));
-            } else {
-                let ask_id = choose.clone();
-                el = el
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .when(is_meeting, |d| d.child(badge(&p, "Meeting", Tone::Neutral)))
-                            .child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(rel_time(updated))),
-                    )
-                    .child(row_icon_btn(
-                        format!("note_del_{choose}"),
-                        IconName::Trash,
-                        &p,
-                        cx,
-                        move |_this, _w, cx| {
-                            ui_set_expanded(&format!("note_del_confirm_{ask_id}"), true);
-                            cx.notify();
-                        },
-                    ));
-            }
-            el
-        })
+        let meeting = n.get("meeting").filter(|m| !m.is_null());
+        let text = pick_str(n, &["excerpt", "preview"]).unwrap_or_default();
+        let preview = Some(first_line(&text)).filter(|t| !t.is_empty()).or_else(|| meeting.map(meeting_label)).unwrap_or_default();
+        let menu = self.note_menu(&id, &title, window, cx);
+        let open = id.clone();
+        let mut row = page::list_row(format!("note_{id}"), title)
+            .second(if preview.is_empty() { "Nothing written yet".to_string() } else { preview })
+            .open(move |this, _, _| this.load_note(&open));
+        if meeting.is_some() {
+            row = row.trailing(badge(&p, "Meeting", Tone::Neutral));
+        }
+        if updated > 0 {
+            row = row.trailing(page::row_note(&p, rel_time(updated)));
+        }
+        row.trailing(menu)
     }
 
     pub(crate) fn render_notes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        // Editor is its own page (upstream NotesPage: list page -> editor page).
         if let Some(id) = self.note_editing.clone() {
             return self.render_note_editor(&id, window, cx);
         }
-
-        let search_input = cached_search_input(0, "Search notes", window, cx);
-        let query = search_input.read(cx).value().trim().to_lowercase();
-        let filtered: Vec<&Value> = self
+        let input = cached_search_input(0, "Search notes", window, cx);
+        let query = input.read(cx).value().trim().to_string();
+        let wanted = query.to_lowercase();
+        let found: Vec<&Value> = self
             .notes
             .iter()
             .filter(|n| {
-                if query.is_empty() {
-                    return true;
-                }
-                let hay = format!(
-                    "{} {}",
-                    s(n, "title").to_lowercase(),
-                    pick_str(n, &["excerpt", "preview"]).unwrap_or_default().to_lowercase()
-                );
-                hay.contains(&query)
+                let text = pick_str(n, &["excerpt", "preview"]).unwrap_or_default();
+                format!("{} {text}", s(n, "title")).to_lowercase().contains(&wanted)
             })
             .collect();
 
-        let actions = vbtn(
-            "note_new",
-            Some(IconName::Plus),
-            "New note",
-            VBtn::Primary,
-            false,
-            &p,
-            cx,
-            |this, window, cx| this.new_note(window, cx),
-        );
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .child(div().w(px(260.)).child(widgets::input_box(&p, &search_input)))
-            .into_any_element();
-
-        let content: AnyElement = if !self.notes_loaded && self.notes.is_empty() {
-            div()
-                .w_full()
-                .py(px(40.))
-                .flex()
-                .justify_center()
-                .child(div().text_size(px(12.5)).text_color(p.ink_faint).child("Loading…"))
-                .into_any_element()
-        } else if filtered.is_empty() {
-            let is_search = !query.is_empty();
-            let empty_action = if is_search {
-                None
-            } else {
-                Some(vbtn(
-                    "notes_empty_new",
-                    Some(IconName::Plus),
-                    "New note",
-                    VBtn::Secondary,
-                    false,
-                    &p,
-                    cx,
-                    |this, window, cx| this.new_note(window, cx),
-                ))
-            };
-            self.empty_state(
-                IconName::NotebookPen,
-                if is_search { "No notes match that search" } else { "No notes yet" },
-                if is_search {
-                    ""
-                } else {
-                    "Take notes from a meeting on Home, or start one here. zWork reads them when a person or a topic comes up again."
-                },
-                empty_action,
-            )
+        let content = if self.notes.is_empty() && self.notes_failed {
+            page::error_note("notes_retry", "zWork couldn't load your notes. They're still on this computer.", &p, window, cx, |this, _, cx| {
+                this.notes_failed = false;
+                this.notes_loaded = false;
+                this.refresh_notes();
+                cx.notify();
+            })
+        } else if self.notes.is_empty() && !self.notes_loaded {
+            page::loading_row("notes_loading", "Loading your notes…", &p)
+        } else if self.notes.is_empty() {
+            let new = page::button("notes_empty_new", "New note", page::Kind::Secondary).icon(IconName::Plus).on(&p, window, cx, |this, w, cx| this.new_note(w, cx));
+            page::empty_state(&p, "No notes yet", "Write something down, or let a meeting write it for you.", Some(new))
+        } else if found.is_empty() {
+            page::no_match("notes_clear", &query, &input, &p, window, cx)
         } else {
-            let total = filtered.len();
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .rounded(px(16.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.paper_raised)
-                .overflow_hidden();
-            for (i, n) in filtered.iter().enumerate() {
-                card = card.child(self.note_list_row(n, i + 1 == total, cx));
-            }
-            card.into_any_element()
+            let rows = found.into_iter().map(|n| self.note_row(n, window, cx)).collect();
+            page::list_group(rows, &p, window, cx)
         };
 
-        self.page_shell_full(
-            "notes_scroll",
-            "Notes",
-            "Meeting notes and anything else you want zWork to remember. They stay on this computer.",
-            Some(actions),
-            Some(toolbar),
-            content,
-        )
+        let search = page::wants_search(self.notes.len(), &query).then(|| page::search_field("notes_search", &input, "Search notes", &p, window, cx));
+        let new = page::button("note_new", "New note", page::Kind::Primary).icon(IconName::Plus).on(&p, window, cx, |this, w, cx| this.new_note(w, cx));
+        page::page_shell("notes_scroll", "Notes", "Yours and the ones from meetings. zWork reads them when a person or topic comes up again.")
+            .search(search)
+            .action(new)
+            .body(self, content, window, cx)
     }
 
-    /// Editor page: back row (All notes · status · Delete), then the
-    /// document card with a borderless title field, metadata row, hairline and
-    /// the Markdown body editor.
-    fn render_note_editor(&self, id: &str, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// One open note: the way back, whether it is saved and the menu, then the note itself.
+    fn render_note_editor(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         // Listen to the title/body inputs once so typing saves the note.
         let need_observe = VIEW_UI.with(|u| {
@@ -552,7 +390,8 @@ impl Root {
         let meta = if let Some(m) = &meeting {
             let mut parts: Vec<String> = Vec::new();
             let title = pick_str(m, &["title"]).unwrap_or_default();
-            if !title.is_empty() {
+            // Usually the note has the same name.
+            if !title.is_empty() && summary.as_ref().is_none_or(|n| note_title(n) != title) {
                 parts.push(title);
             }
             let when = meeting_label(m);
@@ -567,58 +406,12 @@ impl Root {
             if !attendees.is_empty() {
                 parts.push(attendees.join(", "));
             }
-            parts.join(" · ")
+            parts.join(", ")
         } else if updated > 0 {
             format!("Last edited {}", rel_time(updated))
         } else {
             String::new()
         };
-
-        let mut back_row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .mb(px(12.));
-        back_row = back_row.child(vbtn(
-            "note_back",
-            Some(IconName::ArrowLeft),
-            "All notes",
-            VBtn::Ghost,
-            false,
-            &p,
-            cx,
-            |this, _w, cx| {
-                this.notes_save_now(cx);
-                this.note_editing = None;
-                this.note_pending = None;
-                ui_set_expanded("note_del_confirm", false);
-                cx.notify();
-            },
-        ));
-        back_row = back_row.child(div().flex_1());
-        back_row = back_row.child(
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(p.ink_muted)
-                .child(notes::status(id)),
-        );
-        let del_id = id.to_string();
-        back_row = back_row.children(confirm_delete_button(
-            "note_delete".into(),
-            "note_del_confirm".into(),
-            "Delete note",
-            &p,
-            cx,
-            move |this, _w, cx| {
-                let key = format!("note_row_{del_id}");
-                hover_reset(&key);
-                this.delete_note(&del_id, cx);
-            },
-        ));
 
         // Document card: borderless 18px title input, metadata row, hairline, body.
         let mut card = div()
@@ -631,8 +424,12 @@ impl Root {
             .bg(p.paper_raised)
             .px(px(20.))
             .py(px(16.));
-        card = card.child(div().w_full().child(
+        // The text boxes have their own 10px inside; pull it back in line with the rest.
+        card = card.child(div().mx(px(-10.)).text_size(px(18.)).child(
             gpui_kit::component::input::Input::new(&self.note_title_input)
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .aria_label("Title")
                 .appearance(false)
                 .bordered(false)
                 .focus_bordered(false)
@@ -673,13 +470,47 @@ impl Root {
                         .flex_col()
                         .w_full()
                         .min_h(px(380.))
-                        .child(gpui_kit::component::input::Textarea::new(&self.note_editor).bordered(false).h(px(400.))),
+                        .mx(px(-10.))
+                        // Tab indents in here, so Escape is the keyboard's way out.
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "escape" {
+                                window.focus(&this.focus_handle, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(gpui_kit::component::input::Textarea::new(&self.note_editor).appearance(false).bordered(false).h(px(400.))),
                 ),
         );
 
-        let content = div().flex().flex_col().w_full().child(back_row).child(card);
-        self.page_shell_full("note_editor_scroll", "Notes", "", None, None, content.into_any_element())
+        let title = summary.as_ref().map(note_title).unwrap_or_else(|| "this note".into());
+        let menu = self.note_menu(id, &title, window, cx);
+        page::page_shell("note_editor_scroll", "", "")
+            .back("All notes", page::act(|this, _, cx| {
+                this.notes_save_now(cx);
+                this.note_editing = None;
+                this.note_pending = None;
+                cx.notify();
+            }))
+            .action(page::row_note(&p, status(id)).into_any_element())
+            .action(menu)
+            .body(self, card, window, cx)
     }
+}
+
+fn note_title(n: &Value) -> String {
+    Some(s(n, "title").trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Untitled note".into())
+}
+
+/// The first line with words in it, without the Markdown marks.
+fn first_line(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let line = line.trim().trim_start_matches(['#', '>', '-', '*', '+', ' ']);
+            let line = line.strip_prefix("[ ] ").or_else(|| line.strip_prefix("[x] ")).unwrap_or(line);
+            line.replace("**", "").replace("__", "").replace('`', "").trim().to_string()
+        })
+        .find(|line| line.chars().any(char::is_alphanumeric))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -687,7 +518,15 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
-    fn t(body: &str) -> Text {
+#[test]
+    fn a_preview_is_the_first_real_line_without_marks() {
+        assert_eq!(first_line("\n---\n## **Flights** and `hotel`\nMore"), "Flights and hotel");
+        assert_eq!(first_line("- [ ] Call Ana"), "Call Ana");
+        assert_eq!(first_line("3 * 4 = 12"), "3 * 4 = 12");
+        assert_eq!(first_line("\n***\n"), "");
+    }
+
+        fn t(body: &str) -> Text {
         ("Trip".into(), body.into())
     }
 

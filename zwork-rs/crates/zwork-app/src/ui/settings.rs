@@ -18,6 +18,7 @@ use crate::ui::views::{
     alpha, badge, clear_hover_state, confirm_action_button, confirm_delete_button, ease_smooth, fade_in, hover_bg, lerp_color, segmented, Tone,
 };
 use crate::ui::widgets::{self, BtnKind};
+use crate::ui::{motion, page};
 
 mod about;
 mod account;
@@ -65,15 +66,6 @@ fn panel_header(p: &Palette, title: &str, subtitle: &str) -> Div {
         )
 }
 
-/// Card surface: crisp white in light mode, slightly lifted paper in dark.
-fn settings_card_bg(p: &Palette) -> Rgba {
-    if p.is_dark {
-        lerp_color(p.paper, p.paper_raised, 0.85)
-    } else {
-        rgba(0xffffffff)
-    }
-}
-
 fn settings_card(p: &Palette) -> Div {
     div()
         .flex()
@@ -82,30 +74,31 @@ fn settings_card(p: &Palette) -> Div {
         .px(px(18.))
         .rounded(px(16.))
         .border_1()
-        .border_color(if p.is_dark { p.line } else { p.line_soft })
-        .bg(settings_card_bg(p))
+        .border_color(p.line)
+        .bg(p.paper_raised)
 }
 
-/// Section block: a small uppercase eyebrow (+ optional hint) above its card.
+/// Section block: a heading (+ optional hint) above its card.
 fn group(p: &Palette, title: &str, hint: Option<&str>, card: Div) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(9.))
+        .gap(px(8.))
         .w_full()
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3.))
+                .gap(px(2.))
                 .w_full()
                 .px(px(2.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(13.))
+                        .line_height(px(20.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink_faint)
-                        .child(title.to_uppercase()),
+                        .text_color(p.ink)
+                        .child(title.to_string()),
                 )
                 .when_some(hint, |d, h| {
                     d.child(
@@ -122,7 +115,7 @@ fn group(p: &Palette, title: &str, hint: Option<&str>, card: Div) -> AnyElement 
 }
 
 fn divider(p: &Palette) -> AnyElement {
-    div().w_full().h(px(1.)).bg(p.line_soft).into_any_element()
+    div().w_full().h(px(1.)).bg(if p.is_dark { p.line } else { p.line_soft }).into_any_element()
 }
 
 /// Round a chart's peak up to a clean axis top (1, 2, 2.5 or 5 × 10ⁿ).
@@ -310,7 +303,7 @@ impl Root {
                             div()
                                 .text_size(px(11.5))
                                 .line_height(px(17.))
-                                .text_color(p.ink_muted)
+                                .text_color(p.ink_soft)
                                 .child(desc.to_string()),
                         )
                     }),
