@@ -341,11 +341,7 @@ fn extract_body(payload: &Value) -> String {
 }
 
 fn html_to_text(html: &str) -> String {
-    htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec!["script", "style", "head", "img"])
-        .build()
-        .convert(html)
-        .unwrap_or_else(|_| html.to_string())
+    crate::harness::tools::web_fetch::convert_html(html, &["script", "style", "head", "img"])
 }
 
 /// Normalise line endings and squeeze long runs of blank lines.
