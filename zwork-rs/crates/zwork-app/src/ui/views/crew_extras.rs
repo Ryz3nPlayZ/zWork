@@ -3,7 +3,7 @@
 //! Mirrors the React `components/crew` (crewTemplates, crewFile, CrewEditor,
 //! JoinGroupDialog, and GroupThread's messages from other people).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
 
 use gpui_kit::component::input::InputEvent;
@@ -21,7 +21,7 @@ const AVATARS: [&str; 18] = [
     "pebble", "puddle",
 ];
 /// Who wrote a message that came from another person's computer: "room:Kim".
-const ROOM_PREFIX: &str = "room:";
+pub(super) const ROOM_PREFIX: &str = "room:";
 /// Files bigger than this aren't read: a crew member is a name and a page of instructions.
 const FILE_MAX: usize = 64 * 1024;
 const NAME_MAX: usize = 80;
@@ -237,8 +237,6 @@ struct State {
     join: Option<Join>,
     /// Something on the page (not in a form) didn't work.
     page_error: Option<String>,
-    /// Chats shared with other people.
-    rooms: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -300,17 +298,9 @@ pub(super) fn finish(mut body: Value) -> Result<Value, String> {
     Ok(body)
 }
 
-/// Which chats are shared with other people. Asked once at start and after joining.
-pub(crate) async fn load_rooms(api: &crate::api::Api) {
-    if let Ok(v) = api.get("/api/rooms").await {
-        let rooms = v.get("rooms").and_then(Value::as_array).into_iter().flatten().map(|r| s(r, "chat_id")).collect();
-        with(|s| s.rooms = rooms);
-    }
-}
-
 /// A chat with people on other computers in it.
 pub(crate) fn is_shared(chat: &UiChat) -> bool {
-    chat.server_id.as_ref().is_some_and(|id| with(|s| s.rooms.contains(id))) || chat.messages.iter().any(is_theirs)
+    chat.server_id.as_deref().is_some_and(super::group::is_room)
 }
 
 /// A chat with crew or other people in it: messages go to the group, not to the assistant.
@@ -420,7 +410,7 @@ impl Root {
                 Err(e) => Err(api_error_text(&e)),
             };
             if r.is_ok() {
-                load_rooms(&api).await;
+                super::group::load_rooms(&api).await;
             }
             let _ = tx.send(r).await;
         });

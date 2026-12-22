@@ -156,7 +156,7 @@ fn reload_crew(api: crate::api::Api, tx: async_channel::Sender<AppEvent>) {
 }
 
 impl Root {
-    fn server_key(&self, key: &str) -> Option<String> {
+    pub(super) fn server_key(&self, key: &str) -> Option<String> {
         self.chats
             .get(key)
             .and_then(|c| c.server_id.clone())
@@ -228,6 +228,7 @@ impl Root {
         let here = self.view == View::Chat && self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key);
         if !here {
             self.group_poll = None;
+            super::group::forget_live(key);
             return false;
         }
         if let Some(v) = with(|s| s.polled.take().filter(|(k, _)| k == key).map(|(_, v)| v)) {
@@ -236,12 +237,14 @@ impl Root {
                 self.group_poll = None;
                 return false;
             }
+            super::group::note_live(key, &v);
             let busy = group_busy(&v);
             let before = self.chats.get(key).map_or(0, |c| c.messages.len());
             let mut ui = crate::model::UiChat::from_json(&v);
             let shared = super::crew_extras::is_shared(&ui);
             let last = |c: &crate::model::UiChat| (c.messages.len(), c.messages.last().map(|m| m.id.clone()));
             if shared && !busy && self.chats.get(key).map(last) == Some(last(&ui)) {
+                cx.notify(); // who is replying may have changed
                 return true; // nothing new; keep looking while the chat is open
             }
             ui.last_send = self.chats.get(key).and_then(|c| c.last_send.clone());
@@ -328,6 +331,7 @@ impl Root {
     pub(crate) fn render_group_members(&self, chat_key: &str, chat: &crate::model::UiChat, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let open = self.group_menu_open();
+        let chat_id = chat.server_id.clone().unwrap_or_default();
         let trigger = div()
             .id("group_members_btn")
             .flex()
@@ -347,18 +351,23 @@ impl Root {
             .occlude()
             // While open, the menu's own click-away closes it (this button included).
             .when(!open, |d| {
-                d.on_click(cx.listener(|_this, _ev: &ClickEvent, _w, cx| {
+                d.on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                     ui_set_expanded(MENU_KEY, true);
+                    this.group_people_open(&chat_id, cx);
                     cx.notify();
                 }))
             })
             .child(widgets::icon(IconName::Users, p.ink, 12.))
-            .child(format!("Members ({})", chat.crew_ids.len()));
+            .child(format!("Members ({})", chat.crew_ids.len() + self.group_others(chat)));
         let mut wrap = div().relative().flex().flex_none().child(trigger);
         if !open {
             return wrap.into_any_element();
         }
-        let mut list = div().flex().flex_col().gap(px(2.)).child(widgets::section_label("In this chat", &p));
+        let mut list = div().flex().flex_col().gap(px(2.)).child(self.render_people(chat_key, chat, cx));
+        list = list.child(div().mt(px(12.)).child(widgets::section_label("Your crew", &p)));
+        if chat.crew_ids.is_empty() {
+            list = list.child(div().text_size(px(12.)).text_color(p.ink_soft).child("No crew in this group. Add one to have them answer here."));
+        }
         for (i, id) in chat.crew_ids.iter().enumerate() {
             let name = member_name(&self.crew_members, id).unwrap_or_else(|| "Former member".into());
             let (key, rid) = (chat_key.to_string(), id.clone());
@@ -392,6 +401,7 @@ impl Root {
             ui_set_expanded(MENU_KEY, false);
             this.open_view(View::Crew, window, cx);
         })));
+        list = list.children(self.render_leave(chat_key, chat, cx).map(|l| div().mt(px(8.)).pt(px(10.)).border_t_1().border_color(p.line).child(l)));
         let panel = div()
             .id("group_members_menu")
             .occlude()
@@ -400,7 +410,9 @@ impl Root {
                 cx.notify();
             }))
             // Fits right of the sidebar in the narrowest window.
-            .w(px(250.))
+            .w(px(290.))
+            .max_h(px(super::mention::window_height() - 60.))
+            .overflow_y_scroll()
             .p(px(10.))
             .rounded(px(12.))
             .border_1()

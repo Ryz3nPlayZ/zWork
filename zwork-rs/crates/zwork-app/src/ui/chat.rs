@@ -153,7 +153,7 @@ fn soft_shadow(p: &Palette, y: f32, blur: f32, spread: f32, alpha: f32) -> BoxSh
 }
 
 /// Tailwind `shadow-pop`: 0 1px 2px shadow/0.05, 0 12px 32px shadow/0.10.
-fn shadow_pop(p: &Palette) -> Vec<BoxShadow> {
+pub(crate) fn shadow_pop(p: &Palette) -> Vec<BoxShadow> {
     vec![
         soft_shadow(p, 1.0, 2.0, 0.0, 0.10),
         soft_shadow(p, 12.0, 32.0, -4.0, 0.24),
@@ -1280,7 +1280,7 @@ impl Root {
         }
         // With the artifact panel open the chat column is narrow: keep just the
         // Export menu and drop the cost caption + Versions pill so the title has room.
-        if !chat.crew_ids.is_empty() {
+        if crate::ui::views::crew_extras::is_group(chat) {
             right = right.child(self.render_group_members(chat_key, chat, cx));
         }
         right = if panel_open {
@@ -1403,6 +1403,7 @@ impl Root {
             // export menu, account menu, …) or the overlay artifact panel is
             // open, so those overlays are never covered by an embedded page.
             let overlay_open = self.slash_open
+                || self.mention_open(cx)
                 || self.preset_menu_open
                 || self.crew_menu_open
                 || self.show_model_picker
@@ -1477,7 +1478,7 @@ impl Root {
             };
             list = list.child(row);
         }
-        list = list.child(div().h(px(2.)));
+        list = list.children(self.render_typing(chat_key, chat)).child(div().h(px(2.)));
 
         let scroll = div()
             .id("messages_scroll")
@@ -3473,7 +3474,7 @@ impl Root {
             .pt(px(16.))
             .pb(px(8.))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.slash_handle_key(ev, window, cx) {
+                if this.slash_handle_key(ev, window, cx) || this.mention_key(ev, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -3486,6 +3487,7 @@ impl Root {
                     .p(px(0.))
                     .w_full(),
             );
+        textarea_box = textarea_box.child(crate::ui::views::mention::measure_box()).children(self.render_mention_menu(cx));
         if self.slash_open && !self.slash_matches.is_empty() {
             textarea_box = textarea_box.child(self.render_slash_menu(window, cx));
         }
@@ -3985,7 +3987,7 @@ impl Root {
                     .child(widgets::icon(IconName::ArrowUp, fg, 16.));
                 fixed_box(32.0, pressable_circle("composer_send_press", false, 32.0, v)).into_any_element()
             };
-            send_btn
+            div().flex().items_center().gap(px(6.)).children(self.render_group_stop(cx)).child(send_btn).into_any_element()
         };
 
         // Menus are anchored absolute to their triggers (no layout push when opened).

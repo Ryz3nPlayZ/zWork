@@ -1143,7 +1143,7 @@ impl Root {
             if let Ok(v) = api.get("/api/crew").await {
                 let _ = tx.send(AppEvent::CrewLoaded(v)).await;
             }
-            crate::ui::views::crew_extras::load_rooms(&api).await;
+            crate::ui::views::group::load_rooms(&api).await;
             if let Ok(v) = api.commands().await {
                 let _ = tx.send(AppEvent::CommandsLoaded(Ok(v))).await;
             }
@@ -1603,6 +1603,7 @@ impl Root {
                 cx.notify();
             }
             AppEvent::ChatLoaded { key, chat } => {
+                crate::ui::views::group::note_live(&key, &chat);
                 let mut ui = UiChat::from_json(&chat);
                 ui.last_send = self.chats.get(&key).and_then(|c| c.last_send.clone());
                 let group_busy = crate::ui::views::crew_extras::is_shared(&ui) || (!ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat));

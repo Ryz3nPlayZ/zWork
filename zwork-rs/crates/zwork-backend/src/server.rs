@@ -1221,6 +1221,12 @@ pub async fn group_send(Path(chat_id): Path<String>, Json(req): Json<ChatStreamR
     }
 }
 
+/// Stop a whole group chat: the reply being written ends, and nobody still waiting starts.
+pub async fn stop_group(Path(chat_id): Path<String>) -> impl IntoResponse {
+    crate::crewgroup::drop_waiting(&chat_id);
+    stop_chat(Path(chat_id)).await
+}
+
 #[derive(Deserialize)]
 pub struct AddMemberRequest {
     pub crew_id: String,
