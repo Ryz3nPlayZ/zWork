@@ -1389,13 +1389,10 @@ impl Root {
                 self.backend_ready = healthy;
                 self.offline = !healthy;
                 if !healthy {
-                    self.boot_error = Some(if crashed {
-                        "The local zWork engine stopped unexpectedly. Trying to restart…".into()
-                    } else {
-                        match detail {
-                            Some(p) => format!("Couldn't start the local engine.\nBackend binary: {p}"),
-                            None => "Couldn't find the local engine (`rwork-backend`).\nBuild it with `cargo build -p rwork-backend`, then reopen zWork.".into(),
-                        }
+                    self.boot_error = Some(match detail {
+                        None => "A part of zWork is missing. Install zWork again to fix this. Your chats and files stay on this computer.".into(),
+                        Some(_) if crashed => "zWork's helper program stopped unexpectedly. Trying to start it again…".into(),
+                        Some(p) => format!("zWork couldn't start its helper program.\nIt is here: {p}"),
                     });
                 } else {
                     self.boot_error = None;

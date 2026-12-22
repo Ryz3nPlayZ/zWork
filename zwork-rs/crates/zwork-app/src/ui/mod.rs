@@ -54,7 +54,16 @@ impl Render for Root {
         }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
-            self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
+            // Writing goes on after the text. Placing the cursor also focuses the box,
+            // so not while a page without it is open.
+            let end = gpui_kit::base::input::Position::new(text.matches('\n').count() as u32, u32::MAX);
+            let place = self.view == View::Chat;
+            self.composer.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                if place {
+                    state.set_cursor_position(end, window, cx);
+                }
+            });
             self.placeholder_synced.clear();
         }
         if let Some(text) = self.project_instr_pending.take() {
