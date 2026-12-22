@@ -543,8 +543,19 @@ def settings(s):
         s.shot("settings-" + name)
 
 
+def appearance(s):
+    nav(s, "home")
+    s.key("ctrl+comma")
+    s.scroll(339, 300, -30)
+    s.click(339, 394, 2)
+    s.shot("appearance")
+    for part in 2, 3:
+        s.scroll(-200, 300, 8 if s.size[1] > 700 else 6)
+        s.shot(f"appearance-{part}")
+
+
 SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings,
+           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes")}
 
 

@@ -469,7 +469,16 @@ impl Root {
             .overflow_hidden()
             .border_1()
             .border_color(p.overlay_hairline)
-            .map(|d| if self.prefs.look.surface == "3d" { d.shadow(crate::wallpaper::depth(&p)) } else { d.shadow_lg() })
+            .map(|d| {
+                let see_through = pane_bg.a < 1.0;
+                if self.prefs.look.surface == "3d" {
+                    d.shadow(crate::wallpaper::depth(&p, see_through))
+                } else if see_through {
+                    d // GPUI draws a shadow under the whole box, so it would dirty the wallpaper
+                } else {
+                    d.shadow_lg()
+                }
+            })
             // Clicking anywhere in the pane (outside an open composer popover,
             // whose wrapper stops propagation) dismisses open popovers.
             .on_mouse_down(

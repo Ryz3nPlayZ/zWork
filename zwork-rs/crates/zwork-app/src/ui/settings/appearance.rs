@@ -300,12 +300,12 @@ impl Root {
     }
 
     fn theme_tiles(&self, cx: &mut Context<Self>) -> Div {
-        let fill = |c: Rgba| div().absolute().top(px(0.)).left(px(0.)).size_full().bg(c);
+        let fill = |c: Rgba| div().absolute().top(px(0.)).left(px(0.)).size_full().rounded(px(8.)).bg(c);
         let mut tiles = div().flex().flex_wrap().gap(px(10.)).w_full();
         for (mode, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
             let front = if mode == "dark" { Palette::dark() } else { Palette::light() };
             let back = fill(front.paper)
-                .when(mode == "system", |d| d.child(fill(Palette::dark().paper).left(relative(0.5))))
+                .when(mode == "system", |d| d.child(fill(Palette::dark().paper).left(relative(0.5)).w(relative(0.5)).rounded_l(px(0.))))
                 .into_any_element();
             let on = self.prefs.scheme == DEFAULT_SCHEME && self.prefs.theme == mode;
             tiles = tiles.child(self.preset_tile(mode, label, on, back, front, cx, move |this, cx| this.apply_mode(mode, cx)));

@@ -117,19 +117,24 @@ impl Root {
     }
 }
 
-/// Surface style "3D": a lit top edge and soft depth on the main panel.
-pub fn depth(p: &Palette) -> Vec<BoxShadow> {
+/// Surface style "3D": a lit top edge and soft depth on the main panel. A
+/// see-through panel gets no drop shadow: GPUI would show it through the panel.
+pub fn depth(p: &Palette, see_through: bool) -> Vec<BoxShadow> {
     let white = |a: f32| hsla(0., 0., 1., a);
     let (top, edge, drop) = if p.is_dark {
         (white(0.08), white(0.04), hsla(0., 0., 0., 0.6))
     } else {
         (white(0.14), Rgba { a: 0.05, ..p.ink }.into(), Rgba { a: 0.35, ..p.shadow }.into())
     };
-    vec![
+    let mut shadows = vec![
         BoxShadow::new(px(0.), px(12.), drop).blur_radius(px(32.)).spread_radius(px(-12.)),
         BoxShadow::new(px(0.), px(0.), edge).spread_radius(px(1.)).inset(),
         BoxShadow::new(px(0.), px(1.), top).inset(),
-    ]
+    ];
+    if see_through {
+        shadows.remove(0);
+    }
+    shadows
 }
 
 /// A small picture of a gradient, for Settings.
