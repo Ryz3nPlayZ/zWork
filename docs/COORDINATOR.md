@@ -315,7 +315,8 @@ quietly breaking it. On top of those files, he has said:
   no CI until a PR exists, so open the PR early.
 - To release: bump the version in `app/package.json`,
   `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml`,
-  `sidecar-rust/Cargo.toml` and `app/package-lock.json` in one commit. Run
+  `sidecar-rust/Cargo.toml` and `app/package-lock.json` in one commit, plus the
+  two `Cargo.lock` files (`cargo update -w` in each folder). Run
   `python3 scripts/check-version-sync.py`. Open the release PR and let CI pass.
   Fast-forward main to the tested commit
   (`git push origin <sha>:refs/heads/main`), then tag that same commit,
