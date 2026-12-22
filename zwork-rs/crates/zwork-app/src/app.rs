@@ -208,12 +208,12 @@ pub fn avatar_crop_layout(image_w: u32, image_h: u32, zoom: f32, pan: (f32, f32)
     (dw, dh, left, top)
 }
 
-/// Registers zWork's AppUserModelID under HKCU so Windows toasts show "zWork"
+/// Registers zWork's AppUserModelID under HKCU so Windows toasts show our name
 /// as the source app (unpackaged desktop apps need this for their own name).
 #[cfg(target_os = "windows")]
 fn ensure_notification_app_id(app_id: &str) {
     if let Ok(key) = windows_registry::CURRENT_USER.create(format!("SOFTWARE\\Classes\\AppUserModelId\\{app_id}")) {
-        let _ = key.set_string("DisplayName", "zWork");
+        let _ = key.set_string("DisplayName", crate::backend::APP_NAME);
         let _ = key.set_string("IconBackgroundColor", "0");
         if let Ok(exe) = std::env::current_exe() {
             let _ = key.set_hstring("IconUri", &exe.as_path().into());
@@ -283,7 +283,6 @@ pub struct Root {
     _events_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
-    _quit_sub: Option<Subscription>,
 
     pub prefs: Prefs,
     pub prefs_path: PathBuf,
@@ -729,12 +728,15 @@ impl Root {
         let focus_handle = cx.focus_handle();
         let palette = Palette::light();
         let quit_backend = backend.clone();
-        let quit_sub = cx.on_app_quit(move |_this, _cx| {
-            let backend = quit_backend.clone();
-            async move {
-                backend.shutdown().await;
-            }
-        });
+        // On the app, not on this view: closing the window drops the view before
+        // the quit handlers run. Blocks on purpose: GPUI gives the returned future
+        // 200 ms, too short to save replies and stop the backend, which would
+        // then outlive the app.
+        App::on_app_quit(cx, move |_cx| {
+            runtime().block_on(quit_backend.shutdown());
+            async {}
+        })
+        .detach();
 
         // Composer Enter submits; Shift+Enter inserts a newline (handled by the textarea).
         let composer_sub = cx.subscribe_in(&composer, window, Root::on_composer_event);
@@ -788,7 +790,6 @@ impl Root {
                 avatar_zoom_sub,
                 activation_sub,
             ],
-            _quit_sub: Some(quit_sub),
             prefs,
             prefs_path,
             palette,
@@ -1143,6 +1144,7 @@ impl Root {
             if let Ok(v) = api.get("/api/crew").await {
                 let _ = tx.send(AppEvent::CrewLoaded(v)).await;
             }
+            crate::ui::views::crew_extras::load_rooms(&api).await;
             if let Ok(v) = api.commands().await {
                 let _ = tx.send(AppEvent::CommandsLoaded(Ok(v))).await;
             }
@@ -1279,6 +1281,7 @@ impl Root {
                     let r = api.list_schedules().await.map_err(|e| api_error_text(&e));
                     let _ = tx.send(AppEvent::SchedulesLoaded(r)).await;
                 });
+                self.week_open(cx);
             }
             View::Notes => {
                 let q = self.notes_query.clone();
@@ -1603,7 +1606,7 @@ impl Root {
             AppEvent::ChatLoaded { key, chat } => {
                 let mut ui = UiChat::from_json(&chat);
                 ui.last_send = self.chats.get(&key).and_then(|c| c.last_send.clone());
-                let group_busy = !ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat);
+                let group_busy = crate::ui::views::crew_extras::is_shared(&ui) || (!ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat));
                 // If the chat was deleted while loading, ignore.
                 self.chats.insert(key.clone(), ui);
                 let here = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key.as_str());
@@ -2759,7 +2762,7 @@ impl Root {
             Some(chat) => {
                 if chat.pending_question.is_some() {
                     "Other — type your own answer…"
-                } else if !chat.crew_ids.is_empty() {
+                } else if crate::ui::views::crew_extras::is_group(chat) {
                     "Message the group, or @name someone"
                 } else if chat.loaded || !chat.messages.is_empty() {
                     "Reply to zWork"
@@ -2952,7 +2955,7 @@ impl Root {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 use tauri_winrt_notification::{Duration, Toast};
-                const APP_ID: &str = "com.zwork.desktop";
+                use crate::backend::APP_ID;
                 ensure_notification_app_id(APP_ID);
                 // WinRT needs COM initialized on this worker thread.
                 unsafe {
@@ -3030,6 +3033,7 @@ impl Root {
 
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.view = view;
+        crate::ui::views::week::week_reset();
         self.active_project = None;
         self.show_model_picker = false;
         self.preset_menu_open = false;
@@ -3058,6 +3062,7 @@ impl Root {
         }
         if view == View::Chat {
             self.focus_composer(window, cx);
+            self.room_follow(cx);
         }
         cx.notify();
     }
@@ -3126,6 +3131,7 @@ impl Root {
         self.slash_close_state();
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
+        self.room_follow(cx);
         let need_load = match self.chats.get(&id) {
             Some(c) => !c.loaded && !c.loading,
             None => true,
@@ -4346,7 +4352,7 @@ impl Root {
             .active_chat_id
             .as_deref()
             .map(|k| self.resolve_chat_key(k))
-            .filter(|k| self.chats.get(k).is_some_and(|c| !c.crew_ids.is_empty()));
+            .filter(|k| self.chats.get(k).is_some_and(crate::ui::views::crew_extras::is_group));
         if let Some(gk) = group_key {
             self.group_send(&gk, text, window, cx);
             return;

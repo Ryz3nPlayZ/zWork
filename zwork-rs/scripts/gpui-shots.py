@@ -275,9 +275,16 @@ def seed(port, home):
 
     today = date.today()
     post("/api/events", {"title": "Design review", "date": today.isoformat(), "start_time": "14:00", "end_time": "14:45"})
+    # The rest of a busy week: three things at once, a long name, all day, and past midnight.
+    monday = today - timedelta(today.weekday())
+    for title, day, start, end in (("Regional planning call with the Lisbon, Porto and Madrid offices", 1, "14:00", "15:00"),
+                                   ("Interview: designer", 1, "14:00", "14:45"), ("1:1 with Sam", 1, "14:30", "15:00"),
+                                   ("Team offsite", 3, None, None), ("Launch party", 3, "22:00", "01:30")):
+        post("/api/events", {"title": title, "date": (monday + timedelta(day)).isoformat(), "start_time": start, "end_time": end})
     post("/api/events", {"title": "Dentist", "date": (today + timedelta(1)).isoformat(), "start_time": "10:00", "end_time": "10:30"})
     post("/api/tasks", {"title": "Send the signed venue contract back", "due_date": today.isoformat()})
     post("/api/schedules", {"title": "Morning summary", "prompt": "Summarise what needs me today", "daily_time": "08:30"})
+    post("/api/schedules", {"title": "Check the support inbox", "prompt": "Sort new support mail", "interval_minutes": 120})
     post("/api/notes", {"title": "Offsite packing list", "body": "- Badges\n- Adapters\n"})
     call(port, "PUT", "/api/finance/watchlist", {"watchlist": ["NWND", "CNTS", "ADVW"]})
     call(port, "PUT", "/api/finance/portfolio", {"holdings": [{"symbol": "NWND", "shares": 40, "cost": 120.5}, {"symbol": "ADVW", "shares": 12.5, "cost": 70}]})
@@ -456,6 +463,23 @@ def page(name):
     return walk
 
 
+def week(s):
+    nav(s, "scheduled")
+    s.click(348, 174)
+    s.shot("scheduled-week")
+    s.scroll(-200, 300, 30)
+    s.shot("scheduled-week-end")
+
+
+def crew_forms(s):
+    for name, x in ("join", 474), ("member", 751):
+        nav(s, "crew")
+        s.click(x, 166)
+        s.shot("crew-" + name)
+        s.scroll(-200, 300, 30)
+        s.shot(f"crew-{name}-end")
+
+
 def chat(s):
     find_chat(s, LONG_TITLE[:20])
     s.shot("chat")
@@ -520,7 +544,7 @@ def settings(s):
 
 
 SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "group": group, "project": project, "shortcuts": shortcuts, "settings": settings,
+           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes")}
 
 

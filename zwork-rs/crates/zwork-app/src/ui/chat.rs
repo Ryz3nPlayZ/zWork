@@ -1437,7 +1437,10 @@ impl Root {
             let row = div()
                 .w_full()
                 .children(self.group_reply_label(chat, idx))
-                .child(self.render_message(chat_key, chat, idx, msg, streaming_here, is_last, inline_layout, window, cx));
+                .child(match self.render_room_message(chat, idx, &prefix, window, cx) {
+                    Some(theirs) => theirs,
+                    None => self.render_message(chat_key, chat, idx, msg, streaming_here, is_last, inline_layout, window, cx),
+                });
             let row = if let Some(split_idx) = fork_split_idx {
                 if idx <= split_idx {
                     // Kept side lifts slightly toward the new chat.
