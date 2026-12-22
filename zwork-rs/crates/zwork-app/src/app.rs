@@ -518,7 +518,9 @@ pub struct Root {
     pub project_desc_input: Entity<TextareaState>,
     pub project_creating: bool,
     pub project_error: Option<String>,
-    pub today_loaded: bool,
+    /// The last try to load Home's day failed; what came before stays on screen.
+    pub today_failed: bool,
+    pub home_ask_input: Entity<InputState>,
     pub inbox_loaded: bool,
     pub schedules_loaded: bool,
     pub notes_loaded: bool,
@@ -726,6 +728,7 @@ impl Root {
                 .auto_grow(6, 40)
         });
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
+        let home_ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask zWork anything"));
         let project_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026 tax return"));
         let project_desc_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -788,6 +791,10 @@ impl Root {
         let chat_question_sub = cx.subscribe_in(&chat_question_input, window, Root::on_chat_question_event);
         let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
         let palette_sub = cx.subscribe_in(&palette_input, window, Root::on_palette_event);
+        let home_ask_sub = cx.subscribe_in(&home_ask_input, window, |this: &mut Root, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.send_home_ask(window, cx),
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        });
         let project_name_sub = cx.subscribe_in(&project_name_input, window, Root::on_project_name_event);
         let sched_interval_sub = cx.subscribe_in(&schedule_interval_input, window, Root::on_redraw_event);
         let sched_time_sub = cx.subscribe_in(&schedule_time_input, window, Root::on_redraw_event);
@@ -831,6 +838,7 @@ impl Root {
                 chat_title_sub,
                 chat_question_sub,
                 chat_gate_sub,
+                home_ask_sub,
                 project_name_sub,
                 sched_interval_sub,
                 sched_time_sub,
@@ -969,7 +977,8 @@ impl Root {
             project_desc_input,
             project_creating: false,
             project_error: None,
-            today_loaded: false,
+            today_failed: false,
+            home_ask_input,
             inbox_loaded: false,
             schedules_loaded: false,
             notes_loaded: false,
@@ -1330,12 +1339,14 @@ impl Root {
         let tx = self.tx.clone();
         match view {
             View::Today => {
-                runtime().spawn(async move {
-                    let r = api.list_today().await.map_err(|e| api_error_text(&e));
-                    let _ = tx.send(AppEvent::TodayLoaded(r)).await;
-                });
-                // Home counts the scheduled tasks too.
+                // What is due today, and with it the day's meetings.
                 self.spawn_load_view(View::Scheduled, cx);
+                // What waits for you.
+                runtime().spawn(async move {
+                    if let Ok(v) = api.list_inbox().await {
+                        let _ = tx.send(AppEvent::InboxLoaded(Ok(v))).await;
+                    }
+                });
                 self.widgets_open(cx);
             }
             View::Inbox => {
@@ -1818,10 +1829,9 @@ impl Root {
             AppEvent::Toast(msg) => self.toast(msg),
             AppEvent::PrepDone(r) => self.today_prep_done(r, cx),
             AppEvent::TodayLoaded(r) => {
-                self.today_loaded = true;
-                match r {
-                    Ok(v) => self.today = v,
-                    Err(e) => self.toast(format!("Today: {e}")),
+                self.today_failed = r.is_err();
+                if let Ok(v) = r {
+                    self.today = v;
                 }
             }
             AppEvent::InboxLoaded(r) => {
@@ -3171,6 +3181,9 @@ impl Root {
         } else if view != View::Chat {
             self.spawn_load_view(view, cx);
         }
+        if view == View::Today {
+            self.home_ask_input.update(cx, |i, cx| i.focus(window, cx));
+        }
         if view == View::Chat {
             self.focus_composer(window, cx);
             self.room_follow(cx);
@@ -4374,6 +4387,27 @@ impl Root {
     /// "After this": queue the composer text to send once the running reply ends.
     pub fn queue_follow_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send_message_as(true, window, cx);
+    }
+
+    /// Starts a new chat with `text`. What was typed or attached in the message box waits there.
+    pub(crate) fn ask_now(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.composer_text(cx);
+        let files = std::mem::take(&mut self.attachments);
+        self.new_chat(cx);
+        self.open_view(View::Chat, window, cx);
+        self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.send_message(window, cx);
+        self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
+        self.attachments = files;
+    }
+
+    /// Home's day; quietly, because the page itself says when it fails.
+    pub(crate) fn today_fetch(&self) {
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let r = api.list_today().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::TodayLoaded(r)).await;
+        });
     }
 
     pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {

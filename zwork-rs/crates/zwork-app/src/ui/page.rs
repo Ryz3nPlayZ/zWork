@@ -309,7 +309,8 @@ impl Page {
                     div()
                         .mt(px(2.))
                         .w_full()
-                        .truncate()
+                        .line_clamp(2)
+                        .text_ellipsis()
                         .text_size(px(13.))
                         .line_height(px(20.))
                         .text_color(p.ink_muted)
@@ -448,7 +449,7 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
                         .flex_col()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(div().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(weight).text_color(p.ink).child(row.title.clone()))
+                        .child(cut_title(row.title.clone(), weight, p.ink))
                         .when(!row.second.is_empty(), |d| {
                             d.child(div().truncate().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(row.second.clone()))
                         }),
@@ -465,6 +466,58 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
         });
     }
     card.into_any_element()
+}
+
+/// A title on one line. One long enough to be cut shows in full in a tooltip.
+pub(crate) fn cut_title(title: impl Into<SharedString>, weight: FontWeight, ink: Rgba) -> AnyElement {
+    let title = title.into();
+    let line = div().id(title.clone()).w_full().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(weight).text_color(ink);
+    let long = title.chars().count() > 28;
+    line.child(title.clone())
+        .when(long, |d| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)))
+        .into_any_element()
+}
+
+/// Text on the page itself that opens something. `expanded` is for what opens in place.
+pub(crate) fn open_line(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    expanded: Option<bool>,
+    content: impl IntoElement,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let feel = Feel::new(motion::key("page.line", id.clone()), window, cx);
+    let fx = feel.sample(window, cx);
+    let icon = if expanded == Some(true) { IconName::ChevronDown } else { IconName::ChevronRight };
+    let el = feel_on(clickable(id, label, p, cx, f), &feel)
+        .when_some(expanded, |d, open| d.aria_expanded(open))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        // The hover area reaches past the text, so the text stays in line with the rest.
+        .mx(px(-8.))
+        .my(px(-4.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover))
+        .opacity(fx.press_opacity())
+        .child(content)
+        .child(widgets::icon(icon, p.ink_muted, 14.));
+    done(el)
+}
+
+/// "09:10" today, else "Dec 20".
+pub(crate) fn time_or_day(ms: i64) -> String {
+    let now = chrono::Local::now().date_naive();
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|d| d.with_timezone(&chrono::Local))
+        .map(|d| d.format(if d.date_naive() == now { "%H:%M" } else { "%b %-d" }).to_string())
+        .unwrap_or_default()
 }
 
 /// Muted text at the end of a row, such as when it happened.
@@ -578,6 +631,43 @@ pub(crate) fn text_field(state: &Entity<InputState>, p: &Palette, window: &Windo
         .flex()
         .items_center()
         .child(Input::new(state).appearance(false).bordered(false).focus_bordered(false))
+        .into_any_element()
+}
+
+/// The big field that starts a chat. Enter sends too; its owner listens for that.
+pub(crate) fn ask_box(
+    id: &'static str,
+    state: &Entity<InputState>,
+    label: &'static str,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    send: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    let feel = Feel::new(motion::key("page.send", id), window, cx);
+    let fx = feel.sample(window, cx);
+    let go = feel_on(clickable(format!("{id}_send"), "Send", p, cx, send), &feel)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(34.))
+        .rounded(px(8.))
+        .bg(fx.mix(p.ink, p.ink_soft))
+        .opacity(fx.press_opacity())
+        .child(widgets::icon(IconName::ArrowUp, p.paper, 16.));
+    // It has the focus when Home opens, so it says so quietly.
+    field_box(false, p)
+        .when(focused, |d| d.border_color(p.ink))
+        .rounded(px(16.))
+        .h(px(52.))
+        .flex()
+        .items_center()
+        .pl(px(4.))
+        .pr(px(8.))
+        .child(div().flex_1().min_w(px(0.)).child(Input::new(state).appearance(false).bordered(false).focus_bordered(false).aria_label(label)))
+        .child(done(go))
         .into_any_element()
 }
 
