@@ -1827,10 +1827,7 @@ impl Root {
     /// Permission card in the composer slot (upstream ComposerCardShell + PermissionCardBody).
     fn render_permission_card(&self, chat_key: &str, gate: &PendingGate, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let input = self.chats.get(chat_key).and_then(|c| {
-            c.messages.iter().rev().flat_map(|m| &m.tools).find(|t| !gate.tool_use_id.is_empty() && t.id == gate.tool_use_id)?.input.clone()
-        });
-        let ask = crate::plain::ask(&gate.reason, input.as_ref());
+        let ask = crate::plain::ask(&gate.reason, &gate.tool, gate.input.as_ref());
         let has_instruction = !self.chat_gate_input.read(cx).value().trim().is_empty();
 
         let title_row = div()

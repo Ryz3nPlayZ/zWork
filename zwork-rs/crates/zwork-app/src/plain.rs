@@ -7,6 +7,8 @@ use serde_json::Value;
 /// Start of the backend's reason for a file that isn't zWork's own.
 pub const OUTSIDE_FILE: &str = "Changing a file outside the zWork workspace";
 
+const ANY_COMMAND: &str = "run a command that could change your computer";
+
 #[derive(Debug, PartialEq)]
 pub struct Ask {
     /// What zWork wants to do, such as "delete files". Empty when there is no plain name for it.
@@ -21,7 +23,8 @@ impl Ask {
     }
 }
 
-pub fn ask(reason: &str, input: Option<&Value>) -> Ask {
+/// `tool` is empty when it isn't known (a message in the Inbox).
+pub fn ask(reason: &str, tool: &str, input: Option<&Value>) -> Ask {
     let arg = |k: &str| input.and_then(|i| i.get(k)).and_then(Value::as_str).unwrap_or("").trim();
     let made = |what: &str, detail: String| Ask { what: what.into(), detail };
     // "Reason: 'thing'" and "Reason: thing"
@@ -30,11 +33,15 @@ pub fn ask(reason: &str, input: Option<&Value>) -> Ask {
         Some(rest.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')).unwrap_or(rest).to_string())
     };
     if let Some(command) = after("Executing potentially destructive command") {
-        let what = if only_deletes(&command) { "delete files" } else { "run a command that could change your computer" };
+        let what = if only_deletes(&command) { "delete files" } else { ANY_COMMAND };
         return made(what, command);
     }
     if let Some(path) = after(OUTSIDE_FILE) {
         let command = arg("command");
+        if tool == "bash" && command.is_empty() {
+            // It may do much more than change this file.
+            return made(ANY_COMMAND, format!("{path}\nzWork can't show the full command. It changes the file above and may do more."));
+        }
         let what = if only_deletes(command) { "delete a file outside your zWork folder" } else { "change a file outside your zWork folder" };
         let detail = if command.is_empty() || command.contains(&path) { if command.is_empty() { path } else { command.into() } } else { format!("{command}\n{path}") };
         return made(what, detail);
@@ -129,7 +136,8 @@ mod tests {
     use serde_json::json;
 
     fn both(reason: &str, input: Value) -> (String, String) {
-        let a = ask(reason, Some(&input));
+        let tool = if input.get("command").is_some() { "bash" } else { "" };
+        let a = ask(reason, tool, Some(&input));
         (a.headline(), a.detail)
     }
 
@@ -149,7 +157,11 @@ mod tests {
         let reason = format!("{OUTSIDE_FILE}: /home/me/a.txt");
         let head = "zWork wants to change a file outside your zWork folder".to_string();
         assert_eq!(both(&reason, json!({"path": "~/a.txt", "content": "x"})), (head.clone(), "/home/me/a.txt".into()));
-        assert_eq!(ask(&reason, None).detail, "/home/me/a.txt");
+        assert_eq!(ask(&reason, "write", None).detail, "/home/me/a.txt");
+        // A command that can't be shown isn't called a simple file change.
+        let hidden = ask(&reason, "bash", None);
+        assert_eq!(hidden.headline(), "zWork wants to run a command that could change your computer");
+        assert!(hidden.detail.starts_with("/home/me/a.txt\nzWork can't show the full command."));
         assert_eq!(both(&reason, json!({"command": "cp b /home/me/a.txt"})), (head.clone(), "cp b /home/me/a.txt".into()));
         assert_eq!(both(&reason, json!({"command": "cd ~ && cp b a.txt"})), (head, "cd ~ && cp b a.txt\n/home/me/a.txt".into()));
         assert_eq!(both(&reason, json!({"command": "rm /home/me/a.txt"})).0, "zWork wants to delete a file outside your zWork folder");

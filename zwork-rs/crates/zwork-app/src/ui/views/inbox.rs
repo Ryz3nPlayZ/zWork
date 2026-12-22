@@ -41,16 +41,26 @@ pub(super) fn step_of(item: &Value) -> String {
         return title;
     }
     let body = s(item, "body");
+    let body = body.rsplit_once("\n\nCommand: ").map_or(body.as_str(), |(before, _)| before);
     let bold = body.split_once("**").and_then(|(_, rest)| rest.rsplit_once("**")).map(|(step, _)| step.trim().to_string());
     bold.filter(|b| !b.is_empty()).unwrap_or_else(|| title.trim_start_matches(OK_PREFIX).to_string())
+}
+
+/// The full command, which the backend adds when the step names only a file or a summary.
+fn command_of(item: &Value) -> Option<String> {
+    let body = s(item, "body");
+    let (_, command) = body.rsplit_once("**\n\nCommand: ").filter(|_| !has(item, "pending_action"))?;
+    Some(command.trim().to_string())
 }
 
 /// The step in plain words, with the exact command or path. Connector actions
 /// already read well, and so does a step without a plain name.
 pub(super) fn step_plain(item: &Value) -> (String, Option<String>) {
     let step = step_of(item);
-    let ask = crate::plain::ask(&step, None);
-    if has(item, "pending_action") || ask.what.is_empty() { (step, None) } else { (ask.headline(), Some(ask.detail)) }
+    let command = command_of(item);
+    let input = command.as_ref().map(|c| json!({ "command": c }));
+    let ask = crate::plain::ask(&step, if command.is_some() { "bash" } else { "" }, input.as_ref());
+    if has(item, "pending_action") || ask.what.is_empty() { (step, command) } else { (ask.headline(), Some(ask.detail)) }
 }
 
 /// The message to send from the chat. The user reads it first.
@@ -202,6 +212,12 @@ mod tests {
         assert_eq!(ok_note(&item), "An email from a@b.c asked for this; the sender may be faked.");
         assert_eq!(step_plain(&item), ("zWork wants to change a file outside your zWork folder".into(), Some("/home/me/a.txt".into())));
         assert_eq!(go_ahead(&item), "Go ahead with this step now: change a file outside your zWork folder\n/home/me/a.txt");
+        let shell = json!({
+            "kind": "flag", "title": "Needs your OK: x",
+            "body": "A scheduled job stopped:\n\n**Changing a file outside the zWork workspace: /b**\n\nCommand: cp a/** /b && x",
+        });
+        assert_eq!(step_plain(&shell), ("zWork wants to change a file outside your zWork folder".into(), Some("cp a/** /b && x".into())));
+        assert_eq!(ok_note(&shell), "");
         // A command can hold ** itself.
         let glob = json!({ "kind": "flag", "title": "Needs your OK: x", "body": "A scheduled job stopped:\n\n**rm -r a/**/b**" });
         assert_eq!(step_of(&glob), "rm -r a/**/b");

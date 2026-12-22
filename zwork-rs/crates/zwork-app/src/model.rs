@@ -243,6 +243,8 @@ pub struct PendingGate {
     pub risk: String,
     pub reason: String,
     pub tool_use_id: String,
+    /// What the step was called with. The step itself may be gone from the chat after a reload.
+    pub input: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -949,6 +951,7 @@ impl PendingGate {
             risk: s(v, "risk"),
             reason: s(v, "reason"),
             tool_use_id: s(v, "tool_use_id"),
+            input: v.get("input").filter(|i| !i.is_null()).cloned(),
         }
     }
 }
@@ -1150,6 +1153,14 @@ mod tests {
         assert_eq!(handed_back(&json!({"success":true,"steer":["now"],"follow_up":["later"]})), ["now", "later"]);
         assert_eq!(add_to_draft("typed since", "now"), "now\n\ntyped since");
         assert_eq!(add_to_draft(" ", "now"), "now");
+    }
+
+    #[test]
+    fn a_reopened_chat_still_knows_the_command() {
+        let gate = json!({"gate_id":"g","tool":"bash","reason":"Changing a file outside the zWork workspace: /b","tool_use_id":"t","input":{"command":"cp a /b && x"}});
+        let c = UiChat::from_json(&json!({"id":"c1","messages":[],"gates":[gate]}));
+        let g = &c.pending_gates[0];
+        assert_eq!(crate::plain::ask(&g.reason, &g.tool, g.input.as_ref()).detail, "cp a /b && x");
     }
 
     #[test]

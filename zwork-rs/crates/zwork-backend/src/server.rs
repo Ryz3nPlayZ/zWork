@@ -1164,6 +1164,7 @@ pub async fn chat_run_live(
     // `after=<seq>`: the events after seq; `after=-1`: every retained event; none: from now.
     let replay = params.get("after").and_then(|v| v.parse::<i64>().ok()).map(|n| u64::try_from(n).ok());
     let stream = crate::agent::run_state::attach_or_idle_replay(&chat_id, replay);
+    let stream = crate::agent::run_state::with_gates(chat_id, stream);
     let mapped = stream.map(|val| {
         let s = serde_json::to_string(&val).unwrap_or_default();
         Ok::<Event, Infallible>(Event::default().data(s))
