@@ -411,14 +411,16 @@ impl TurnShared {
             self.leave_for_inbox(tool, reason, params);
             return false;
         }
-        let (gate_id, gate_rx) = super::run_state::open_gate(&self.chat_id, tool, &reason, tc_id);
+        let input = super::run_state::gate_input(tool, params);
+        let (gate_id, gate_rx) = super::run_state::open_gate(&self.chat_id, tool, &reason, tc_id, input.clone());
         self.send(json!({
             "type": "permission",
             "tool": tool,
             "reason": reason,
             "blocked": true,
             "gate_id": gate_id,
-            "tool_use_id": tc_id
+            "tool_use_id": tc_id,
+            "input": input
         }))
         .await;
         // Long safety timeout so an unanswered prompt (UI closed, SSE stream
@@ -477,7 +479,7 @@ impl TurnShared {
                 String::new()
             };
             // The title names the step; the Inbox offers to do it in the conversation.
-            format!("{from}A scheduled job stopped before this step because nobody was there to say yes:\n\n**{reason}**")
+            format!("{from}A scheduled job stopped before this step because nobody was there to say yes:\n\n**{reason}**{}", full_command(tool, &reason, params))
         };
         crate::inboxstore::create(crate::inboxstore::CreateParams {
             task_id: crate::schedulestore::task_for_chat(&self.chat_id),
@@ -1369,6 +1371,12 @@ fn mcp_prompt_block(mcp: &crate::connectors::mcp::Toolset) -> String {
 /// script clean.py", "Updated the plan".
 /// The inbox headline for a step a scheduled job skipped: the step itself,
 /// without the "(why)" the gate appends, short enough for one line.
+/// The command, for a held-back step whose reason names only a file or a summary.
+fn full_command(tool: &str, reason: &str, params: &Value) -> String {
+    let command = params.get("command").and_then(|c| c.as_str()).unwrap_or("").trim();
+    if tool != "bash" || command.is_empty() || reason.contains(command) { String::new() } else { format!("\n\nCommand: {command}") }
+}
+
 fn skipped_title(reason: &str) -> String {
     let first = reason.lines().next().unwrap_or("").trim();
     let step = first.rsplit_once(" (").map_or(first, |(s, _)| s).trim().replace('`', "");
@@ -4474,6 +4482,14 @@ mod tests {
         assert_eq!(subagent_display_title("   ", "   "), "Sub-agent");
         let long = "x".repeat(80);
         assert_eq!(subagent_display_title(&long, "t").chars().count(), 48);
+    }
+
+    #[test]
+    fn a_held_back_command_is_shown_in_full() {
+        let run = json!({ "command": "cd a && cp b /home/me/c" });
+        assert_eq!(full_command("bash", "Changing a file outside the zWork workspace: /home/me/c", &run), "\n\nCommand: cd a && cp b /home/me/c");
+        assert_eq!(full_command("bash", "Executing: 'cd a && cp b /home/me/c'", &run), "");
+        assert_eq!(full_command("write", "Changing a file", &json!({ "path": "/x" })), "");
     }
 
     #[test]

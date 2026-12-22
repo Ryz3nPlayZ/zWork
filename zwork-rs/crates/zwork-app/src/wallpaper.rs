@@ -372,7 +372,7 @@ mod tests {
         for (name, job) in &jobs {
             let img = paint(job);
             let f = fit(&img, job);
-            let mut worst = [f32::MAX; 3];
+            let mut worst = [f32::MAX; 4];
             for px in img.pixels().step_by(7) {
                 let side = mix(color_of(px), job.palette.paper_sidebar, f.side);
                 for bg in [side, mix(side, job.palette.paper, f.pane)] {
@@ -380,6 +380,9 @@ mod tests {
                         *w = w.min(contrast(c, bg));
                     }
                 }
+                // A step that waits for an OK, hovered: orange text on an orange tint.
+                let waiting = mix(mix(side, job.palette.paper, f.pane), f.palette.warning, 0.1);
+                worst[3] = worst[3].min(contrast(f.palette.warning_text(), waiting));
             }
             println!("{name}: side {:.2} pane {:.2} worst {worst:.2?}", f.side, f.pane);
             if worst.iter().any(|w| *w < TEXT - 0.02) {
