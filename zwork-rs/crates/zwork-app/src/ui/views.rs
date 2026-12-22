@@ -2008,7 +2008,9 @@ impl Root {
         let id = s(item, "id");
         let asks_ok = inbox::asks_ok(item);
         let (title, body) = if asks_ok {
-            (inbox::step_of(item), inbox::ok_note(item))
+            let (title, detail) = inbox::step_plain(item);
+            let note = inbox::ok_note(item);
+            (title, detail.map(|d| crate::plain::keep_paths_whole(&d)).into_iter().chain((!note.is_empty()).then_some(note)).collect::<Vec<_>>().join("\n"))
         } else {
             (pick_str(item, &["title"]).unwrap_or_else(|| "Untitled".into()), pick_str(item, &["body"]).unwrap_or_default())
         };

@@ -109,6 +109,11 @@ impl Palette {
         self.status_text(self.error, 0.4)
     }
 
+    /// Orange for text, see [`Palette::success_text`].
+    pub fn warning_text(&self) -> Rgba {
+        self.status_text(self.warning, 0.65)
+    }
+
     fn status_text(&self, c: Rgba, toward_ink: f32) -> Rgba {
         if self.is_dark { c } else { c.blend(self.ink.opacity(toward_ink)) }
     }
@@ -132,8 +137,9 @@ mod tests {
     #[test]
     fn gain_and_loss_text_is_readable_on_cards() {
         for p in [Palette::light(), Palette::dark()] {
-            for bg in [p.paper, p.paper_raised, p.paper_raised.blend(p.overlay_hover)] {
-                for text in [p.success_text(), p.error_text()] {
+            // The last one is a hovered step that waits for an OK.
+            for bg in [p.paper, p.paper_raised, p.paper_raised.blend(p.overlay_hover), p.paper.blend(p.warning.opacity(0.10))] {
+                for text in [p.success_text(), p.error_text(), p.warning_text()] {
                     let ratio = contrast(text, bg);
                     assert!(ratio >= 4.5, "{ratio:.2}:1 for {text:?} on {bg:?}");
                 }

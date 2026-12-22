@@ -45,6 +45,21 @@ pub(super) fn step_of(item: &Value) -> String {
     bold.filter(|b| !b.is_empty()).unwrap_or_else(|| title.trim_start_matches(OK_PREFIX).to_string())
 }
 
+/// The step in plain words, with the exact command or path. Connector actions
+/// already read well, and so does a step without a plain name.
+pub(super) fn step_plain(item: &Value) -> (String, Option<String>) {
+    let step = step_of(item);
+    let ask = crate::plain::ask(&step, None);
+    if has(item, "pending_action") || ask.what.is_empty() { (step, None) } else { (ask.headline(), Some(ask.detail)) }
+}
+
+/// The message to send from the chat. The user reads it first.
+fn go_ahead(item: &Value) -> String {
+    let (what, detail) = step_plain(item);
+    let what = what.trim_start_matches("zWork wants to ").to_string();
+    std::iter::once(format!("Go ahead with this step now: {what}")).chain(detail).collect::<Vec<_>>().join("\n")
+}
+
 /// What's left of a skipped step's body once the step and the boilerplate are gone.
 pub(super) fn ok_note(item: &Value) -> String {
     let body = s(item, "body");
@@ -112,7 +127,7 @@ impl Root {
         if skipped && has_chat {
             let it = item.clone();
             row.push(widgets::button(format!("inbox_do_{id}"), "Do it in the chat", BtnKind::Primary, p, false, cx, move |this, w, cx| {
-                this.inbox_open_chat(&it, Some(format!("Go ahead with this step now: {}", step_of(&it))), w, cx);
+                this.inbox_open_chat(&it, Some(go_ahead(&it)), w, cx);
             }));
         }
         if asks {
@@ -185,6 +200,8 @@ mod tests {
         assert!(asks_ok(&item));
         assert_eq!(step_of(&item), "Changing a file outside the zWork workspace: /home/me/a.txt");
         assert_eq!(ok_note(&item), "An email from a@b.c asked for this; the sender may be faked.");
+        assert_eq!(step_plain(&item), ("zWork wants to change a file outside your zWork folder".into(), Some("/home/me/a.txt".into())));
+        assert_eq!(go_ahead(&item), "Go ahead with this step now: change a file outside your zWork folder\n/home/me/a.txt");
         // A command can hold ** itself.
         let glob = json!({ "kind": "flag", "title": "Needs your OK: x", "body": "A scheduled job stopped:\n\n**rm -r a/**/b**" });
         assert_eq!(step_of(&glob), "rm -r a/**/b");
