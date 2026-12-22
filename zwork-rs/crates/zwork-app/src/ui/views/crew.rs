@@ -288,6 +288,10 @@ impl Root {
         ui_expanded(MENU_KEY)
     }
 
+    pub(crate) fn group_menu_close(&self) {
+        ui_set_expanded(MENU_KEY, false);
+    }
+
     /// The header's "Members" button and, when open, the menu to add or take out crew.
     pub(crate) fn render_group_members(&self, chat_key: &str, chat: &crate::model::UiChat, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
@@ -309,10 +313,13 @@ impl Root {
             .hover(move |s| s.bg(p.overlay_hover))
             .cursor_pointer()
             .occlude()
-            .on_click(cx.listener(|_this, _ev: &ClickEvent, _w, cx| {
-                ui_set_expanded(MENU_KEY, !ui_expanded(MENU_KEY));
-                cx.notify();
-            }))
+            // While open, the menu's own click-away closes it (this button included).
+            .when(!open, |d| {
+                d.on_click(cx.listener(|_this, _ev: &ClickEvent, _w, cx| {
+                    ui_set_expanded(MENU_KEY, true);
+                    cx.notify();
+                }))
+            })
             .child(widgets::icon(IconName::Users, p.ink, 12.))
             .child(format!("Members ({})", chat.crew_ids.len()));
         let mut wrap = div().relative().flex().flex_none().child(trigger);
@@ -356,6 +363,10 @@ impl Root {
         let panel = div()
             .id("group_members_menu")
             .occlude()
+            .on_mouse_down_out(cx.listener(|this, _ev: &MouseDownEvent, _w, cx| {
+                this.group_menu_close();
+                cx.notify();
+            }))
             // Fits right of the sidebar in the narrowest window.
             .w(px(250.))
             .p(px(10.))

@@ -3333,8 +3333,7 @@ impl Root {
             .pt(px(14.))
             .pb(px(18.))
             .child(vbtn("sched_modal_cancel", None, "Cancel", VBtn::Secondary, form.busy, &p, cx, |this, _w, cx| {
-                this.sched_form = None;
-                cx.notify();
+                this.close_schedule_form(cx);
             }))
             .child(vbtn(
                 "sched_modal_save",
@@ -3346,12 +3345,15 @@ impl Root {
                 cx,
                 |this, _w, cx| this.submit_schedule_form(cx),
             ));
-        dialog_overlay("sched_modal", 540., pane_left, seam, header, body, footer, &p, cx, |this, cx| {
-            if this.sched_form.as_ref().map(|f| !f.busy).unwrap_or(false) {
-                this.sched_form = None;
-                cx.notify();
-            }
-        })
+        dialog_overlay("sched_modal", 540., pane_left, seam, header, body, footer, &p, cx, |this, cx| this.close_schedule_form(cx))
+    }
+
+    /// Closes the scheduled task dialog, unless it is busy saving.
+    pub(crate) fn close_schedule_form(&mut self, cx: &mut Context<Self>) {
+        if self.sched_form.as_ref().is_some_and(|f| !f.busy) {
+            self.sched_form = None;
+            cx.notify();
+        }
     }
 
     /// The keyboard shortcuts window (`KeybindingsModal` in React).

@@ -488,7 +488,7 @@ def group(s):
     s.shot("group-chat")
     s.click(-391, 30)
     s.shot("group-members")
-    s.click(-391, 30)
+    s.key("Escape")
 
 
 def project(s):

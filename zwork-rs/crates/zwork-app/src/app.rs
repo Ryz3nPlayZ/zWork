@@ -2293,6 +2293,7 @@ impl Root {
             || self.chat_versions_open
             || self.account_menu_open
             || self.slash_open
+            || self.group_menu_open()
         {
             self.preset_menu_open = false;
             self.crew_menu_open = false;
@@ -2302,8 +2303,23 @@ impl Root {
             self.chat_export_open = false;
             self.chat_versions_open = false;
             self.account_menu_open = false;
+            self.group_menu_close();
             self.slash_close_state();
             cx.notify();
+        }
+    }
+
+    /// Escape: closes the dialog on top, or else any open menu.
+    pub(crate) fn close_on_escape(&mut self, cx: &mut Context<Self>) {
+        if self.shortcuts_open {
+            self.shortcuts_open = false;
+            cx.notify();
+        } else if self.sched_form.is_some() {
+            self.close_schedule_form(cx);
+        } else if self.project_modal_open {
+            self.close_new_project(cx);
+        } else {
+            self.dismiss_composer_menus(cx);
         }
     }
 

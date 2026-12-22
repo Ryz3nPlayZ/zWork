@@ -98,6 +98,7 @@ impl Render for Root {
         let screen = self.screen;
         // Login is a fixed-size window: no resizing past its opening bounds.
         crate::window_lock::sync_login_lock(window, screen == Screen::Login);
+        let chat_menu = sidebar::chat_menu_entity(window, cx);
         div()
             .size_full()
             .relative()
@@ -126,6 +127,17 @@ impl Render for Root {
             .on_action(cx.listener(|this, _: &ActionShortcuts, _w, cx| {
                 this.shortcuts_open = !this.shortcuts_open && this.screen == Screen::Main;
                 cx.notify();
+            }))
+            // Text fields and the quick search see Escape first and stop it when they use it.
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
+                if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if chat_menu.read(cx).is_some() {
+                    chat_menu.update(cx, |menu, _| *menu = None);
+                    return cx.notify();
+                }
+                this.close_on_escape(cx);
             }))
             .on_action(cx.listener(|_this, _: &ActionQuit, _w, cx| {
                 cx.quit();
