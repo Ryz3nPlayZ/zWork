@@ -78,7 +78,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(860.0), px(560.0))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("zWork".into()),
+                    title: Some(backend::APP_NAME.into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(12.))),
                 }),

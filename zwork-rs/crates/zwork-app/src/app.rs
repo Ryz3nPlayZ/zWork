@@ -207,12 +207,12 @@ pub fn avatar_crop_layout(image_w: u32, image_h: u32, zoom: f32, pan: (f32, f32)
     (dw, dh, left, top)
 }
 
-/// Registers zWork's AppUserModelID under HKCU so Windows toasts show "zWork"
+/// Registers zWork's AppUserModelID under HKCU so Windows toasts show our name
 /// as the source app (unpackaged desktop apps need this for their own name).
 #[cfg(target_os = "windows")]
 fn ensure_notification_app_id(app_id: &str) {
     if let Ok(key) = windows_registry::CURRENT_USER.create(format!("SOFTWARE\\Classes\\AppUserModelId\\{app_id}")) {
-        let _ = key.set_string("DisplayName", "zWork");
+        let _ = key.set_string("DisplayName", crate::backend::APP_NAME);
         let _ = key.set_string("IconBackgroundColor", "0");
         if let Ok(exe) = std::env::current_exe() {
             let _ = key.set_hstring("IconUri", &exe.as_path().into());
@@ -2901,7 +2901,7 @@ impl Root {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 use tauri_winrt_notification::{Duration, Toast};
-                const APP_ID: &str = "com.zwork.desktop";
+                use crate::backend::APP_ID;
                 ensure_notification_app_id(APP_ID);
                 // WinRT needs COM initialized on this worker thread.
                 unsafe {

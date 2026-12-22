@@ -38,9 +38,11 @@ cargo build -p zwork-backend -p zwork-app
 ```
 
 The app finds `rwork-backend.exe` next to itself (or `ZWORK_BACKEND_BIN`). Data lives in
-`%LOCALAPPDATA%\zWork` (`prefs.json`, `backend.log`); the sidecar home is `…\zWork\state`
-(override with `ZWORK_APP_HOME` / `ZWORK_HOME`). The sidecar listens on `127.0.0.1:8787` with a
+`%LOCALAPPDATA%\zWork Test` (`prefs.json`, `backend.log`); the sidecar home is `…\zWork Test\state`
+(override with `ZWORK_APP_HOME` / `ZWORK_HOME`). The sidecar listens on `127.0.0.1:8797` with a
 per-run `x-zwork-token`, exactly like the Tauri host did.
+The name, port and folder differ from the shipped app's on purpose, so both can run at once: see
+[docs/PACKAGING.md](docs/PACKAGING.md).
 
 ### Build notes
 

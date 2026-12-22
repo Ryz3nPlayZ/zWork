@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Opens the package that package.py made, the way a person would, and checks
+that it stays open, keeps away from the shipped zWork, and stops cleanly.
+
+For CI machines and other throwaway computers: it uses the real data folder
+of the test build and ends its processes. Logs and a screenshot go to smoke/.
+"""
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NAME, PORT, SHIPPED_PORT = "zWork Test", 8797, 8787
+RS = Path(__file__).resolve().parent.parent
+MAC = sys.platform == "darwin"
+APP = RS / "dist" / (f"{NAME}.app" if MAC else NAME)
+BASE = Path.home() / "Library/Application Support" if MAC else Path(os.environ["LOCALAPPDATA"])
+DATA, SHIPPED_DATA = BASE / NAME, BASE / "zWork"
+BACKEND = "rwork-backend"
+OUT = RS / "smoke"
+OUT.mkdir(exist_ok=True)
+
+
+def run(*cmd):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, errors="replace")
+    return (r.stdout + r.stderr).strip()
+
+
+def pids(name):
+    if MAC:
+        # The full path, so nothing else with a similar name counts.
+        return {int(p) for p in run("pgrep", "-f", f"{APP}/Contents/MacOS/{name}").split()}
+    rows = run("tasklist", "/FI", f"IMAGENAME eq {name}.exe", "/FO", "CSV", "/NH").splitlines()
+    return {int(r.split('","')[1]) for r in rows if r.startswith('"')}
+
+
+def listening(port):
+    with socket.socket() as s:
+        s.settimeout(2)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def files():
+    return {(str(p.relative_to(APP)), p.stat().st_size, p.stat().st_mtime) for p in APP.rglob("*") if p.is_file()}
+
+
+def wait_until(what, test, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if test():
+            return print(f"ok: {what}")
+        time.sleep(0.5)
+    check(what, False)
+
+
+def check(what, ok):
+    print(f"{'ok' if ok else 'FAILED'}: {what}", flush=True)
+    if not ok:
+        screenshot("failed")
+        for f in sorted(OUT.iterdir()):
+            if f.suffix in (".log", ".txt"):
+                print(f"--- {f.name}\n{f.read_text('utf-8', 'replace')[-3000:]}")
+        log = DATA / "backend.log"
+        print(f"--- {log}\n{log.read_text('utf-8', 'replace')[-6000:] if log.exists() else 'missing'}")
+        for p in pids(NAME) | pids(BACKEND):
+            force(p)
+        sys.exit(1)
+
+
+def force(pid):
+    run("kill", "-9", pid) if MAC else run("taskkill", "/F", "/PID", pid)
+
+
+def open_app():
+    if MAC:
+        # Like a double-click in Finder: the working folder is "/".
+        print(run("open", "--stdout", OUT / "app.log", "--stderr", OUT / "app.log", APP))
+    else:
+        with open(OUT / "app.log", "ab") as log:
+            subprocess.Popen([APP / f"{NAME}.exe"], cwd="C:\\", stdout=log, stderr=log)
+
+
+def quit_app():
+    # macOS: what Quit in the Dock sends. Windows: what the close button sends.
+    print(run("osascript", "-e", f'tell application "{APP}" to quit') if MAC else run("taskkill", "/IM", f"{NAME}.exe"))
+
+
+def screenshot(name):
+    path = OUT / f"{name}.png"
+    if MAC:
+        run("screencapture", "-x", path)
+    else:
+        run("powershell", "-NoProfile", "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+            "$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;"
+            "$i=New-Object Drawing.Bitmap $b.Width,$b.Height;"
+            f"[Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size);$i.Save('{path}')")
+
+
+assert not listening(PORT) and not listening(SHIPPED_PORT) and not SHIPPED_DATA.exists()
+before = files()
+
+open_app()
+time.sleep(15)
+check("the app is still open after 15 seconds", len(pids(NAME)) == 1)
+wait_until("its backend answers on its own port", lambda: listening(PORT), 15)
+first = pids(BACKEND)
+check(f"one backend is running {first}", len(first) == 1)
+check("nothing uses the shipped app's port", not listening(SHIPPED_PORT))
+check("its data is in its own folder", (DATA / "state").is_dir())
+check("the shipped app's data folder was not created", not SHIPPED_DATA.exists())
+if not MAC:
+    # What the shipped app does each time it starts its backend.
+    print(run("taskkill", "/F", "/IM", "zwork-backend.exe"))
+    check("the shipped app's cleanup leaves it alone", pids(BACKEND) == first)
+screenshot("open")
+
+for p in pids(NAME):
+    force(p)
+time.sleep(2)
+print("backend left behind by a force quit:", pids(BACKEND) or "none")
+open_app()
+wait_until("after a force quit it opens with a new backend",
+           lambda: len(pids(BACKEND)) == 1 and pids(BACKEND) != first and listening(PORT), 30)
+time.sleep(5)
+check("and stays open", len(pids(NAME)) == 1)
+
+quit_app()
+wait_until("quitting closes the app", lambda: not pids(NAME), 15)
+wait_until("quitting stops the backend", lambda: not pids(BACKEND) and not listening(PORT), 5)
+check("nothing in the app's own folder changed", files() == before)
+shutil.copy2(DATA / "backend.log", OUT)

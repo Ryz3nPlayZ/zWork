@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Builds the installable test package from target/release, then checks it.
+
+    cargo build --release -p zwork-app -p rwork-backend --features rwork-backend/whisper
+    python3 scripts/package.py
+
+macOS:   dist/zWork Test.app (and dist/*.zip of it)
+Windows: dist/zWork Test/ (exe, backend, Resources)
+
+Unsigned on purpose. See docs/PACKAGING.md.
+"""
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+NAME = "zWork Test"  # same as APP_NAME in crates/zwork-app/src/backend.rs
+RS = Path(__file__).resolve().parent.parent
+REPO = RS.parent
+TAURI = REPO / "app/src-tauri"
+MAC = sys.platform == "darwin"
+EXE = "" if MAC else ".exe"
+
+version = re.search(r'^version = "(.+)"', (RS / "Cargo.toml").read_text("utf-8"), re.M).group(1)
+dist = RS / "dist"
+shutil.rmtree(dist, ignore_errors=True)
+if MAC:
+    app = dist / f"{NAME}.app"
+    bin_dir, res = app / "Contents/MacOS", app / "Contents/Resources"
+else:
+    app = dist / NAME
+    bin_dir, res = app, app / "Resources"
+bin_dir.mkdir(parents=True)
+
+# Not "zWork.exe" / "zwork-backend.exe": the shipped app and its installer stop
+# programs with those names.
+shutil.copy2(RS / f"target/release/zwork{EXE}", bin_dir / f"{NAME}{EXE}")
+shutil.copy2(RS / f"target/release/rwork-backend{EXE}", bin_dir / f"rwork-backend{EXE}")
+shutil.copytree(REPO / "zWork-Skills", res / "zWork-Skills")
+
+wanted = [bin_dir / f"{NAME}{EXE}", bin_dir / f"rwork-backend{EXE}"]
+if MAC:
+    shutil.copy2(TAURI / "icons/icon.icns", res)
+    shutil.copy2(TAURI / "icons/Assets.car", res)
+    # The permission texts come from the shipped app's file, so they stay the same.
+    info = plistlib.loads((TAURI / "Info.plist").read_bytes()) | {
+        "CFBundleName": NAME,
+        "CFBundleDisplayName": NAME,
+        "CFBundleExecutable": NAME,
+        "CFBundleIdentifier": "com.zwork.desktop.test",
+        "CFBundlePackageType": "APPL",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "CFBundleIconFile": "icon.icns",
+        "LSMinimumSystemVersion": "12.0",
+        "LSApplicationCategoryType": "public.app-category.productivity",
+        "NSHighResolutionCapable": True,
+    }
+    plist = app / "Contents/Info.plist"
+    plist.write_bytes(plistlib.dumps(info))
+    subprocess.run(["plutil", "-lint", plist], check=True)
+    assert "NSMicrophoneUsageDescription" in info
+    wanted += [plist, res / "icon.icns", res / "Assets.car"]
+
+for f in wanted:
+    assert f.stat().st_size > 0, f"empty: {f}"
+assert any((res / "zWork-Skills").rglob("SKILL.md")), "no skills in the package"
+assert not list(app.rglob("zwork-backend*")), "that name belongs to the shipped app"
+
+if MAC:
+    # ditto keeps the "can be run" bits, which a plain CI artifact drops.
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", app, dist / f"{NAME.replace(' ', '-')}.zip"], check=True)
+for f in sorted(app.rglob("*")):
+    if f.is_file() and "zWork-Skills" not in f.parts:
+        print(f"{f.stat().st_size:>12,}  {f.relative_to(dist)}")
+print(f"{sum(f.stat().st_size for f in app.rglob('*') if f.is_file()):>12,}  total")
