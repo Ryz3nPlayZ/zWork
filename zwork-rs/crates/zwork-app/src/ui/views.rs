@@ -30,6 +30,7 @@ mod mail;
 mod meetings;
 mod project_extras;
 mod today_widgets;
+pub(crate) mod week;
 
 pub(crate) use finance::finance_visible;
 pub(crate) use mail::MAIL_VISIBLE;
@@ -1929,6 +1930,7 @@ impl Root {
             ));
         }
 
+        content = content.child(self.render_home_week(window, cx));
         if let Some(w) = self.render_today_widgets(cx) {
             content = content.child(w);
         }
@@ -3596,7 +3598,7 @@ impl Root {
         })
     }
 
-    pub(crate) fn render_scheduled(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_scheduled(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
         let active_count = tasks
@@ -3615,19 +3617,16 @@ impl Root {
 
         let filter = ui_sched_filter();
         let show_filter = tasks.len() >= 4 && active_count > 0 && paused_count > 0;
-        let toolbar = if tasks.is_empty() {
-            None
-        } else if show_filter {
-            Some(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .w_full()
-                    .child(segmented(
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .child(self.week_switch(cx))
+            .when(show_filter && !week::week_shown(), |d| {
+                d.child(segmented(
                         "sched_filter",
                         &[
                             (0u8, "All", Some(tasks.len())),
@@ -3642,11 +3641,7 @@ impl Root {
                             cx.notify();
                         },
                     ))
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
+            });
 
         let new_btn = |key: &'static str, cx: &mut Context<Root>| -> AnyElement {
             vbtn(key, Some(IconName::Plus), "New task", VBtn::Primary, false, &p, cx, |this, window, cx| {
@@ -3657,7 +3652,9 @@ impl Root {
 
         let mut content = div().flex().flex_col().w_full().gap(px(24.));
 
-        if tasks.is_empty() {
+        if week::week_shown() {
+            content = content.child(self.render_week(false, 960., window, cx));
+        } else if tasks.is_empty() {
             let empty = if self.schedules_loaded {
                 self.empty_state(
                     IconName::CalendarClock,
@@ -3704,7 +3701,7 @@ impl Root {
             "Scheduled",
             &subtitle,
             Some(actions),
-            toolbar,
+            Some(toolbar.into_any_element()),
             content.into_any_element(),
         )
     }

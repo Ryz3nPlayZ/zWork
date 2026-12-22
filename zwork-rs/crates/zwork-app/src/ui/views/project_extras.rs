@@ -87,7 +87,7 @@ async fn fetch_files(api: &crate::api::Api, id: &str) -> (Vec<Value>, bool) {
 
 impl Root {
     /// Re-render once a background task finishes.
-    fn notify_when_done(&self, rx: async_channel::Receiver<()>, cx: &mut Context<Self>) {
+    pub(super) fn notify_when_done(&self, rx: async_channel::Receiver<()>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             if rx.recv().await.is_ok() {
                 let _ = this.update(cx, |_root, cx| cx.notify());

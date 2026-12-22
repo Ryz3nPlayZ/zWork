@@ -1272,6 +1272,7 @@ impl Root {
                     let r = api.list_schedules().await.map_err(|e| api_error_text(&e));
                     let _ = tx.send(AppEvent::SchedulesLoaded(r)).await;
                 });
+                self.week_open(cx);
             }
             View::Notes => {
                 let q = self.notes_query.clone();
@@ -2979,6 +2980,7 @@ impl Root {
 
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.view = view;
+        crate::ui::views::week::week_reset();
         self.show_model_picker = false;
         self.preset_menu_open = false;
         self.crew_menu_open = false;
