@@ -339,6 +339,12 @@ impl Default for Look {
 }
 
 impl Look {
+    /// Font and size of chat text.
+    pub fn reply_style(&self) -> (&'static str, f32) {
+        let font = REPLY_FONTS.iter().find(|(id, ..)| *id == self.message_font).map_or("Inter", |f| f.2);
+        (font, self.message_size as f32)
+    }
+
     /// Every field checked and clamped.
     pub fn sanitized(mut self) -> Look {
         let d = Look::default();

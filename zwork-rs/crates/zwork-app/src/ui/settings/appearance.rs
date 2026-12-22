@@ -8,7 +8,7 @@ use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPick
 use gpui_kit::component::theme::Theme;
 
 use super::*;
-use crate::appearance::{parse_hex, presets, schemes, Look, ThemeColors, CUSTOM_SCHEME, DEFAULT_SCHEME, WALLPAPERS};
+use crate::appearance::{parse_hex, presets, schemes, Look, REPLY_FONTS, ThemeColors, CUSTOM_SCHEME, DEFAULT_SCHEME, WALLPAPERS};
 use crate::ui::views::segmented;
 use crate::wallpaper::{keep_picture, picture_path, thumbnail};
 
@@ -78,6 +78,14 @@ impl Root {
         self.prefs.save(&self.prefs_path);
         self.settings_error = None;
         cx.notify();
+    }
+
+    /// The reply font and text size are not part of a theme: a preset stays marked.
+    fn edit_text(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Look)) {
+        let preset = self.prefs.look.preset.clone();
+        self.edit_look(cx, f);
+        self.prefs.look.preset = preset;
+        self.save_look(cx);
     }
 
     /// Any edit makes the look the person's own, so no preset stays marked.
@@ -170,11 +178,12 @@ impl Root {
         let p = self.palette;
         let (min, max, by) = s.range;
         let value = *(s.field)(&mut self.prefs.look.clone());
-        let field = s.field;
+        let (id, field) = (s.id, s.field);
         let mut button = |label: &'static str, to: i32, off: bool| {
-            let id = format!("{}_{}", s.id, if to < 0 { "less" } else { "more" });
-            widgets::button(SharedString::from(id), label, BtnKind::Secondary, &p, off, cx, move |this, _w, cx| {
-                this.edit_look(cx, |l| *field(l) = (*field(l) + to).clamp(min, max));
+            let key = format!("{id}_{}", if to < 0 { "less" } else { "more" });
+            widgets::button(SharedString::from(key), label, BtnKind::Secondary, &p, off, cx, move |this, _w, cx| {
+                let step = |l: &mut Look| *field(l) = (*field(l) + to).clamp(min, max);
+                if id == "text_size" { this.edit_text(cx, step) } else { this.edit_look(cx, step) }
             })
         };
         let control = div()
@@ -365,6 +374,17 @@ impl Root {
         let scheme = self.prefs.scheme.clone();
         let own = scheme == CUSTOM_SCHEME;
 
+        // -- Replies --------------------------------------------------------
+        let options = REPLY_FONTS.map(|(id, label, _)| (id, label, None));
+        let now = options.iter().map(|o| o.0).find(|f| *f == look.message_font).unwrap_or("sans");
+        let fonts = segmented("reply_font", &options, &now, &p, cx, |this, font: &'static str, _w, cx| {
+            this.edit_text(cx, |l| l.message_font = font.into());
+        });
+        let replies = settings_card(&p)
+            .child(self.setting_row("Reply font", "The typeface zWork answers in.", fonts))
+            .child(divider(&p))
+            .child(self.step_row(Step { id: "text_size", title: "Chat text size", hint: "Replies and your own messages.", unit: "px", range: (13, 19, 1), field: |l| &mut l.message_size }, cx));
+
         // -- Colors ---------------------------------------------------------
         let hint = if own && self.prefs.own_colors.text_adjusted() {
             "The text color was adjusted so it stays readable on this surface."
@@ -448,6 +468,7 @@ impl Root {
             .w_full()
             .child(panel_header(&p, "Appearance", "Theme, colors, wallpaper, and how see-through the panels are."))
             .child(group(&p, "Theme", Some("Pick a look. System follows your computer's light or dark setting."), settings_card(&p).py(px(14.)).child(self.theme_tiles(cx))))
+            .child(group(&p, "Replies", None, replies))
             .child(group(&p, "Colors", None, colors))
             .child(group(&p, "Wallpaper", Some("A gradient or your own picture behind the sidebar and chat."), wall))
             .into_any_element()
