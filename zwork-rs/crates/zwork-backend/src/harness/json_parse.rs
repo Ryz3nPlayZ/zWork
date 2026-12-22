@@ -129,8 +129,7 @@ struct PartialParser<'a> {
     depth: usize,
 }
 
-/// Same limit as serde_json. Without it a model that writes thousands of `[`
-/// runs the backend out of stack, which ends every chat.
+/// Same limit as serde_json.
 const MAX_DEPTH: usize = 128;
 
 impl<'a> PartialParser<'a> {
@@ -373,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_nesting_never_runs_out_of_stack() {
+    fn deep_nesting_is_capped() {
         for open in ["[", "{\"a\":", "{\"a\":["] {
             parse_streaming_json(&open.repeat(100_000));
         }
