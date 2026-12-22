@@ -1301,8 +1301,8 @@ impl Root {
         );
         // With the panel open, the caption buttons float over the panel rather
         // than the chat column, so the chat header reclaims that right gutter.
-        let gutter_left = if panel_open { 14.0 } else if self.sidebar_open { 20.0 } else { 72.0 };
-        let gutter_right = if panel_open { 14.0 } else { 150.0 };
+        let gutter_left = if panel_open { 14.0 } else if self.sidebar_open { 20.0 } else if super::TRAFFIC_LIGHTS { 146.0 } else { 72.0 };
+        let gutter_right = if panel_open { 14.0 } else if super::TRAFFIC_LIGHTS { 20.0 } else { 150.0 };
         let _ = chat_key;
         div()
             .id("chat_header_drag")

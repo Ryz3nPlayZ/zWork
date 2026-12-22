@@ -34,6 +34,10 @@ use crate::app::{
 
 const SIDEBAR_W: f32 = 248.0;
 
+/// macOS draws its own window buttons over the top-left corner (App.tsx
+/// `hasTrafficLights`), so there we draw none and leave room for them.
+pub(crate) const TRAFFIC_LIGHTS: bool = cfg!(target_os = "macos");
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Advance the inline-WebView frame counter so previews that scrolled
@@ -293,7 +297,8 @@ impl Root {
         let maximized = window.is_maximized() || window.is_fullscreen() || window.is_simple_fullscreen();
         let seam = if maximized { 0.0 } else { 5.0 };
         let pane_left = seam + SIDEBAR_W * t;
-        let controls_left = 12.0 + 170.0 * t;
+        // macOS: just right of its window buttons and centered on them, sidebar open or not.
+        let (controls_left, controls_top) = if TRAFFIC_LIGHTS { (80.0, 18.0) } else { (12.0 + 170.0 * t, 14.0) };
 
         let mut layer = div().size_full().relative();
 
@@ -494,7 +499,7 @@ impl Root {
         layer = layer.child(
             div()
                 .absolute()
-                .top(px(14.))
+                .top(px(controls_top))
                 .left(px(controls_left))
                 .flex()
                 .flex_row()
@@ -756,6 +761,9 @@ impl Root {
     /// rounded-2xl outline, so the buttons belong to the card instead of
     /// floating over its corner.
     fn card_caption_cluster(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if TRAFFIC_LIGHTS {
+            return div().into_any_element();
+        }
         div()
             .flex()
             .flex_none()
@@ -778,6 +786,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if TRAFFIC_LIGHTS {
+            return div().into_any_element();
+        }
         div()
             .absolute()
             .top(px(0.))
