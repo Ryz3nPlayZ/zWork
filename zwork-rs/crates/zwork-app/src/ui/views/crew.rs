@@ -161,6 +161,17 @@ impl Root {
             .or_else(|| (!key.starts_with("tmp_")).then(|| key.to_string()))
     }
 
+    /// The composer's choices, sent with a group message like with any other.
+    fn group_options(&self) -> Value {
+        json!({
+            "model": self.model,
+            "effort": self.prefs.effort,
+            "plan_mode": self.prefs.plan_mode,
+            "auto_approve_destructive": self.prefs.auto_approve_destructive,
+            "web_search_enabled": self.prefs.web_search,
+        })
+    }
+
     /// Group chat send: saved at once, answered in turn; poll until the replies land.
     pub(crate) fn group_send(&mut self, key: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sid) = self.server_key(key) else { return };
@@ -177,11 +188,13 @@ impl Root {
         }
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
-        let (api, tx, model) = (self.api.clone(), self.tx.clone(), self.model.clone());
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let mut body = self.group_options();
+        body["message"] = json!(text);
         let path = format!("/api/chats/{sid}/group/send");
         with(State::send_started);
         runtime().spawn(async move {
-            let err = match api.post(&path, json!({ "message": text, "model": model })).await {
+            let err = match api.post(&path, body).await {
                 Ok(v) => answer_error(&v),
                 Err(e) => Some(api_error_text(&e)),
             };
@@ -199,7 +212,9 @@ impl Root {
     pub(crate) fn group_answer(&mut self, key: &str, row_id: String, cx: &mut Context<Self>) {
         let Some(sid) = self.server_key(key) else { return };
         let (api, tx) = (self.api.clone(), self.tx.clone());
-        let body = json!({ "message": "", "answer_row": row_id, "model": self.model, "effort": self.prefs.effort });
+        let mut body = self.group_options();
+        body["message"] = json!("");
+        body["answer_row"] = json!(row_id);
         with(State::send_started);
         runtime().spawn(async move {
             let r = api.post(&format!("/api/chats/{sid}/group/send"), body).await;
@@ -254,6 +269,7 @@ impl Root {
                 self.scroll.scroll_to_bottom();
             }
             self.chats.insert(key.to_string(), ui);
+            self.allow_file_changes(key);
             cx.notify();
             if !busy {
                 self.group_poll = None;

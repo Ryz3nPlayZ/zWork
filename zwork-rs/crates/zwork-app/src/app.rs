@@ -1547,6 +1547,11 @@ impl Root {
                 } else {
                     if let Some(chat) = self.chats.get_mut(&key) {
                         chat.apply_event(&event);
+                        if ty == "permission" {
+                            self.allow_file_changes(&key);
+                        }
+                    }
+                    if let Some(chat) = self.chats.get_mut(&key) {
                         // A steered message that has just rotated into the run is
                         // no longer waiting in the queue.
                         if ty == "user_message" && !chat.queued.is_empty() {
@@ -2904,9 +2909,7 @@ impl Root {
     }
 
     pub fn set_preset(&mut self, next: &str, cx: &mut Context<Self>) {
-        self.prefs.security_preset = next.to_string();
-        self.prefs.plan_mode = next == "plan";
-        self.prefs.auto_approve_destructive = next == "full";
+        self.prefs.set_preset(next);
         self.prefs.save(&self.prefs_path);
         self.preset_menu_open = false;
         cx.notify();
@@ -5052,18 +5055,31 @@ impl Root {
         cx.notify();
     }
 
-    pub fn resolve_gate(&mut self, approve: bool, cx: &mut Context<Self>) {
-        let Some(key) = self.active_chat_id.clone() else { return };
-        let Some(chat) = self.chats.get_mut(&key) else { return };
-        let Some(gate) = chat.take_gate() else { return };
-        let chat_id = chat.server_id.clone().unwrap_or_else(|| key.clone());
-        let api = self.api.clone();
-        let tx = self.tx.clone();
+    /// "Edit automatically": file changes go through, everything else still asks.
+    pub(crate) fn allow_file_changes(&mut self, key: &str) {
+        if self.prefs.mode() != "edit" {
+            return;
+        }
+        let Some(chat) = self.chats.get_mut(key) else { return };
+        for gate in chat.take_gates_for_file_changes() {
+            self.answer_gate(key, gate, true);
+        }
+    }
+
+    fn answer_gate(&self, key: &str, gate: crate::model::PendingGate, approve: bool) {
+        let chat_id = self.server_chat_id(key).unwrap_or_else(|| key.to_string());
+        let (api, tx) = (self.api.clone(), self.tx.clone());
         runtime().spawn(async move {
             if let Err(e) = api.resolve_gate(&chat_id, &gate.gate_id, approve).await {
                 let _ = tx.send(AppEvent::Toast(format!("Couldn't send the decision: {}", api_error_text(&e)))).await;
             }
         });
+    }
+
+    pub fn resolve_gate(&mut self, approve: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
+        let Some(gate) = self.chats.get_mut(&key).and_then(|c| c.take_gate()) else { return };
+        self.answer_gate(&key, gate, approve);
         cx.notify();
     }
 

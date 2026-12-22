@@ -834,12 +834,30 @@ impl UiChat {
             return None;
         }
         let gate = self.pending_gates.remove(0);
+        self.unmark_gate(&gate);
+        Some(gate)
+    }
+
+    /// Takes the prompts that only ask about writing a file. Judged by the
+    /// backend's reason, so a write it warns about for another reason (its own
+    /// settings, say) still asks, and so does any shell command.
+    pub fn take_gates_for_file_changes(&mut self) -> Vec<PendingGate> {
+        let (edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_gates)
+            .into_iter()
+            .partition(|g| matches!(g.tool.as_str(), "write" | "edit") && g.reason.starts_with("Changing a file outside the zWork workspace"));
+        self.pending_gates = rest;
+        for gate in &edits {
+            self.unmark_gate(gate);
+        }
+        edits
+    }
+
+    fn unmark_gate(&mut self, gate: &PendingGate) {
         for t in self.messages.iter_mut().flat_map(|m| m.tools.iter_mut()) {
             if t.pending_gate.as_deref() == Some(gate.gate_id.as_str()) {
                 t.pending_gate = None;
             }
         }
-        Some(gate)
     }
 
     /// The run is over: nothing waits for the user any more.

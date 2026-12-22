@@ -688,7 +688,7 @@ impl Root {
     }
 
     fn preset_icon(&self) -> IconName {
-        match self.prefs.security_preset.as_str() {
+        match self.prefs.mode() {
             "edit" => IconName::ShieldCheck,
             "plan" => IconName::NotebookPen,
             "full" => IconName::ShieldAlert,
@@ -697,7 +697,7 @@ impl Root {
     }
 
     fn preset_label(&self) -> &'static str {
-        match self.prefs.security_preset.as_str() {
+        match self.prefs.mode() {
             "edit" => "Edit automatically",
             "plan" => "Plan first",
             "full" => "Full access",
@@ -4298,11 +4298,11 @@ impl Root {
         let p = self.palette;
         let items: [(&str, IconName, &str, &str); 4] = [
             ("ask", IconName::Hand, "Ask before changes", "Checks with you before changing anything."),
-            ("edit", IconName::ShieldCheck, "Edit automatically", "Changes files without asking first."),
+            ("edit", IconName::ShieldCheck, "Edit automatically", "Changes files without asking. Still asks before anything risky."),
             ("plan", IconName::NotebookPen, "Plan first", "Suggests a plan and changes nothing."),
-            ("full", IconName::ShieldAlert, "Full access", "Fewest check-ins. Use with care."),
+            ("full", IconName::ShieldAlert, "Full access", "Never asks, even before deleting. Use with care."),
         ];
-        let current = self.prefs.security_preset.clone();
+        let current = self.prefs.mode();
         let mut panel = div()
             .flex()
             .flex_col()
