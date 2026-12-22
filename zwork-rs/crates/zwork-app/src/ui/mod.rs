@@ -54,8 +54,13 @@ impl Render for Root {
                 self.open_chat(&chat_id, window, cx);
             }
         }
-        if std::mem::take(&mut self.pending_composer_focus) {
+        let main = self.screen == crate::app::Screen::Main && self.view == View::Chat;
+        if main && std::mem::take(&mut self.pending_composer_focus) {
             self.focus_composer(window, cx);
+        }
+        // The chat just started or got its real id: the text in the box belongs to it now.
+        if main {
+            self.draft_for = self.draft_key();
         }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
@@ -77,7 +82,13 @@ impl Render for Root {
         // Deferred note text import (set_value needs a window).
         if let Some((title, content)) = self.note_pending.take() {
             self.note_title_input.update(cx, |state, cx| state.set_value(title, window, cx));
-            self.note_editor.update(cx, |state, cx| state.set_value(content, window, cx));
+            self.note_editor.update(cx, |state, cx| {
+                // Nothing in it yet: ready to type.
+                if content.is_empty() {
+                    state.focus(window, cx);
+                }
+                state.set_value(content, window, cx);
+            });
         }
         // Deferred mote form sync (name + focus loaded from the sidecar).
         if let Some((name, focus)) = self.mote_form_pending.take() {

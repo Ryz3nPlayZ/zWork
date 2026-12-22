@@ -269,9 +269,9 @@ pub(crate) fn week_reset() {
 impl Root {
     /// Opens a new chat with `prompt` ready to send, after anything typed and not sent yet.
     pub(crate) fn ask_in_new_chat(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = with_prompt(&self.composer.read(cx).value(), prompt);
-        self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
         self.new_chat(cx);
+        let draft = with_prompt(&self.typed(cx), prompt);
+        self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
         self.open_view(View::Chat, window, cx);
     }
 

@@ -75,6 +75,7 @@ impl Root {
     fn save_look(&mut self, cx: &mut Context<Self>) {
         self.prefs.save(&self.prefs_path);
         self.settings_error = None;
+        self.wallpaper.error = None;
         cx.notify();
     }
 
@@ -162,7 +163,7 @@ impl Root {
             let _ = this.update(cx, |this, cx| match kept {
                 Ok(()) => this.edit_look(cx, |l| l.wallpaper = "image".into()),
                 Err(e) => {
-                    this.settings_error = Some(e);
+                    this.wallpaper.error = Some(e);
                     cx.notify();
                 }
             });
@@ -412,7 +413,7 @@ impl Root {
 
         // -- Wallpaper ------------------------------------------------------
         let on = look.wallpaper != "none";
-        let mut wall = settings_card(&p).child(self.wallpaper_tiles(cx));
+        let mut wall = settings_card(&p).child(self.wallpaper_tiles(cx)).children(self.wallpaper.error.clone().map(|e| div().pb(px(12.)).child(super::connectors::error_line(&p, e))));
         let mut rows: Vec<AnyElement> = Vec::new();
         if on {
             rows.push(self.step_row(Step { id: "wp_opacity", title: "Wallpaper opacity", hint: "Lower lets the surface color through.", unit: "%", range: (10, 100, 10), field: |l| &mut l.opacity }, cx));

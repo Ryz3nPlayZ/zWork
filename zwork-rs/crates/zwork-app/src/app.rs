@@ -154,7 +154,7 @@ pub enum AppEvent {
     /// the Motes composer so nothing is lost.
     MoteResendText(String),
     /// A steer in a regular chat couldn't attach: restore the composer text.
-    ComposerRestore(String),
+    ComposerRestore { key: String, text: String },
     /// The open chat's earlier versions (Versions menu), or why they didn't load.
     ChatBranches { key: String, result: Result<Vec<Value>, String> },
     /// A picked file was read; its chip shows while the upload runs.
@@ -462,8 +462,12 @@ pub struct Root {
     voice_recorder: Option<crate::dictation::Recorder>,
     /// Composer text waiting to be applied in `Render::render` (which has a Window).
     pub pending_composer_set: Option<String>,
-    /// The open chat just finished loading: put the cursor back in its message box.
+    /// Put the cursor in the message box: at start, and once the open chat has loaded.
     pub pending_composer_focus: bool,
+    /// What was typed but not sent, with its files, by [`Root::draft_key`].
+    drafts: HashMap<String, (String, Vec<crate::attach::Attachment>)>,
+    /// Whose text is in the message box now.
+    pub(crate) draft_for: String,
     composer_voice_task: Option<Task<()>>,
     /// Thinking-globe hand-off: (chat key, assistant message index, generation).
     /// Set when a reply finishes so the spinning globe can cross-fade into its
@@ -933,7 +937,9 @@ impl Root {
             voice_seq: 0,
             voice_recorder: None,
             pending_composer_set: None,
-            pending_composer_focus: false,
+            pending_composer_focus: true,
+            drafts: HashMap::new(),
+            draft_for: String::new(),
             composer_voice_task: None,
             globe_linger: None,
             globe_linger_seq: 0,
@@ -1542,6 +1548,9 @@ impl Root {
                 self.chats.clear();
                 self.chat_summaries.clear();
                 self.active_chat_id = None;
+                self.drafts.clear();
+                self.attachments.clear();
+                self.pending_composer_set = Some(String::new());
                 self.screen = Screen::Login;
                 self.auth_error = None;
             }
@@ -1629,7 +1638,7 @@ impl Root {
                 }
                 // The connection is gone, so nobody will answer these.
                 if had_error {
-                    self.give_back(&waiting);
+                    self.give_back(&key, &waiting);
                 }
                 self.streaming_keys.remove(&key);
                 self.stream_tasks.remove(&key);
@@ -1771,6 +1780,7 @@ impl Root {
             }
             AppEvent::ChatDeleted { id } => {
                 self.chats.remove(&id);
+                self.drafts.remove(&id);
                 self.chat_summaries.retain(|c| c.id != id);
                 if self.active_chat_id.as_deref() == Some(id.as_str()) {
                     self.active_chat_id = None;
@@ -1814,6 +1824,10 @@ impl Root {
                 self.prefs.save(&self.prefs_path);
                 self.screen = Screen::Main;
                 self.view = View::Chat;
+                // What they'd like to hand off is ready to send.
+                if let Some(request) = self.onboard_job.take().as_deref().and_then(crate::ui::auth::job_request) {
+                    self.pending_composer_set = Some(request.into());
+                }
             }
             AppEvent::Toast(msg) => self.toast(msg),
             AppEvent::PrepDone(r) => self.today_prep_done(r, cx),
@@ -2084,7 +2098,7 @@ impl Root {
             }
             AppEvent::AttachAdded(a) => {
                 // Fill in the pending chip made when the file was picked.
-                match self.attachments.iter_mut().find(|x| x.id == a.id) {
+                match self.all_attachments().find(|x| x.id == a.id) {
                     Some(slot) => *slot = a,
                     None => {} // removed while it was being read
                 }
@@ -2093,12 +2107,13 @@ impl Root {
             AppEvent::AttachUploaded { id, result } => {
                 match result {
                     Ok(path) => {
-                        if let Some(a) = self.attachments.iter_mut().find(|a| a.id == id) {
+                        if let Some(a) = self.all_attachments().find(|a| a.id == id) {
                             a.path = Some(path);
                         }
                     }
                     Err(msg) => {
                         self.attachments.retain(|a| a.id != id);
+                        self.drafts.values_mut().for_each(|(_, files)| files.retain(|a| a.id != id));
                         self.toast(&msg);
                     }
                 }
@@ -2108,9 +2123,16 @@ impl Root {
                 self.chat_branches = Some((key, result));
                 cx.notify();
             }
-            AppEvent::ComposerRestore(text) => {
-                let draft = self.pending_composer_set.take().unwrap_or_else(|| self.composer_text(cx));
-                self.pending_composer_set = Some(crate::model::add_to_draft(&draft, &text));
+            AppEvent::ComposerRestore { key, text } => {
+                let key = self.resolve_chat_key(&key);
+                if key == self.resolve_chat_key(&self.draft_for) {
+                    let draft = self.typed(cx);
+                    self.pending_composer_set = Some(crate::model::add_to_draft(&draft, &text));
+                } else {
+                    // Another chat is open now: it waits in the chat it was written for.
+                    let (draft, _) = self.drafts.entry(key).or_default();
+                    *draft = crate::model::add_to_draft(draft, &text);
+                }
                 cx.notify();
             }
             AppEvent::ProjectCreated(r) => {
@@ -2252,6 +2274,9 @@ impl Root {
             self.chats.insert(new_id.to_string(), chat);
         }
         self.chat_aliases.insert(old_key.to_string(), new_id.to_string());
+        if let Some(draft) = self.drafts.remove(old_key) {
+            self.drafts.insert(new_id.to_string(), draft);
+        }
         if self.active_chat_id.as_deref() == Some(old_key) {
             self.active_chat_id = Some(new_id.to_string());
         }
@@ -2796,12 +2821,54 @@ impl Root {
         }
         list.retain(|c| c.kind != "automation");
         list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        // A chat gets its real name after the first reply: the open chat shows it too.
+        for c in list.iter().filter(|c| !c.title.is_empty()) {
+            if let Some(chat) = self.chats.get_mut(&c.id) {
+                chat.title.clone_from(&c.title);
+            }
+        }
         self.chat_summaries = list;
     }
 
     // --- UI actions ---
 
+    /// Whose draft the message box holds: a chat, a project's page, or ("") a chat not started yet.
+    pub(crate) fn draft_key(&self) -> String {
+        match (&self.active_project, &self.active_chat_id) {
+            (Some(project), _) if self.view == View::Projects => format!("project:{project}"),
+            (_, Some(chat)) => self.resolve_chat_key(chat),
+            _ => String::new(),
+        }
+    }
+
+    /// The message box's text, also before the next frame puts it there.
+    pub(crate) fn typed(&mut self, cx: &App) -> String {
+        self.pending_composer_set.take().unwrap_or_else(|| self.composer_text(cx))
+    }
+
+    /// Puts away what was typed for the chat being left, and brings back what was typed for `to`.
+    fn swap_draft(&mut self, to: String, cx: &mut Context<Self>) {
+        let from = self.resolve_chat_key(&self.draft_for);
+        self.draft_for = to.clone();
+        if from == to {
+            return;
+        }
+        self.cancel_dictation(cx);
+        let left = (self.typed(cx), std::mem::take(&mut self.attachments));
+        if !left.0.trim().is_empty() || !left.1.is_empty() {
+            self.drafts.insert(from, left);
+        }
+        let (text, files) = self.drafts.remove(&to).unwrap_or_default();
+        self.pending_composer_set = Some(text);
+        self.attachments = files;
+    }
+
+    fn all_attachments(&mut self) -> impl Iterator<Item = &mut crate::attach::Attachment> {
+        self.attachments.iter_mut().chain(self.drafts.values_mut().flat_map(|(_, files)| files))
+    }
+
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.swap_draft(String::new(), cx);
         self.active_chat_id = None;
         self.artifact_open = None;
         self.artifact_webviews.close_all();
@@ -3182,6 +3249,7 @@ impl Root {
         let id = self.resolve_chat_key(id);
         // Opening a chat clears its "reply finished" dot.
         self.finished_notices.remove(&id);
+        self.swap_draft(id.clone(), cx);
         let switching_chats = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) != Some(id.clone());
         if switching_chats {
             self.artifact_webviews.close_all();
@@ -3364,6 +3432,7 @@ impl Root {
         self.load_project_extras(id.to_string(), cx);
         self.open_view(View::Projects, window, cx);
         self.active_project = Some(id.to_string());
+        self.swap_draft(self.draft_key(), cx);
         self.focus_composer(window, cx);
     }
 
@@ -4479,11 +4548,11 @@ impl Root {
                     }
                     Ok(_) => {
                         let _ = tx.send(AppEvent::Toast("The reply just finished. Press send to deliver that message.".into())).await;
-                        let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                        let _ = tx.send(AppEvent::ComposerRestore { key: sk, text }).await;
                     }
                     Err(e) => {
                         let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
-                        let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                        let _ = tx.send(AppEvent::ComposerRestore { key: sk, text }).await;
                     }
                 }
             });
@@ -5095,14 +5164,14 @@ impl Root {
         runtime().spawn(async move {
             let back = api.stop_chat(&id).await.map_or(waiting, |v| crate::model::handed_back(&v)).join("\n\n");
             if !back.trim().is_empty() {
-                let _ = tx.send(if motes { AppEvent::MoteResendText(back) } else { AppEvent::ComposerRestore(back) }).await;
+                let _ = tx.send(if motes { AppEvent::MoteResendText(back) } else { AppEvent::ComposerRestore { key: id, text: back } }).await;
             }
         });
     }
 
-    fn give_back(&self, texts: &[String]) {
+    fn give_back(&self, key: &str, texts: &[String]) {
         if !texts.is_empty() {
-            let back = AppEvent::ComposerRestore(texts.join("\n\n"));
+            let back = AppEvent::ComposerRestore { key: key.to_string(), text: texts.join("\n\n") };
             let _ = self.tx.try_send(back);
         }
     }
@@ -5642,6 +5711,9 @@ impl Root {
     pub fn complete_onboarding(&mut self, skip: bool, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let tx = self.tx.clone();
+        if skip {
+            self.onboard_job = None;
+        }
         let job = self.onboard_job.clone();
         runtime().spawn(async move {
             let res = if skip {

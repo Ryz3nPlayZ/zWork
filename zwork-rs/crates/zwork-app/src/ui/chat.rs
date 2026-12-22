@@ -24,6 +24,7 @@ use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSuba
 use crate::slash::SlashKind;
 use crate::theme::Palette;
 use crate::ui::markdown_view::body_px;
+use crate::ui::page::{act, ask_button, Confirm};
 use crate::ui::artifact::{render_artifact_building, render_message_body, render_panel, InlineArtifactLayout};
 use crate::ui::selectable_text::SelectableRichText;
 use crate::ui::thinking_logo;
@@ -618,6 +619,7 @@ fn seconds_since_midnight() -> u32 {
 
 impl Root {
     pub(crate) fn set_composer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_composer_set = None;
         self.composer.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
@@ -1160,15 +1162,13 @@ impl Root {
                                     )
                                     .child(div().text_size(px(11.)).text_color(p.ink_faint).child(when)),
                             )
-                            .children(crate::ui::views::confirm_action_button(
-                                format!("chat_branch_del_{id}"),
-                                format!("chat_branch_del:{id}"),
-                                "Delete",
-                                "Yes, delete",
-                                p,
-                                cx,
-                                move |this, _w, cx| this.chat_branch_action(delete_id.clone(), false, cx),
-                            ))
+                            .child(ask_button(format!("chat_branch_del_{id}"), "Delete", Confirm {
+                                title: "Delete this version?".into(),
+                                body: "Its messages are removed for good. The chat you have open stays as it is.".into(),
+                                keep: "Keep version".into(),
+                                confirm: "Delete version".into(),
+                                action: act(move |this, _, cx| this.chat_branch_action(delete_id.clone(), false, cx)),
+                            }, p, cx))
                             .into_any_element()
                     })
                     .collect(),
@@ -2953,7 +2953,8 @@ impl Root {
                 }
 
                 // Inline error card: rounded-lg error tint + AlertCircle 16.
-                if let Some(err) = &msg.error {
+                // The newest reply's error is above the message box already, with Retry.
+                if let Some(err) = msg.error.as_ref().filter(|_| !(is_last && chat.error.is_some())) {
                     body = body.child(
                         div()
                             .mt(px(8.))
@@ -3999,7 +4000,7 @@ impl Root {
                     .child(widgets::icon(IconName::ArrowUp, fg, 16.));
                 fixed_box(32.0, pressable_circle("composer_send_press", false, 32.0, v)).into_any_element()
             };
-            div().flex().items_center().gap(px(6.)).children(self.render_group_stop(cx)).child(send_btn).into_any_element()
+            send_btn
         };
 
         // Menus are anchored absolute to their triggers (no layout push when opened).
@@ -4072,6 +4073,8 @@ impl Root {
             .items_center()
             .gap(px(4.))
             .min_w(px(0.))
+            // First, so nothing slides under the pointer when it goes.
+            .children(self.render_group_stop(cx).filter(|_| !streaming_here))
             .child(model_wrap)
             .child(effort_wrap)
             .when(voice_active, |d| d.child(done_btn))

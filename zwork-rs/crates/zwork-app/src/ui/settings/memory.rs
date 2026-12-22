@@ -361,9 +361,15 @@ impl Root {
             cx,
             move |this, window, cx| this.memory_edit(Some(&entry), window, cx),
         ));
-        actions = actions.children(confirm_action_button(format!("memory_forget_{id}"), format!("memory_forget:{id}"), "Forget", "Yes, forget", &p, cx, move |this, _w, cx| {
-            this.memory_forget(Some(forget_id.clone()), cx)
-        }));
+        actions = actions.child(ask_button(format!("memory_forget_{id}"), "Forget", Confirm {
+            title: "Forget this memory?".into(),
+            body: "zWork deletes it from this computer for good.".into(),
+            keep: "Keep memory".into(),
+            confirm: "Forget it".into(),
+            action: act(move |this, _, cx| {
+                this.memory_forget(Some(forget_id.clone()), cx)
+            }),
+        }, &p, cx));
         div().flex().flex_row().items_start().gap(px(12.)).w_full().py(px(12.)).child(text).child(actions).into_any_element()
     }
 
@@ -474,9 +480,15 @@ impl Root {
                 .flex()
                 .flex_row()
                 .gap(px(6.))
-                .children(confirm_action_button("memory_forget_all".into(), "memory_forget_all".into(), "Forget everything", "Yes, forget everything", &p, cx, |this, _w, cx| {
-                    this.memory_forget(None, cx)
-                }))
+                .child(ask_button("memory_forget_all", "Forget everything", Confirm {
+                    title: "Forget everything?".into(),
+                    body: "Every saved memory is deleted for good. Your chats stay.".into(),
+                    keep: "Keep memories".into(),
+                    confirm: "Forget everything".into(),
+                    action: act(|this, _, cx| {
+                        this.memory_forget(None, cx)
+                    }),
+                }, &p, cx))
                 .into_any_element();
             files = files.child(divider(&p)).child(self.setting_row("Forget everything", "Deletes every saved memory. Your chats stay.", forget_all));
         }

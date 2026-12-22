@@ -544,31 +544,21 @@ impl Root {
                 } else if removable {
                     let nm = name.clone();
                     let mut d = div().flex().flex_row().items_center().gap(px(8.));
-                    d = d.children(confirm_action_button(
-                        format!("skill_remove_{name}"),
-                        format!("skill_remove:{name}"),
-                        "Remove",
-                        "Yes, remove",
-                        &p,
-                        cx,
-                        move |this, _w, cx| {
+                    d = d.child(ask_button(format!("skill_remove_{name}"), "Remove", Confirm {
+                        title: format!("Remove {}?", quoted(&humanize(&name))).into(),
+                        body: if store_id.is_empty() { "zWork stops using this skill and forgets its steps. You can save it again from a chat." } else { "zWork stops using this skill. You can add it again from the store any time." }.into(),
+                        keep: "Keep skill".into(),
+                        confirm: "Remove skill".into(),
+                        action: act(move |this, _, cx| {
                             this.skill_remove(nm.clone());
                             cx.notify();
-                        },
-                    ));
+                        }),
+                    }, &p, cx));
                     d.into_any_element()
                 } else {
                     muted(&p, "In your skills folder").into_any_element()
                 };
-                let desc = if crate::ui::views::ui_expanded(&format!("skill_remove:{name}")) {
-                    if store_id.is_empty() {
-                        "zWork will stop using this skill and forget its steps. You can save it again from a chat.".to_string()
-                    } else {
-                        "zWork will stop using this skill. You can add it again from the store any time.".to_string()
-                    }
-                } else {
-                    str_of(v, "description")
-                };
+                let desc = str_of(v, "description");
                 let open = (!store_id.is_empty()).then(|| json!({ "id": store_id, "name": name, "source": store_id.split('/').take(2).collect::<Vec<_>>().join("/") }));
                 card = card.child(self.skill_row(&name, humanize(&name), desc, open, control, cx));
             }
@@ -746,18 +736,16 @@ impl Root {
             }
             if !added.is_empty() {
                 let names = have.clone();
-                actions = actions.children(confirm_action_button(
-                    "skill_pack_remove".into(),
-                    "skill_pack_remove".into(),
-                    "Remove all",
-                    "Yes, remove all",
-                    &p,
-                    cx,
-                    move |this, _w, cx| {
+                actions = actions.child(ask_button("skill_pack_remove", "Remove all", Confirm {
+                    title: "Remove all of these skills?".into(),
+                    body: format!("zWork stops using its {}. You can add them again any time.", plural(added.len() as u64, "skill")).into(),
+                    keep: "Keep skills".into(),
+                    confirm: "Remove all".into(),
+                    action: act(move |this, _, cx| {
                         this.skill_pack_remove(names.clone());
                         cx.notify();
-                    },
-                ));
+                    }),
+                }, &p, cx));
             }
         }
 
@@ -782,12 +770,7 @@ impl Root {
             }
         }
 
-        let confirming = crate::ui::views::ui_expanded("skill_pack_remove");
-        let blurb = if confirming {
-            format!("zWork will stop using its {}. You can add them again any time.", plural(added.len() as u64, "skill"))
-        } else {
-            format!("{total} skills from Anthropic that work together: chase unpaid invoices, pay bills, close the month, get payroll and taxes ready, sort your inbox, check contracts and write proposals. They work from what you give them, like a spreadsheet export, a PDF or a pasted email, and ask before anything is sent or paid.")
-        };
+        let blurb = format!("{total} skills from Anthropic that work together: chase unpaid invoices, pay bills, close the month, get payroll and taxes ready, sort your inbox, check contracts and write proposals. They work from what you give them, like a spreadsheet export, a PDF or a pasted email, and ask before anything is sent or paid.");
         let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.));
         for s in &skills {
             let added_here = have.contains(&str_of(s, "name"));
@@ -890,16 +873,28 @@ impl Root {
         } else if from_store {
             actions = actions.child(badge(&p, if update { "Update available" } else { "Added" }, if update { Tone::Info } else { Tone::Success }));
             let nm = name.clone();
-            actions = actions.children(confirm_action_button(format!("skill_d_remove_{id}"), format!("skill_d_remove:{id}"), "Remove", "Yes, remove", &p, cx, move |this, _w, cx| {
-                this.skill_remove(nm.clone());
-                cx.notify();
-            }));
+            actions = actions.child(ask_button(format!("skill_d_remove_{id}"), "Remove", Confirm {
+                title: format!("Remove {}?", quoted(&title)).into(),
+                body: "zWork stops using this skill. You can add it again from the store any time.".into(),
+                keep: "Keep skill".into(),
+                confirm: "Remove skill".into(),
+                action: act(move |this, _, cx| {
+                    this.skill_remove(nm.clone());
+                    cx.notify();
+                }),
+            }, &p, cx));
             if update {
                 let (i, t) = (id.clone(), title.clone());
-                actions = actions.children(confirm_action_button(format!("skill_update_{id}"), format!("skill_update:{id}"), "Update", "Yes, update", &p, cx, move |this, _w, cx| {
-                    this.skill_install(i.clone(), t.clone());
-                    cx.notify();
-                }));
+                actions = actions.child(ask_button(format!("skill_update_{id}"), "Update", Confirm {
+                    title: format!("Update {}?", quoted(&title)).into(),
+                    body: "The new version replaces the one you have. You can't go back to the old one.".into(),
+                    keep: "Keep this version".into(),
+                    confirm: "Update skill".into(),
+                    action: act(move |this, _, cx| {
+                        this.skill_install(i.clone(), t.clone());
+                        cx.notify();
+                    }),
+                }, &p, cx));
             }
         } else if inst.is_some() {
             actions = actions.child(badge(&p, "Already in zWork", Tone::Success));

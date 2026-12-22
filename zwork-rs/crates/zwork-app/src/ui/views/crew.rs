@@ -10,6 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use gpui_kit::component::input::TextareaState;
 
 use super::*;
+use crate::ui::page::{act, ask_button, quoted, Confirm};
 
 /// Up to this many members, so a group chat stays a conversation. Matches the backend.
 pub(crate) const GROUP_MAX: usize = 4;
@@ -206,9 +207,13 @@ impl Root {
                 Err(e) => Some(api_error_text(&e)),
             };
             with(State::send_done);
+            if let Ok(v) = api.list_chats().await {
+                let list = v.get("chats").and_then(Value::as_array).cloned().unwrap_or_default();
+                let _ = tx.send(AppEvent::ChatsList(list)).await;
+            }
             if let Some(e) = err {
                 let _ = tx.send(AppEvent::Toast(e)).await;
-                let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                let _ = tx.send(AppEvent::ComposerRestore { key: sid, text }).await;
             }
         });
         self.group_watch(key.to_string(), cx);
@@ -274,14 +279,22 @@ impl Root {
             let before = self.chats.get(key).map_or(0, |c| c.messages.len());
             let mut ui = crate::model::UiChat::from_json(&v);
             let shared = super::crew_extras::is_shared(&ui);
-            let last = |c: &crate::model::UiChat| (c.messages.len(), c.messages.last().map(|m| m.id.clone()));
+            // Stopping a reply can still add its last words.
+            let last = |c: &crate::model::UiChat| (c.messages.len(), c.messages.last().map(|m| (m.id.clone(), m.text.len())));
             if shared && !busy && self.chats.get(key).map(last) == Some(last(&ui)) {
                 cx.notify(); // who is replying may have changed
                 return true; // nothing new; keep looking while the chat is open
             }
             ui.last_send = self.chats.get(key).and_then(|c| c.last_send.clone());
-            if ui.messages.len() > before && self.stream_follow {
-                self.scroll.scroll_to_bottom();
+            if ui.messages.len() > before {
+                // Up in the sidebar, and maybe someone joined or left.
+                self.spawn_refresh_chats();
+                if shared {
+                    self.group_people_reload(cx);
+                }
+                if self.stream_follow {
+                    self.scroll.scroll_to_bottom();
+                }
             }
             self.chats.insert(key.to_string(), ui);
             self.allow_file_changes(key);
@@ -397,7 +410,7 @@ impl Root {
                 }))
             })
             .child(widgets::icon(IconName::Users, p.ink, 12.))
-            .child(format!("Members ({})", chat.crew_ids.len() + self.group_others(chat)));
+            .child(format!("Members ({})", chat.crew_ids.len() + self.group_people_count(chat)));
         let mut wrap = div().relative().flex().flex_none().child(trigger);
         if !open {
             return wrap.into_any_element();
@@ -410,16 +423,14 @@ impl Root {
         for (i, id) in chat.crew_ids.iter().enumerate() {
             let name = member_name(&self.crew_members, id).unwrap_or_else(|| "Former member".into());
             let (key, rid) = (chat_key.to_string(), id.clone());
-            let remove = confirm_action_button(
-                format!("group_rm_{i}"),
-                format!("group.rm.{id}"),
-                "Remove",
-                "Yes, remove",
-                &p,
-                cx,
-                move |this, _w, cx| this.group_members_call(key.clone(), None, Some(rid.clone()), cx),
-            );
-            list = list.child(member_row(&p, &name, div().flex().gap(px(4.)).children(remove).into_any_element()));
+            let remove = ask_button(format!("group_rm_{i}"), "Remove", Confirm {
+                title: format!("Remove {} from this group?", quoted(&name)).into(),
+                body: "They stop answering here. They stay in your crew, and you can add them again.".into(),
+                keep: "Keep in group".into(),
+                confirm: "Remove from group".into(),
+                action: act(move |this, _, cx| this.group_members_call(key.clone(), None, Some(rid.clone()), cx)),
+            }, &p, cx);
+            list = list.child(member_row(&p, &name, remove));
         }
         let can_add = addable(&self.crew_members, &chat.crew_ids);
         if !can_add.is_empty() {
@@ -445,14 +456,16 @@ impl Root {
             .id("group_members_menu")
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _ev: &MouseDownEvent, _w, cx| {
-                this.group_menu_close();
-                cx.notify();
+                // Answering a question asked from here leaves it open, to show how that went.
+                if this.confirm.is_none() {
+                    this.group_menu_close();
+                    cx.notify();
+                }
             }))
             // Fits right of the sidebar in the narrowest window.
             .w(px(290.))
             .max_h(px(super::mention::menu_room(640.)))
             .overflow_y_scroll()
-            .track_scroll(&super::group::menu_scroll())
             .p(px(10.))
             .rounded(px(12.))
             .border_1()
@@ -764,9 +777,15 @@ impl Root {
                 buttons.push(widgets::button(format!("crew_save_{i}"), "Save as file", BtnKind::Ghost, &p, false, cx, move |this, _w, cx| {
                     this.crew_to_file(&file_id, cx)
                 }));
-                buttons.extend(confirm_delete_button(format!("crew_del_{i}"), format!("crew.del.{id}"), "Remove", &p, cx, move |this, _w, cx| {
-                    this.crew_delete(del_id.clone(), cx)
-                }));
+                buttons.push(ask_button(format!("crew_del_{i}"), "Remove", Confirm {
+                    title: format!("Remove {} from your crew?", quoted(&name)).into(),
+                    body: "Their instructions are deleted for good. Chats you had with them stay.".into(),
+                    keep: "Keep in crew".into(),
+                    confirm: "Remove".into(),
+                    action: act(move |this, _, cx| {
+                        this.crew_delete(del_id.clone(), cx)
+                    }),
+                }, &p, cx));
                 let row = widgets::card(&p)
                     .flex_row()
                     .items_center()

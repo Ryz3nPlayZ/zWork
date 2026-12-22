@@ -11,9 +11,9 @@ use super::crew::{answer_error, group_busy, initials, member_name};
 use super::crew_extras::{face, ROOM_PREFIX};
 use super::mention::Person;
 use super::*;
+use crate::ui::page::{act, ask_button, quoted, Confirm};
 use crate::model::{Role, UiChat, UiMessage};
 
-pub(super) const LEAVE_KEY: &str = "group.leave";
 const FAILED: &str = "zWork couldn't do that. Try again.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,20 +46,6 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::defaul
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-thread_local! {
-    static MENU_SCROLL: ScrollHandle = ScrollHandle::new();
-}
-
-/// The Members menu's scroll. While it asks about leaving, the question at its end stays in view.
-pub(super) fn menu_scroll() -> ScrollHandle {
-    MENU_SCROLL.with(|h| {
-        if ui_expanded(LEAVE_KEY) {
-            h.scroll_to_bottom();
-        }
-        h.clone()
-    })
 }
 
 fn live_of(chat: &Value) -> Live {
@@ -238,8 +224,12 @@ impl Root {
             if s.invite.chat != chat_id {
                 s.invite = Invite { chat: chat_id.to_string(), ..Invite::default() };
             }
+            s.invite.error = None;
         });
-        ui_set_expanded(LEAVE_KEY, false);
+        self.group_people_reload(cx);
+    }
+
+    pub(super) fn group_people_reload(&mut self, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let (tx, rx) = async_channel::bounded(1);
         runtime().spawn(async move {
@@ -269,9 +259,8 @@ impl Root {
                 if s.invite.chat == sid {
                     s.invite.busy = false;
                     match r {
-                        // Leaving drops the link: a fresh one is asked for next time.
-                        Ok(_) if !s.rooms.contains_key(&sid) => s.invite.link = None,
-                        Ok(v) => s.invite.link = v.get("link").and_then(Value::as_str).map(str::to_string).or(s.invite.link.take()),
+                        // After leaving or removing someone the old link is no good: a fresh one is asked for next time.
+                        Ok(v) => s.invite.link = v.get("link").and_then(Value::as_str).map(str::to_string),
                         Err(e) => s.invite.error = Some(if e.is_empty() { FAILED.into() } else { e }),
                     }
                 }
@@ -299,9 +288,9 @@ impl Root {
         cx.notify();
     }
 
-    /// How many people on other computers are in this chat.
-    pub(super) fn group_others(&self, chat: &UiChat) -> usize {
-        with(|s| chat.server_id.as_ref().and_then(|id| s.rooms.get(id)).map_or(0, |r| room_people(r).iter().filter(|(_, _, me, _)| !me).count()))
+    /// How many people are in this chat, you included. None in a chat that isn't shared.
+    pub(super) fn group_people_count(&self, chat: &UiChat) -> usize {
+        with(|s| chat.server_id.as_ref().and_then(|id| s.rooms.get(id)).map_or(0, |r| room_people(r).len()))
     }
 
     /// The Members menu's first part: who's here, and an invite link to copy.
@@ -324,9 +313,13 @@ impl Root {
             if i_started && !me {
                 let (key, path) = (key.to_string(), format!("/api/rooms/{id}/remove"));
                 let body = json!({ "user_id": user, "name": name });
-                row = row.children(confirm_action_button(format!("room_rm_{i}"), format!("room.rm.{user}"), "Remove", "Yes, remove", &p, cx, move |this, _w, cx| {
-                    this.group_people_call(&key, path.clone(), body.clone(), cx)
-                }));
+                row = row.child(ask_button(format!("room_rm_{i}"), "Remove", Confirm {
+                    title: format!("Remove {} from this group?", quoted(&name)).into(),
+                    body: "They stop getting new messages, and the link they joined with stops working for them. To have them back, send a new link.".into(),
+                    keep: "Keep in group".into(),
+                    confirm: "Remove from group".into(),
+                    action: act(move |this, _, cx| this.group_people_call(&key, path.clone(), body.clone(), cx)),
+                }, &p, cx));
             }
             col = col.child(row);
         }
@@ -377,20 +370,14 @@ impl Root {
         let id = chat.server_id.clone().filter(|id| is_room(id))?;
         let p = self.palette;
         let key = key.to_string();
-        let buttons = confirm_action_button("group_leave".into(), LEAVE_KEY.into(), "Leave group", "Yes, leave", &p, cx, move |this, _w, cx| {
-            this.group_people_call(&key, format!("/api/rooms/{id}/leave"), json!({}), cx)
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .when(ui_expanded(LEAVE_KEY), |d| {
-                    d.child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.ink).child("You'll stop getting new messages. What's already here stays on this computer."))
-                })
-                .child(div().flex().gap(px(6.)).children(buttons))
-                .into_any_element(),
-        )
+        let leave = ask_button("group_leave", "Leave group", Confirm {
+            title: "Leave this group?".into(),
+            body: "You'll stop getting new messages. What's already here stays on this computer.".into(),
+            keep: "Stay in group".into(),
+            confirm: "Leave group".into(),
+            action: act(move |this, _, cx| this.group_people_call(&key, format!("/api/rooms/{id}/leave"), json!({}), cx)),
+        }, &p, cx);
+        Some(div().flex().child(leave).into_any_element())
     }
 }
 

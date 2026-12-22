@@ -37,14 +37,38 @@ const WORD_FADE_MS: f32 = 500.0;
 const WORD_BOX_EM: f32 = 1.18;
 
 const JOB_QUESTION: &str = "What do you do every week that you'd rather hand off?";
-const JOBS: [&str; 6] = [
-    "Monthly expense report",
-    "Morning inbox summary",
-    "Chase unpaid invoices",
-    "Weekly client update",
-    "Research a topic into notes",
-    "Fill a template for each client",
+/// What each choice puts in the message box, as in the React app (`lib/chores.ts`).
+const JOBS: [(&str, &str); 6] = [
+    (
+        "Monthly expense report",
+        "Set up my monthly expense report. Ask me which bank or card export to use and what the report should look like, make it once as an Excel file so I can check it, then offer to repeat it every month.",
+    ),
+    (
+        "Morning inbox summary",
+        "Summarize my inbox each morning: what needs a reply, what can wait, and any dates or deadlines. Ask me which email account to use, do it once so I can check it, then offer to repeat it every weekday.",
+    ),
+    (
+        "Chase unpaid invoices",
+        "Help me chase unpaid invoices. Ask me where my list of invoices is, draft a polite reminder for each overdue one, and show me before anything is sent. Then offer to repeat it every week.",
+    ),
+    (
+        "Weekly client update",
+        "Write my weekly client update. Ask me who it's for and where the news comes from, draft it once as a Word file so I can check it, then offer to repeat it every week.",
+    ),
+    (
+        "Research a topic into notes",
+        "Research a topic for me and write it up as short notes with links to the sources. Ask me the topic and what I need it for, do it once so I can check it, then offer to repeat it every week with what's new.",
+    ),
+    (
+        "Fill a template for each client",
+        "Fill my template for each new client or order. Ask me where the template and the list are, make the documents once so I can check them, then offer to repeat it.",
+    ),
 ];
+/// The ready request for a choice made on the first screen.
+pub(crate) fn job_request(job: &str) -> Option<&'static str> {
+    JOBS.iter().find(|(label, _)| *label == job).map(|(_, request)| *request)
+}
+
 const JOB_IDS: [&str; 6] = [
     "onb_job_0",
     "onb_job_1",
@@ -61,7 +85,8 @@ const CARD_PAD_X: f32 = 36.0;
 const BTN_W: f32 = CARD_W - CARD_PAD_X * 2.0;
 const ONB_CARD_W: f32 = 600.0;
 const ONB_PAD: f32 = 36.0;
-const JOB_W: f32 = (ONB_CARD_W - ONB_PAD * 2.0 - 8.0) / 2.0;
+/// Two fit next to each other inside the card's 1px borders.
+const JOB_W: f32 = (ONB_CARD_W - 2.0 - ONB_PAD * 2.0 - 8.0) / 2.0;
 
 thread_local! {
     /// Auth control the pointer is over (UI thread only; Root has no field for it).
@@ -1245,7 +1270,7 @@ impl Root {
 
         // ── Job choices (CHORES, two columns) ───────────────────────────────────
         let mut job_grid = div().flex().flex_row().flex_wrap().gap(px(8.)).w_full().mt(px(12.));
-        for (i, job) in JOBS.iter().enumerate() {
+        for (i, (job, _)) in JOBS.iter().enumerate() {
             let id = JOB_IDS[i];
             let active = selected_job.as_deref() == Some(*job);
             let hovered = is_hovered(id);
@@ -1351,95 +1376,104 @@ impl Root {
             .justify_end()
             .items_center()
             .w_full()
-            .mt(px(32.))
+            .flex_none()
+            .px(px(pad))
+            .pt(px(16.))
+            .pb(px(pad - 8.0))
             .child(start);
 
         // ── Card ────────────────────────────────────────────────────────────────
+        // The choices scroll in a short window; Start stays in view.
+        let (top, bottom) = (48.0, 24.0);
+        let content = div().id("onboarding_scroll").flex().flex_col().w_full().min_h(px(0.)).overflow_y_scroll().px(px(pad)).pt(px(pad)).pb(px(16.));
         let card = div()
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(ONB_CARD_W))
+            .max_h(px(vh - top - bottom))
             .rounded(px(16.))
             .border_1()
             .border_color(fade(p.line, 0.8))
             .bg(fade(p.paper_raised, 0.95))
             .shadow(card_shadow(p))
-            .p(px(pad))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(self.logo(20.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child("zWork"),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(24.))
-                    .font_family("Instrument Serif")
-                    .text_size(px(34.))
-                    .line_height(px(37.5))
-                    .text_color(p.ink)
-                    .child("Welcome to zWork."),
-            )
-            .child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(24.))
-                    .text_color(p.ink_muted)
-                    .child("Two quick choices and you're in."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .mt(px(28.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink)
-                            .child(JOB_QUESTION),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(12.5))
-                            .text_color(p.ink_muted)
-                            .child("Pick one to start with, or skip it."),
-                    )
-                    .child(job_grid),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .mt(px(28.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink)
-                            .child("Pick a look"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(12.5))
-                            .text_color(p.ink_muted)
-                            .child("More colors in Settings, any time."),
-                    )
-                    .child(tiles_row),
+                content
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(self.logo(20.))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child("zWork"),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(px(24.))
+                        .font_family("Instrument Serif")
+                        .text_size(px(34.))
+                        .line_height(px(37.5))
+                        .text_color(p.ink)
+                        .child("Welcome to zWork."),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(14.))
+                        .line_height(px(24.))
+                        .text_color(p.ink_muted)
+                        .child("Two quick choices and you're in."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .mt(px(28.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .child(JOB_QUESTION),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(12.5))
+                                .text_color(p.ink_muted)
+                                .child("Pick one to start with, or skip it."),
+                        )
+                        .child(job_grid),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .mt(px(28.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .child("Pick a look"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(12.5))
+                                .text_color(p.ink_muted)
+                                .child("More colors in Settings, any time."),
+                        )
+                        .child(tiles_row),
+                ),
             )
             .child(footer)
             .with_animation(
@@ -1455,24 +1489,7 @@ impl Root {
             .overflow_hidden()
             .bg(p.paper)
             .child(ambiance)
-            .child(
-                div()
-                    .id("onboarding_scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .w_full()
-                            .min_h(px(vh))
-                            .px(px(16.))
-                            .py(px(48.))
-                            .child(card),
-                    ),
-            )
+            .child(div().flex().flex_col().items_center().justify_center().size_full().px(px(16.)).pt(px(top)).pb(px(bottom)).child(card))
             // EarlyScreenChrome: 48px drag strip across the top (caption cluster paints on top).
             .child(
                 div()
