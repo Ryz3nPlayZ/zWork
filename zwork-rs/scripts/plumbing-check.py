@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent          # zwork-rs/
 APP_SRC = ROOT / "crates" / "zwork-app" / "src"
 CLOUD_ROUTES = ROOT.parent / "cloud-src" / "api" / "src"
 # Placeholders whose value is one of a few literals: check each one.
-CHOICES = {"action": ["approve", "reject"]}
+CHOICES = {"action": ["approve", "reject"], "ext": ["docx", "pdf"]}
 # Calls that go to the cloud client, not the local backend. Lines that use
 # `self.call(` (the cloud client's request helper in api.rs) count as cloud too.
 CLOUD_PATHS = {
