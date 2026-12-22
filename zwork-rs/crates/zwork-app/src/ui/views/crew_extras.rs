@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 
 use gpui_kit::component::input::InputEvent;
 
-use super::crew::{answer_error, initials, starts_run};
+use super::crew::{answer_error, hex_color, initials, starts_run};
 use super::week::GRID_MIN_WIDTH;
 use super::*;
 use crate::model::{Role, UiChat};
@@ -310,12 +310,17 @@ pub(crate) async fn load_rooms(api: &crate::api::Api) {
 
 /// A chat with people on other computers in it.
 pub(crate) fn is_shared(chat: &UiChat) -> bool {
-    chat.server_id.as_ref().is_some_and(|id| with(|s| s.rooms.contains(id))) || chat.messages.iter().any(|m| from_room(m.speaker.as_deref()).is_some())
+    chat.server_id.as_ref().is_some_and(|id| with(|s| s.rooms.contains(id))) || chat.messages.iter().any(is_theirs)
 }
 
 /// A chat with crew or other people in it: messages go to the group, not to the assistant.
 pub(crate) fn is_group(chat: &UiChat) -> bool {
     !chat.crew_ids.is_empty() || is_shared(chat)
+}
+
+/// Written on another person's computer.
+pub(super) fn is_theirs(m: &crate::model::UiMessage) -> bool {
+    from_room(m.speaker.as_deref()).is_some()
 }
 
 fn from_room(speaker: Option<&str>) -> Option<&str> {
@@ -324,23 +329,7 @@ fn from_room(speaker: Option<&str>) -> Option<&str> {
 
 /// A member's initials on their color.
 pub(super) fn face(name: &str, color: &str, size: f32, p: &Palette) -> AnyElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .rounded_full()
-        .bg(p.paper_raised.blend(member_color(color).opacity(0.28)))
-        .text_size(px((size * 0.38).max(9.)))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.ink)
-        .child(initials(name))
-        .into_any_element()
-}
-
-fn member_color(hex: &str) -> Rgba {
-    Rgba::try_from(hex).or_else(|_| Rgba::try_from(COLORS[0])).unwrap_or_default()
+    widgets::member_avatar(hex_color(color), &initials(name), size, p)
 }
 
 impl Root {
@@ -588,7 +577,7 @@ impl Root {
                         with(|s| s.look.color = c.into());
                         cx.notify();
                     }))
-                    .child(div().size_full().rounded_full().bg(member_color(c))),
+                    .child(div().size_full().rounded_full().bg(hex_color(c).unwrap_or(p.line_strong))),
             );
         }
 
@@ -782,7 +771,7 @@ mod tests {
         for t in &TEMPLATES {
             assert!(COLORS.contains(&t.color) && AVATARS.contains(&t.avatar) && !t.instructions.contains("  "), "{}", t.name);
         }
-        assert!(COLORS.iter().all(|c| Rgba::try_from(*c).is_ok()));
+        assert!(COLORS.iter().all(|c| hex_color(c).is_some()));
     }
 
     #[test]

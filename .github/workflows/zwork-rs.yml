@@ -7,6 +7,8 @@ name: Native app (zwork-rs)
 #   Linux:   build, tests, clippy, and the plumbing check (every call the
 #            app makes reaches a real backend route).
 #   Windows: build, because the port is Windows-first.
+#   macOS:   build and app tests.
+#   All:     start the built app and check it stays open (launch-check.py).
 
 on:
   push:
@@ -51,12 +53,15 @@ jobs:
           sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libfontconfig-dev libasound2-dev libvulkan-dev libzstd-dev \
-            tesseract-ocr poppler-utils python3-docx python3-openpyxl
+            tesseract-ocr poppler-utils python3-docx python3-openpyxl \
+            xvfb xdotool mesa-vulkan-drivers
       # python-pptx: the PowerPoint editing tests (office.rs). Ubuntu has no apt package.
       - name: Install python-pptx
         run: python3 -m pip install --user --break-system-packages python-pptx
       - name: Build everything
         run: cargo build --workspace --all-targets
+      - name: The app opens
+        run: python3 scripts/launch-check.py
       - name: Plumbing check (app calls vs backend routes)
         run: python3 scripts/plumbing-check.py --list
       - name: Clippy (errors only for now)
@@ -76,6 +81,8 @@ jobs:
           workspaces: zwork-rs
       - name: Build app and backend
         run: cargo build -p zwork-app -p rwork-backend
+      - name: The app opens
+        run: python3 scripts/launch-check.py
 
   macos:
     name: macOS build
@@ -89,5 +96,7 @@ jobs:
           workspaces: zwork-rs
       - name: Build app and backend
         run: cargo build -p zwork-app -p rwork-backend
+      - name: The app opens
+        run: python3 scripts/launch-check.py
       - name: App tests
         run: cargo test -p zwork-app -p zwork-voice

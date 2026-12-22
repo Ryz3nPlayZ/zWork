@@ -488,16 +488,25 @@ def group(s):
     s.shot("group-chat")
     s.click(-391, 30)
     s.shot("group-members")
-    s.click(-391, 30)
+    s.key("Escape")
 
 
 def project(s):
     nav(s, "home")
     s.scroll(100, 440, -30)
     s.click(100, 440, 1.5)
-    s.shot("projects")
-    s.click(*((776, 450) if s.size[0] < 1000 else (1124, 251)), 1.5)
+    s.shot("project")
+    s.click(*((435, 167) if s.size[0] < 1000 else (1100, 119)), 1.5)
     s.shot("edit-project")
+    s.key("Escape")
+    s.click(*((335, 167) if s.size[0] < 1000 else (980, 119)), 1.5)
+    s.shot("projects")
+
+
+def shortcuts(s):
+    nav(s, "home")
+    s.key("ctrl+slash")
+    s.shot("shortcuts")
     s.key("Escape")
 
 
@@ -511,7 +520,7 @@ def settings(s):
 
 
 SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "group": group, "project": project, "settings": settings,
+           "crew": page("crew"), "group": group, "project": project, "shortcuts": shortcuts, "settings": settings,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes")}
 
 

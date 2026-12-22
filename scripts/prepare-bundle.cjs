@@ -25,9 +25,12 @@ const appDir = path.join(repoRoot, 'app');
 const patchesDir = path.join(appDir, 'patches');
 if (fs.existsSync(patchesDir) && fs.existsSync(path.join(appDir, 'node_modules', '.bin', 'patch-package'))) {
   try {
-    execFileSync(path.join(appDir, 'node_modules', '.bin', 'patch-package'), [], {
+    // On Windows the runnable shim is patch-package.cmd, and .cmd needs a shell.
+    const win = process.platform === 'win32';
+    execFileSync(path.join(appDir, 'node_modules', '.bin', win ? 'patch-package.cmd' : 'patch-package'), [], {
       cwd: appDir,
       stdio: 'inherit',
+      shell: win,
     });
     console.log('[prepare-bundle] applied patch-package patches');
   } catch (e) {

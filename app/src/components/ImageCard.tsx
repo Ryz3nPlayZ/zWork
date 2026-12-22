@@ -1,21 +1,23 @@
 // The picture from a generate_image call, shown in the reply. While it is
 // being made, a pixel shader churns in a card of the coming image's shape;
 // when it lands, the image dissolves in over it. Reduced motion gets a still
-// card and the plain image, and so does a software (CPU) WebGL renderer
-// (Remote Desktop, VMs, Linux software GL), where the shader is too slow.
+// card and the plain image, and so do Windows and a software (CPU) WebGL
+// renderer (Remote Desktop, VMs, Linux software GL). On Windows the reveal
+// still froze the window after the img-fx patch removed its blocking read, so
+// it doesn't run there at all.
 import { useEffect, useRef, useState } from "react";
 import { Copy, Check, ExternalLink, FolderOpen, RotateCcw } from "lucide-react";
 import { ImageGeneration, type ImageGenerationHandle } from "img-fx";
 import { api } from "../lib/api";
 import { useApp, type MessagePart } from "../lib/store";
-import { needsLightweightRendering } from "../lib/platform";
+import { isWindows, needsLightweightRendering } from "../lib/platform";
 import { useResolvedTheme } from "../lib/theme";
 import { IconButton } from "./IconButton";
 import { Lightbox } from "./Lightbox";
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 /** No WebGL reveal: a still card while the image is made, then the plain image. */
-const skipEffect = () => reducedMotion() || needsLightweightRendering();
+const skipEffect = () => reducedMotion() || isWindows() || needsLightweightRendering();
 
 function parseResult(result?: string): { path?: string } {
   try {

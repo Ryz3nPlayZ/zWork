@@ -2659,7 +2659,9 @@ impl Root {
                     .globe_linger
                     .as_ref()
                     .is_some_and(|(k, i, _)| k == chat_key && *i == idx);
-                let orb: AnyElement = if waiting {
+                let orb: AnyElement = if let Some(member) = self.group_reply_avatar(chat, idx) {
+                    member
+                } else if waiting {
                     thinking_logo::entering(&p)
                 } else if msg.streaming {
                     thinking_logo::live(&p)

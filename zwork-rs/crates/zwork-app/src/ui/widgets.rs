@@ -166,6 +166,27 @@ pub fn avatar(path: Option<&std::path::Path>, initials: &str, size: f32, p: &Pal
         .into_any_element()
 }
 
+/// A crew member: their initials on a tint of their colour, like `CrewAvatar` in React.
+pub fn member_avatar(color: Option<Rgba>, initials: &str, size: f32, p: &Palette) -> AnyElement {
+    // Not `motion::mix_rgb`: that blends through other hues, and the colour is how you know them.
+    use crate::ui::views::lerp_color;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(color.map_or(p.paper_sunken, |c| lerp_color(p.paper_raised, c, 0.24)))
+        .border_1()
+        .border_color(color.map_or(p.line, |c| lerp_color(p.line, c, 0.30)))
+        .text_size(px((size * 0.4).max(9.)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.ink)
+        .child(initials.to_string())
+        .into_any_element()
+}
+
 /// Brand-mark icon for a model row / connection card.
 pub fn provider_icon(brand: &str, p: &Palette, size: f32) -> AnyElement {
     let (path, color) = match brand {
