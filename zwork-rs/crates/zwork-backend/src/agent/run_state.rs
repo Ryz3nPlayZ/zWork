@@ -132,6 +132,12 @@ pub fn claim_start(chat_id: &str) -> bool {
     true
 }
 
+/// Let the chat's next message in: this one's turn never registers a live run,
+/// or ended before it started.
+pub fn release_start(chat_id: &str) {
+    starting().lock_unpoisoned().remove(chat_id);
+}
+
 /// Register only when the chat has no live run — startup recovery racing a
 /// fresh user turn must not steal the registry slot from the user's turn.
 pub fn try_register_run(chat_id: &str, run: LiveRun) -> bool {
@@ -859,7 +865,7 @@ pub(crate) mod tests {
     fn a_second_start_waits_for_the_first() {
         assert!(claim_start("chat-race"));
         assert!(!claim_start("chat-race"));
-        starting().lock_unpoisoned().remove("chat-race");
+        release_start("chat-race");
         assert!(claim_start("chat-race"));
     }
 

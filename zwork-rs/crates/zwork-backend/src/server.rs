@@ -1488,6 +1488,9 @@ pub async fn chat_stream_route(
         crate::spend::Gate::Go => {}
         crate::spend::Gate::Warn(text) => heads.push(json!({ "type": "spend_warning", "text": text })),
         crate::spend::Gate::Stop(text) => {
+            if let Some(id) = req.chat_id.as_deref() {
+                crate::agent::run_state::release_start(id);
+            }
             let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
             let events = vec![json!({ "type": "spend_limit", "text": text }), json!({ "type": "end" })];
             return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
@@ -1728,6 +1731,14 @@ pub async fn chat_stream_route(
     // Direct connections (Claude Code / Codex CLI): run the official local CLI
     // signed in on this computer. OpenCode Go models use the normal harness.
     if crate::direct::is_cli_model(&model_id) {
+        let has_files = !req.attachments.is_empty();
+        if has_files && req.message.trim().is_empty() {
+            crate::agent::run_state::release_start(&chat_id);
+            let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
+            let text = crate::direct::files_notice(&model_id);
+            let events = vec![json!({ "type": "chat", "id": chat_id }), json!({ "type": "error", "text": text }), json!({ "type": "end" })];
+            return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
+        }
         let stream = crate::direct::stream_turn(
             chat_id,
             model_id,
@@ -1735,6 +1746,7 @@ pub async fn chat_stream_route(
             project_id,
             heads,
             crate::direct::Access::of(plan_mode, req.auto_approve_destructive),
+            has_files,
         );
         let mapped = stream.map(|val| {
             let s = serde_json::to_string(&val).unwrap_or_default();
