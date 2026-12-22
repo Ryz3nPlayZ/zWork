@@ -3198,6 +3198,27 @@ fn python_str_lit(s: &str) -> String {
     format!("'{}'", escaped)
 }
 
+/// Shared by both export scripts. `runs` splits a line into (text, kinds) with
+/// kinds from "B" bold, "I" italic, "C" code; `clean` drops control characters,
+/// which a Word file can't hold.
+const EXPORT_INLINE_PY: &str = r#"
+import re
+INLINE = re.compile(r'(`[^`]+`|\*\*(?=\S).+?(?<=\S)\*\*(?!\*)|(?<![\w*])\*(?![\s*])[^*]+(?<!\s)\*(?![\w*])|(?<!\w)_(?![\s_])[^_]+(?<!\s)_(?!\w))')
+def runs(text, kinds=''):
+    out = []
+    for i, part in enumerate(INLINE.split(text)):
+        if not part: continue
+        if i % 2 == 0: out.append((part, kinds))
+        elif part[0] == '`': out.append((part[1:-1], kinds + 'C'))
+        elif part[:2] == '**': out += runs(part[2:-2], kinds + 'B')
+        else: out += runs(part[1:-1], kinds + 'I')
+    return out
+def plain(text):
+    return ''.join(t for t, _ in runs(text))
+def clean(line):
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', '', line.rstrip('\n'))
+"#;
+
 pub async fn export_docx(Json(body): Json<ExportRequest>) -> impl IntoResponse {
     // Use Python to convert markdown → docx via python-docx
     // Script and command block removed
@@ -3210,45 +3231,47 @@ pub async fn export_docx(Json(body): Json<ExportRequest>) -> impl IntoResponse {
     let script = format!(r#"
 from docx import Document
 from docx.shared import Pt
-import re
+{}
 doc = Document()
 doc.add_heading({}, level=0)
+def add(text, style=None):
+    p = doc.add_paragraph(style=style)
+    for part, kinds in runs(text):
+        run = p.add_run(part)
+        run.bold = 'B' in kinds or None
+        run.italic = 'I' in kinds or None
+        if 'C' in kinds: run.font.name = 'Courier New'
+def add_code(lines):
+    run = doc.add_paragraph().add_run('\n'.join(lines))
+    run.font.name = 'Courier New'
+    run.font.size = Pt(9)
 in_code = False
 code_buf = []
 with open({}, encoding='utf-8') as f:
     for line in f:
-        line = line.rstrip('\n')
+        line = clean(line)
         stripped = line.strip()
         if stripped.startswith('```'):
             if in_code:
-                p = doc.add_paragraph('\n'.join(code_buf))
-                for run in p.runs:
-                    run.font.name = 'Courier New'
-                    run.font.size = Pt(9)
+                add_code(code_buf)
                 code_buf = []
-                in_code = False
-            else:
-                in_code = True
+            in_code = not in_code
             continue
         if in_code:
             code_buf.append(line)
             continue
-        if line.startswith('# '): doc.add_heading(line[2:], level=1)
-        elif line.startswith('## '): doc.add_heading(line[3:], level=2)
-        elif line.startswith('### '): doc.add_heading(line[4:], level=3)
+        if line.startswith('# '): doc.add_heading(plain(line[2:]), level=1)
+        elif line.startswith('## '): doc.add_heading(plain(line[3:]), level=2)
+        elif line.startswith('### '): doc.add_heading(plain(line[4:]), level=3)
         elif re.match(r'^[-*]\s+\[[ xX]\]\s', line):
             text = re.sub(r'^[-*]\s+\[[ xX]\]\s+', '', line)
-            doc.add_paragraph(('☑ ' if line.lower().startswith(('- [x]', '* [x]')) else '☐ ') + text)
-        elif line.startswith('- ') or line.startswith('* '): doc.add_paragraph(line[2:], style='List Bullet')
-        elif re.match(r'^\d+\.\s', line): doc.add_paragraph(re.sub(r'^\d+\.\s', '', line), style='List Number')
-        elif stripped == '': pass
-        else: doc.add_paragraph(line)
-if code_buf:
-    p = doc.add_paragraph('\n'.join(code_buf))
-    for run in p.runs:
-        run.font.name = 'Courier New'
+            add(('☑ ' if line.lower().startswith(('- [x]', '* [x]')) else '☐ ') + text)
+        elif line.startswith('- ') or line.startswith('* '): add(line[2:], 'List Bullet')
+        # Numbered lines keep their own number: Word's list style would count on across lists.
+        elif stripped: add(line)
+if code_buf: add_code(code_buf)
 doc.save({})
-"#, python_str_lit(&body.title), python_str_lit(&tmp_md.to_string_lossy()), python_str_lit(&tmp_docx.to_string_lossy()));
+"#, EXPORT_INLINE_PY, python_str_lit(&body.title), python_str_lit(&tmp_md.to_string_lossy()), python_str_lit(&tmp_docx.to_string_lossy()));
 
     let result = crate::runtime::python()
         .arg("-c")
@@ -3284,48 +3307,56 @@ pub async fn export_pdf(Json(body): Json<ExportRequest>) -> impl IntoResponse {
 
     let script = format!(r#"
 from fpdf import FPDF
-import re
+import matplotlib
+{}
+# The built-in PDF fonts only cover Latin-1; matplotlib ships DejaVu.
+fonts = matplotlib.get_data_path() + '/fonts/ttf/'
 pdf = FPDF()
+for style, name in (('', 'Sans'), ('B', 'Sans-Bold'), ('I', 'Sans-Oblique'), ('BI', 'Sans-BoldOblique')):
+    pdf.add_font('Body', style, fonts + 'DejaVu' + name + '.ttf')
+pdf.add_font('Code', '', fonts + 'DejaVuSansMono.ttf')
 pdf.add_page()
 pdf.set_auto_page_break(auto=True, margin=15)
-pdf.set_font('Helvetica', 'B', 18)
-pdf.cell(0, 12, {}, ln=True)
+def block(text, h, font, style, size):
+    pdf.set_font(font, style, size)
+    pdf.multi_cell(0, h, text, align='L', new_x='LMARGIN', new_y='NEXT')
+def add(text):
+    for part, kinds in runs(text):
+        if 'C' in kinds: pdf.set_font('Code', '', 9.5)
+        else: pdf.set_font('Body', ''.join(k for k in 'BI' if k in kinds), 10)
+        pdf.write(5.5, part)
+    pdf.ln(5.5)
+def add_code(lines):
+    block('\n'.join(lines), 4.5, 'Code', '', 9)
+block({}, 9, 'Body', 'B', 18)
 pdf.ln(2)
 in_code = False
 code_buf = []
 with open({}, encoding='utf-8') as f:
     for line in f:
-        line = line.rstrip('\n')
+        line = clean(line)
         stripped = line.strip()
         if stripped.startswith('```'):
             if in_code:
-                pdf.set_font('Courier', '', 9)
-                pdf.multi_cell(0, 4, '\n'.join(code_buf))
+                add_code(code_buf)
                 code_buf = []
-                in_code = False
-            else:
-                in_code = True
+            in_code = not in_code
             continue
         if in_code:
             code_buf.append(line)
             continue
-        if line.startswith('# '): pdf.set_font('Helvetica', 'B', 16); pdf.cell(0, 10, line[2:], ln=True)
-        elif line.startswith('## '): pdf.set_font('Helvetica', 'B', 14); pdf.cell(0, 8, line[3:], ln=True)
-        elif line.startswith('### '): pdf.set_font('Helvetica', 'B', 12); pdf.cell(0, 7, line[4:], ln=True)
+        if line.startswith('# '): block(plain(line[2:]), 8, 'Body', 'B', 16)
+        elif line.startswith('## '): block(plain(line[3:]), 7, 'Body', 'B', 14)
+        elif line.startswith('### '): block(plain(line[4:]), 6, 'Body', 'B', 12)
         elif re.match(r'^[-*]\s+\[[ xX]\]\s', line):
-            mark = 'x' if line.lower().startswith(('- [x]', '* [x]')) else ' '
-            text = re.sub(r'^[-*]\s+\[[ xX]\]\s+', '', line)
-            pdf.set_font('Helvetica', '', 10); pdf.multi_cell(0, 5, '[' + mark + '] ' + text)
-        elif line.startswith('- ') or line.startswith('* '):
-            pdf.set_font('Helvetica', '', 10); pdf.multi_cell(0, 5, '\u2022 ' + line[2:])
-        elif re.match(r'^\d+\.\s', line):
-            pdf.set_font('Helvetica', '', 10); pdf.multi_cell(0, 5, re.sub(r'^(\d+\.)\s', r'\1 ', line))
-        else: pdf.set_font('Helvetica', '', 10); pdf.multi_cell(0, 5, line)
-if code_buf:
-    pdf.set_font('Courier', '', 9)
-    pdf.multi_cell(0, 4, '\n'.join(code_buf))
+            mark = '☑ ' if line.lower().startswith(('- [x]', '* [x]')) else '☐ '
+            add(mark + re.sub(r'^[-*]\s+\[[ xX]\]\s+', '', line))
+        elif line.startswith('- ') or line.startswith('* '): add('\u2022 ' + line[2:])
+        elif stripped: add(line)
+        else: pdf.ln(3)
+if code_buf: add_code(code_buf)
 pdf.output({})
-"#, python_str_lit(&body.title), python_str_lit(&tmp_md.to_string_lossy()), python_str_lit(&tmp_pdf.to_string_lossy()));
+"#, EXPORT_INLINE_PY, python_str_lit(&body.title), python_str_lit(&tmp_md.to_string_lossy()), python_str_lit(&tmp_pdf.to_string_lossy()));
 
     let result = crate::runtime::python()
         .arg("-c")

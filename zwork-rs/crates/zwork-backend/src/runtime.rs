@@ -393,10 +393,17 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "café", "{}", String::from_utf8_lossy(&out.stderr));
 
         // The export embeds the temp-dir path in a Python literal: `C:\Users\...` must survive it.
-        let body = crate::server::ExportRequest { content: "# Résumé\n- one\n".into(), title: "Résumé".into() };
-        let res = crate::server::export_docx(axum::Json(body)).await.into_response();
-        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(v["data"].as_str().is_some_and(|d| d.contains("base64,")), "{v}");
+        // Two paragraphs, a bullet, characters outside Latin-1 (some without a glyph) and a long
+        // unbroken URL each broke the PDF once.
+        let content = format!("# Résumé\n\nIt’s **bold** — *ok* 🎉 日本\n\n- one\n\n```\nlet x = 1;\n```\n\nhttps://example.com/{}\n", "a".repeat(300));
+        let body = || axum::Json(crate::server::ExportRequest { content: content.clone(), title: "Résumé — 1".into() });
+        for (res, magic) in [
+            (crate::server::export_docx(body()).await.into_response(), "UEsDB"), // "PK\x03\x04" in base64
+            (crate::server::export_pdf(body()).await.into_response(), "JVBERi"), // "%PDF"
+        ] {
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(v["data"].as_str().is_some_and(|d| d.contains(&format!("base64,{magic}"))), "{v}");
+        }
     }
 }

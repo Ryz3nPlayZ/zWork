@@ -6,10 +6,9 @@ use serde_json::{json, Value};
 
 use crate::api::Api;
 use crate::app::{api_error_text, AppEvent, Root};
-use crate::model::UiChat;
+use crate::model::{Role, UiChat};
 use crate::runtime::runtime;
 use crate::ui::artifact::{sanitize_file_name, save_to_downloads};
-use crate::ui::chat::chat_to_markdown;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ExportFormat {
@@ -64,10 +63,8 @@ async fn run_export(api: &Api, id: &str, format: ExportFormat) -> Result<String,
     }
     let chat = UiChat::from_json(&saved);
     let title = chat.display_title();
-    let markdown = chat_to_markdown(&chat);
-    // The converter prints the title itself.
-    let content = markdown.strip_prefix(&format!("# {title}\n\n")).unwrap_or(&markdown);
-    if content.trim().is_empty() {
+    let content = conversation_markdown(&chat);
+    if content.is_empty() {
         return Err("There's nothing in that chat to export yet.".into());
     }
     // One line: a line break would break the converter's script.
@@ -81,6 +78,30 @@ async fn run_export(api: &Api, id: &str, format: ExportFormat) -> Result<String,
         .map_err(|e| format!("Couldn't save the {}: {e}", format.label()))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     Ok(format!("Saved {name} to Downloads"))
+}
+
+/// Only what was said: no thinking, tool steps or errors. The converter prints the title.
+fn conversation_markdown(chat: &UiChat) -> String {
+    let mut out = String::new();
+    let mut last = None;
+    for m in &chat.messages {
+        let who = match m.role {
+            Role::User => "You",
+            Role::Assistant => "zWork",
+            Role::System => continue,
+        };
+        let text = m.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if last != Some(who) {
+            out.push_str(&format!("**{who}**\n\n"));
+            last = Some(who);
+        }
+        out.push_str(text);
+        out.push_str("\n\n");
+    }
+    out
 }
 
 /// The converter answers HTTP 200 even when it failed, with `error` instead of
@@ -134,6 +155,20 @@ mod tests {
         assert!(exported_bytes(&answer(b""), ExportFormat::Pdf).is_err());
         assert!(exported_bytes(&json!({ "data": "PK" }), ExportFormat::Word).is_err());
         assert!(exported_bytes(&Value::Null, ExportFormat::Word).is_err());
+    }
+
+    #[test]
+    fn only_the_conversation_is_exported() {
+        let chat = UiChat::from_json(&json!({ "id": "c", "title": "T", "messages": [
+            { "id": "1", "role": "user", "content": "hi" },
+            { "id": "2", "role": "assistant", "content": [
+                { "type": "thinking", "thinking": "SECRET" },
+                { "type": "tool_use", "id": "t", "name": "bash", "input": {} },
+                { "type": "text", "text": "hello" },
+            ] },
+            { "id": "3", "role": "assistant", "content": "more" },
+        ] }));
+        assert_eq!(conversation_markdown(&chat), "**You**\n\nhi\n\n**zWork**\n\nhello\n\nmore\n\n");
     }
 
     #[test]
