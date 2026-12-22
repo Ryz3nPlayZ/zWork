@@ -312,6 +312,32 @@ jobs:
         working-directory: ./cloud-src/api
         run: cargo test
 
+  cloud-auth-check:
+    name: Sign-in server tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: auth_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: bun test
+        working-directory: ./cloud-src/auth
+        env:
+          DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/auth_test
+        run: |
+          bun install --frozen-lockfile
+          bun test
+
   tauri-check:
     name: Tauri app cargo check
     needs: changes
