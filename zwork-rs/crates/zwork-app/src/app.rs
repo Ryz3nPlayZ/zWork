@@ -1510,6 +1510,7 @@ impl Root {
                 if let Some(chat) = self.chats.get_mut(&key) {
                     chat.streaming = false;
                     chat.status = None;
+                    chat.drop_prompts();
                     // The run is over; any waiting-message chips are stale.
                     chat.queued.clear();
                     if let Some(msg) = chat.messages.last_mut() {
@@ -4966,6 +4967,7 @@ impl Root {
         if let Some(chat) = self.chats.get_mut(&key) {
             chat.streaming = false;
             chat.status = None;
+            chat.drop_prompts();
             chat.queued.clear();
             if let Some(m) = chat.messages.last_mut() {
                 if m.role == crate::model::Role::Assistant {
@@ -5012,14 +5014,7 @@ impl Root {
     pub fn resolve_gate(&mut self, approve: bool, cx: &mut Context<Self>) {
         let Some(key) = self.active_chat_id.clone() else { return };
         let Some(chat) = self.chats.get_mut(&key) else { return };
-        let Some(gate) = chat.pending_gate.take() else { return };
-        for m in chat.messages.iter_mut() {
-            for t in m.tools.iter_mut() {
-                if t.pending_gate.as_deref() == Some(gate.gate_id.as_str()) {
-                    t.pending_gate = None;
-                }
-            }
-        }
+        let Some(gate) = chat.take_gate() else { return };
         let chat_id = chat.server_id.clone().unwrap_or_else(|| key.clone());
         let api = self.api.clone();
         let tx = self.tx.clone();

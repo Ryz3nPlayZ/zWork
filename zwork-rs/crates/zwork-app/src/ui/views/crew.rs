@@ -246,7 +246,13 @@ impl Root {
         if let Some(round) = tick.is_multiple_of(POLL_TICKS).then(|| with(State::ask)).flatten() {
             let (api, key, sid) = (self.api.clone(), key.to_string(), sid.to_string());
             runtime().spawn(async move {
-                let chat = api.get_chat(&sid).await.ok();
+                let mut chat = api.get_chat(&sid).await.ok();
+                // A member's reply isn't streamed, so a step waiting for an OK is asked for here.
+                if let Some(chat) = chat.as_mut() {
+                    if let Ok(g) = api.get(&format!("/api/chats/{sid}/gates")).await {
+                        chat["gates"] = g.get("gates").cloned().unwrap_or_default();
+                    }
+                }
                 with(|s| s.answered(round, key, chat));
             });
         }

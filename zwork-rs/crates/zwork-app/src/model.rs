@@ -240,6 +240,7 @@ pub struct PendingGate {
     pub tool: String,
     pub risk: String,
     pub reason: String,
+    pub tool_use_id: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -266,7 +267,8 @@ pub struct UiChat {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub pending_question: Option<PendingQuestion>,
-    pub pending_gate: Option<PendingGate>,
+    /// Steps waiting for Allow / Don't allow, oldest first. The first one is on screen.
+    pub pending_gates: Vec<PendingGate>,
     pub todos: Vec<TodoItem>,
     pub queued: Vec<Value>,
     pub last_user_message: Option<String>,
@@ -295,7 +297,7 @@ impl UiChat {
             error: None,
             notice: None,
             pending_question: None,
-            pending_gate: None,
+            pending_gates: Vec::new(),
             todos: Vec::new(),
             queued: Vec::new(),
             last_user_message: None,
@@ -330,7 +332,11 @@ impl UiChat {
             error: None,
             notice: None,
             pending_question: None,
-            pending_gate: None,
+            pending_gates: v
+                .get("gates")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(PendingGate::from_json).collect())
+                .unwrap_or_default(),
             todos: Vec::new(),
             queued: Vec::new(),
             last_user_message: None,
@@ -543,6 +549,7 @@ impl UiChat {
                     msg.artifact_build = None;
                 }
                 if let Some(tool) = find_tool_mut(msg, &id, &name) {
+                    tool.pending_gate = None;
                     tool.done = true;
                     tool.ok = ok;
                     tool.label = tool_step_label(&tool.name, true);
@@ -560,26 +567,26 @@ impl UiChat {
                         ..Default::default()
                     });
                 }
+                // The step is over (allowed, refused or timed out): its prompt goes.
+                self.pending_gates.retain(|g| id.is_empty() || g.tool_use_id != id);
+                if name.starts_with("ask_") {
+                    self.pending_question = None;
+                }
             }
             "permission" => {
-                let blocked = ev.get("blocked").and_then(Value::as_bool).unwrap_or(false);
-                let tool = s(ev, "tool");
-                let risk = s(ev, "risk");
-                let reason = s(ev, "reason");
-                let gate_id = s(ev, "gate_id");
-                let tool_use_id = s(ev, "tool_use_id");
+                // `blocked` means "this step waits"; with a gate id the user decides.
+                let gate = PendingGate::from_json(ev);
                 let msg = self.ensure_assistant();
-                if let Some(t) = find_tool_mut(msg, &tool_use_id, &tool) {
-                    t.risk = Some(risk.clone());
-                    t.reason = Some(reason.clone());
-                    if !blocked && !gate_id.is_empty() {
-                        t.pending_gate = Some(gate_id.clone());
-                    }
+                if let Some(t) = find_tool_mut(msg, &gate.tool_use_id, &gate.tool) {
+                    t.risk = Some(gate.risk.clone());
+                    t.reason = Some(gate.reason.clone());
+                    t.pending_gate = (!gate.gate_id.is_empty()).then(|| gate.gate_id.clone());
                 }
-                if blocked {
-                    self.error = Some(format!("{reason}"));
-                } else if !gate_id.is_empty() {
-                    self.pending_gate = Some(PendingGate { gate_id, tool, risk, reason });
+                if !gate.gate_id.is_empty() {
+                    self.pending_gates.retain(|g| g.gate_id != gate.gate_id);
+                    self.pending_gates.push(gate);
+                } else if ev.get("blocked").and_then(Value::as_bool) == Some(true) {
+                    self.error = Some(gate.reason);
                 }
             }
             "permission_recovery" => {
@@ -785,6 +792,7 @@ impl UiChat {
                 let text = s(ev, "text");
                 self.error = Some(if text.is_empty() { "Something went wrong.".into() } else { text.clone() });
                 self.streaming = false;
+                self.drop_prompts();
                 self.status = None;
                 if let Some(msg) = self.messages.last_mut() {
                     if msg.role == Role::Assistant {
@@ -804,6 +812,7 @@ impl UiChat {
             }
             "done" | "end" => {
                 self.streaming = false;
+                self.drop_prompts();
                 self.status = None;
                 if let Some(msg) = self.messages.last_mut() {
                     if msg.role == Role::Assistant {
@@ -817,6 +826,26 @@ impl UiChat {
             "heartbeat" | "run_state" | "chat" => {}
             _ => {}
         }
+    }
+
+    /// Takes the prompt on screen away and returns it, so the answer can be sent.
+    pub fn take_gate(&mut self) -> Option<PendingGate> {
+        if self.pending_gates.is_empty() {
+            return None;
+        }
+        let gate = self.pending_gates.remove(0);
+        for t in self.messages.iter_mut().flat_map(|m| m.tools.iter_mut()) {
+            if t.pending_gate.as_deref() == Some(gate.gate_id.as_str()) {
+                t.pending_gate = None;
+            }
+        }
+        Some(gate)
+    }
+
+    /// The run is over: nothing waits for the user any more.
+    pub fn drop_prompts(&mut self) {
+        while self.take_gate().is_some() {}
+        self.pending_question = None;
     }
 
     fn purge_empty_assistant(&mut self) {
@@ -857,6 +886,18 @@ fn tool_step_label(name: &str, done: bool) -> String {
         "create_artifact" => if done { "Created artifact" } else { "Creating artifact" }.to_string(),
         "show_card" => if done { "Showed a card" } else { "Showing a card" }.to_string(),
         _ => name.to_string(),
+    }
+}
+
+impl PendingGate {
+    fn from_json(v: &Value) -> Self {
+        PendingGate {
+            gate_id: s(v, "gate_id"),
+            tool: s(v, "tool"),
+            risk: s(v, "risk"),
+            reason: s(v, "reason"),
+            tool_use_id: s(v, "tool_use_id"),
+        }
     }
 }
 
@@ -1063,6 +1104,46 @@ mod tests {
         assert_eq!((u, id.as_str(), text.as_str()), (2, "id_b", "b"));
         assert_eq!(c.messages.len(), 3);
         assert_eq!(c.messages.last().unwrap().role, Role::User);
+    }
+
+    /// The event exactly as the backend sends it (harness_turn.rs, permission_gate).
+    fn gate_event(gate: &str, step: &str) -> Value {
+        json!({"type":"permission","tool":"bash","reason":"Deletes files","blocked":true,"gate_id":gate,"tool_use_id":step})
+    }
+
+    #[test]
+    fn a_step_that_needs_an_ok_asks_instead_of_failing() {
+        let mut c = UiChat::new_temp("tmp_1".into(), "T".into(), "m".into());
+        c.push_user_message("clean up");
+        c.push_assistant_placeholder();
+        for id in ["t1", "t2"] {
+            c.apply_event(&json!({"type":"tool_use","id":id,"name":"bash","input":{"command":"rm x"}}));
+        }
+        c.apply_event(&gate_event("g1", "t1"));
+        c.apply_event(&gate_event("g2", "t2"));
+        assert_eq!(c.error, None);
+        assert_eq!(c.pending_gates[0].reason, "Deletes files");
+        assert_eq!(c.last_assistant().unwrap().tools[0].pending_gate.as_deref(), Some("g1"));
+        // A replayed event doesn't ask twice; answering the first shows the second.
+        c.apply_event(&gate_event("g2", "t2"));
+        assert_eq!(c.take_gate().unwrap().gate_id, "g1");
+        assert_eq!(c.last_assistant().unwrap().tools[0].pending_gate, None);
+        assert_eq!(c.pending_gates.len(), 1);
+        // Timed out without an answer: the prompt goes away by itself.
+        c.apply_event(&json!({"type":"tool_result","tool":"bash","ok":false,"message":"no","tool_use_id":"t2"}));
+        assert!(c.take_gate().is_none());
+        // No gate to answer: only then is it an error.
+        c.apply_event(&json!({"type":"permission","tool":"bash","reason":"Not allowed","blocked":true}));
+        assert_eq!(c.error.as_deref(), Some("Not allowed"));
+    }
+
+    #[test]
+    fn prompts_go_when_the_run_ends_and_come_with_a_polled_group_chat() {
+        let mut c = UiChat::from_json(&json!({"id":"c1","messages":[],"gates":[{"gate_id":"g","tool":"bash","reason":"r","tool_use_id":"t"}]}));
+        assert_eq!(c.pending_gates[0].gate_id, "g");
+        c.apply_event(&json!({"type":"ask_question","question_id":"q","question":"Which one?","options":["A"]}));
+        c.apply_event(&json!({"type":"done"}));
+        assert!(c.pending_gates.is_empty() && c.pending_question.is_none());
     }
 
     #[test]

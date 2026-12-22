@@ -1380,7 +1380,7 @@ impl Root {
         let bottom_pad = 204.0
             + todo_pad
             + if chat.error.is_some() { 56.0 } else { 0.0 }
-            + if chat.pending_gate.is_some() { 220.0 } else { 0.0 }
+            + if !chat.pending_gates.is_empty() { 220.0 } else { 0.0 }
             + if chat.pending_question.is_some() { 190.0 } else { 0.0 };
 
         // Artifact side panel (only when it belongs to this chat).
@@ -1582,7 +1582,7 @@ impl Root {
 
         // The composer slot morphs into the inline question / permission card (same 700px footprint),
         // matching upstream where the card replaces the composer body instead of stacking above it.
-        if let Some(gate) = &chat.pending_gate {
+        if let Some(gate) = chat.pending_gates.first() {
             bottom_col = bottom_col.child(self.render_permission_card(chat_key, gate, cx));
         } else if let Some(q) = &chat.pending_question {
             bottom_col = bottom_col.child(self.render_question_card(chat_key, q, cx));
