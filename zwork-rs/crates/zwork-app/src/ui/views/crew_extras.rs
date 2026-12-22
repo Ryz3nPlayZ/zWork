@@ -698,7 +698,7 @@ impl Root {
                         )
                         .child(div().text_size(px(12.)).text_color(p.ink_soft).child(format!("Works best: {}", t.when)))
                 });
-                line = line.child(card);
+                line = line.child(div().flex().flex_1().min_w(px(0.)).child(card));
             }
             // The last row keeps the same card width.
             for _ in row.len()..per_row {

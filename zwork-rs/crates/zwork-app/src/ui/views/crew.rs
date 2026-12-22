@@ -73,6 +73,8 @@ pub(super) fn hex_color(hex: &str) -> Option<Rgba> {
 }
 
 pub(super) fn initials(name: &str) -> String {
+    // "Ada (Lee's crew)" is Ada.
+    let name = name.split(" (").next().unwrap_or(name);
     name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
 }
 
@@ -738,7 +740,9 @@ impl Root {
             col = col.children(self.render_ready_made(window, cx));
         }
 
-        self.page_shell_full("crew_scroll", "Crew", "Named helpers for the jobs you ask zWork to do repeatedly.", actions, None, col.into_any_element())
+        // A form opens at the top of the page, however far down the button was.
+        let scroll = if busy_form { "crew_form_scroll" } else { "crew_scroll" };
+        self.page_shell_full(scroll, "Crew", "Named helpers for the jobs you ask zWork to do repeatedly.", actions, None, col.into_any_element())
     }
 }
 

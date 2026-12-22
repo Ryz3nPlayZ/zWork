@@ -7,7 +7,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use chrono::{DateTime, Datelike, Days, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{Datelike, Days, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use gpui_kit::component::tooltip::Tooltip;
 
 use super::*;
@@ -63,10 +63,6 @@ fn wall_ms<Z: TimeZone>(tz: &Z, t: NaiveDateTime) -> i64 {
 
 fn midnight_ms<Z: TimeZone>(tz: &Z, day: NaiveDate) -> i64 {
     wall_ms(tz, day.and_time(NaiveTime::MIN))
-}
-
-fn date_of<Z: TimeZone>(tz: &Z, ms: i64) -> NaiveDate {
-    tz.from_utc_datetime(&DateTime::from_timestamp_millis(ms).unwrap_or_default().naive_utc()).date_naive()
 }
 
 /// A field like "09:30" on `day`.
