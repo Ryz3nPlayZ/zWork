@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 pub const DEFAULT_PORT: u16 = 8787;
 pub const HOST: &str = "127.0.0.1";
@@ -37,7 +37,8 @@ pub enum Health {
 
 enum Cmd {
     Restart,
-    Shutdown,
+    /// The sender is dropped once the backend has stopped.
+    Shutdown(#[allow(dead_code)] oneshot::Sender<()>),
 }
 
 pub struct BackendPaths {
@@ -163,13 +164,15 @@ impl Backend {
         }
     }
 
-    /// Saves live replies, kills the backend tree and stops respawns.
+    /// Saves live replies, kills the backend tree, stops respawns and waits
+    /// (at most 4 seconds) until that is done.
     pub async fn shutdown(&self) {
         self.inner.quitting.store(true, Ordering::Relaxed);
-        save_live_replies(&self.base_url(), &self.inner.token).await;
+        let (done, stopped) = oneshot::channel();
         if let Some(tx) = self.inner.cmd_tx.lock().await.as_ref() {
-            let _ = tx.send(Cmd::Shutdown);
+            let _ = tx.send(Cmd::Shutdown(done));
         }
+        let _ = tokio::time::timeout(Duration::from_secs(4), stopped).await;
     }
 }
 
@@ -200,25 +203,23 @@ async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
 
         enum Exit {
             Exited(std::io::Result<std::process::ExitStatus>),
-            Cmd(Cmd),
+            Cmd(Option<Cmd>),
         }
         let exit = tokio::select! {
             status = child.wait() => Exit::Exited(status),
-            cmd = rx.recv() => match cmd {
-                Some(c) => Exit::Cmd(c),
-                None => Exit::Cmd(Cmd::Shutdown),
-            },
+            cmd = rx.recv() => Exit::Cmd(cmd),
         };
         backend.inner.pid.store(0, Ordering::Relaxed);
 
         match exit {
-            Exit::Cmd(Cmd::Shutdown) => {
+            Exit::Cmd(done @ (Some(Cmd::Shutdown(_)) | None)) => {
                 save_live_replies(&backend.base_url(), &backend.token()).await;
                 kill_tree(&mut child).await;
                 let _ = backend.inner.quitting.swap(true, Ordering::Relaxed);
+                drop(done);
                 break;
             }
-            Exit::Cmd(Cmd::Restart) => {
+            Exit::Cmd(Some(Cmd::Restart)) => {
                 kill_tree(&mut child).await;
                 log_line(&backend, "backend restart requested");
                 quick_crashes = 0;
@@ -315,7 +316,7 @@ async fn sleep_or_cmd(rx: &mut mpsc::UnboundedReceiver<Cmd>, delay: Duration) ->
     tokio::select! {
         _ = tokio::time::sleep_until(deadline) => true,
         cmd = rx.recv() => match cmd {
-            Some(Cmd::Shutdown) | None => false,
+            Some(Cmd::Shutdown(_)) | None => false,
             Some(Cmd::Restart) => true,
         }
     }

@@ -729,11 +729,11 @@ impl Root {
         let focus_handle = cx.focus_handle();
         let palette = Palette::light();
         let quit_backend = backend.clone();
+        // Blocks on purpose: GPUI gives the returned future 200 ms, too short to
+        // save replies and stop the backend, which would then outlive the app.
         let quit_sub = cx.on_app_quit(move |_this, _cx| {
-            let backend = quit_backend.clone();
-            async move {
-                backend.shutdown().await;
-            }
+            runtime().block_on(quit_backend.shutdown());
+            async {}
         });
 
         // Composer Enter submits; Shift+Enter inserts a newline (handled by the textarea).
