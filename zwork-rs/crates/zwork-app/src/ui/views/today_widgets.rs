@@ -97,10 +97,7 @@ impl Root {
             }
             let prompt = format!("Change my \"{title}\" widget (id {id}): ");
             actions = actions.child(vbtn(format!("widget_change_{id}"), Some(IconName::SquarePen), "Change", VBtn::Ghost, false, &p, cx, move |this, window, cx| {
-                let prompt = prompt.clone();
-                this.composer.update(cx, |state, cx| state.set_value(prompt, window, cx));
-                this.new_chat(cx);
-                this.open_view(View::Chat, window, cx);
+                this.ask_in_new_chat(&prompt, window, cx);
             }));
             let rid = id.clone();
             actions = actions.children(confirm_action_button(format!("widget_remove_{id}"), format!("widget_remove:{id}"), "Remove", "Yes, remove", &p, cx, move |this, _w, cx| {

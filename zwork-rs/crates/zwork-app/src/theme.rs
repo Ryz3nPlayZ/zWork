@@ -2,7 +2,9 @@
 
 use gpui_kit::{rgb, Rgba};
 
-#[derive(Clone, Copy, Debug)]
+use crate::appearance;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub paper: Rgba,
     pub paper_soft: Rgba,
@@ -115,24 +117,16 @@ impl Palette {
     }
 
     fn status_text(&self, c: Rgba, toward_ink: f32) -> Rgba {
-        if self.is_dark { c } else { c.blend(self.ink.opacity(toward_ink)) }
+        let c = if self.is_dark { c } else { c.blend(self.ink.opacity(toward_ink)) };
+        appearance::readable(self.paper_raised, c, appearance::TEXT)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::contrast;
     use core::prelude::v1::test;
-
-    fn luminance(c: Rgba) -> f32 {
-        let f = |x: f32| if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
-        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
-    }
-
-    fn contrast(a: Rgba, b: Rgba) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     #[test]
     fn gain_and_loss_text_is_readable_on_cards() {

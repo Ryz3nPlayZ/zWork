@@ -637,6 +637,8 @@ pub struct Root {
     /// Full-screen profile picture crop editor state (set after choosing an image).
     pub avatar_crop: Option<AvatarCropState>,
     pub avatar_zoom_slider: Entity<SliderState>,
+    pub wallpaper: crate::wallpaper::State,
+    pub own_color_pickers: Option<crate::ui::settings::appearance::Pickers>,
 
     pub toast: Option<(String, Instant)>,
 }
@@ -806,6 +808,12 @@ impl Root {
             _events_task: None,
             _tick_task: None,
             _subs: vec![
+                // The computer switched between light and dark while zWork is open.
+                cx.observe_window_appearance(window, |this, _w, cx| {
+                    if this.prefs.theme == "system" {
+                        this.apply_theme(cx);
+                    }
+                }),
                 quit_notes,
                 close_notes,
                 focus_lost_sub,
@@ -1034,6 +1042,8 @@ impl Root {
             cloud_sync_error: None,
             avatar_crop: None,
             avatar_zoom_slider,
+            wallpaper: Default::default(),
+            own_color_pickers: None,
             toast: None,
         };
         root.apply_theme(cx);
@@ -1191,7 +1201,7 @@ impl Root {
             if let Ok(v) = api.get("/api/crew").await {
                 let _ = tx.send(AppEvent::CrewLoaded(v)).await;
             }
-            crate::ui::views::crew_extras::load_rooms(&api).await;
+            crate::ui::views::group::load_rooms(&api).await;
             if let Ok(v) = api.commands().await {
                 let _ = tx.send(AppEvent::CommandsLoaded(Ok(v))).await;
             }
@@ -1685,6 +1695,7 @@ impl Root {
                 self.handle_event(AppEvent::ChatLoadFailed { key, error }, cx);
             }
             AppEvent::ChatLoaded { key, chat } => {
+                crate::ui::views::group::note_live(&key, &chat);
                 let mut ui = UiChat::from_json(&chat);
                 let old = self.chats.get(&key);
                 ui.last_send = old.and_then(|c| c.last_send.clone());
@@ -2278,9 +2289,11 @@ impl Root {
         let dark = match self.prefs.theme.as_str() {
             "dark" => true,
             "light" => false,
-            _ => self.prefs.theme == "system" && system_prefers_dark(),
+            _ => self.prefs.theme == "system" && system_prefers_dark(cx),
         };
-        self.palette = if dark { Palette::dark() } else { Palette::light() };
+        self.palette = crate::appearance::palette(&self.prefs.scheme, &self.prefs.own_colors, dark);
+        self.wallpaper.base = Some(self.palette);
+        let dark = self.palette.is_dark;
         // Static previews are rendered per theme (see `render_preview_png`);
         // drop the old theme's screenshots so inline cards + the panel request
         // fresh ones. Live WebView2 artifacts update in place.
@@ -2292,6 +2305,7 @@ impl Root {
         theme.mono_font_family = "Consolas".into();
         theme.font_size = px(14.);
         theme.mono_font_size = px(12.5);
+        crate::ui::settings::appearance::paint_kit(theme, &self.palette);
         cx.notify();
     }
 
@@ -2479,15 +2493,13 @@ impl Root {
         cx.notify();
     }
 
-    /// Keyboard handling while the slash menu is open. Runs in the capture
-    /// phase around the composer so arrows/Enter/Tab/Esc don't reach the
-    /// textarea. Returns true when the key was consumed.
-    pub fn slash_handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Keyboard handling while the slash menu is open (see `composer_menu_keys`,
+    /// which keeps arrows/Enter/Tab/Esc from the textarea). Returns true when the key was consumed.
+    pub fn slash_handle_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.slash_open {
             return false;
         }
-        let key = ev.keystroke.key.to_string();
-        match key.as_str() {
+        match key {
             "down" => {
                 if !self.slash_matches.is_empty() {
                     self.slash_index = (self.slash_index + 1).min(self.slash_matches.len() - 1);
@@ -5924,9 +5936,10 @@ pub fn api_error_text(e: &ApiError) -> String {
     }
 }
 
-fn system_prefers_dark() -> bool {
+fn system_prefers_dark(cx: &App) -> bool {
     #[cfg(target_os = "windows")]
     {
+        let _ = cx;
         // AppsUseLightTheme = 0 means dark.
         if let Ok(out) = std::process::Command::new("reg")
             .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
@@ -5942,7 +5955,7 @@ fn system_prefers_dark() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
     }
 }
 

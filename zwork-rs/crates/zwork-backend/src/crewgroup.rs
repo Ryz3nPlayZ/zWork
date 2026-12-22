@@ -433,6 +433,15 @@ pub fn note_stop(chat_id: &str) {
     }
 }
 
+/// Forget the messages still waiting for an answer. Counts as a stop, so a reply that ends right
+/// now hands nothing over either.
+pub fn drop_waiting(chat_id: &str) {
+    if let Some(st) = lock().get_mut(chat_id) {
+        st.stops += 1;
+        st.queue.clear();
+    }
+}
+
 fn stop_count(chat_id: &str) -> u64 {
     lock().get(chat_id).map_or(0, |s| s.stops)
 }
@@ -804,6 +813,12 @@ mod tests {
         assert_eq!(stop_count("c-stop"), 0);
         note_stop("c-stop");
         assert_eq!(stop_count("c-stop"), 1);
+        // Stopping the whole group also drops the messages still waiting.
+        lock().entry("c-stop".into()).or_default().push_user(job("u2", "second", 0));
+        assert!(busy("c-stop"));
+        drop_waiting("c-stop");
+        assert!(!busy("c-stop"));
+        assert_eq!(stop_count("c-stop"), 2);
         forget("c-stop");
         assert!(lock().get("c-stop").is_none());
     }
