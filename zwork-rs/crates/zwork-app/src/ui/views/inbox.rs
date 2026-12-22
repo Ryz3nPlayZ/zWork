@@ -10,7 +10,7 @@ use crate::app::{AppEvent, Root};
 use crate::model::s;
 use crate::ui::widgets::{self, BtnKind};
 
-const OK_PREFIX: &str = "Needs your OK: ";
+pub(super) const OK_PREFIX: &str = "Needs your OK: ";
 
 thread_local! {
     /// Messages being approved now, and ones whose job was started again.
@@ -249,6 +249,17 @@ impl Root {
         });
     }
 
+    /// Where a message came from: its task, a chat, or zWork itself.
+    pub(super) fn inbox_source(&self, item: &Value) -> String {
+        let task_id = s(item, "task_id");
+        let tasks = self.schedules.get("tasks").and_then(Value::as_array);
+        tasks
+            .and_then(|a| a.iter().find(|t| !task_id.is_empty() && s(t, "id") == task_id))
+            .map(|t| s(t, "title"))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| if s(item, "chat_id").is_empty() { "From zWork".into() } else { "From a conversation".into() })
+    }
+
     fn inbox_row(&self, item: &Value, last: bool, cx: &mut Context<Root>) -> AnyElement {
         let p = self.palette;
         let id = s(item, "id");
@@ -264,22 +275,7 @@ impl Root {
         let read = item.get("read").and_then(Value::as_bool).unwrap_or(false);
         let created = item.get("created_at").and_then(Value::as_i64).unwrap_or(0);
         let done = item.get("done_at").map(|v| !v.is_null()).unwrap_or(false);
-        let task_id = s(item, "task_id");
-        let chat_id = s(item, "chat_id");
-        let source = self
-            .schedules
-            .get("tasks")
-            .and_then(Value::as_array)
-            .and_then(|a| a.iter().find(|t| !task_id.is_empty() && s(t, "id") == task_id))
-            .map(|t| s(t, "title"))
-            .filter(|t| !t.is_empty());
-        let base_source = source.unwrap_or_else(|| {
-            if !chat_id.is_empty() {
-                "From a conversation".into()
-            } else {
-                "From zWork".into()
-            }
-        });
+        let base_source = self.inbox_source(item);
         let exp_key = format!("inbox_{id}");
         let expanded = ui_expanded(&exp_key);
         let unread = !read && !done;

@@ -1,8 +1,8 @@
-//! The week calendar on Scheduled and Home. Mirrors the React
+//! The week calendar on Scheduled. Mirrors the React
 //! `components/scheduled/week.ts` (what goes on which day) and `WeekView.tsx`.
 //!
 //! Read-only: when each scheduled task runs, plus the events saved in zWork
-//! (and, on Home, Google's). Two things at the same time sit one above the
+//! and Google's. Two things at the same time sit one above the
 //! other, so nothing is ever covered.
 
 use std::sync::{LazyLock, Mutex};
@@ -61,7 +61,7 @@ fn wall_ms<Z: TimeZone>(tz: &Z, t: NaiveDateTime) -> i64 {
     }
 }
 
-fn midnight_ms<Z: TimeZone>(tz: &Z, day: NaiveDate) -> i64 {
+pub(super) fn midnight_ms<Z: TimeZone>(tz: &Z, day: NaiveDate) -> i64 {
     wall_ms(tz, day.and_time(NaiveTime::MIN))
 }
 
@@ -145,7 +145,7 @@ fn by_email(t: &Value) -> bool {
     s(t, "trigger_type") == "email"
 }
 
-fn on_the_clock(t: &Value) -> bool {
+pub(super) fn on_the_clock(t: &Value) -> bool {
     enabled(t) && !by_email(t)
 }
 
@@ -294,6 +294,8 @@ impl Root {
     /// Loads the events, and keeps them, the tasks and "Now" current until Home or Scheduled is left.
     pub(crate) fn week_open(&mut self, cx: &mut Context<Self>) {
         self.week_fetch(cx);
+        // Google's meetings come with Home's data.
+        self.today_fetch();
         if with(|s| std::mem::replace(&mut s.polling, true)) {
             return;
         }
@@ -304,6 +306,7 @@ impl Root {
                     let open = matches!(root.view, View::Today | View::Scheduled);
                     if open {
                         root.week_fetch(cx);
+                        root.today_fetch();
                         // Quietly: being offline for a minute isn't worth a message each time.
                         let (api, tx) = (root.api.clone(), root.tx.clone());
                         runtime().spawn(async move {
@@ -337,21 +340,7 @@ impl Root {
         })
     }
 
-    /// The "This week" part of Home.
-    pub(super) fn render_home_week(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .w_full()
-            .pt(px(8.))
-            .child(section_heading(&self.palette, "This week", None, None))
-            .child(self.render_week(true, 1180., window, cx))
-            .into_any_element()
-    }
-
-    /// `home`: also Google's meetings, a "Plan my week" button, and an empty week still shows.
-    pub(super) fn render_week(&self, home: bool, page_max: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_week(&self, page_max: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
         let (saved, failed, offset) = with(|s| (s.events.clone(), s.failed, s.offset));
@@ -359,9 +348,8 @@ impl Root {
             return div().py(px(24.)).text_size(px(13.)).text_color(p.ink_muted).child("Loading your week…").into_any_element();
         }
         let mut events = saved.unwrap_or_default();
-        if home {
-            events.extend(google_events(&self.today));
-        } else if !failed && events.is_empty() && !tasks.iter().any(on_the_clock) {
+        events.extend(google_events(&self.today));
+        if !failed && events.is_empty() && !tasks.iter().any(on_the_clock) {
             return self.empty_state(
                 IconName::CalendarDays,
                 "Nothing on your calendar yet",
@@ -378,7 +366,7 @@ impl Root {
         let week = add_days(start_of_week(today), 7 * offset);
         let days = week_items(&Local, &tasks, &events, week, now.timestamp_millis());
         let mut notes = notes(&tasks);
-        if home && days.iter().all(Vec::is_empty) {
+        if days.iter().all(Vec::is_empty) {
             notes.push(if offset == 0 { "Nothing planned this week yet." } else { "Nothing planned that week yet." }.into());
         }
 
@@ -389,13 +377,11 @@ impl Root {
             }
         };
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(6.));
-        if home {
-            let this_week = start_of_week(today);
-            let prompt = plan_prompt(&week_items(&Local, &tasks, &events, this_week, now.timestamp_millis()), this_week);
-            buttons = buttons.child(vbtn("week_plan", Some(IconName::CalendarRange), "Plan my week", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
-                this.ask_in_new_chat(&prompt, window, cx);
-            }));
-        }
+        let this_week = start_of_week(today);
+        let prompt = plan_prompt(&week_items(&Local, &tasks, &events, this_week, now.timestamp_millis()), this_week);
+        buttons = buttons.child(vbtn("week_plan", Some(IconName::CalendarRange), "Plan my week", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
+            this.ask_in_new_chat(&prompt, window, cx);
+        }));
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -425,7 +411,7 @@ impl Root {
                 if upcoming == Some(j) {
                     list = list.child(now_line(&p));
                 }
-                list = list.child(self.week_item(item, home, format!("{day}_{j}"), cx));
+                list = list.child(self.week_item(item, format!("{day}_{j}"), cx));
             }
             if upcoming == Some(items.len()) && !items.is_empty() {
                 list = list.child(now_line(&p));
@@ -438,7 +424,7 @@ impl Root {
                 .child(day_label(&p, day, is_today, wide))
                 .child(list);
             grid = grid.child(if wide {
-                col.flex_col().flex_1().px(px(6.)).pt(px(10.)).pb(px(8.)).gap(px(8.)).min_h(px(if home { 132. } else { 220. })).when(i > 0, |d| d.border_l_1())
+                col.flex_col().flex_1().px(px(6.)).pt(px(10.)).pb(px(8.)).gap(px(8.)).min_h(px(220.)).when(i > 0, |d| d.border_l_1())
             } else {
                 col.w_full().gap(px(12.)).px(px(12.)).py(px(10.)).when(i > 0, |d| d.border_t_1())
             });
@@ -458,8 +444,8 @@ impl Root {
             .into_any_element()
     }
 
-    /// Meetings blue, jobs terracotta. A task opens for editing, or from Home leads to Scheduled.
-    fn week_item(&self, item: &Item, home: bool, key: String, cx: &mut Context<Self>) -> AnyElement {
+    /// Meetings blue, jobs terracotta. A task opens for editing.
+    fn week_item(&self, item: &Item, key: String, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let time = match (&item.kind, item.at) {
             (Kind::Repeat(t), _) => schedule_summary(t),
@@ -509,12 +495,7 @@ impl Root {
             .hover(move |s| s.bg(color.opacity(0.16)))
             .active(|s| s.opacity(0.94))
             .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                if home {
-                    clear_hover_state();
-                    this.open_view(View::Scheduled, window, cx);
-                } else {
-                    this.open_schedule_form(Some(&task), window, cx);
-                }
+                this.open_schedule_form(Some(&task), window, cx);
             }))
             .into_any_element()
     }
