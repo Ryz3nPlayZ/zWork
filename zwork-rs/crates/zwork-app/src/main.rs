@@ -51,6 +51,20 @@ fn load_fonts(cx: &mut App) {
     theme.mono_font_size = px(12.5);
 }
 
+/// `KeyBinding::new` panics on a key it can't read, so a typo here stops the
+/// app from opening at all (the test below reads every one).
+fn key_bindings() -> [KeyBinding; 7] {
+    [
+        KeyBinding::new("ctrl-n", ActionNewChat, None),
+        KeyBinding::new("ctrl-b", ActionToggleSidebar, None),
+        KeyBinding::new("ctrl-shift-b", ActionToggleSidebar, None),
+        KeyBinding::new("ctrl-l", ActionFocusComposer, None),
+        KeyBinding::new("ctrl-,", ActionOpenSettings, None),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, ActionSearch, None),
+        KeyBinding::new("ctrl-q", ActionQuit, None),
+    ]
+}
+
 fn main() {
     gpui_kit::application()
         .with_assets(assets::AppAssets)
@@ -58,15 +72,7 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
             load_fonts(cx);
-            cx.bind_keys([
-                KeyBinding::new("ctrl-n", ActionNewChat, None),
-                KeyBinding::new("ctrl-b", ActionToggleSidebar, None),
-                KeyBinding::new("ctrl-shift-b", ActionToggleSidebar, None),
-                KeyBinding::new("ctrl-l", ActionFocusComposer, None),
-                KeyBinding::new("ctrl-comma", ActionOpenSettings, None),
-                KeyBinding::new("secondary-k", ActionSearch, None),
-                KeyBinding::new("ctrl-q", ActionQuit, None),
-            ]);
+            cx.bind_keys(key_bindings());
             let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -78,13 +84,31 @@ fn main() {
                 }),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let window = gpui_kit::open_window(options, cx, |window, cx| {
                 let root = cx.new(|cx| Root::new(window, cx));
                 let handle = root.read(cx).focus_handle.clone();
                 window.focus(&handle, cx);
                 root
+            });
+            // Without a window there is nothing to close, so the app would sit
+            // in the background unseen. Say why and stop.
+            cx.spawn(async move |cx| {
+                if let Err(e) = window.await {
+                    eprintln!("zWork could not open its window: {e:#}");
+                    cx.update(|cx| cx.quit());
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_shortcut_can_be_read() {
+        let keys = super::key_bindings();
+        // Named keys like "comma" parse but never match a real key press.
+        assert!(keys.iter().all(|k| k.keystrokes().iter().all(|s| s.key().chars().count() == 1)));
+    }
 }

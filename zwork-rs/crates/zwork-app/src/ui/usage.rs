@@ -202,7 +202,7 @@ fn notice_card(
         .text_size(px(13.))
         .text_color(p.ink_muted)
         .child(widgets::icon(icon, p.ink_muted, 16.))
-        .child(div().flex_1().min_w(px(0.)).child(text));
+        .child(div().flex_1().min_w(px(200.)).child(text));
     if let Some((label, kind, action)) = action {
         card = card.child(widgets::button(
             "usage_notice_action",

@@ -136,6 +136,16 @@ pub(crate) fn totals(holdings: &[Value], quotes: &HashMap<String, Value>) -> Tot
     t
 }
 
+/// Every holding has a price, so its totals mean something.
+pub(crate) fn all_priced(holdings: &[Value], quotes: &HashMap<String, Value>) -> bool {
+    holdings.iter().all(|h| quotes.get(&s(h, "symbol")).is_some_and(|q| num(q, "price").is_some()))
+}
+
+/// "Tue, Dec 22" from "2026-12-22" (left as it is when it isn't a date).
+pub(crate) fn short_date(d: &str) -> String {
+    chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_or_else(|_| d.to_string(), |x| x.format("%a, %b %-d").to_string())
+}
+
 /// Biggest gainers or losers, top 8, one row per company (share classes merged).
 pub(crate) fn movers(rows: &[Value], up: bool) -> Vec<Value> {
     let mut v: Vec<&Value> =
@@ -220,6 +230,8 @@ struct State {
     range: &'static str,
     quarterly: bool,
     sort: Sort,
+    /// The page is too narrow for every table column.
+    narrow: bool,
     practice: bool,
     buy: bool,
     limit_order: bool,
@@ -244,6 +256,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         range: "1d",
         quarterly: false,
         sort: Sort::Cap,
+        narrow: false,
         practice: false,
         buy: true,
         limit_order: false,
@@ -499,6 +512,8 @@ impl Root {
         let p = self.palette;
         let search = field("search", "Search a company or ticker", window, cx);
         let q = search.read(cx).value().trim().to_string();
+        let narrow = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 } < 850.0;
+        with(|s| s.narrow = narrow);
         if read(|s| s.search_q != q) {
             with(|s| s.search_q = q.clone());
         }
@@ -602,7 +617,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .min_w(px(140.))
+                    .min_w(px(130.))
                     .flex_1()
                     .px(px(14.))
                     .py(px(10.))
@@ -724,6 +739,7 @@ impl Root {
 
     fn earnings_rows(&self, rows: &[Value], key: &str, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
+        let narrow = read(|s| s.narrow);
         let mut c = card(&p);
         for (i, r) in rows.iter().enumerate() {
             let sym = s(r, "symbol");
@@ -735,11 +751,11 @@ impl Root {
             };
             c = c.child(
                 click_row(format!("fin_{key}_{i}"), i > 0, &p, cx, move |this, w, cx| this.finance_open_symbol(sym2.clone(), w, cx))
-                    .child(cell(s(r, "date"), 90., false, p.ink_muted))
+                    .child(cell(short_date(&s(r, "date")), 90., false, p.ink_muted))
                     .child(cell(sym, 70., false, p.ink).font_weight(FontWeight::MEDIUM))
                     .child(grow(s(r, "name"), p.ink_soft))
                     .child(cell(time, 120., true, p.ink_muted))
-                    .child(cell(format!("Est. {}", fmt_price(num(r, "estimate"))), 100., true, p.ink_muted))
+                    .children((!narrow).then(|| cell(format!("Est. {}", fmt_price(num(r, "estimate"))), 100., true, p.ink_muted)))
                     .child(cell(fmt_big(num(r, "marketCap"), "$"), 80., true, p.ink_muted)),
             );
         }
@@ -769,7 +785,7 @@ impl Root {
                             let _ = crate::cloud_auth::open_url(&url);
                         })
                         .child(grow(s(n, "title"), p.ink))
-                        .child(cell(meta, 160., true, p.ink_muted)),
+                        .child(div().flex_none().text_size(px(12.5)).text_color(p.ink_muted).whitespace_nowrap().child(meta)),
                     );
                 }
                 c.into_any_element()
@@ -811,13 +827,15 @@ impl Root {
                 cx.notify();
             },
         );
+        // Keep company names readable: the year column goes first, unless the list is sorted by it.
+        let narrow = read(|s| s.narrow) && sort != Sort::Ytd;
         let mut c = card(&p).child(
             header_row(&p)
                 .child(cell("Company", 70., false, p.ink_muted))
                 .child(grow(String::new(), p.ink_muted))
                 .child(cell("Price", 90., true, p.ink_muted))
                 .child(cell("Today", 80., true, p.ink_muted))
-                .child(cell("This year", 80., true, p.ink_muted))
+                .children((!narrow).then(|| cell("This year", 80., true, p.ink_muted)))
                 .child(cell("Value", 80., true, p.ink_muted))
                 .child(cell("P/E", 60., true, p.ink_muted)),
         );
@@ -831,12 +849,12 @@ impl Root {
                     .child(grow(s(r, "name"), p.ink_soft))
                     .child(cell(fmt_price(num(r, "price")), 90., true, p.ink))
                     .child(div().w(px(80.)).flex().justify_end().child(change_el(&p, num(r, "changePct"), true)))
-                    .child(div().w(px(80.)).flex().justify_end().child(change_el(&p, num(r, "changeYtd"), true)))
+                    .children((!narrow).then(|| div().w(px(80.)).flex().justify_end().child(change_el(&p, num(r, "changeYtd"), true))))
                     .child(cell(fmt_big(num(r, "marketCap"), "$"), 80., true, p.ink_muted))
                     .child(cell(num(r, "pe").map_or("–".into(), |v| fmt_fixed(v, 1)), 60., true, p.ink_muted)),
             );
         }
-        let mut col = div().flex().flex_col().gap(px(12.)).w_full().child(picker);
+        let mut col = div().flex().flex_col().gap(px(12.)).w_full().child(div().flex().child(picker));
         if u.get("complete").and_then(Value::as_bool) == Some(false) {
             col = col.child(muted(&p, "Still gathering the full market list. More companies appear in a minute."));
         }
@@ -861,7 +879,7 @@ impl Root {
         for (i, e) in economy.iter().take(40).enumerate() {
             eco = eco.child(
                 plain_row(&p, i > 0)
-                    .child(cell(s(e, "date"), 90., false, p.ink_muted))
+                    .child(cell(short_date(&s(e, "date")), 90., false, p.ink_muted))
                     .child(cell(s(e, "time"), 70., false, p.ink_muted))
                     .child(grow(s(e, "event"), p.ink))
                     .child(cell(format!("Actual {}", str_or_dash(e, "actual")), 110., true, p.ink_soft))
@@ -1098,7 +1116,7 @@ impl Root {
             labels: periods.clone(),
             values: (0..periods.len()).map(|i| vec![rev.get(i).copied().flatten(), net.get(i).copied().flatten()]).collect(),
         };
-        let mut col = div().flex().flex_col().gap(px(12.)).w_full().child(picker).child(crate::ui::ui_blocks_view::render_chart(&spec, &p));
+        let mut col = div().flex().flex_col().gap(px(12.)).w_full().child(div().flex().child(picker)).child(crate::ui::ui_blocks_view::render_chart(&spec, &p));
         // shortcut: the newest 5 periods fit the 960px column; scroll sideways if people want the full history.
         let n = periods.len().min(5);
         let start = periods.len() - n;
@@ -1245,9 +1263,9 @@ impl Root {
         for (i, t) in insiders.iter().take(20).enumerate() {
             let kind = s(t, "type").to_lowercase();
             let (word, color) = if kind.contains("sale") || kind.contains("sell") || kind.contains("sold") {
-                ("Sold", p.error)
+                ("Sold", p.error_text())
             } else if kind.contains("buy") || kind.contains("purchase") || kind.contains("bought") {
-                ("Bought", p.success)
+                ("Bought", p.success_text())
             } else {
                 ("Other", p.ink_muted)
             };
@@ -1298,7 +1316,7 @@ impl Root {
             .flex_col()
             .gap(px(12.))
             .w_full()
-            .child(picker)
+            .child(div().flex().child(picker))
             .child(body)
             .child(self.alerts_view(window, cx))
             .into_any_element()
@@ -1315,28 +1333,35 @@ impl Root {
         let quotes = read(|s| s.quotes.clone());
         let busy = read(|s| s.busy);
         let t = totals(&holdings, &quotes);
+        let priced = all_priced(&holdings, &quotes);
+        // Without a price the totals would read as if the holding were worth nothing.
+        let tile = |label: &str, cents: i64, signed: bool, color: Rgba| {
+            if priced { self.stat_tile(label, fmt_cents(cents, signed), "", color) } else { self.stat_tile(label, "–".into(), "", p.ink_muted) }
+        };
 
         let summary = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap(px(12.))
-            .child(self.stat_tile("Value", fmt_cents(t.value, false), "", p.ink))
-            .child(self.stat_tile("Today", fmt_cents(t.day, true), "", gain_color(&p, t.day)))
+            .child(tile("Value", t.value, false, p.ink))
+            .child(tile("Today", t.day, true, gain_color(&p, t.day)))
             .child(match t.cost {
-                Some(c) => self.stat_tile("Total gain", fmt_cents(t.value - c, true), "", gain_color(&p, t.value - c)),
+                Some(c) => tile("Total gain", t.value - c, true, gain_color(&p, t.value - c)),
                 None => self.stat_tile("Total gain", "–".into(), "Add an average cost to every holding to see this.", p.ink_muted),
             });
 
+        // Removing a holding and its gain must stay reachable, so the detail columns give way.
+        let narrow = read(|s| s.narrow);
         let mut table = card(&p).child(
             header_row(&p)
-                .child(cell("Symbol", 70., false, p.ink_muted))
-                .child(grow(String::new(), p.ink_muted))
-                .child(cell("Shares", 80., true, p.ink_muted))
-                .child(cell("Avg cost", 90., true, p.ink_muted))
-                .child(cell("Price", 90., true, p.ink_muted))
-                .child(cell("Value", 100., true, p.ink_muted))
-                .child(cell("Gain", 100., true, p.ink_muted))
+                .child(cell("Symbol", 70., false, p.ink_muted).when(narrow, |d| d.flex_1()))
+                .children((!narrow).then(|| grow(String::new(), p.ink_muted)))
+                .child(cell("Shares", 60., true, p.ink_muted))
+                .children((!narrow).then(|| cell("Avg cost", 90., true, p.ink_muted)))
+                .children((!narrow).then(|| cell("Price", 90., true, p.ink_muted)))
+                .child(cell("Value", 90., true, p.ink_muted))
+                .child(cell("Gain", 90., true, p.ink_muted))
                 .child(div().w(px(150.))),
         );
         for (i, h) in holdings.iter().enumerate() {
@@ -1356,13 +1381,13 @@ impl Root {
             }
             table = table.child(
                 plain_row(&p, true)
-                    .child(cell(sym.clone(), 70., false, p.ink).font_weight(FontWeight::MEDIUM))
-                    .child(grow(q.map(|q| s(q, "name")).unwrap_or_default(), p.ink_soft))
-                    .child(cell(fmt_shares(shares), 80., true, p.ink))
-                    .child(cell(fmt_usd(num(h, "cost")), 90., true, p.ink_muted))
-                    .child(cell(fmt_price(price), 90., true, p.ink))
-                    .child(cell(value.map_or("–".into(), |v| fmt_cents(v, false)), 100., true, p.ink))
-                    .child(cell(gain.map_or("–".into(), |g| fmt_cents(g, true)), 100., true, gain.map_or(p.ink_muted, |g| gain_color(&p, g))))
+                    .child(cell(sym.clone(), 70., false, p.ink).font_weight(FontWeight::MEDIUM).when(narrow, |d| d.flex_1()))
+                    .children((!narrow).then(|| grow(q.map(|q| s(q, "name")).unwrap_or_default(), p.ink_soft)))
+                    .child(cell(fmt_shares(shares), 60., true, p.ink))
+                    .children((!narrow).then(|| cell(fmt_usd(num(h, "cost")), 90., true, p.ink_muted)))
+                    .children((!narrow).then(|| cell(fmt_price(price), 90., true, p.ink)))
+                    .child(cell(value.map_or("–".into(), |v| fmt_cents(v, false)), 90., true, p.ink))
+                    .child(cell(gain.map_or("–".into(), |g| fmt_cents(g, true)), 90., true, gain.map_or(p.ink_muted, |g| gain_color(&p, g))))
                     .child(actions),
             );
         }
@@ -1419,15 +1444,21 @@ impl Root {
         let start = cents(num(&v, "start").unwrap_or(0.0));
         let invested = totals(&positions, &quotes).value;
         let total = cash + invested;
+        let priced = all_priced(&positions, &quotes);
+        let (total_text, since) = if priced {
+            (fmt_cents(total, false), format!("{} since you started", fmt_cents(total - start, true)))
+        } else {
+            ("–".into(), String::new())
+        };
 
         let summary = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap(px(12.))
-            .child(self.stat_tile("Practice money", fmt_cents(total, false), &format!("{} since you started", fmt_cents(total - start, true)), p.ink))
+            .child(self.stat_tile("Practice money", total_text, &since, p.ink))
             .child(self.stat_tile("Cash", fmt_cents(cash, false), "", p.ink))
-            .child(self.stat_tile("Invested", fmt_cents(invested, false), "", p.ink))
+            .child(self.stat_tile("Invested", if priced { fmt_cents(invested, false) } else { "–".into() }, "", p.ink))
             .child(self.stat_tile("Started with", fmt_cents(start, false), "", p.ink_muted));
 
         let (fs, fsh, fl) = (field("o_sym", "Symbol", window, cx), field("o_shares", "Shares", window, cx), field("o_limit", "Limit price", window, cx));
@@ -1515,7 +1546,7 @@ impl Root {
             let mut r = plain_row(&p, i > 0)
                 .child(cell(rel_time(o.get("created").and_then(Value::as_i64).unwrap_or(0)), 80., false, p.ink_muted))
                 .child(grow(what, p.ink))
-                .child(cell(label, 120., true, if status == "rejected" { p.error } else { p.ink_muted }));
+                .child(cell(label, 120., true, if status == "rejected" { p.error_text() } else { p.ink_muted }));
             if status == "open" {
                 r = r.child(vbtn(format!("fin_ocancel_{i}"), None, "Cancel", VBtn::Ghost, busy, &p, cx, move |this, _w, cx| {
                     send(this.api.clone(), Method::Delete, format!("/api/finance/practice/order/{}", enc(&id)), Value::Null, "/api/finance/practice", no_note);
@@ -1655,7 +1686,8 @@ fn plain_row(p: &Palette, border: bool) -> Div {
 }
 
 fn header_row(p: &Palette) -> Div {
-    plain_row(p, false).py(px(8.)).bg(p.paper.blend(p.overlay_hover))
+    // Follows the card's 16px corner inside its 1px border.
+    plain_row(p, false).py(px(8.)).rounded_t(px(15.)).bg(p.paper.blend(p.overlay_hover))
 }
 
 fn click_row<F>(id: String, border: bool, p: &Palette, cx: &mut Context<Root>, f: F) -> Stateful<Div>
@@ -1701,8 +1733,8 @@ fn str_or_dash(v: &Value, k: &str) -> String {
 
 fn gain_color(p: &Palette, c: i64) -> Rgba {
     match c.signum() {
-        1 => p.success,
-        -1 => p.error,
+        1 => p.success_text(),
+        -1 => p.error_text(),
         _ => p.ink_muted,
     }
 }
@@ -1711,8 +1743,8 @@ fn gain_color(p: &Palette, c: i64) -> Rgba {
 /// for people who can't tell the colors apart.
 fn change_el(p: &Palette, pct: Option<f64>, arrow: bool) -> AnyElement {
     let (color, mark) = match pct {
-        Some(v) if v > 0.0 => (p.success, "▲ "),
-        Some(v) if v < 0.0 => (p.error, "▼ "),
+        Some(v) if v > 0.0 => (p.success_text(), "▲ "),
+        Some(v) if v < 0.0 => (p.error_text(), "▼ "),
         _ => (p.ink_muted, ""),
     };
     div()
@@ -1827,6 +1859,10 @@ mod tests {
         assert_eq!(totals(&h, &quotes), Totals { value: 30, day: 2, cost: Some(30) });
         let missing_cost = vec![json!({ "symbol": "A", "shares": 3, "cost": null })];
         assert_eq!(totals(&missing_cost, &quotes), Totals { value: 30, day: -3, cost: None });
+        assert!(all_priced(&h, &quotes) && all_priced(&[], &quotes));
+        assert!(!all_priced(&[json!({ "symbol": "A", "shares": 1 }), json!({ "symbol": "NOPE", "shares": 1 })], &quotes));
+        assert_eq!(short_date("2026-12-22"), "Tue, Dec 22");
+        assert_eq!(short_date("soon"), "soon");
     }
 
     #[test]

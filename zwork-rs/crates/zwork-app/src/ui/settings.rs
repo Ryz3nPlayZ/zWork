@@ -439,6 +439,7 @@ impl Root {
         div()
             .flex()
             .flex_row()
+            .flex_wrap() // a wide control moves below its label
             .items_center()
             .justify_between()
             .gap(px(16.))
@@ -449,7 +450,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w(px(0.))
+                    .min_w(px(150.))
                     .gap(px(2.))
                     .child(
                         div()
@@ -477,6 +478,8 @@ impl Root {
         let mut v = div()
             .text_size(px(12.5))
             .text_color(p.ink_soft)
+            .min_w(px(0.))
+            .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
             .max_w(px(420.));
@@ -727,13 +730,7 @@ impl Root {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(236.))
-            .h_full()
-            .p(px(10.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(rail_border)
-            .bg(rail_bg)
+            .w_full()
             .child(profile_block)
             .child(div().flex_none().h(px(1.)).bg(p.line_soft).mx(px(4.)).my(px(10.)));
         for (gi, (group_name, items)) in groups.iter().enumerate() {
@@ -897,7 +894,19 @@ impl Root {
                             .px(px(24.))
                             .py(px(20.))
                             .gap(px(28.))
-                            .child(nav)
+                            .child(
+                                // Scrolls by itself, so a short window still reaches the last tabs.
+                                div()
+                                    .flex_none()
+                                    .w(px(236.))
+                                    .h_full()
+                                    .p(px(10.))
+                                    .rounded(px(16.))
+                                    .border_1()
+                                    .border_color(rail_border)
+                                    .bg(rail_bg)
+                                    .child(div().id("settings_rail_scroll").size_full().overflow_y_scroll().child(nav)),
+                            )
                             .child(
                                 div()
                                     .id("settings_scroll")
@@ -1339,7 +1348,7 @@ impl Root {
             .child(self.pref_toggle_row(
                 "notifications",
                 "Desktop notifications",
-                "Show a Windows notification when a chat or Mote reply finishes in the background. Clicking it opens that chat.",
+                "Show a notification when a chat or Mote reply finishes in the background. Clicking it opens that chat.",
                 "notifications",
                 self.prefs.notifications,
                 cx,
@@ -1553,7 +1562,7 @@ impl Root {
                 "Appearance",
                 "Pick a color mode. Parchment is the default palette, in light and dark.",
             ))
-            .child(group(&p, "Theme", Some("System follows your Windows app theme."), theme_card))
+            .child(group(&p, "Theme", Some("System follows your computer's light or dark setting."), theme_card))
             .child(group(&p, "Current palette", None, palette_card))
             .into_any_element()
     }
@@ -2249,7 +2258,7 @@ impl Root {
             .child(group(
                 &p,
                 "Accounts on this computer",
-                Some("zWork can use AI accounts you already have here, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connected apps in Settings."),
+                Some("zWork can use AI accounts you already have here, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connectors in Settings."),
                 ai_apps,
             ))
             .child(group(

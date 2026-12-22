@@ -356,7 +356,8 @@ impl Root {
         let panel = div()
             .id("group_members_menu")
             .occlude()
-            .w(px(280.))
+            // Fits right of the sidebar in the narrowest window.
+            .w(px(250.))
             .p(px(10.))
             .rounded(px(12.))
             .border_1()
@@ -388,7 +389,7 @@ impl Root {
                     let n = cx.new(|cx| InputState::new(window, cx).placeholder("Name them"));
                     let t = cx.new(|cx| {
                         TextareaState::new(window, cx)
-                            .placeholder("Find reliable sources on the topic I give you, compare what they say, and give me a short summary with links.")
+                            .placeholder("Find reliable sources on the topic I give you,\ncompare what they say, and give me a short\nsummary with links.")
                             .auto_grow(4, 14)
                     });
                     (n, t)
@@ -655,7 +656,7 @@ impl Root {
                     this.crew_delete(del_id.clone(), cx)
                 }));
                 let row = widgets::card(&p)
-                    .flex()
+                    .flex_row()
                     .items_center()
                     .gap(px(12.))
                     .child(widgets::avatar(None, &initials(&name), 32., &p))

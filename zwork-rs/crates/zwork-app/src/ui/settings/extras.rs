@@ -381,8 +381,8 @@ impl Root {
                     } else {
                         ("Not installed", Tone::Neutral)
                     };
-                    let detail = Some(str_of(&i, "detail")).filter(|d| !d.is_empty()).unwrap_or_else(|| "Not found on this computer.".into());
-                    card = card.child(divider(&p)).child(self.setting_row(&str_of(&i, "name"), &detail, badge(&p, label, tone)));
+                    let detail = ai_app_detail(&str_of(&i, "id"), found, reuse);
+                    card = card.child(divider(&p)).child(self.setting_row(&str_of(&i, "name"), detail, badge(&p, label, tone)));
                 }
             }
         }
@@ -740,10 +740,31 @@ impl Root {
     }
 }
 
+/// What zWork found, in plain words: the backend's own text names commands and settings files.
+fn ai_app_detail(id: &str, found: bool, reuse: bool) -> &'static str {
+    match (id, found, reuse) {
+        (_, _, true) => "Found on this computer, with settings zWork can use.",
+        ("claude_code", true, false) => "It's on this computer, but zWork found no saved settings it can use.",
+        (_, true, false) => "Found on this computer.",
+        _ => "Not found on this computer.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn ai_apps_are_described_in_plain_words() {
+        for id in ["claude_code", "ollama", "codex", "github_copilot", "mlx"] {
+            for (found, reuse) in [(true, true), (true, false), (false, false)] {
+                let text = ai_app_detail(id, found, reuse);
+                assert!(!text.contains("CLI") && !text.contains('/'), "{text}");
+            }
+        }
+        assert_eq!(ai_app_detail("ollama", false, false), "Not found on this computer.");
+    }
 
     #[test]
     fn pull_progress_reads_like_the_web_app() {

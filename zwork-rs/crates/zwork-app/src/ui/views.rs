@@ -704,7 +704,6 @@ impl Root {
         }
         let mut col = div()
             .w_full()
-            .h_full()
             .max_w(px(960.))
             .flex()
             .flex_col()
@@ -718,7 +717,7 @@ impl Root {
         let col = col.child(content);
         div()
             .id(scroll_id)
-            .flex()
+            // Not a flex box: that would pin the page to the window's height and stop it scrolling.
             .flex_1()
             .min_h(px(0.))
             .size_full()
@@ -784,7 +783,6 @@ impl Root {
         }
         let mut col = div()
             .w_full()
-            .h_full()
             .max_w(px(max_w))
             .flex()
             .flex_col()
@@ -798,7 +796,7 @@ impl Root {
         let col = col.child(content);
         div()
             .id(scroll_id)
-            .flex()
+            // Not a flex box: that would pin the page to the window's height and stop it scrolling.
             .flex_1()
             .min_h(px(0.))
             .size_full()
@@ -1484,7 +1482,11 @@ impl Root {
                 "scheduled",
                 "Scheduled",
                 active_tasks.to_string(),
-                if tasks.is_empty() { "no recurring tasks yet" } else { "tasks running on a schedule" },
+                match (tasks.is_empty(), active_tasks) {
+                    (true, _) => "no recurring tasks yet",
+                    (_, 1) => "task running on a schedule",
+                    _ => "tasks running on a schedule",
+                },
                 View::Scheduled,
                 cx,
             ));
@@ -3391,14 +3393,14 @@ impl Root {
         let is_interval = t.get("interval_minutes").and_then(Value::as_u64).is_some();
         let meta = if enabled {
             if running {
-                format!("{summary} Â· running now")
+                format!("{summary} · running now")
             } else if next_run > 0 {
-                format!("{summary} Â· next {}", future_time(next_run))
+                format!("{summary} · next {}", future_time(next_run))
             } else {
                 summary.clone()
             }
         } else {
-            format!("Paused Â· {summary}")
+            format!("Paused · {summary}")
         };
         let exp_key = format!("sched_{id}");
         let expanded = ui_expanded(&exp_key);
@@ -3541,7 +3543,7 @@ impl Root {
                     "Hasn't run yet".to_string()
                 };
                 let run_line = if running {
-                    format!("{run_line} Â· running now, the result will show up in your Inbox")
+                    format!("{run_line} · running now, the result will show up in your Inbox")
                 } else {
                     run_line
                 };
@@ -4256,8 +4258,6 @@ impl Root {
             .child(cancel)
             .child(create);
 
-        // The folder list and notes can outgrow the dialog: the form scrolls, header and buttons stay.
-        let body = div().id("project_modal_body").min_h(px(0.)).overflow_y_scroll().child(body);
         dialog_overlay("project_modal", 460., pane_left, seam, header, body, footer, &p, cx, |this, cx| this.close_new_project(cx))
     }
 }
@@ -4290,6 +4290,7 @@ fn dialog_overlay(
         .relative()
         .w(px(width))
         .max_h(px(640.))
+        .min_h(px(0.))
         .flex()
         .flex_col()
         .rounded(px(16.))
@@ -4302,9 +4303,10 @@ fn dialog_overlay(
         ])
         .overflow_hidden()
         .occlude()
-        .child(header)
-        .child(body)
-        .child(footer)
+        .child(div().flex_none().w_full().child(header))
+        // The form can outgrow the dialog or a short window: it scrolls, header and buttons stay.
+        .child(div().id(SharedString::from(format!("{id}_body"))).w_full().min_h(px(0.)).overflow_y_scroll().child(body))
+        .child(div().flex_none().w_full().child(footer))
         .with_animation(
             SharedString::from(format!("{id}_card_in")),
             Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
@@ -4327,7 +4329,9 @@ fn dialog_overlay(
                 .left(px(pane_left))
                 .right(px(seam))
                 .bottom(px(seam))
+                .py(px(16.))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
                 .child(card),

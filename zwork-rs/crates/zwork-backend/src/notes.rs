@@ -70,6 +70,7 @@ impl Note {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .collect::<Vec<_>>()
             .join(" ")
+            .replace("**", "") // bold marks: the list shows plain text
             .chars()
             .take(160)
             .collect();

@@ -500,7 +500,8 @@ impl Root {
         let toggle_feel = Feel::new(motion::key("sidebar.projects", "toggle"), window, cx);
         let toggle_fx = toggle_feel.sample(window, cx);
         let toggle_bg = motion::mix(
-            if all_projects_active || expanded {
+            // Open, "All projects" right below carries the highlight.
+            if all_projects_active && !expanded {
                 p.overlay_selected
             } else {
                 motion::clear(p.overlay_hover)
@@ -509,7 +510,7 @@ impl Root {
             toggle_fx.hover,
         );
         let toggle_fg: Rgba = motion::mix_rgb(
-            if all_projects_active || expanded {
+            if all_projects_active && !expanded {
                 p.ink
             } else {
                 p.ink_muted
@@ -517,7 +518,7 @@ impl Root {
             p.ink,
             toggle_fx.hover,
         );
-        let folder_active = all_projects_active || expanded;
+        let folder_active = all_projects_active && !expanded;
         let folder = div()
             .id("projects_toggle")
             .flex()
