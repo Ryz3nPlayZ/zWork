@@ -317,6 +317,8 @@ export function DeleteProjectDialog({
     }
   };
 
+  // Projects made before folders keep their files in zWork's own data.
+  const ownFiles = project.folder?.replace(/\\/g, "/").endsWith(`/projects/${project.id}/files`);
   const folder = project.folder ? friendlyPath(project.folder) : null;
 
   return (
@@ -336,7 +338,9 @@ export function DeleteProjectDialog({
       <p className="text-[13px] leading-relaxed text-ink-muted">
         Its instructions are removed.{" "}
         {chatCount > 0 && !deleteChats ? "Its chats move to your chat list. " : ""}
-        {folder ? (
+        {ownFiles ? (
+          "Its files move to your zWork folder and stay on your computer."
+        ) : folder ? (
           <>
             The folder <span className="font-medium text-ink">{folder}</span> and everything in it stay on your computer.
           </>
