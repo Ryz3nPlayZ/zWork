@@ -481,3 +481,12 @@ fn gradient_image(id: &str) -> Option<Img> {
     let thumb = THUMBS.get_or_init(|| WALLPAPERS.iter().map(thumbnail).collect())[i].clone();
     Some(img(thumb).size_full().object_fit(ObjectFit::Fill).rounded(px(8.)))
 }
+
+fn hex_of(c: Rgba) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.b.clamp(0.0, 1.0) * 255.0).round() as u8
+    )
+}
