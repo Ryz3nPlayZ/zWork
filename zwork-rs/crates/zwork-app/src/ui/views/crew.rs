@@ -59,6 +59,19 @@ pub(crate) fn starts_run(prev_speaker: Option<&str>, speaker: Option<&str>) -> b
     speaker.is_some() && prev_speaker != speaker
 }
 
+/// Is this the first of a run of replies by one member?
+fn first_of_run(chat: &crate::model::UiChat, idx: usize) -> bool {
+    let reply = |i: usize| chat.messages.get(i).filter(|m| m.role == crate::model::Role::Assistant);
+    let speaker = |i: usize| reply(i).and_then(|m| m.speaker.as_deref());
+    starts_run(idx.checked_sub(1).and_then(speaker), speaker(idx))
+}
+
+/// "#d97757" as a colour; None for anything else.
+fn hex_color(hex: &str) -> Option<Rgba> {
+    let digits = hex.trim().strip_prefix('#').filter(|d| d.len() == 6)?;
+    u32::from_str_radix(digits, 16).ok().map(rgb)
+}
+
 fn initials(name: &str) -> String {
     name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
 }
@@ -245,14 +258,7 @@ impl Root {
         if chat.crew_ids.is_empty() {
             return None;
         }
-        let msg = chat.messages.get(idx)?;
-        if msg.role != crate::model::Role::Assistant {
-            return None;
-        }
-        let prev = idx.checked_sub(1).and_then(|i| chat.messages.get(i)).filter(|m| m.role == crate::model::Role::Assistant);
-        if !starts_run(prev.and_then(|m| m.speaker.as_deref()), msg.speaker.as_deref()) {
-            return None;
-        }
+        let msg = chat.messages.get(idx).filter(|_| first_of_run(chat, idx))?;
         let name = member_name(&self.crew_members, msg.speaker.as_deref()?).unwrap_or_else(|| "Former member".into());
         let p = self.palette;
         Some(div().pl(px(40.)).mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(p.ink_muted).child(name).into_any_element())
@@ -290,6 +296,19 @@ impl Root {
 
     pub(crate) fn group_menu_close(&self) {
         ui_set_expanded(MENU_KEY, false);
+    }
+
+    /// Who wrote a reply in a group chat: shown instead of the zWork logo.
+    /// None in a normal chat. Later replies of a run keep the space empty, as the name is.
+    pub(crate) fn group_reply_avatar(&self, chat: &crate::model::UiChat, idx: usize) -> Option<AnyElement> {
+        let msg = chat.messages.get(idx)?;
+        let id = msg.speaker.as_deref().filter(|_| !chat.crew_ids.is_empty())?;
+        if !first_of_run(chat, idx) {
+            return Some(div().flex_none().size(px(28.)).into_any_element());
+        }
+        let member = self.crew_members.iter().find(|m| s(m, "id") == id);
+        let initials = member.map(|m| initials(&s(m, "name"))).filter(|i| !i.is_empty()).unwrap_or_else(|| "?".into());
+        Some(widgets::member_avatar(member.and_then(|m| hex_color(&s(m, "color"))), &initials, 28., &self.palette))
     }
 
     /// The header's "Members" button and, when open, the menu to add or take out crew.
@@ -764,6 +783,14 @@ mod tests {
         assert_eq!(picked, ["a", "b", "c", "d"]);
         toggle_pick(&mut picked, "b");
         assert_eq!(picked, ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn reads_member_colours() {
+        assert_eq!(hex_color("#d97757"), Some(rgb(0xd97757)));
+        assert_eq!(hex_color(""), None);
+        assert_eq!(hex_color("#fff"), None);
+        assert_eq!(hex_color("#zzzzzz"), None);
     }
 
     #[test]
