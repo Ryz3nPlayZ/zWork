@@ -49,10 +49,10 @@ def has_window(env):
     """True or False, or None where there is no simple way to ask (macOS)."""
     if sys.platform == "win32":
         import ctypes
-        hwnd = ctypes.windll.user32.FindWindowW(None, "zWork")
+        hwnd = ctypes.windll.user32.FindWindowW(None, "zWork Test")
         return bool(hwnd and ctypes.windll.user32.IsWindowVisible(hwnd))
     if sys.platform == "linux":
-        return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^zWork$"], env=env, capture_output=True).returncode == 0
+        return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^zWork Test$"], env=env, capture_output=True).returncode == 0
     return None
 
 

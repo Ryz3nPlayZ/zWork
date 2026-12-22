@@ -1,10 +1,11 @@
 //! Local backend (`rwork-backend`) supervisor.
 //!
 //! Replaces the Tauri shell's sidecar management: mints the per-run token,
-//! spawns the sidecar on 127.0.0.1:8787, pipes its output to `backend.log`,
+//! spawns the sidecar on 127.0.0.1:8797, pipes its output to `backend.log`,
 //! respawns with backoff after unexpected exits, and kills the process tree
 //! (including connector children) on shutdown.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -13,9 +14,17 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
-pub const DEFAULT_PORT: u16 = 8787;
+/// The native app is a test build that lives next to the shipped zWork, so it
+/// has its own name, port and data folder. The shipped app owns port 8787 and
+/// the "zWork" folder. Change these three when this app replaces it.
+pub const APP_NAME: &str = "zWork Test";
+#[cfg(target_os = "windows")]
+pub const APP_ID: &str = "com.zwork.desktop.test";
+pub const DEFAULT_PORT: u16 = 8797;
+const SHIPPED_PORT: u16 = 8787;
+const SHIPPED_DATA_DIR: &str = "zWork";
 pub const HOST: &str = "127.0.0.1";
 
 /// Backoff before respawning a backend that exited on its own.
@@ -37,7 +46,8 @@ pub enum Health {
 
 enum Cmd {
     Restart,
-    Shutdown,
+    /// The sender is dropped once the backend has stopped.
+    Shutdown(#[allow(dead_code)] oneshot::Sender<()>),
 }
 
 pub struct BackendPaths {
@@ -49,23 +59,28 @@ pub struct BackendPaths {
 
 impl BackendPaths {
     pub fn resolve() -> Self {
-        let data_dir = if let Ok(v) = std::env::var("ZWORK_APP_HOME") {
-            PathBuf::from(v)
-        } else {
-            dirs::data_local_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("zWork")
-        };
-        let home_dir = if let Ok(v) = std::env::var("ZWORK_HOME") {
-            PathBuf::from(v)
-        } else {
-            data_dir.join("state")
-        };
+        let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
+        let data_dir = own_dir(std::env::var_os("ZWORK_APP_HOME"), &base)
+            .unwrap_or_else(|| base.join(APP_NAME));
+        let home_dir = own_dir(std::env::var_os("ZWORK_HOME"), &base)
+            .unwrap_or_else(|| data_dir.join("state"));
         let workspace = home_dir.join("workspace");
         std::fs::create_dir_all(&workspace).ok();
         let log_file = data_dir.join("backend.log");
         BackendPaths { data_dir, home_dir, workspace, log_file }
     }
+}
+
+/// A folder set in the environment, unless it is the shipped app's: programs
+/// the shipped zWork starts inherit its `ZWORK_HOME`.
+fn own_dir(value: Option<OsString>, base: &Path) -> Option<PathBuf> {
+    let dir = PathBuf::from(value.filter(|v| !v.is_empty())?);
+    (!dir.starts_with(base.join(SHIPPED_DATA_DIR))).then_some(dir)
+}
+
+/// `ZWORK_PORT`, or our own port when it is unset, unreadable or the shipped app's.
+fn own_port(value: Option<String>) -> u16 {
+    value.and_then(|v| v.parse().ok()).filter(|p| *p != SHIPPED_PORT).unwrap_or(DEFAULT_PORT)
 }
 
 struct Inner {
@@ -88,11 +103,7 @@ impl Backend {
     /// Port comes from `ZWORK_PORT` when set (tests and QA use 8799 so they
     /// never touch the owner's running app on 8787).
     pub fn start() -> Self {
-        let port = std::env::var("ZWORK_PORT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(DEFAULT_PORT);
-        Self::start_on_port(port)
+        Self::start_on_port(own_port(std::env::var("ZWORK_PORT").ok()))
     }
 
     pub fn start_on_port(port: u16) -> Self {
@@ -163,13 +174,15 @@ impl Backend {
         }
     }
 
-    /// Saves live replies, kills the backend tree and stops respawns.
+    /// Saves live replies, kills the backend tree, stops respawns and waits
+    /// (at most 4 seconds) until that is done.
     pub async fn shutdown(&self) {
         self.inner.quitting.store(true, Ordering::Relaxed);
-        save_live_replies(&self.base_url(), &self.inner.token).await;
+        let (done, stopped) = oneshot::channel();
         if let Some(tx) = self.inner.cmd_tx.lock().await.as_ref() {
-            let _ = tx.send(Cmd::Shutdown);
+            let _ = tx.send(Cmd::Shutdown(done));
         }
+        let _ = tokio::time::timeout(Duration::from_secs(4), stopped).await;
     }
 }
 
@@ -200,25 +213,23 @@ async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
 
         enum Exit {
             Exited(std::io::Result<std::process::ExitStatus>),
-            Cmd(Cmd),
+            Cmd(Option<Cmd>),
         }
         let exit = tokio::select! {
             status = child.wait() => Exit::Exited(status),
-            cmd = rx.recv() => match cmd {
-                Some(c) => Exit::Cmd(c),
-                None => Exit::Cmd(Cmd::Shutdown),
-            },
+            cmd = rx.recv() => Exit::Cmd(cmd),
         };
         backend.inner.pid.store(0, Ordering::Relaxed);
 
         match exit {
-            Exit::Cmd(Cmd::Shutdown) => {
+            Exit::Cmd(done @ (Some(Cmd::Shutdown(_)) | None)) => {
                 save_live_replies(&backend.base_url(), &backend.token()).await;
                 kill_tree(&mut child).await;
                 let _ = backend.inner.quitting.swap(true, Ordering::Relaxed);
+                drop(done);
                 break;
             }
-            Exit::Cmd(Cmd::Restart) => {
+            Exit::Cmd(Some(Cmd::Restart)) => {
                 kill_tree(&mut child).await;
                 log_line(&backend, "backend restart requested");
                 quick_crashes = 0;
@@ -305,7 +316,14 @@ async fn kill_stale_on_port(port: u16) {
     }
     #[cfg(not(windows))]
     {
-        let _ = port;
+        // Same cleanup as the Tauri host: without it a backend left by a force
+        // quit keeps the port and every later launch fails.
+        let script = format!(
+            "for pid in $(lsof -ti tcp:{port} -sTCP:LISTEN 2>/dev/null); do \
+               ps -p \"$pid\" -o comm= 2>/dev/null | grep -q rwork-backend && kill -9 \"$pid\"; \
+             done; sleep 0.3"
+        );
+        let _ = Command::new("/bin/sh").args(["-c", &script]).stdin(Stdio::null()).status().await;
     }
 }
 
@@ -315,7 +333,7 @@ async fn sleep_or_cmd(rx: &mut mpsc::UnboundedReceiver<Cmd>, delay: Duration) ->
     tokio::select! {
         _ = tokio::time::sleep_until(deadline) => true,
         cmd = rx.recv() => match cmd {
-            Some(Cmd::Shutdown) | None => false,
+            Some(Cmd::Shutdown(_)) | None => false,
             Some(Cmd::Restart) => true,
         }
     }
@@ -371,6 +389,14 @@ async fn spawn_child(backend: &Backend) -> Result<Child, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(false);
+    // Skills ship with the app: Contents/Resources on macOS, Resources next to the exe on Windows.
+    if let Some(res) = bin.parent().and_then(|dir| {
+        [dir.join("../Resources"), dir.join("Resources")].into_iter().find(|r| r.is_dir())
+    }) {
+        cmd.env("ZWORK_RESOURCES", res);
+    }
+    // The desktop-control helper's default socket belongs to the shipped app.
+    cmd.env("ZWORK_DESKTOP_SOCKET", std::env::temp_dir().join("zwork-test-desktop-control.sock"));
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: don't flash a console window for the backend.
@@ -484,7 +510,7 @@ pub async fn probe_health(host: &str, port: u16, token: &str, timeout: Duration)
 
 /// Asks the backend to persist in-flight live replies before shutdown.
 pub async fn save_live_replies(base_url: &str, token: &str) {
-    let client = match reqwest::Client::builder().timeout(Duration::from_secs(2)).build() {
+    let client = match crate::api::local_client().timeout(Duration::from_secs(2)).build() {
         Ok(c) => c,
         Err(_) => return,
     };
@@ -503,5 +529,20 @@ mod tests {
     fn respawn_backoff_wraps_reasonable_values() {
         assert_eq!(RESPAWN_DELAYS.len(), 3);
         assert!(RESPAWN_RESET_AFTER > RESPAWN_DELAYS[2]);
+    }
+
+    #[test]
+    fn never_uses_the_shipped_apps_port_or_folder() {
+        let base = Path::new("/data");
+        assert_ne!(DEFAULT_PORT, SHIPPED_PORT);
+        assert_eq!(own_port(None), DEFAULT_PORT);
+        assert_eq!(own_port(Some("8787".into())), DEFAULT_PORT);
+        assert_eq!(own_port(Some("8799".into())), 8799);
+        assert_eq!(own_dir(Some("/data/zWork/state".into()), base), None);
+        assert_eq!(own_dir(Some("/data/zWork".into()), base), None);
+        assert_eq!(own_dir(None, base), None);
+        // Our own folder's name starts the same way, but it is a different folder.
+        let ours = base.join(APP_NAME).join("state");
+        assert_eq!(own_dir(Some(ours.clone().into()), base), Some(ours));
     }
 }

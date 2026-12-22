@@ -782,7 +782,7 @@ impl Root {
                         .join(" · ");
                     c = c.child(
                         click_row(format!("fin_{key}_{i}"), i > 0, &p, cx, move |_this, _w, _cx| {
-                            let _ = crate::cloud_auth::open_url(&url);
+                            let _ = crate::open::open_url(&url);
                         })
                         .child(grow(s(n, "title"), p.ink))
                         .child(div().flex_none().text_size(px(12.5)).text_color(p.ink_muted).whitespace_nowrap().child(meta)),
@@ -1059,7 +1059,7 @@ impl Root {
             let site = s(&pr, "website");
             if !site.is_empty() {
                 col = col.child(vbtn("fin_site", Some(IconName::ExternalLink), "Company website", VBtn::Ghost, false, &p, cx, move |_t, _w, _cx| {
-                    let _ = crate::cloud_auth::open_url(&site);
+                    let _ = crate::open::open_url(&site);
                 }));
             }
         }
@@ -1239,7 +1239,7 @@ impl Root {
             let form = s(f, "form");
             c = c.child(
                 click_row(format!("fin_fil_{i}"), i > 0, &p, cx, move |_t, _w, _cx| {
-                    let _ = crate::cloud_auth::open_url(&url);
+                    let _ = crate::open::open_url(&url);
                 })
                 .child(cell(s(f, "date"), 90., false, p.ink_muted))
                 .child(cell(form.clone(), 70., false, p.ink).font_weight(FontWeight::MEDIUM))

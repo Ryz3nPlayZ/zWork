@@ -207,15 +207,6 @@ fn fetch(api: crate::api::Api) {
     });
 }
 
-fn reveal_folder(dir: &str) {
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("explorer").arg(dir).spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(dir).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-}
-
 impl Root {
     /// Start reading the status every 2 s while this page is open.
     pub(crate) fn computer_open(&mut self, cx: &mut Context<Self>) {
@@ -254,7 +245,7 @@ impl Root {
     fn computer_turn_on(&mut self, step: Step) {
         let asked = with(|s| s.asked.contains(&step));
         if asked {
-            let _ = open_url(step.pane_url());
+            let _ = crate::open::open_mac_settings(step.pane_url());
             return;
         }
         with(|s| s.busy = Some(step));
@@ -303,7 +294,7 @@ impl Root {
         runtime().spawn(async move {
             if let Ok(v) = api.get("/api/extension/folder").await {
                 if let Some(d) = v.get("extension_dir").and_then(Value::as_str) {
-                    reveal_folder(d);
+                    let _ = crate::open::open_path(std::path::Path::new(d));
                 }
             }
         });

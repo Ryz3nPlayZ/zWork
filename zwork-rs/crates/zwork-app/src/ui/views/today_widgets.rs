@@ -92,7 +92,7 @@ impl Root {
             if w.get("ui").and_then(Value::as_str).is_none_or(str::is_empty) {
                 let url = widget_page_url(self.api.base(), &id, w.get("updated_at").and_then(Value::as_i64).unwrap_or(0), p.is_dark);
                 actions = actions.child(vbtn(format!("widget_open_{id}"), Some(IconName::ExternalLink), "Open", VBtn::Ghost, false, &p, cx, move |_this, _w, _cx| {
-                    let _ = crate::cloud_auth::open_url(&url);
+                    let _ = crate::open::open_url(&url);
                 }));
             }
             let prompt = format!("Change my \"{title}\" widget (id {id}): ");

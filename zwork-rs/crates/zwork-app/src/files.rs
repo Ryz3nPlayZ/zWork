@@ -284,7 +284,7 @@ impl Root {
                 let id = api.post("/api/files/page", json!({ "path": body["path"] })).await.ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string));
                 if let Some(id) = id {
                     let url = format!("{}/api/files/page/{}/", api.base(), crate::api::urlencode(&id));
-                    if crate::cloud_auth::open_url(&url).is_ok() {
+                    if crate::open::open_url(&url).is_ok() {
                         return;
                     }
                 }

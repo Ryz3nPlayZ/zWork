@@ -1045,6 +1045,7 @@ pub async fn patch_message(
 /// stops the backend on quit, which gives no chance to save afterwards.
 pub async fn save_live_replies() -> impl IntoResponse {
     crate::agent::harness_turn::save_all_live_replies().await;
+    crate::direct::stop_all().await;
     Json(json!({ "success": true }))
 }
 
@@ -1699,6 +1700,21 @@ pub async fn chat_stream_route(
         crate::motes::note_message(mote_id, &chat_id, &req.message);
     }
 
+    // Plan mode can be toggled by the explicit flag OR by keywords in the
+    // message ("plan a feature", "create a plan", …). Mirrors the Python
+    // backend so the same phrasings auto-enter plan mode.
+    let mut plan_mode = req.plan_mode;
+    if !plan_mode {
+        let msg_lower = req.message.to_lowercase();
+        const PLAN_KEYWORDS: &[&str] = &[
+            "plan a ", "plan an ", "plan feature", "create a plan",
+            "make a plan", "plan mode", "planda", "planla",
+        ];
+        if PLAN_KEYWORDS.iter().any(|k| msg_lower.contains(k)) {
+            plan_mode = true;
+        }
+    }
+
     // Direct connections (Claude Code / Codex CLI): run the official local CLI
     // signed in on this computer. OpenCode Go models use the normal harness.
     if crate::direct::is_cli_model(&model_id) {
@@ -1708,6 +1724,7 @@ pub async fn chat_stream_route(
             req.message,
             project_id,
             heads,
+            crate::direct::Access::of(plan_mode, req.auto_approve_destructive),
         );
         let mapped = stream.map(|val| {
             let s = serde_json::to_string(&val).unwrap_or_default();
@@ -1729,21 +1746,6 @@ pub async fn chat_stream_route(
         .flatten()
         .collect::<Vec<_>>()
         .join("\n\n");
-
-    // Plan mode can be toggled by the explicit flag OR by keywords in the
-    // message ("plan a feature", "create a plan", …). Mirrors the Python
-    // backend so the same phrasings auto-enter plan mode.
-    let mut plan_mode = req.plan_mode;
-    if !plan_mode {
-        let msg_lower = req.message.to_lowercase();
-        const PLAN_KEYWORDS: &[&str] = &[
-            "plan a ", "plan an ", "plan feature", "create a plan",
-            "make a plan", "plan mode", "planda", "planla",
-        ];
-        if PLAN_KEYWORDS.iter().any(|k| msg_lower.contains(k)) {
-            plan_mode = true;
-        }
-    }
 
     let mut context = (!extra.is_empty()).then_some(extra);
     if let Some(scope) = &req.browser_scope {
