@@ -5537,6 +5537,16 @@ impl Root {
         cx.notify();
     }
 
+    pub fn continue_local(&mut self, cx: &mut Context<Self>) {
+        self.prefs.local_mode = true;
+        self.prefs.save(&self.prefs_path);
+        self.local_mode = true;
+        self.user = None;
+        self.auth_error = None;
+        self.spawn_bootstrap();
+        cx.notify();
+    }
+
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         let token = self.prefs.cloud_token.clone();
         let cloud = self.cloud.clone();

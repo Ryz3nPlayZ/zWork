@@ -20,7 +20,7 @@ use gpui_kit::*;
 
 use crate::app::Root;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::{page, widgets};
 
 // ───────────────────────────── constants ─────────────────────────────
 
@@ -144,6 +144,11 @@ macro_rules! press_up {
             }
         })
     };
+}
+
+/// The shipped app has no way in without an account; this ends when the app gets its real name.
+fn offers_local(app_name: &str) -> bool {
+    app_name == "zWork Test"
 }
 
 // ─────────────────────────── colors & motion ───────────────────────────
@@ -769,6 +774,14 @@ impl Root {
             google = google.child(google_g_icon(20.)).child("Continue with Google");
         }
 
+        // Test builds only, so a tester isn't locked out if signing in fails. It works
+        // while Google sign-in waits too: that can take minutes to give up.
+        let local = offers_local(crate::backend::APP_NAME).then(|| {
+            let button = page::button("login_local", "Continue without an account", page::Kind::Quiet)
+                .on(&p, window, cx, |this, _, cx| this.continue_local(cx));
+            div().flex().justify_center().mt(px(12.)).child(button)
+        });
+
         // Footer note.
         let footer_note = div()
             .mt(px(24.))
@@ -785,6 +798,7 @@ impl Root {
             .child(header_copy)
             .child(google)
             .when_some(error_box, |d, e| d.child(e))
+            .when_some(local, |d, b| d.child(b))
             .child(footer_note)
             .with_animations(
                 "login_body_in",
@@ -1292,5 +1306,14 @@ impl Root {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_test_build_opens_without_an_account() {
+        assert!(super::offers_local("zWork Test"));
+        assert!(!super::offers_local("zWork"));
     }
 }
