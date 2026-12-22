@@ -826,7 +826,7 @@ impl Root {
             cx.notify();
         });
         let d = page::Dialog { id: "shortcuts", title: "Keyboard shortcuts".into(), width: 480., scrim_closes: true, close: close.clone() };
-        self.dialog(d, crate::ui::settings::shortcut_list(&p), window, cx, |first, window, cx| {
+        self.dialog(d, div().pt(px(8.)).child(crate::ui::settings::shortcut_list(&p)), window, cx, |first, window, cx| {
             vec![page::button("shortcuts_close", "Close", page::Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx))]
         })
     }

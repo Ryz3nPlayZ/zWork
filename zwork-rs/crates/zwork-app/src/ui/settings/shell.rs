@@ -58,11 +58,13 @@ impl Root {
         let row = |id: String, label: &'static str, icon: IconName, active: bool, window: &mut Window, cx: &mut Context<Root>, f: page::Act| {
             let feel = motion::Feel::new(motion::key("settings.rail", id.clone()), window, cx);
             let fx = feel.sample(window, cx);
+            let ring = page::focus_ring_inside(&p);
             let rest = if active { p.overlay_selected } else { motion::clear(p.overlay_hover) };
             let fg = motion::mix_rgb(if active { p.ink } else { p.ink_muted }, p.ink, fx.hover);
             page::done(
                 page::clickable(SharedString::from(id), label, &p, cx, move |this, w, cx| f(this, w, cx))
                     .aria_selected(active)
+                    .focus_visible(move |s| s.shadow(ring))
                     .flex()
                     .flex_none()
                     .items_center()

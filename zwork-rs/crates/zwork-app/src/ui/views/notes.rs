@@ -279,7 +279,7 @@ impl Root {
     fn ask_delete_note(&mut self, id: String, title: &str, cx: &mut Context<Self>) {
         let question = Confirm {
             title: format!("Delete {}?", quoted(title)).into(),
-            body: "The note is removed from this computer. You can't get it back.".into(),
+            body: "It's removed from this computer for good.".into(),
             keep: "Keep note".into(),
             confirm: "Delete note".into(),
             action: page::act(move |this, _, cx| this.delete_note(&id, cx)),
@@ -390,7 +390,8 @@ impl Root {
         let meta = if let Some(m) = &meeting {
             let mut parts: Vec<String> = Vec::new();
             let title = pick_str(m, &["title"]).unwrap_or_default();
-            if !title.is_empty() {
+            // Usually the note has the same name.
+            if !title.is_empty() && summary.as_ref().is_none_or(|n| note_title(n) != title) {
                 parts.push(title);
             }
             let when = meeting_label(m);
@@ -405,7 +406,7 @@ impl Root {
             if !attendees.is_empty() {
                 parts.push(attendees.join(", "));
             }
-            parts.join(" · ")
+            parts.join(", ")
         } else if updated > 0 {
             format!("Last edited {}", rel_time(updated))
         } else {
@@ -423,8 +424,12 @@ impl Root {
             .bg(p.paper_raised)
             .px(px(20.))
             .py(px(16.));
-        card = card.child(div().w_full().child(
+        // The text boxes have their own 10px inside; pull it back in line with the rest.
+        card = card.child(div().mx(px(-10.)).text_size(px(18.)).child(
             gpui_kit::component::input::Input::new(&self.note_title_input)
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .aria_label("Title")
                 .appearance(false)
                 .bordered(false)
                 .focus_bordered(false)
@@ -465,7 +470,15 @@ impl Root {
                         .flex_col()
                         .w_full()
                         .min_h(px(380.))
-                        .child(gpui_kit::component::input::Textarea::new(&self.note_editor).bordered(false).h(px(400.))),
+                        .mx(px(-10.))
+                        // Tab indents in here, so Escape is the keyboard's way out.
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "escape" {
+                                window.focus(&this.focus_handle, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(gpui_kit::component::input::Textarea::new(&self.note_editor).appearance(false).bordered(false).h(px(400.))),
                 ),
         );
 

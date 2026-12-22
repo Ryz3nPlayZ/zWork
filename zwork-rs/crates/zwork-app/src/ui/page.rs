@@ -48,7 +48,7 @@ pub(crate) fn focus_ring(p: &Palette) -> Vec<BoxShadow> {
 }
 
 /// The ring for something inside a list, where an outer one would be cut off.
-fn focus_ring_inside(p: &Palette) -> Vec<BoxShadow> {
+pub(crate) fn focus_ring_inside(p: &Palette) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(0.), p.ink.into()).spread_radius(px(2.)).inset()]
 }
 
@@ -319,6 +319,10 @@ impl Page {
             .children(below.map(|s| div().mt(px(12.)).child(s)))
             .child(div().w_full().mt(px(24.)).child(content));
         let scroll = window.use_keyed_state(self.id, cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        // Tab brings the title row back to the very edge, which would cut its focus ring.
+        if (-4. ..0.).contains(&scroll.offset().y.as_f32()) {
+            scroll.set_offset(point(px(0.), px(0.)));
+        }
         let area = div()
             .id(self.id)
             .size_full()
@@ -938,8 +942,18 @@ fn dialog_focus(id: &'static str, home: FocusHandle, window: &mut Window, cx: &m
             // Unless what the dialog did already put it somewhere else. `home` has it when
             // it was in the dialog: the window gives a lost focus to the app itself.
             let now = window.focused(cx);
-            if let (Some(opener), true) = (&s.opener, now.is_none_or(|f| f == home || f == s.trap || f == s.first)) {
-                window.focus(opener, cx);
+            let ours = now.is_none_or(|f| f == home || f == s.trap || f == s.first);
+            if let Some(opener) = s.opener.take().filter(|_| ours) {
+                window.focus(&opener, cx);
+                // Deleting can take the opener away before it is drawn with the focus. The
+                // window doesn't report that as lost, and shortcuts would stop working.
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        if opener.is_focused(window) && !home.contains(&opener, window) {
+                            window.focus(&home, cx);
+                        }
+                    })
+                });
             }
         })
         .detach();
