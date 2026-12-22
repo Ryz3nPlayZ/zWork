@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opens the package that package.py made, the way a person would, from
-/Applications or Program Files, and checks that it stays open, keeps away from the shipped zWork, and stops cleanly.
+/Applications or Program Files. Checks that it stays open, keeps away from the
+shipped zWork, and stops cleanly.
 
 For CI machines and other throwaway computers: it uses the real data folder
 of the test build and ends its processes. Logs and a screenshot go to smoke/.
