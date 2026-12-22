@@ -4791,6 +4791,15 @@ impl Root {
         let (text, atts) = crate::attach::retry_parts(chat.last_send.as_ref(), text);
         // The error goes at once, so a second click can't send twice.
         let error = chat.error.take();
+        let failed = chat.messages.iter().rposition(|m| m.role == crate::model::Role::User).map(|u| {
+            let m = &chat.messages[u];
+            (m.id.clone(), m.text.clone(), chat.user_index_at(u))
+        });
+        if let (false, Some((id, ..))) = (chat.crew_ids.is_empty(), &failed) {
+            // The members answer the message that is already there.
+            let id = id.clone();
+            return self.group_answer(&key, id, cx);
+        }
         chat.status = Some("Trying again…".into());
         let after = self.stream_seq.get(&key).copied().unwrap_or(-1);
         let (api, backend) = (self.api.clone(), self.backend.clone());
@@ -4800,10 +4809,16 @@ impl Root {
                 .spawn(async move {
                     // Trying again is no use while the backend is down.
                     backend.ensure().await;
-                    match probe {
-                        Some(id) => crate::stream_run::is_live(&api, &id, after).await,
-                        None => false,
+                    let Some(id) = probe else { return false };
+                    if crate::stream_run::is_live(&api, &id, after).await {
+                        return true;
                     }
+                    // The failed try may be saved already: sending again would
+                    // save the message twice. Nothing saved is fine too.
+                    if let Some((uid, shown, at)) = failed {
+                        let _ = api.rewind_message(&id, &uid, at, &shown).await;
+                    }
+                    false
                 })
                 .await
                 .unwrap_or(false);
