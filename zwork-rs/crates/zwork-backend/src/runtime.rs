@@ -401,6 +401,9 @@ mod tests {
             (crate::server::export_docx(body()).await.into_response(), "UEsDB"), // "PK\x03\x04" in base64
             (crate::server::export_pdf(body()).await.into_response(), "JVBERi"), // "%PDF"
         ] {
+            if magic == "JVBERi" {
+                assert_eq!(res.headers()["x-zwork-missing-characters"], "3"); // 🎉日本
+            }
             let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
             let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert!(v["data"].as_str().is_some_and(|d| d.contains(&format!("base64,{magic}"))), "{v}");

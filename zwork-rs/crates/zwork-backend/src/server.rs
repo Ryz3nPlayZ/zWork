@@ -3307,7 +3307,7 @@ pub async fn export_pdf(Json(body): Json<ExportRequest>) -> impl IntoResponse {
 
     let script = format!(r#"
 from fpdf import FPDF
-import matplotlib
+import matplotlib, unicodedata
 {}
 # The built-in PDF fonts only cover Latin-1; matplotlib ships DejaVu.
 fonts = matplotlib.get_data_path() + '/fonts/ttf/'
@@ -3317,13 +3317,21 @@ for style, name in (('', 'Sans'), ('B', 'Sans-Bold'), ('I', 'Sans-Oblique'), ('B
 pdf.add_font('Code', '', fonts + 'DejaVuSansMono.ttf')
 pdf.add_page()
 pdf.set_auto_page_break(auto=True, margin=15)
+missing = 0
+def check(text):
+    # Characters the font can't draw. Invisible ones (joiners, variation selectors) don't count.
+    global missing
+    missing += sum(1 for c in text if ord(c) not in pdf.current_font.cmap and not c.isspace()
+        and unicodedata.category(c) != 'Cf' and not unicodedata.name(c, '').startswith('VARIATION SELECTOR'))
 def block(text, h, font, style, size):
     pdf.set_font(font, style, size)
+    check(text)
     pdf.multi_cell(0, h, text, align='L', new_x='LMARGIN', new_y='NEXT')
 def add(text):
     for part, kinds in runs(text):
         if 'C' in kinds: pdf.set_font('Code', '', 9.5)
         else: pdf.set_font('Body', ''.join(k for k in 'BI' if k in kinds), 10)
+        check(part)
         pdf.write(5.5, part)
     pdf.ln(5.5)
 def add_code(lines):
@@ -3356,6 +3364,7 @@ with open({}, encoding='utf-8') as f:
         else: pdf.ln(3)
 if code_buf: add_code(code_buf)
 pdf.output({})
+print(missing)
 "#, EXPORT_INLINE_PY, python_str_lit(&body.title), python_str_lit(&tmp_md.to_string_lossy()), python_str_lit(&tmp_pdf.to_string_lossy()));
 
     let result = crate::runtime::python()
@@ -3366,11 +3375,13 @@ pdf.output({})
 
     let _ = std::fs::remove_file(&tmp_md);
 
-    match result {
+    let mut missing = String::from("0");
+    let answer = match result {
         Ok(output) if output.status.success() && tmp_pdf.exists() => {
             match std::fs::read(&tmp_pdf) {
                 Ok(bytes) => {
                     let _ = std::fs::remove_file(&tmp_pdf);
+                    missing = String::from_utf8_lossy(&output.stdout).trim().to_string();
                     let b64 = standard_b64_encode(&bytes);
                     Json(json!({ "data": format!("data:application/pdf;base64,{}", b64), "filename": format!("{}.pdf", body.title) }))
                 }
@@ -3382,7 +3393,9 @@ pdf.output({})
             Json(json!({ "error": String::from_utf8_lossy(&output.stderr).to_string() }))
         }
         Err(e) => Json(json!({ "error": format!("Failed to run python: {}", e) })),
-    }
+    };
+    // How many characters the PDF's font had no picture for, so the app can say so.
+    ([("x-zwork-missing-characters", missing)], answer)
 }
 
 pub async fn screenshot() -> impl IntoResponse {

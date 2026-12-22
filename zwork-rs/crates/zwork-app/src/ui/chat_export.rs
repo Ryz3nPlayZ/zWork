@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use gpui_kit::Context;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::api::Api;
 use crate::app::{api_error_text, AppEvent, Root};
@@ -69,15 +69,30 @@ async fn run_export(api: &Api, id: &str, format: ExportFormat) -> Result<String,
     }
     // One line: a line break would break the converter's script.
     let heading = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let answer = api
-        .post(&format!("/api/export/{}", format.ext()), json!({ "title": heading, "content": content }))
+    let (answer, missing) = api
+        .export_document(format.ext(), &heading, &content)
         .await
         .map_err(|e| format!("Couldn't make the {}: {}", format.label(), api_error_text(&e)))?;
     let bytes = exported_bytes(&answer, format)?;
+    if mostly_missing(missing, &heading, &content) {
+        return Err("A PDF can't show most of the text in that chat. Use Export to Word instead.".into());
+    }
     let path = save_to_downloads(&export_file_name(&title, format), &bytes)
         .map_err(|e| format!("Couldn't save the {}: {e}", format.label()))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    Ok(format!("Saved {name} to Downloads"))
+    Ok(if missing > 0 {
+        format!("Saved {name} to Downloads, but some characters couldn't be shown. Export to Word keeps them.")
+    } else {
+        format!("Saved {name} to Downloads")
+    })
+}
+
+/// More than half, not "nearly all": the digits, web links and formatting marks in a
+/// Chinese chat do show, so it never gets close to 100%. Our own speaker labels don't count.
+fn mostly_missing(missing: usize, title: &str, content: &str) -> bool {
+    let said = content.lines().filter(|l| !matches!(*l, "**You**" | "**zWork**"));
+    let total = said.chain([title]).flat_map(str::chars).filter(|c| !c.is_whitespace()).count();
+    missing * 2 > total
 }
 
 /// Only what was said: no thinking, tool steps or errors. The converter prints the title.
@@ -141,6 +156,7 @@ fn export_file_name(title: &str, format: ExportFormat) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use serde_json::json;
 
     fn answer(bytes: &[u8]) -> Value {
         json!({ "data": format!("data:x/y;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)) })
@@ -155,6 +171,16 @@ mod tests {
         assert!(exported_bytes(&answer(b""), ExportFormat::Pdf).is_err());
         assert!(exported_bytes(&json!({ "data": "PK" }), ExportFormat::Word).is_err());
         assert!(exported_bytes(&Value::Null, ExportFormat::Word).is_err());
+    }
+
+    #[test]
+    fn a_pdf_without_most_of_its_text_is_refused() {
+        assert!(!mostly_missing(0, "Trip", "**You**\n\nhello\n\n"));
+        assert!(!mostly_missing(1, "Trip", "**You**\n\nhi 🎉\n\n"));
+        // The labels are longer than what was said, and mustn't hide that it's all missing.
+        assert!(mostly_missing(6, "你好", "**You**\n\n你好\n\n**zWork**\n\n你好\n\n"));
+        // An untitled chat, with a number that does show.
+        assert!(mostly_missing(12, "New chat", "**You**\n\n周末去哪里玩\n\n**zWork**\n\n去海边玩2天吧\n\n"));
     }
 
     #[test]
