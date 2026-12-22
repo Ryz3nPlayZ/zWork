@@ -48,6 +48,20 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+thread_local! {
+    static MENU_SCROLL: ScrollHandle = ScrollHandle::new();
+}
+
+/// The Members menu's scroll. While it asks about leaving, the question at its end stays in view.
+pub(super) fn menu_scroll() -> ScrollHandle {
+    MENU_SCROLL.with(|h| {
+        if ui_expanded(LEAVE_KEY) {
+            h.scroll_to_bottom();
+        }
+        h.clone()
+    })
+}
+
 fn live_of(chat: &Value) -> Live {
     let replying = chat.get("replying").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     Live { replying, busy: group_busy(chat) }

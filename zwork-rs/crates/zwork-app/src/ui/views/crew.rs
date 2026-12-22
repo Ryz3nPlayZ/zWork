@@ -411,15 +411,16 @@ impl Root {
             }))
             // Fits right of the sidebar in the narrowest window.
             .w(px(290.))
-            .max_h(px(super::mention::window_height() - 60.))
+            .max_h(px(super::mention::menu_room(640.)))
             .overflow_y_scroll()
+            .track_scroll(&super::group::menu_scroll())
             .p(px(10.))
             .rounded(px(12.))
             .border_1()
             .border_color(p.line)
             .bg(p.paper_raised)
             .child(list);
-        wrap = wrap.child(div().absolute().top(relative(1.0)).mt(px(4.)).right(px(0.)).child(fade_in(div().child(panel), "group_members_in", 180, 2.)));
+        wrap = wrap.child(div().absolute().top(relative(1.0)).mt(px(4.)).right(px(-40.)).child(fade_in(div().child(panel), "group_members_in", 180, 2.)));
         wrap.into_any_element()
     }
 

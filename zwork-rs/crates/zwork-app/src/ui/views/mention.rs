@@ -69,12 +69,11 @@ struct State {
     closed: Option<usize>,
     /// Where the message box starts, measured as it was last drawn.
     top: f32,
-    window: f32,
     scroll: ScrollHandle,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { top: MENU_MAX + HEADER, window: 560., ..State::default() });
+    static STATE: RefCell<State> = RefCell::new(State { top: MENU_MAX + HEADER, ..State::default() });
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -92,7 +91,7 @@ struct Open {
 /// Remembers where the message box is, so the menu above it never runs off the window.
 pub(crate) fn measure_box() -> impl IntoElement {
     canvas(
-        |bounds, window, _cx| with(|s| (s.top, s.window) = (bounds.origin.y.as_f32(), window.viewport_size().height.as_f32())),
+        |bounds, _w, _cx| with(|s| s.top = bounds.origin.y.as_f32()),
         |_, _, _, _| {},
     )
     .absolute()
@@ -101,8 +100,9 @@ pub(crate) fn measure_box() -> impl IntoElement {
     .size_full()
 }
 
-pub(super) fn window_height() -> f32 {
-    with(|s| s.window)
+/// The room for a menu between the chat's header and the message box, at most `max`.
+pub(super) fn menu_room(max: f32) -> f32 {
+    with(|s| s.top - HEADER - 8.).min(max).max(80.)
 }
 
 /// Sends the keys an open "/" or "@" menu uses to that menu. The message box gets them as
@@ -183,13 +183,13 @@ impl Root {
     pub(crate) fn render_mention_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.mention_now(cx)?;
         let p = self.palette;
-        let (active, top, scroll) = with(|s| (s.active.min(open.matches.len() - 1), s.top, s.scroll.clone()));
+        let (active, scroll) = with(|s| (s.active.min(open.matches.len() - 1), s.scroll.clone()));
         let mut list = div()
             .id("mention_list")
             .flex()
             .flex_col()
             .w_full()
-            .max_h(px((top - HEADER - 8.).clamp(80., MENU_MAX)))
+            .max_h(px(menu_room(MENU_MAX)))
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .p(px(4.));
