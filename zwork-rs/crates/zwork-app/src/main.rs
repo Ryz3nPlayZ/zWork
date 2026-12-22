@@ -11,6 +11,7 @@ mod cloud_auth;
 mod files;
 mod markdown;
 mod model;
+mod open;
 mod palette;
 mod prefs;
 mod runtime;

@@ -18,7 +18,7 @@ use crate::app::{AppEvent, Root};
 use crate::artifacts::{
     self, Artifact, ArtifactKind, ArtifactTab, MessageSegment, PendingArtifact,
 };
-use crate::cloud_auth::open_url;
+use crate::open::open_path;
 use crate::model::ArtifactBuildDraft;
 use crate::runtime::runtime;
 use crate::theme::Palette;
@@ -3370,7 +3370,7 @@ fn open_artifact_file(artifact: &Artifact, cache_dir: &Path) -> Result<(), Strin
     let id = stable_hash(&format!("open:{}:{}:{}", artifact.title, artifact.filename, artifact.content));
     let path = cache_dir.join(format!("open_{id:016x}.html"));
     std::fs::write(&path, html_document(artifact)).map_err(|e| format!("couldn't write the preview page: {e}"))?;
-    open_url(&file_url(&path))
+    open_path(&path)
 }
 
 #[cfg(all(test, target_os = "windows"))]
