@@ -124,6 +124,7 @@ pub(crate) fn render(root: &Root, _window: &mut Window, cx: &mut Context<Root>) 
                         cx,
                         |this, _w, cx| {
                             this.boot_error = None;
+                            this.reconnect();
                             this.spawn_boot();
                             cx.notify();
                         },

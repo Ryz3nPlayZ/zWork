@@ -35,9 +35,11 @@ pub struct Prefs {
     pub effort: String,
     #[serde(default)]
     pub web_search: bool,
-    #[serde(default)]
+    /// Not saved: both follow `security_preset` at start, so "run risky steps
+    /// without asking" turned on in Settings ends with the app.
+    #[serde(skip)]
     pub plan_mode: bool,
-    #[serde(default)]
+    #[serde(skip)]
     pub auto_approve_destructive: bool,
     #[serde(default = "default_preset")]
     pub security_preset: String,
@@ -109,6 +111,37 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// The composer's choice. The two flags are what is sent with a message.
+    pub fn set_preset(&mut self, preset: &str) {
+        self.security_preset = preset.to_string();
+        self.plan_mode = preset == "plan";
+        self.auto_approve_destructive = preset == "full";
+    }
+
+    /// What will really happen, whichever switch set it.
+    pub fn mode(&self) -> &str {
+        if self.auto_approve_destructive {
+            "full"
+        } else if self.plan_mode {
+            "plan"
+        } else if self.security_preset == "edit" {
+            "edit"
+        } else {
+            "ask"
+        }
+    }
+
+    /// The two switches in Settings. Only one can be on; off goes back to the
+    /// composer's choice, or to asking when that was the same thing.
+    pub fn switch_mode(&mut self, mode: &str, on: bool) {
+        if !on {
+            let back = if self.security_preset == mode { "ask".to_string() } else { self.security_preset.clone() };
+            return self.set_preset(&back);
+        }
+        self.plan_mode = mode == "plan";
+        self.auto_approve_destructive = mode == "full";
+    }
+
     pub fn load(path: &Path) -> Self {
         let mut tries = 0;
         let bytes = loop {
@@ -123,11 +156,15 @@ impl Prefs {
                 Err(_) => return Prefs { unreadable: true, ..Prefs::default() },
             }
         };
-        serde_json::from_slice(&bytes).map(|p: Prefs| Prefs { look: p.look.clone().sanitized(), ..p }).unwrap_or_else(|_| {
+        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
             // Damaged: keep a copy beside it before the defaults replace it.
             let aside = path.with_extension(format!("json.unreadable-{}", chrono::Utc::now().timestamp_millis()));
             Prefs { unreadable: write_private(&aside, &bytes).is_err(), ..Prefs::default() }
-        })
+        });
+        let preset = prefs.security_preset.clone();
+        prefs.set_preset(&preset);
+        prefs.look = std::mem::take(&mut prefs.look).sanitized();
+        prefs
     }
 
     /// Through a temp file and a rename: a save cut short leaves the old file whole.
@@ -184,6 +221,41 @@ mod tests {
         let old = Prefs::load(&path);
         assert_eq!((old.theme.as_str(), old.scheme.as_str(), old.look), ("dark", DEFAULT_SCHEME, Look::default()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_composer_says_what_will_really_happen() {
+        let mut p = Prefs::default();
+        assert_eq!(p.mode(), "ask");
+        p.switch_mode("full", true);
+        assert!(p.auto_approve_destructive);
+        assert_eq!(p.mode(), "full");
+        // Planning first and never asking don't go together: the last one wins.
+        p.switch_mode("plan", true);
+        assert_eq!((p.mode(), p.auto_approve_destructive), ("plan", false));
+        p.switch_mode("plan", false);
+        assert_eq!(p.mode(), "ask");
+        p.set_preset("full");
+        p.switch_mode("full", false);
+        assert_eq!((p.mode(), p.security_preset.as_str()), ("ask", "ask"));
+        p.set_preset("edit");
+        assert_eq!((p.mode(), p.auto_approve_destructive), ("edit", false));
+    }
+
+    #[test]
+    fn never_asking_from_settings_ends_with_the_app_but_the_composer_choice_stays() {
+        let path = std::env::temp_dir().join(format!("zwork-prefs-{}.json", uuid::Uuid::new_v4()));
+        // What an older version saved.
+        std::fs::write(&path, r#"{"auto_approve_destructive":true,"security_preset":"ask"}"#).expect("write");
+        assert_eq!(Prefs::load(&path).mode(), "ask");
+        let mut p = Prefs::default();
+        p.switch_mode("full", true);
+        p.save(&path);
+        assert_eq!(Prefs::load(&path).mode(), "ask");
+        p.set_preset("full");
+        p.save(&path);
+        assert_eq!(Prefs::load(&path).mode(), "full");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

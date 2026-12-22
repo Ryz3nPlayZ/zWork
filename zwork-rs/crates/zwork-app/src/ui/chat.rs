@@ -689,7 +689,7 @@ impl Root {
     }
 
     fn preset_icon(&self) -> IconName {
-        match self.prefs.security_preset.as_str() {
+        match self.prefs.mode() {
             "edit" => IconName::ShieldCheck,
             "plan" => IconName::NotebookPen,
             "full" => IconName::ShieldAlert,
@@ -698,7 +698,7 @@ impl Root {
     }
 
     fn preset_label(&self) -> &'static str {
-        match self.prefs.security_preset.as_str() {
+        match self.prefs.mode() {
             "edit" => "Edit automatically",
             "plan" => "Plan first",
             "full" => "Full access",
@@ -743,6 +743,22 @@ impl Root {
                         .text_color(p.ink_muted)
                         .child("Loading chat…"),
                 )
+                .into_any_element(),
+            Some((key, chat)) if chat.error.is_some() => div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .bg(p.paper)
+                .child(div().absolute().top(px(0.)).left(px(0.)).right(px(0.)).child(self.drag_band(cx)))
+                .child(div().text_size(px(13.)).text_color(p.ink_muted).child("Couldn't open this chat. Your messages are still saved."))
+                .child(widgets::button("chat_open_again", "Try again", widgets::BtnKind::Secondary, &p, false, cx, move |this, _w, cx| {
+                    this.load_chat(&key);
+                    cx.notify();
+                }))
                 .into_any_element(),
             _ => self.render_landing(window, cx),
         }
@@ -1380,7 +1396,7 @@ impl Root {
         let bottom_pad = 204.0
             + todo_pad
             + if chat.error.is_some() { 56.0 } else { 0.0 }
-            + if chat.pending_gate.is_some() { 220.0 } else { 0.0 }
+            + if !chat.pending_gates.is_empty() { 220.0 } else { 0.0 }
             + if chat.pending_question.is_some() { 190.0 } else { 0.0 };
 
         // Artifact side panel (only when it belongs to this chat).
@@ -1590,7 +1606,7 @@ impl Root {
 
         // The composer slot morphs into the inline question / permission card (same 700px footprint),
         // matching upstream where the card replaces the composer body instead of stacking above it.
-        if let Some(gate) = &chat.pending_gate {
+        if let Some(gate) = chat.pending_gates.first() {
             bottom_col = bottom_col.child(self.render_permission_card(chat_key, gate, cx));
         } else if let Some(q) = &chat.pending_question {
             bottom_col = bottom_col.child(self.render_question_card(chat_key, q, cx));
@@ -4289,11 +4305,11 @@ impl Root {
         let p = self.palette;
         let items: [(&str, IconName, &str, &str); 4] = [
             ("ask", IconName::Hand, "Ask before changes", "Checks with you before changing anything."),
-            ("edit", IconName::ShieldCheck, "Edit automatically", "Changes files without asking first."),
+            ("edit", IconName::ShieldCheck, "Edit automatically", "Changes files without asking. Still asks before anything risky."),
             ("plan", IconName::NotebookPen, "Plan first", "Suggests a plan and changes nothing."),
-            ("full", IconName::ShieldAlert, "Full access", "Fewest check-ins. Use with care."),
+            ("full", IconName::ShieldAlert, "Full access", "Never asks, even before deleting. Use with care."),
         ];
-        let current = self.prefs.security_preset.clone();
+        let current = self.prefs.mode();
         let mut panel = div()
             .flex()
             .flex_col()

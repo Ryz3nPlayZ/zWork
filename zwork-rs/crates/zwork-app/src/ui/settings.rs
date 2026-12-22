@@ -472,8 +472,8 @@ impl Root {
         let control = widgets::toggle(id, on, &p, cx, move |this, val, _w, cx| {
             match key {
                 "web_search" => this.prefs.web_search = val,
-                "plan_mode" => this.prefs.plan_mode = val,
-                "auto_approve_destructive" => this.prefs.auto_approve_destructive = val,
+                "plan_mode" => this.prefs.switch_mode("plan", val),
+                "auto_approve_destructive" => this.prefs.switch_mode("full", val),
                 "notifications" => this.prefs.notifications = val,
                 "show_finance" => this.prefs.show_finance = Some(val),
                 _ => {}
@@ -1260,7 +1260,7 @@ impl Root {
             .child(self.pref_toggle_row(
                 "auto_approve_destructive",
                 "Auto-approve destructive actions",
-                "Skip the approval card for risky tools. Off is safer.",
+                "Run risky steps without asking until you close zWork. Off is safer.",
                 "auto_approve_destructive",
                 self.prefs.auto_approve_destructive,
                 cx,

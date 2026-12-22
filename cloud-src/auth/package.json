@@ -4,18 +4,18 @@
   "type": "module",
   "scripts": {
     "start": "bun run index.ts",
-    "db:migrate": "bunx @better-auth/cli@latest migrate"
+    "db:migrate": "auth migrate --config ./config.ts",
+    "test": "bun test"
   },
   "dependencies": {
-    "@better-auth/cli": "1.4.22",
-    "@better-auth/core": "1.4.22",
-    "better-auth": "1.4.22",
-    "hono": "^4.7.0",
-    "kysely": "^0.28.14",
-    "nodemailer": "^6.10.1",
+    "auth": "1.7.31",
+    "better-auth": "1.7.31",
+    "hono": "^4.12.25",
+    "kysely": "^0.28.17",
+    "nodemailer": "^10.6.10",
     "pg": "^8.14.0"
   },
   "devDependencies": {
-    "bun-types": "latest"
+    "bun-types": "^1.4.4"
   }
 }

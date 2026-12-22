@@ -89,6 +89,8 @@ Important detail:
 - this is Better Auth's standard email verification flow
 - if you want a 6-digit code UX later, that is a different auth mode and should be implemented explicitly
 
+Google sign-in joins an existing account with the same email only when that email is verified. If the account was still waiting for verification, Google's confirmation verifies it and it starts fresh: a password set earlier is removed.
+
 Desktop-specific cloud routes now also exist for direct desktop auth:
 
 - `POST /api/desktop/auth/email/sign-up`

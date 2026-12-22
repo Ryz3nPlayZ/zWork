@@ -163,6 +163,17 @@ impl Root {
             .or_else(|| (!key.starts_with("tmp_")).then(|| key.to_string()))
     }
 
+    /// The composer's choices, sent with a group message like with any other.
+    fn group_options(&self) -> Value {
+        json!({
+            "model": self.model,
+            "effort": self.prefs.effort,
+            "plan_mode": self.prefs.plan_mode,
+            "auto_approve_destructive": self.prefs.auto_approve_destructive,
+            "web_search_enabled": self.prefs.web_search,
+        })
+    }
+
     /// Group chat send: saved at once, answered in turn; poll until the replies land.
     pub(crate) fn group_send(&mut self, key: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sid) = self.server_key(key) else { return };
@@ -179,12 +190,14 @@ impl Root {
         }
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
-        let (api, tx, model) = (self.api.clone(), self.tx.clone(), self.model.clone());
+        let (api, tx) = (self.api.clone(), self.tx.clone());
         // A chat shared with other people goes through its room.
         let (path, body) = if self.chats.get(key).is_some_and(super::crew_extras::is_shared) {
             (format!("/api/rooms/{sid}/send"), json!({ "text": text }))
         } else {
-            (format!("/api/chats/{sid}/group/send"), json!({ "message": text, "model": model }))
+            let mut body = self.group_options();
+            body["message"] = json!(text);
+            (format!("/api/chats/{sid}/group/send"), body)
         };
         with(State::send_started);
         runtime().spawn(async move {
@@ -196,6 +209,25 @@ impl Root {
             if let Some(e) = err {
                 let _ = tx.send(AppEvent::Toast(e)).await;
                 let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+            }
+        });
+        self.group_watch(key.to_string(), cx);
+        cx.notify();
+    }
+
+    /// Regenerate in a group: the message is already in the chat, so it is answered again, not added again.
+    pub(crate) fn group_answer(&mut self, key: &str, row_id: String, cx: &mut Context<Self>) {
+        let Some(sid) = self.server_key(key) else { return };
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let mut body = self.group_options();
+        body["message"] = json!("");
+        body["answer_row"] = json!(row_id);
+        with(State::send_started);
+        runtime().spawn(async move {
+            let r = api.post(&format!("/api/chats/{sid}/group/send"), body).await;
+            with(State::send_done);
+            if !matches!(&r, Ok(v) if answer_error(v).is_none()) {
+                let _ = tx.send(AppEvent::Toast("Couldn't ask for another answer. Try again.".into())).await;
             }
         });
         self.group_watch(key.to_string(), cx);
@@ -249,6 +281,7 @@ impl Root {
                 self.scroll.scroll_to_bottom();
             }
             self.chats.insert(key.to_string(), ui);
+            self.allow_file_changes(key);
             cx.notify();
             if !busy && !shared {
                 self.group_poll = None;
@@ -258,7 +291,13 @@ impl Root {
         if let Some(round) = tick.is_multiple_of(POLL_TICKS).then(|| with(State::ask)).flatten() {
             let (api, key, sid) = (self.api.clone(), key.to_string(), sid.to_string());
             runtime().spawn(async move {
-                let chat = api.get_chat(&sid).await.ok();
+                let mut chat = api.get_chat(&sid).await.ok();
+                // A member's reply isn't streamed, so a step waiting for an OK is asked for here.
+                if let Some(chat) = chat.as_mut() {
+                    if let Ok(g) = api.get(&format!("/api/chats/{sid}/gates")).await {
+                        chat["gates"] = g.get("gates").cloned().unwrap_or_default();
+                    }
+                }
                 with(|s| s.answered(round, key, chat));
             });
         }

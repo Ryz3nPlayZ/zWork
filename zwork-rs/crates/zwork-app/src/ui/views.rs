@@ -35,6 +35,7 @@ pub(crate) mod week;
 
 pub(crate) use finance::finance_visible;
 pub(crate) use mail::MAIL_VISIBLE;
+pub(crate) mod notes;
 
 // ---------------------------------------------------------------------------
 // Motion + shared visual primitives (also used by settings.rs)
@@ -538,11 +539,8 @@ struct ViewUi {
     mail_search: Option<Entity<InputState>>,
     /// The mail search the list was last fetched for.
     mail_last_query: String,
-    /// (note id, title, body) as last loaded/saved, to derive "Unsaved changes"
-    /// without a Root field.
-    note_snapshot: Option<(String, String, String)>,
     /// Whether the note title/body inputs have been observed (once) so typing
-    /// re-renders the editor status line.
+    /// saves the note.
     note_observed: bool,
 }
 
@@ -2510,7 +2508,6 @@ impl Root {
         });
     }
 
-    #[allow(dead_code)]
     fn refresh_notes(&self) {
         let api = self.api.clone();
         let tx = self.tx.clone();
@@ -2546,31 +2543,8 @@ impl Root {
         cx.notify();
     }
 
-    fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.note_editing.clone() else { return };
-        let raw_title = self.note_title_input.read(cx).value().to_string();
-        let body = self.note_editor.read(cx).value().to_string();
-        let title = raw_title.trim().to_string();
-        let title = if title.is_empty() { "Untitled note".to_string() } else { title };
-        let saved_title = if raw_title.trim().is_empty() { "Untitled note".to_string() } else { raw_title.clone() };
-        VIEW_UI.with(|u| {
-            u.borrow_mut().note_snapshot = Some((id.clone(), saved_title, body.clone()));
-        });
-        self.note_editor.update(cx, |_state, _cx| {});
-        let _ = window;
-        let api = self.api.clone();
-        let tx = self.tx.clone();
-        runtime().spawn(async move {
-            let result = api
-                .put(&format!("/api/notes/{id}"), json!({ "title": title, "body": body }))
-                .await
-                .map_err(|e| api_error_text(&e));
-            let _ = tx.send(AppEvent::NoteSaved { result }).await;
-        });
-        cx.notify();
-    }
-
     fn delete_note(&mut self, id: &str, cx: &mut Context<Self>) {
+        notes::forget(id);
         let api = self.api.clone();
         let tx = self.tx.clone();
         let id = id.to_string();
@@ -2584,7 +2558,6 @@ impl Root {
             let _ = tx.send(AppEvent::Toast("Note deleted".into())).await;
         });
         self.note_editing = None;
-        self.note_title.clear();
         cx.notify();
     }
 
@@ -2833,12 +2806,12 @@ impl Root {
         )
     }
 
-    /// Editor page: back row (All notes · status · Save · Delete), then the
+    /// Editor page: back row (All notes · status · Delete), then the
     /// document card with a borderless title field, metadata row, hairline and
     /// the Markdown body editor.
     fn render_note_editor(&self, id: &str, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        // Observe the title/body inputs once so typing re-renders the status line.
+        // Listen to the title/body inputs once so typing saves the note.
         let need_observe = VIEW_UI.with(|u| {
             let mut b = u.borrow_mut();
             if b.note_observed {
@@ -2849,23 +2822,9 @@ impl Root {
             }
         });
         if need_observe {
-            cx.observe(&self.note_title_input, |_this, _e, cx| cx.notify()).detach();
-            cx.observe(&self.note_editor, |_this, _e, cx| cx.notify()).detach();
+            cx.subscribe(&self.note_title_input, Root::on_note_input).detach();
+            cx.subscribe(&self.note_editor, Root::on_note_input).detach();
         }
-        let cur_title = self.note_title_input.read(cx).value().to_string();
-        let cur_body = self.note_editor.read(cx).value().to_string();
-        // "Unsaved changes" is derived by diffing against the last loaded/saved
-        // snapshot (the first render after a load records the baseline).
-        let dirty = VIEW_UI.with(|u| {
-            let mut b = u.borrow_mut();
-            match &b.note_snapshot {
-                Some((sid, t, body)) if sid == id => *t != cur_title || *body != cur_body,
-                _ => {
-                    b.note_snapshot = Some((id.to_string(), cur_title.clone(), cur_body.clone()));
-                    false
-                }
-            }
-        });
 
         let summary = self.notes.iter().find(|n| s(n, "id") == id).cloned();
         let meeting = summary
@@ -2902,7 +2861,6 @@ impl Root {
             String::new()
         };
 
-        let back_id = id.to_string();
         let mut back_row = div()
             .flex()
             .flex_row()
@@ -2919,26 +2877,11 @@ impl Root {
             false,
             &p,
             cx,
-            move |this, window, cx| {
-                let t = this.note_title_input.read(cx).value().to_string();
-                let body_text = this.note_editor.read(cx).value().to_string();
-                let is_dirty = VIEW_UI.with(|u| {
-                    let ui = u.borrow();
-                    match &ui.note_snapshot {
-                        Some((sid, st, sbody)) => sid != &back_id || *st != t || *sbody != body_text,
-                        None => false,
-                    }
-                });
-                if is_dirty {
-                    this.save_note(window, cx);
-                }
+            |this, _w, cx| {
+                this.notes_save_now(cx);
                 this.note_editing = None;
-                this.note_title.clear();
                 this.note_pending = None;
                 ui_set_expanded("note_del_confirm", false);
-                VIEW_UI.with(|u| {
-                    u.borrow_mut().note_snapshot = None;
-                });
                 cx.notify();
             },
         ));
@@ -2947,19 +2890,9 @@ impl Root {
             div()
                 .flex_none()
                 .text_size(px(11.5))
-                .text_color(if dirty { p.ink_muted } else { p.ink_faint })
-                .child(if dirty { "Unsaved changes" } else { "Saved" }),
+                .text_color(p.ink_muted)
+                .child(notes::status(id)),
         );
-        back_row = back_row.child(vbtn(
-            "note_save",
-            None,
-            "Save note",
-            VBtn::Primary,
-            false,
-            &p,
-            cx,
-            |this, window, cx| this.save_note(window, cx),
-        ));
         let del_id = id.to_string();
         back_row = back_row.children(confirm_delete_button(
             "note_delete".into(),
