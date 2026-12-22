@@ -93,9 +93,13 @@ pub(super) fn forget_live(key: &str) {
 /// Which chats are shared with other people, and who is in them. Asked at start and after a change.
 pub(crate) async fn load_rooms(api: &crate::api::Api) {
     if let Ok(v) = api.get("/api/rooms").await {
-        let rooms = v.get("rooms").and_then(Value::as_array).into_iter().flatten().map(|r| (s(r, "chat_id"), r.clone())).collect();
-        with(|s| s.rooms = rooms);
+        set_rooms(&v);
     }
+}
+
+pub(super) fn set_rooms(v: &Value) {
+    let rooms = v.get("rooms").and_then(Value::as_array).into_iter().flatten().map(|r| (s(r, "chat_id"), r.clone())).collect();
+    with(|s| s.rooms = rooms);
 }
 
 pub(super) fn is_room(chat_id: &str) -> bool {

@@ -774,10 +774,13 @@ mod tests {
     }
 
     #[test]
-    fn messages_from_other_people_make_a_shared_chat() {
+    fn a_chat_is_shared_until_you_leave_it() {
         let chat = |speaker: &str| UiChat::from_json(&json!({ "id": "c1", "messages": [{ "id": "1", "role": "user", "content": "hi", "speaker": speaker }] }));
-        assert!(is_shared(&chat("room:Kim")) && is_group(&chat("room:Kim")));
-        assert!(!is_group(&chat("")));
+        super::super::group::set_rooms(&json!({ "rooms": [{ "chat_id": "c1" }] }));
+        assert!(is_shared(&chat("")) && is_group(&chat("")));
+        // After leaving, other people's messages stay but nothing more is sent to them.
+        super::super::group::set_rooms(&json!({ "rooms": [] }));
+        assert!(!is_group(&chat("room:Kim")));
         assert_eq!(from_room(Some("room:Ada (Kim's crew)")), Some("Ada (Kim's crew)"));
         assert_eq!(from_room(Some("ada")), None);
     }
