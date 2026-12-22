@@ -24,6 +24,7 @@ use crate::theme::Palette;
 use crate::ui::sidebar::rel_time;
 use crate::ui::widgets::{self, BtnKind};
 
+pub(crate) mod crew;
 mod finance;
 mod mail;
 mod meetings;

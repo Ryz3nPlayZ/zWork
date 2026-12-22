@@ -1,0 +1,765 @@
+//! Crew and group chats. Mirrors the React `components/crew` (CrewPage,
+//! CrewEditor, GroupChatDialog, GroupMembersSheet, GroupThread's names).
+//!
+//! A group chat sends through `/api/chats/{id}/group/send`, which saves the
+//! message and queues the answers, so the chat is polled until the members are
+//! done. Polling stops when the person leaves the chat.
+
+use std::sync::{LazyLock, Mutex};
+
+use gpui_kit::component::input::TextareaState;
+
+use super::*;
+
+/// Up to this many members, so a group chat stays a conversation. Matches the backend.
+pub(crate) const GROUP_MAX: usize = 4;
+/// Ask for the chat this often while members are replying (in 500ms ticks).
+const POLL_TICKS: u32 = 3;
+const MENU_KEY: &str = "group.members";
+
+// ---------------------------------------------------------------------------
+// Pure logic (unit tested)
+// ---------------------------------------------------------------------------
+
+/// A loaded chat still has answers on the way.
+pub(crate) fn group_busy(chat: &Value) -> bool {
+    chat.get("group_busy").and_then(Value::as_bool).unwrap_or(false)
+        || chat.get("running").and_then(Value::as_bool).unwrap_or(false)
+        || chat.get("replying").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+/// The `error` a route answered with, if any.
+pub(crate) fn answer_error(v: &Value) -> Option<String> {
+    v.get("error").and_then(Value::as_str).filter(|e| !e.trim().is_empty()).map(str::to_string)
+}
+
+pub(crate) fn member_name(crew: &[Value], id: &str) -> Option<String> {
+    crew.iter().find(|m| s(m, "id") == id).map(|m| s(m, "name")).filter(|n| !n.trim().is_empty())
+}
+
+/// Crew who can still join: not in the group, and only while it has room.
+pub(crate) fn addable<'a>(crew: &'a [Value], in_group: &[String]) -> Vec<&'a Value> {
+    if in_group.len() >= GROUP_MAX {
+        return Vec::new();
+    }
+    crew.iter().filter(|m| !in_group.contains(&s(m, "id"))).collect()
+}
+
+/// Pick or unpick a member for a new group chat (at most `GROUP_MAX`).
+pub(crate) fn toggle_pick(picked: &mut Vec<String>, id: &str) {
+    if let Some(i) = picked.iter().position(|x| x == id) {
+        picked.remove(i);
+    } else if picked.len() < GROUP_MAX {
+        picked.push(id.to_string());
+    }
+}
+
+/// A reply's name label shows above the first of a run of replies by the same member.
+pub(crate) fn starts_run(prev_speaker: Option<&str>, speaker: Option<&str>) -> bool {
+    speaker.is_some() && prev_speaker != speaker
+}
+
+fn initials(name: &str) -> String {
+    name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct State {
+    /// Crew editor: `Some(None)` adds a member, `Some(Some(id))` edits one.
+    editing: Option<Option<String>>,
+    saving: bool,
+    error: Option<String>,
+    /// New group chat dialog: the members picked so far.
+    picking: Option<Vec<String>>,
+    starting: bool,
+    /// The group chat being polled: its latest answer, and whether a request is out.
+    polled: Option<(String, Value)>,
+    asking: bool,
+    /// Sends the backend hasn't saved yet. Until then its copy of the chat lacks the message and looks quiet.
+    sending: u32,
+    /// Goes up when requests already out have become stale; their answers are dropped.
+    round: u64,
+}
+
+impl State {
+    /// Forget the latest answer and any request still out.
+    fn drop_stale(&mut self) {
+        self.polled = None;
+        self.asking = false;
+        self.round += 1;
+    }
+
+    fn send_started(&mut self) {
+        self.sending += 1;
+        self.drop_stale();
+    }
+
+    fn send_done(&mut self) {
+        self.sending = self.sending.saturating_sub(1);
+        self.drop_stale();
+    }
+
+    /// Start a refresh: its round, or `None` while a send or another refresh is out.
+    fn ask(&mut self) -> Option<u64> {
+        if self.sending > 0 || self.asking {
+            return None;
+        }
+        self.asking = true;
+        Some(self.round)
+    }
+
+    fn answered(&mut self, round: u64, key: String, chat: Option<Value>) {
+        if round != self.round {
+            return;
+        }
+        self.asking = false;
+        self.polled = chat.map(|v| (key, v));
+    }
+}
+
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+thread_local! {
+    /// Name and instructions editors, made the first time the editor opens.
+    static EDITORS: RefCell<Option<(Entity<InputState>, Entity<TextareaState>)>> = const { RefCell::new(None) };
+}
+
+fn reload_crew(api: crate::api::Api, tx: async_channel::Sender<AppEvent>) {
+    runtime().spawn(async move {
+        if let Ok(v) = api.get("/api/crew").await {
+            let _ = tx.send(AppEvent::CrewLoaded(v)).await;
+        }
+    });
+}
+
+impl Root {
+    fn server_key(&self, key: &str) -> Option<String> {
+        self.chats
+            .get(key)
+            .and_then(|c| c.server_id.clone())
+            .or_else(|| (!key.starts_with("tmp_")).then(|| key.to_string()))
+    }
+
+    /// Group chat send: saved at once, answered in turn; poll until the replies land.
+    pub(crate) fn group_send(&mut self, key: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sid) = self.server_key(key) else { return };
+        if !self.attachments.is_empty() {
+            self.toast("Files can't be shared in a group chat yet.");
+            cx.notify();
+            return;
+        }
+        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        self.slash_close_state();
+        if let Some(chat) = self.chats.get_mut(key) {
+            chat.push_user_message(&text);
+            chat.error = None;
+        }
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        let (api, tx, model) = (self.api.clone(), self.tx.clone(), self.model.clone());
+        let path = format!("/api/chats/{sid}/group/send");
+        with(State::send_started);
+        runtime().spawn(async move {
+            let err = match api.post(&path, json!({ "message": text, "model": model })).await {
+                Ok(v) => answer_error(&v),
+                Err(e) => Some(api_error_text(&e)),
+            };
+            with(State::send_done);
+            if let Some(e) = err {
+                let _ = tx.send(AppEvent::Toast(e)).await;
+                let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+            }
+        });
+        self.group_watch(key.to_string(), cx);
+        cx.notify();
+    }
+
+    /// Keep a group chat fresh while its members reply. Stops when the chat is left or quiet.
+    pub(crate) fn group_watch(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.group_poll.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let Some(sid) = self.server_key(&key) else { return };
+        with(State::drop_stale);
+        let watched = key.clone();
+        let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+            let mut tick = 0u32;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                tick += 1;
+                let alive = this.update(cx, |root, cx| root.group_tick(&watched, &sid, tick, cx)).unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        });
+        self.group_poll = Some((key, task));
+    }
+
+    fn group_tick(&mut self, key: &str, sid: &str, tick: u32, cx: &mut Context<Self>) -> bool {
+        let here = self.view == View::Chat && self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key);
+        if !here {
+            self.group_poll = None;
+            return false;
+        }
+        if let Some(v) = with(|s| s.polled.take().filter(|(k, _)| k == key).map(|(_, v)| v)) {
+            // The chat is gone (deleted elsewhere): keep what's on screen.
+            if answer_error(&v).is_some() {
+                self.group_poll = None;
+                return false;
+            }
+            let busy = group_busy(&v);
+            let before = self.chats.get(key).map_or(0, |c| c.messages.len());
+            let mut ui = crate::model::UiChat::from_json(&v);
+            ui.last_send = self.chats.get(key).and_then(|c| c.last_send.clone());
+            if ui.messages.len() > before && self.stream_follow {
+                self.scroll.scroll_to_bottom();
+            }
+            self.chats.insert(key.to_string(), ui);
+            cx.notify();
+            if !busy {
+                self.group_poll = None;
+                return false;
+            }
+        }
+        if let Some(round) = tick.is_multiple_of(POLL_TICKS).then(|| with(State::ask)).flatten() {
+            let (api, key, sid) = (self.api.clone(), key.to_string(), sid.to_string());
+            runtime().spawn(async move {
+                let chat = api.get_chat(&sid).await.ok();
+                with(|s| s.answered(round, key, chat));
+            });
+        }
+        true
+    }
+
+    /// The name above a member's reply in a group chat, when it starts a new run.
+    pub(crate) fn group_reply_label(&self, chat: &crate::model::UiChat, idx: usize) -> Option<AnyElement> {
+        if chat.crew_ids.is_empty() {
+            return None;
+        }
+        let msg = chat.messages.get(idx)?;
+        if msg.role != crate::model::Role::Assistant {
+            return None;
+        }
+        let prev = idx.checked_sub(1).and_then(|i| chat.messages.get(i)).filter(|m| m.role == crate::model::Role::Assistant);
+        if !starts_run(prev.and_then(|m| m.speaker.as_deref()), msg.speaker.as_deref()) {
+            return None;
+        }
+        let name = member_name(&self.crew_members, msg.speaker.as_deref()?).unwrap_or_else(|| "Former member".into());
+        let p = self.palette;
+        Some(div().pl(px(40.)).mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(p.ink_muted).child(name).into_any_element())
+    }
+
+    fn group_members_call(&mut self, key: String, add: Option<String>, remove: Option<String>, cx: &mut Context<Self>) {
+        let Some(sid) = self.server_key(&key) else { return };
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let r = match (add, remove) {
+                (Some(id), _) => api.post(&format!("/api/chats/{sid}/members"), json!({ "crew_id": id })).await,
+                (_, Some(id)) => api.delete(&format!("/api/chats/{sid}/members/{id}")).await,
+                _ => return,
+            };
+            match r {
+                Ok(v) => match answer_error(&v) {
+                    Some(e) => {
+                        let _ = tx.send(AppEvent::Toast(e)).await;
+                    }
+                    None => {
+                        let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
+                    }
+                },
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn group_menu_open(&self) -> bool {
+        ui_expanded(MENU_KEY)
+    }
+
+    /// The header's "Members" button and, when open, the menu to add or take out crew.
+    pub(crate) fn render_group_members(&self, chat_key: &str, chat: &crate::model::UiChat, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let open = self.group_menu_open();
+        let trigger = div()
+            .id("group_members_btn")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(26.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.ink)
+            .when(open, |d| d.bg(p.overlay_selected))
+            .hover(move |s| s.bg(p.overlay_hover))
+            .cursor_pointer()
+            .occlude()
+            .on_click(cx.listener(|_this, _ev: &ClickEvent, _w, cx| {
+                ui_set_expanded(MENU_KEY, !ui_expanded(MENU_KEY));
+                cx.notify();
+            }))
+            .child(widgets::icon(IconName::Users, p.ink, 12.))
+            .child(format!("Members ({})", chat.crew_ids.len()));
+        let mut wrap = div().relative().flex().flex_none().child(trigger);
+        if !open {
+            return wrap.into_any_element();
+        }
+        let mut list = div().flex().flex_col().gap(px(2.)).child(widgets::section_label("In this chat", &p));
+        for (i, id) in chat.crew_ids.iter().enumerate() {
+            let name = member_name(&self.crew_members, id).unwrap_or_else(|| "Former member".into());
+            let (key, rid) = (chat_key.to_string(), id.clone());
+            let remove = confirm_action_button(
+                format!("group_rm_{i}"),
+                format!("group.rm.{id}"),
+                "Remove",
+                "Yes, remove",
+                &p,
+                cx,
+                move |this, _w, cx| this.group_members_call(key.clone(), None, Some(rid.clone()), cx),
+            );
+            list = list.child(member_row(&p, &name, div().flex().gap(px(4.)).children(remove).into_any_element()));
+        }
+        let can_add = addable(&self.crew_members, &chat.crew_ids);
+        if !can_add.is_empty() {
+            list = list.child(div().mt(px(8.)).child(widgets::section_label("Add", &p)));
+            for (i, m) in can_add.into_iter().enumerate() {
+                let (key, aid) = (chat_key.to_string(), s(m, "id"));
+                let add = widgets::button(format!("group_add_{i}"), "Add", BtnKind::Ghost, &p, false, cx, move |this, _w, cx| {
+                    this.group_members_call(key.clone(), Some(aid.clone()), None, cx)
+                });
+                list = list.child(member_row(&p, &s(m, "name"), add));
+            }
+        } else if chat.crew_ids.len() >= GROUP_MAX {
+            list = list.child(
+                div().mt(px(6.)).text_size(px(12.)).text_color(p.ink_muted).child(format!("A group chat holds up to {GROUP_MAX} members.")),
+            );
+        }
+        list = list.child(div().mt(px(8.)).child(widgets::button("group_manage", "Manage crew", BtnKind::Ghost, &p, false, cx, |this, window, cx| {
+            ui_set_expanded(MENU_KEY, false);
+            this.open_view(View::Crew, window, cx);
+        })));
+        let panel = div()
+            .id("group_members_menu")
+            .occlude()
+            .w(px(280.))
+            .p(px(10.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.paper_raised)
+            .child(list);
+        wrap = wrap.child(div().absolute().top(relative(1.0)).mt(px(4.)).right(px(0.)).child(fade_in(div().child(panel), "group_members_in", 180, 2.)));
+        wrap.into_any_element()
+    }
+
+    // -----------------------------------------------------------------------
+    // Crew page
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn crew_open(&mut self, _cx: &mut Context<Self>) {
+        with(|s| {
+            s.error = None;
+            s.picking = None;
+            s.editing = None;
+        });
+        reload_crew(self.api.clone(), self.tx.clone());
+    }
+
+    fn crew_edit(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let member = id.as_ref().and_then(|id| self.crew_members.iter().find(|m| s(m, "id") == *id).cloned());
+        let (name, instr) = EDITORS.with(|e| {
+            e.borrow_mut()
+                .get_or_insert_with(|| {
+                    let n = cx.new(|cx| InputState::new(window, cx).placeholder("Name them"));
+                    let t = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .placeholder("Find reliable sources on the topic I give you, compare what they say, and give me a short summary with links.")
+                            .auto_grow(4, 14)
+                    });
+                    (n, t)
+                })
+                .clone()
+        });
+        let (n, t) = member.as_ref().map_or((String::new(), String::new()), |m| (s(m, "name"), s(m, "instructions")));
+        name.update(cx, |st, cx| st.set_value(n, window, cx));
+        instr.update(cx, |st, cx| st.set_value(t, window, cx));
+        with(|s| {
+            s.editing = Some(id);
+            s.picking = None;
+            s.error = None;
+        });
+        cx.notify();
+    }
+
+    fn crew_save(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = with(|s| s.editing.clone()) else { return };
+        let Some((n, t)) = EDITORS.with(|e| e.borrow().clone()) else { return };
+        let name = n.read(cx).value().trim().to_string();
+        let instructions = t.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            with(|s| s.error = Some("Give them a name.".into()));
+            cx.notify();
+            return;
+        }
+        with(|s| {
+            s.saving = true;
+            s.error = None;
+        });
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let body = json!({ "name": name, "instructions": instructions });
+            let r = match &id {
+                Some(id) => api.patch(&format!("/api/crew/{id}"), body).await,
+                None => api.post("/api/crew", body).await,
+            };
+            let err = match r {
+                Ok(v) => answer_error(&v),
+                Err(e) => Some(api_error_text(&e)),
+            };
+            with(|s| {
+                s.saving = false;
+                match err {
+                    Some(e) => s.error = Some(e),
+                    None => s.editing = None,
+                }
+            });
+            reload_crew(api, tx);
+        });
+        cx.notify();
+    }
+
+    fn crew_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            if let Err(e) = api.delete(&format!("/api/crew/{id}")).await {
+                let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+            }
+            reload_crew(api, tx);
+        });
+        cx.notify();
+    }
+
+    fn crew_start_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picked) = with(|s| s.picking.clone()).filter(|p| !p.is_empty()) else { return };
+        with(|s| {
+            s.starting = true;
+            s.error = None;
+        });
+        let api = self.api.clone();
+        let (done_tx, done_rx) = async_channel::bounded::<Value>(1);
+        runtime().spawn(async move {
+            let r = api.post("/api/chats", json!({ "crew_ids": picked })).await;
+            let chat = match r {
+                Ok(v) => match answer_error(&v) {
+                    Some(e) => Err(e),
+                    None if s(&v, "id").is_empty() => Err("Couldn't start the group chat. Try again.".into()),
+                    None => Ok(v),
+                },
+                Err(e) => Err(api_error_text(&e)),
+            };
+            with(|s| {
+                s.starting = false;
+                if let Err(e) = &chat {
+                    s.error = Some(e.clone());
+                }
+            });
+            if let Ok(v) = chat {
+                let _ = done_tx.send(v).await;
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let started = done_rx.recv().await;
+            let _ = this.update_in(cx, |root, window, cx| {
+                if let Ok(v) = started {
+                    with(|s| s.picking = None);
+                    let id = s(&v, "id");
+                    root.chats.insert(id.clone(), crate::model::UiChat::from_json(&v));
+                    root.spawn_refresh_chats();
+                    root.open_chat(&id, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn render_crew(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let (editing, saving, error, picking, starting) =
+            with(|s| (s.editing.clone(), s.saving, s.error.clone(), s.picking.clone(), s.starting));
+        let crew = &self.crew_members;
+        let busy_form = editing.is_some() || picking.is_some();
+        let actions = (!busy_form).then(|| {
+            div()
+                .flex()
+                .gap(px(8.))
+                .when(!crew.is_empty(), |d| {
+                    d.child(vbtn("crew_group", Some(IconName::Users), "New group chat", VBtn::Secondary, false, &p, cx, |_this, _w, cx| {
+                        with(|s| {
+                            s.picking = Some(Vec::new());
+                            s.error = None;
+                        });
+                        cx.notify();
+                    }))
+                })
+                .child(vbtn("crew_new", Some(IconName::Plus), "New member", VBtn::Primary, false, &p, cx, |this, window, cx| {
+                    this.crew_edit(None, window, cx)
+                }))
+                .into_any_element()
+        });
+
+        let mut col = div().flex().flex_col().gap(px(16.)).w_full();
+        if let Some(id) = &editing {
+            if let Some((n, t)) = EDITORS.with(|e| e.borrow().clone()) {
+                let title = if id.is_some() { "Edit member" } else { "New crew member" };
+                let form = widgets::card(&p)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(section_heading(&p, title, None, Some("Give them a name and a clear job. Pick them from the crew button in any chat.")))
+                    .child(widgets::input_box(&p, &n))
+                    .child(widgets::textarea_box(&p, &t, true))
+                    .when_some(error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(p.error).child(e)))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(widgets::button("crew_cancel", "Cancel", BtnKind::Ghost, &p, false, cx, |_this, _w, cx| {
+                                with(|s| s.editing = None);
+                                cx.notify();
+                            }))
+                            .child(widgets::button("crew_save", if saving { "Saving…" } else { "Save" }, BtnKind::Primary, &p, saving, cx, |this, _w, cx| {
+                                this.crew_save(cx)
+                            })),
+                    );
+                col = col.child(form);
+            }
+        }
+        if let Some(picked) = &picking {
+            let mut rows = div().flex().flex_col().gap(px(2.));
+            for (i, m) in crew.iter().enumerate() {
+                let id = s(m, "id");
+                let on = picked.contains(&id);
+                let full = !on && picked.len() >= GROUP_MAX;
+                let row = div()
+                    .id(SharedString::from(format!("crew_pick_{i}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .when(on, |d| d.bg(p.overlay_selected))
+                    .when(!full, |d| d.cursor_pointer().hover(move |s| s.bg(p.overlay_hover)))
+                    .when(full, |d| d.opacity(0.5))
+                    .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                        with(|s| {
+                            if let Some(p) = s.picking.as_mut() {
+                                toggle_pick(p, &id);
+                            }
+                        });
+                        cx.notify();
+                    }))
+                    .child(widgets::avatar(None, &initials(&s(m, "name")), 28., &p))
+                    .child(div().flex_1().min_w(px(0.)).text_size(px(13.5)).text_color(p.ink).child(s(m, "name")))
+                    .when(on, |d| d.child(widgets::icon(IconName::Check, p.ink, 14.)));
+                rows = rows.child(row);
+            }
+            let dialog = widgets::card(&p)
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(section_heading(
+                    &p,
+                    "New group chat",
+                    None,
+                    Some(&format!("Choose up to {GROUP_MAX} crew. Each message is answered by the one you @name, or whoever fits best.")),
+                ))
+                .child(rows)
+                .when_some(error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(p.error).child(e)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().text_size(px(12.)).text_color(p.ink_muted).child(format!("{} of {GROUP_MAX} chosen", picked.len())))
+                        .child(widgets::button("crew_group_cancel", "Cancel", BtnKind::Ghost, &p, false, cx, |_this, _w, cx| {
+                            with(|s| s.picking = None);
+                            cx.notify();
+                        }))
+                        .child(widgets::button(
+                            "crew_group_start",
+                            if starting { "Starting…" } else { "Start chat" },
+                            BtnKind::Primary,
+                            &p,
+                            picked.is_empty() || starting,
+                            cx,
+                            |this, window, cx| this.crew_start_group(window, cx),
+                        )),
+                );
+            col = col.child(dialog);
+        }
+
+        if crew.is_empty() {
+            if editing.is_none() {
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(6.))
+                        .py(px(40.))
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(p.line)
+                        .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child("No crew members yet"))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(p.ink_muted)
+                                .child("Add a member with a clear job, then choose them in a chat or scheduled task."),
+                        ),
+                );
+            }
+        } else {
+            let mut list = div().flex().flex_col().gap(px(8.));
+            for (i, m) in crew.iter().enumerate() {
+                let id = s(m, "id");
+                let name = s(m, "name");
+                let job = s(m, "instructions");
+                let job = job.lines().next().unwrap_or("").to_string();
+                let edit_id = id.clone();
+                let del_id = id.clone();
+                let mut buttons = vec![widgets::button(format!("crew_edit_{i}"), "Edit", BtnKind::Ghost, &p, false, cx, move |this, window, cx| {
+                    this.crew_edit(Some(edit_id.clone()), window, cx)
+                })];
+                buttons.extend(confirm_delete_button(format!("crew_del_{i}"), format!("crew.del.{id}"), "Remove", &p, cx, move |this, _w, cx| {
+                    this.crew_delete(del_id.clone(), cx)
+                }));
+                let row = widgets::card(&p)
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(widgets::avatar(None, &initials(&name), 32., &p))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(name))
+                            .when(!job.is_empty(), |d| {
+                                d.child(div().text_size(px(12.5)).text_color(p.ink_muted).whitespace_nowrap().text_ellipsis().child(job))
+                            }),
+                    )
+                    .child(div().flex().flex_none().gap(px(4.)).children(buttons));
+                list = list.child(row);
+            }
+            col = col.child(list);
+        }
+
+        self.page_shell_full("crew_scroll", "Crew", "Named helpers for the jobs you ask zWork to do repeatedly.", actions, None, col.into_any_element())
+    }
+}
+
+fn member_row(p: &Palette, name: &str, action: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(3.))
+        .child(widgets::avatar(None, &initials(name), 22., p))
+        .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(name.to_string()))
+        .child(action)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn busy_while_anyone_is_replying() {
+        assert!(group_busy(&json!({"group_busy": true})));
+        assert!(group_busy(&json!({"replying": ["a"]})));
+        assert!(group_busy(&json!({"running": true})));
+        assert!(!group_busy(&json!({"group_busy": false, "replying": []})));
+        assert!(!group_busy(&json!({})));
+    }
+
+    #[test]
+    fn a_refresh_from_before_a_send_is_dropped() {
+        let quiet = || Some(json!({"group_busy": false}));
+        let mut st = State::default();
+        let old = st.ask().expect("idle, so it asks");
+        assert_eq!(st.ask(), None);
+        st.send_started();
+        assert_eq!(st.ask(), None);
+        st.answered(old, "c".into(), quiet());
+        assert!(st.polled.is_none());
+        st.send_done();
+        let new = st.ask().expect("saved, so it asks again");
+        st.answered(old, "c".into(), quiet());
+        assert!(st.polled.is_none() && st.asking);
+        st.answered(new, "c".into(), quiet());
+        assert!(st.polled.is_some() && !st.asking);
+    }
+
+    #[test]
+    fn reads_route_errors() {
+        assert_eq!(answer_error(&json!({"error": "This isn't a group chat."})).as_deref(), Some("This isn't a group chat."));
+        assert_eq!(answer_error(&json!({"error": " "})), None);
+        assert_eq!(answer_error(&json!({"message": {}})), None);
+    }
+
+    #[test]
+    fn only_crew_outside_a_group_with_room_can_join() {
+        let crew = vec![json!({"id": "a", "name": "Ana"}), json!({"id": "b", "name": "Ben"}), json!({"id": "c", "name": "Cy"})];
+        let ids: Vec<&str> = addable(&crew, &["a".into()]).iter().map(|m| m["id"].as_str().unwrap_or("")).collect();
+        assert_eq!(ids, ["b", "c"]);
+        let full: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        assert!(addable(&crew, &full).is_empty());
+        assert_eq!(member_name(&crew, "b").as_deref(), Some("Ben"));
+        assert_eq!(member_name(&crew, "z"), None);
+    }
+
+    #[test]
+    fn picks_at_most_four() {
+        let mut picked = Vec::new();
+        for id in ["a", "b", "c", "d", "e"] {
+            toggle_pick(&mut picked, id);
+        }
+        assert_eq!(picked, ["a", "b", "c", "d"]);
+        toggle_pick(&mut picked, "b");
+        assert_eq!(picked, ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn names_the_first_reply_of_each_run() {
+        assert!(starts_run(None, Some("a")));
+        assert!(!starts_run(Some("a"), Some("a")));
+        assert!(starts_run(Some("a"), Some("b")));
+        assert!(!starts_run(Some("a"), None));
+        assert_eq!(initials("ana maria lopez"), "AM");
+    }
+}
