@@ -27,6 +27,7 @@ use crate::ui::widgets::{self, BtnKind};
 pub(crate) mod crew;
 pub(crate) mod crew_extras;
 mod finance;
+pub(crate) mod inbox;
 mod mail;
 mod meetings;
 mod project_extras;
@@ -1979,15 +1980,16 @@ impl Root {
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
-            match api.post(&path, body).await {
-                Ok(_) => {
-                    let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
-                    let _ = tx.send(AppEvent::InboxLoaded(r)).await;
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
-                }
+            // An approved step can still fail; the answer says so.
+            let failed = match api.post(&path, body).await {
+                Ok(v) => crew::answer_error(&v),
+                Err(e) => Some(api_error_text(&e)),
+            };
+            if let Some(why) = failed {
+                let _ = tx.send(AppEvent::Toast(why)).await;
             }
+            let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::InboxLoaded(r)).await;
         });
     }
 
@@ -2004,15 +2006,15 @@ impl Root {
     fn inbox_row(&self, item: &Value, last: bool, cx: &mut Context<Root>) -> AnyElement {
         let p = self.palette;
         let id = s(item, "id");
-        let title = pick_str(item, &["title"]).unwrap_or_else(|| "Untitled".into());
-        let body = pick_str(item, &["body"]).unwrap_or_default();
+        let asks_ok = inbox::asks_ok(item);
+        let (title, body) = if asks_ok {
+            (inbox::step_of(item), inbox::ok_note(item))
+        } else {
+            (pick_str(item, &["title"]).unwrap_or_else(|| "Untitled".into()), pick_str(item, &["body"]).unwrap_or_default())
+        };
         let kind = pick_str(item, &["kind"]).unwrap_or_default();
         let read = item.get("read").and_then(Value::as_bool).unwrap_or(false);
         let created = item.get("created_at").and_then(Value::as_i64).unwrap_or(0);
-        let pending = item
-            .get("pending_action")
-            .map(|v| !v.is_null())
-            .unwrap_or(false);
         let done = item.get("done_at").map(|v| !v.is_null()).unwrap_or(false);
         let task_id = s(item, "task_id");
         let chat_id = s(item, "chat_id");
@@ -2033,8 +2035,9 @@ impl Root {
         let exp_key = format!("inbox_{id}");
         let expanded = ui_expanded(&exp_key);
         let unread = !read && !done;
-        let strong = unread || (pending && !done);
-        let asks = pending && !done;
+        let asks = asks_ok && !done;
+        let strong = unread || asks;
+        let buttons = self.inbox_buttons(item, expanded, cx);
         let is_error = kind == "error";
         let (icon, icon_color) = match kind.as_str() {
             "error" => (IconName::TriangleAlert, p.error),
@@ -2202,14 +2205,7 @@ impl Root {
                 .min_w(px(0.))
                 .child(div().flex().flex_row().items_start().gap(px(8.)).w_full().child(clickable).child(right));
 
-            // Approval buttons stay visible; the labelled row actions show when expanded.
-            if asks || expanded {
-                col = col.child(
-                    div()
-                        .mt(px(12.))
-                        .child(inbox_row_actions(&id, pending, done, read, expanded, &p, cx)),
-                );
-            }
+            col = col.children(buttons);
 
             el.flex()
                 .flex_row()
@@ -2242,7 +2238,7 @@ impl Root {
         let needs_ok: Vec<&Value> = open_items
             .iter()
             .copied()
-            .filter(|i| i.get("pending_action").map(|v| !v.is_null()).unwrap_or(false))
+            .filter(|i| inbox::asks_ok(i))
             .collect();
         let waiting_count = needs_ok.len();
         let unread_open = open_items
@@ -2410,7 +2406,7 @@ impl Root {
                 content = content.child(self.empty_state(
                     IconName::Check,
                     "Nothing done yet",
-                    "A message moves here once you approve it, turn it down or mark it done.",
+                    "A message moves here once you approve it, turn it down, open its conversation or mark it done.",
                     None,
                 ));
             } else {
@@ -2434,7 +2430,7 @@ impl Root {
             let rest: Vec<&Value> = open_items
                 .iter()
                 .copied()
-                .filter(|i| !i.get("pending_action").map(|v| !v.is_null()).unwrap_or(false))
+                .filter(|i| !inbox::asks_ok(i))
                 .collect();
             if open_items.is_empty() {
                 content = content.child(self.empty_state(
@@ -4363,90 +4359,6 @@ fn inbox_delete_controls(id: &str, p: &Palette, cx: &mut Context<Root>) -> AnyEl
         },
     );
     div().flex().flex_row().items_center().gap(px(6.)).children(controls).into_any_element()
-}
-
-/// Action buttons for one inbox message. Pending approvals always show their
-/// Approve / skip pair; Done and Inbox rows reveal the rest when expanded.
-fn inbox_row_actions(id: &str, pending: bool, done: bool, read: bool, expanded: bool, p: &Palette, cx: &mut Context<Root>) -> AnyElement {
-    let mut actions = div().flex().flex_row().flex_wrap().items_center().gap(px(8.));
-    if pending && !done {
-        let k = id.to_string();
-        actions = actions.child(widgets::button(
-            format!("inbox_approve_{id}"),
-            "Approve",
-            BtnKind::Primary,
-            p,
-            false,
-            cx,
-            move |this, _w, _cx| {
-                hover_reset(&format!("inbox_row_{k}"));
-                this.inbox_action(format!("/api/inbox/{}/approve", k.clone()), json!({}));
-            },
-        ));
-        let k = id.to_string();
-        actions = actions.child(widgets::button(
-            format!("inbox_skip_{id}"),
-            "Don't do this",
-            BtnKind::Secondary,
-            p,
-            false,
-            cx,
-            move |this, _w, _cx| {
-                hover_reset(&format!("inbox_row_{k}"));
-                this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": true }));
-            },
-        ));
-        if expanded {
-            actions = actions.child(inbox_delete_controls(id, p, cx));
-        }
-        return actions.into_any_element();
-    }
-    if done {
-        let k = id.to_string();
-        actions = actions.child(widgets::button(
-            format!("inbox_back_{id}"),
-            "Move back to Inbox",
-            BtnKind::Secondary,
-            p,
-            false,
-            cx,
-            move |this, _w, _cx| {
-                hover_reset(&format!("inbox_row_{k}"));
-                this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": false }));
-            },
-        ));
-        actions = actions.child(inbox_delete_controls(id, p, cx));
-        return actions.into_any_element();
-    }
-    if !read {
-        let k = id.to_string();
-        actions = actions.child(widgets::button(
-            format!("inbox_read_{id}"),
-            "Mark read",
-            BtnKind::Secondary,
-            p,
-            false,
-            cx,
-            move |this, _w, _cx| {
-                hover_reset(&format!("inbox_row_{k}"));
-                this.inbox_mark_read(k.clone());
-            },
-        ));
-    }
-    let k = id.to_string();
-    actions = actions.child(widgets::button(
-        format!("inbox_done_{id}"),
-        "Done",
-        BtnKind::Secondary,
-        p,
-        false,
-        cx,
-        move |this, _w, _cx| {
-            hover_reset(&format!("inbox_row_{k}"));
-            this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": true }));
-        },
-    ));
-    actions.child(inbox_delete_controls(id, p, cx)).into_any_element()
 }
 
 /// Header strip of a Home bento tile: 12.5px semibold title + optional muted

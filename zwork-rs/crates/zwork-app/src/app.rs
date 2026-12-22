@@ -1321,6 +1321,10 @@ impl Root {
                 runtime().spawn(async move {
                     let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
                     let _ = tx.send(AppEvent::InboxLoaded(r)).await;
+                    // Task names say where each message came from.
+                    if let Ok(v) = api.list_schedules().await {
+                        let _ = tx.send(AppEvent::SchedulesLoaded(Ok(v))).await;
+                    }
                 });
             }
             View::Scheduled => {
@@ -1803,6 +1807,7 @@ impl Root {
             }
             AppEvent::InboxLoaded(r) => {
                 self.inbox_loaded = true;
+                crate::ui::views::inbox::loaded();
                 match r {
                     Ok(v) => self.inbox = v,
                     Err(e) => self.toast(format!("Inbox: {e}")),
