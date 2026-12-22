@@ -2,7 +2,7 @@ name: Native app test builds
 
 # Packages of the native app (zwork-rs/) that a person can download and open,
 # to test it next to the shipped zWork. Unsigned, never released.
-# How to open one: zwork-rs/docs/PACKAGING.md.
+# How to open one: docs/NATIVE_PACKAGING.md.
 #
 # Runs by hand, or on a pull request that has the "test build" label.
 
@@ -57,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: zwork-rs
+          cache-on-failure: true
       - name: Build
         run: cargo build --release -p zwork-app -p rwork-backend --features rwork-backend/whisper
       - name: Package and check the contents
@@ -68,6 +69,12 @@ jobs:
           path: ${{ matrix.path }}
           retention-days: 7
           if-no-files-found: error
+      # Only for the log: this is why docs/NATIVE_PACKAGING.md needs the Terminal line.
+      - name: What macOS says about the unsigned app
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --verbose "dist/zWork Test.app" || true
+          spctl --assess --verbose=4 "dist/zWork Test.app" || true
       - name: Open it, quit it, open it again
         run: python3 scripts/smoke-package.py
       - name: Upload logs and screenshot

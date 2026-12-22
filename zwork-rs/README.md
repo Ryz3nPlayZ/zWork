@@ -42,7 +42,7 @@ The app finds `rwork-backend.exe` next to itself (or `ZWORK_BACKEND_BIN`). Data 
 (override with `ZWORK_APP_HOME` / `ZWORK_HOME`). The sidecar listens on `127.0.0.1:8797` with a
 per-run `x-zwork-token`, exactly like the Tauri host did.
 The name, port and folder differ from the shipped app's on purpose, so both can run at once: see
-[docs/PACKAGING.md](docs/PACKAGING.md).
+[docs/NATIVE_PACKAGING.md](../docs/NATIVE_PACKAGING.md).
 
 ### Build notes
 

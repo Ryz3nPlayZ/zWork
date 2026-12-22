@@ -7,7 +7,7 @@
 macOS:   dist/zWork Test.app (and dist/*.zip of it)
 Windows: dist/zWork Test/ (exe, backend, Resources)
 
-Unsigned on purpose. See docs/PACKAGING.md.
+Unsigned on purpose. See docs/NATIVE_PACKAGING.md in the repo root.
 """
 import plistlib
 import re

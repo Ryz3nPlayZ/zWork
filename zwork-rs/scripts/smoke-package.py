@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Opens the package that package.py made, the way a person would, and checks
-that it stays open, keeps away from the shipped zWork, and stops cleanly.
+"""Opens the package that package.py made, the way a person would, from
+/Applications or Program Files, and checks that it stays open, keeps away from the shipped zWork, and stops cleanly.
 
 For CI machines and other throwaway computers: it uses the real data folder
 of the test build and ends its processes. Logs and a screenshot go to smoke/.
@@ -16,7 +16,7 @@ from pathlib import Path
 NAME, PORT, SHIPPED_PORT = "zWork Test", 8797, 8787
 RS = Path(__file__).resolve().parent.parent
 MAC = sys.platform == "darwin"
-APP = RS / "dist" / (f"{NAME}.app" if MAC else NAME)
+APP = (Path("/Applications") if MAC else Path(os.environ["PROGRAMFILES"])) / (f"{NAME}.app" if MAC else NAME)
 BASE = Path.home() / "Library/Application Support" if MAC else Path(os.environ["LOCALAPPDATA"])
 DATA, SHIPPED_DATA = BASE / NAME, BASE / "zWork"
 BACKEND = "rwork-backend"
@@ -100,6 +100,7 @@ def screenshot(name):
             f"[Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size);$i.Save('{path}')")
 
 
+shutil.copytree(RS / "dist" / APP.name, APP)  # fails if one is installed already
 assert not listening(PORT) and not listening(SHIPPED_PORT) and not SHIPPED_DATA.exists()
 before = files()
 
