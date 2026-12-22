@@ -3990,7 +3990,7 @@ mod claude_model_tests {
 
 #[cfg(test)]
 mod project_file_tests {
-    use super::{clean_file_name, display_file_name, folder_problem, free_file_path, project_folder_listing, safe_project_dir};
+    use super::{clean_file_name, copy_project_files, display_file_name, folder_problem, free_file_path, project_folder_listing, safe_project_dir};
 
     #[test]
     fn project_folders_stay_out_of_whole_drives_and_system_places() {
