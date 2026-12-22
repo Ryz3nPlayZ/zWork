@@ -14,6 +14,7 @@ mod markdown;
 mod model;
 mod open;
 mod palette;
+mod plain;
 mod prefs;
 mod runtime;
 mod schedule;

@@ -530,6 +530,11 @@ mod tests {
                 }
                 check("gain text", p.success_text(), bg, TEXT);
                 check("loss text", p.error_text(), bg, TEXT);
+                check("warning text", p.warning_text(), bg, TEXT);
+            }
+            // A step that waits for an OK, at rest and hovered.
+            for tint in [0.05, 0.1] {
+                check("waiting step", p.warning_text(), mix(p.paper, p.warning, tint), TEXT);
             }
             // The default light theme's status colors and hints are pale on
             // purpose in both apps (React lists them in contrast-baseline.json).

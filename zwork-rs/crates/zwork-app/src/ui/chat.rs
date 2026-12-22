@@ -1838,34 +1838,16 @@ impl Root {
     /// Permission card in the composer slot (upstream ComposerCardShell + PermissionCardBody).
     fn render_permission_card(&self, chat_key: &str, gate: &PendingGate, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let reason = gate.reason.clone();
-        let tool = gate.tool.clone();
-        let risk = gate.risk.clone();
+        let ask = crate::plain::ask(&gate.reason, &gate.tool, gate.input.as_ref());
         let has_instruction = !self.chat_gate_input.read(cx).value().trim().is_empty();
 
         let title_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .flex_wrap()
-            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child("zWork needs your OK"))
-            .when(!risk.trim().is_empty(), |d| {
-                d.child(
-                    div()
-                        .px(px(6.))
-                        .py(px(1.))
-                        .rounded(px(5.))
-                        .bg(p.overlay_selected)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink_muted)
-                        .child(risk),
-                )
-            })
-            .when(!tool.trim().is_empty(), |d| {
-                d.child(div().text_size(px(11.)).text_color(p.ink_faint).child(format!("· {tool}")))
-            });
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.ink)
+            .whitespace_normal()
+            .child(ask.headline());
 
         let allow = div()
             .id("gate_allow")
@@ -1980,15 +1962,24 @@ impl Root {
                             .flex_1()
                             .min_w(px(0.))
                             .child(title_row)
-                            .when(!reason.trim().is_empty(), |d| {
+                            // The exact command or path; a long one scrolls, so nothing is left out.
+                            .when(!ask.detail.trim().is_empty(), |d| {
                                 d.child(
                                     div()
-                                        .mt(px(4.))
+                                        .id("gate_detail")
+                                        .mt(px(6.))
+                                        .max_h(px(120.))
+                                        .overflow_y_scroll()
+                                        .rounded(px(8.))
+                                        .bg(p.paper_sunken)
+                                        .px(px(10.))
+                                        .py(px(6.))
+                                        .font_family("Consolas")
                                         .text_size(px(12.))
-                                        .line_height(px(19.5))
-                                        .text_color(p.ink_muted)
+                                        .line_height(px(18.))
+                                        .text_color(p.ink_soft)
                                         .whitespace_normal()
-                                        .child(reason),
+                                        .child(crate::plain::keep_paths_whole(&ask.detail)),
                                 )
                             }),
                     ),
@@ -3197,7 +3188,7 @@ impl Root {
         let sid = sanitize_id(chat_key);
 
         let (row_border, row_bg, row_text, hover_bg, hover_text): (Hsla, Hsla, Rgba, Hsla, Rgba) = if has_gate {
-            (with_alpha(p.warning, 0.20), with_alpha(p.warning, 0.05), p.warning, with_alpha(p.warning, 0.10), p.warning)
+            (with_alpha(p.warning, 0.20), with_alpha(p.warning, 0.05), p.warning_text(), with_alpha(p.warning, 0.10), p.warning_text())
         } else if errored {
             (with_alpha(p.error, 0.20), with_alpha(p.error, 0.05), p.error, with_alpha(p.error, 0.10), p.error)
         } else {
@@ -3288,7 +3279,7 @@ impl Root {
                         .line_height(px(18.5))
                         .text_color(p.ink_muted)
                         .whitespace_normal()
-                        .child("Permission required — respond in the card below to continue."),
+                        .child("This step waits for your OK. Answer below."),
                 );
             }
             if let Some(input) = input_text {

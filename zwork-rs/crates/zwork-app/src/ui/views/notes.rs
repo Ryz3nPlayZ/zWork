@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::*;
 use serde_json::{json, Value};
 
+use super::*;
 use crate::api::Api;
 use crate::app::{AppEvent, Root};
 use crate::model::s;
@@ -207,6 +207,478 @@ impl Root {
         if !left.is_empty() {
             let _ = std::fs::write(self.unsaved_notes_file(), serde_json::to_vec(&left).unwrap_or_default());
         }
+    }
+}
+
+impl Root {
+    fn load_note(&self, id: &str) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let id = id.to_string();
+        runtime().spawn(async move {
+            let result = api.get(&format!("/api/notes/{id}")).await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::NoteLoaded { id, result }).await;
+        });
+    }
+
+    fn refresh_notes(&self) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api.list_notes("").await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::NotesLoaded(r)).await;
+        });
+    }
+
+    fn new_note(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let api2 = self.api.clone();
+        runtime().spawn(async move {
+            match api.post("/api/notes", json!({ "title": "Untitled note", "body": "" })).await {
+                Ok(v) => {
+                    let note_id = v.get("note").and_then(|n| n.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
+                    if !note_id.is_empty() {
+                        let result = api2.get(&format!("/api/notes/{note_id}")).await.map_err(|e| api_error_text(&e));
+                        let _ = tx.send(AppEvent::NoteLoaded { id: note_id, result }).await;
+                    }
+                    if let Ok(list) = api2.list_notes("").await {
+                        if let Some(arr) = list.get("notes").and_then(Value::as_array) {
+                            let _ = tx.send(AppEvent::NotesLoaded(Ok(json!({ "notes": arr })))).await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn delete_note(&mut self, id: &str, cx: &mut Context<Self>) {
+        notes::forget(id);
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let id = id.to_string();
+        runtime().spawn(async move {
+            let _ = api.delete(&format!("/api/notes/{id}")).await;
+            if let Ok(list) = api.list_notes("").await {
+                if let Some(arr) = list.get("notes").and_then(Value::as_array) {
+                    let _ = tx.send(AppEvent::NotesLoaded(Ok(json!({ "notes": arr })))).await;
+                }
+            }
+            let _ = tx.send(AppEvent::Toast("Note deleted".into())).await;
+        });
+        self.note_editing = None;
+        cx.notify();
+    }
+
+    /// One note row in the Notes ListGroup: 32px icon tile, semibold title,
+    /// excerpt/meta, trailing Meeting badge + time, hover trash with inline
+    /// confirm. Clicking the title/meta opens the note editor page.
+    fn note_list_row(&self, n: &Value, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let id = s(n, "id");
+        let raw_title = s(n, "title");
+        let title = if raw_title.trim().is_empty() { "Untitled note".to_string() } else { raw_title };
+        let excerpt = pick_str(n, &["excerpt", "preview"]).unwrap_or_default();
+        let meeting = n.get("meeting").filter(|m| !m.is_null());
+        let is_meeting = meeting.is_some();
+        let meta = if !excerpt.is_empty() {
+            excerpt
+        } else if let Some(m) = meeting {
+            let label = meeting_label(m);
+            if label.is_empty() { "Meeting".to_string() } else { label }
+        } else {
+            "Empty".to_string()
+        };
+        let updated = n.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
+        let confirming = ui_expanded(&format!("note_del_confirm_{id}"));
+        let choose = id.clone();
+        let row_base = p.paper_raised;
+        let row_hover = p.paper_raised.blend(p.overlay_hover);
+        hover_bg(format!("note_row_{id}"), row_base, row_hover, cx, move |el, cx| {
+            let mut el = el
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .w_full()
+                .px(px(14.))
+                .py(px(10.))
+                .when(!last, |d| d.border_b_1().border_color(p.line_soft));
+            let tile = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.paper)
+                .child(widgets::icon(
+                    if is_meeting { IconName::CalendarDays } else { IconName::NotebookPen },
+                    p.ink_muted,
+                    16.,
+                ));
+            let open_id = choose.clone();
+            let confirm_off = format!("note_del_confirm_{open_id}");
+            let body = div()
+                .id(SharedString::from(format!("note_open_{open_id}")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(1.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    ui_set_expanded(&confirm_off, false);
+                    this.load_note(&open_id);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.ink)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.ink_muted)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(meta.clone()),
+                );
+            el = el.child(tile).child(body);
+            if confirming {
+                let del_id = choose.clone();
+                let yes_key = format!("note_del_confirm_{choose}");
+                el = el.child(vbtn(
+                    format!("note_del_yes_{choose}"),
+                    None,
+                    "Confirm delete",
+                    VBtn::Danger,
+                    false,
+                    &p,
+                    cx,
+                    move |this, _w, cx| {
+                        ui_set_expanded(&yes_key, false);
+                        hover_reset(&format!("note_row_{del_id}"));
+                        this.delete_note(&del_id, cx);
+                    },
+                ));
+                let cancel_key = format!("note_del_confirm_{choose}");
+                el = el.child(vbtn(
+                    format!("note_del_cancel_{choose}"),
+                    None,
+                    "Cancel",
+                    VBtn::Ghost,
+                    false,
+                    &p,
+                    cx,
+                    move |_this, _w, cx| {
+                        ui_set_expanded(&cancel_key, false);
+                        cx.notify();
+                    },
+                ));
+            } else {
+                let ask_id = choose.clone();
+                el = el
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(is_meeting, |d| d.child(badge(&p, "Meeting", Tone::Neutral)))
+                            .child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(rel_time(updated))),
+                    )
+                    .child(row_icon_btn(
+                        format!("note_del_{choose}"),
+                        IconName::Trash,
+                        &p,
+                        cx,
+                        move |_this, _w, cx| {
+                            ui_set_expanded(&format!("note_del_confirm_{ask_id}"), true);
+                            cx.notify();
+                        },
+                    ));
+            }
+            el
+        })
+    }
+
+    pub(crate) fn render_notes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        // Editor is its own page (upstream NotesPage: list page -> editor page).
+        if let Some(id) = self.note_editing.clone() {
+            return self.render_note_editor(&id, window, cx);
+        }
+
+        let search_input = cached_search_input(0, "Search notes", window, cx);
+        let query = search_input.read(cx).value().trim().to_lowercase();
+        let filtered: Vec<&Value> = self
+            .notes
+            .iter()
+            .filter(|n| {
+                if query.is_empty() {
+                    return true;
+                }
+                let hay = format!(
+                    "{} {}",
+                    s(n, "title").to_lowercase(),
+                    pick_str(n, &["excerpt", "preview"]).unwrap_or_default().to_lowercase()
+                );
+                hay.contains(&query)
+            })
+            .collect();
+
+        let actions = vbtn(
+            "note_new",
+            Some(IconName::Plus),
+            "New note",
+            VBtn::Primary,
+            false,
+            &p,
+            cx,
+            |this, window, cx| this.new_note(window, cx),
+        );
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .child(div().w(px(260.)).child(widgets::input_box(&p, &search_input)))
+            .into_any_element();
+
+        let content: AnyElement = if !self.notes_loaded && self.notes.is_empty() {
+            div()
+                .w_full()
+                .py(px(40.))
+                .flex()
+                .justify_center()
+                .child(div().text_size(px(12.5)).text_color(p.ink_faint).child("Loading…"))
+                .into_any_element()
+        } else if filtered.is_empty() {
+            let is_search = !query.is_empty();
+            let empty_action = if is_search {
+                None
+            } else {
+                Some(vbtn(
+                    "notes_empty_new",
+                    Some(IconName::Plus),
+                    "New note",
+                    VBtn::Secondary,
+                    false,
+                    &p,
+                    cx,
+                    |this, window, cx| this.new_note(window, cx),
+                ))
+            };
+            self.empty_state(
+                IconName::NotebookPen,
+                if is_search { "No notes match that search" } else { "No notes yet" },
+                if is_search {
+                    ""
+                } else {
+                    "Take notes from a meeting on Home, or start one here. zWork reads them when a person or a topic comes up again."
+                },
+                empty_action,
+            )
+        } else {
+            let total = filtered.len();
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .rounded(px(16.))
+                .border_1()
+                .border_color(p.line)
+                .bg(p.paper_raised)
+                .overflow_hidden();
+            for (i, n) in filtered.iter().enumerate() {
+                card = card.child(self.note_list_row(n, i + 1 == total, cx));
+            }
+            card.into_any_element()
+        };
+
+        self.page_shell_full(
+            "notes_scroll",
+            "Notes",
+            "Meeting notes and anything else you want zWork to remember. They stay on this computer.",
+            Some(actions),
+            Some(toolbar),
+            content,
+        )
+    }
+
+    /// Editor page: back row (All notes · status · Delete), then the
+    /// document card with a borderless title field, metadata row, hairline and
+    /// the Markdown body editor.
+    fn render_note_editor(&self, id: &str, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        // Listen to the title/body inputs once so typing saves the note.
+        let need_observe = VIEW_UI.with(|u| {
+            let mut b = u.borrow_mut();
+            if b.note_observed {
+                false
+            } else {
+                b.note_observed = true;
+                true
+            }
+        });
+        if need_observe {
+            cx.subscribe(&self.note_title_input, Root::on_note_input).detach();
+            cx.subscribe(&self.note_editor, Root::on_note_input).detach();
+        }
+
+        let summary = self.notes.iter().find(|n| s(n, "id") == id).cloned();
+        let meeting = summary
+            .as_ref()
+            .and_then(|n| n.get("meeting"))
+            .filter(|m| !m.is_null())
+            .cloned();
+        let updated = summary
+            .as_ref()
+            .and_then(|n| n.get("updated_at").and_then(Value::as_i64))
+            .unwrap_or(0);
+        let meta = if let Some(m) = &meeting {
+            let mut parts: Vec<String> = Vec::new();
+            let title = pick_str(m, &["title"]).unwrap_or_default();
+            if !title.is_empty() {
+                parts.push(title);
+            }
+            let when = meeting_label(m);
+            if !when.is_empty() {
+                parts.push(when);
+            }
+            let attendees: Vec<String> = m
+                .get("attendees")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            if !attendees.is_empty() {
+                parts.push(attendees.join(", "));
+            }
+            parts.join(" · ")
+        } else if updated > 0 {
+            format!("Last edited {}", rel_time(updated))
+        } else {
+            String::new()
+        };
+
+        let mut back_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .mb(px(12.));
+        back_row = back_row.child(vbtn(
+            "note_back",
+            Some(IconName::ArrowLeft),
+            "All notes",
+            VBtn::Ghost,
+            false,
+            &p,
+            cx,
+            |this, _w, cx| {
+                this.notes_save_now(cx);
+                this.note_editing = None;
+                this.note_pending = None;
+                ui_set_expanded("note_del_confirm", false);
+                cx.notify();
+            },
+        ));
+        back_row = back_row.child(div().flex_1());
+        back_row = back_row.child(
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(p.ink_muted)
+                .child(notes::status(id)),
+        );
+        let del_id = id.to_string();
+        back_row = back_row.children(confirm_delete_button(
+            "note_delete".into(),
+            "note_del_confirm".into(),
+            "Delete note",
+            &p,
+            cx,
+            move |this, _w, cx| {
+                let key = format!("note_row_{del_id}");
+                hover_reset(&key);
+                this.delete_note(&del_id, cx);
+            },
+        ));
+
+        // Document card: borderless 18px title input, metadata row, hairline, body.
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.paper_raised)
+            .px(px(20.))
+            .py(px(16.));
+        card = card.child(div().w_full().child(
+            gpui_kit::component::input::Input::new(&self.note_title_input)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .cleanable(false),
+        ));
+        if !meta.is_empty() {
+            card = card.child(
+                div()
+                    .mt(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .w_full()
+                    .child(widgets::icon(IconName::CalendarDays, p.ink_muted, 14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.))
+                            .text_color(p.ink_muted)
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(meta),
+                    ),
+            );
+        }
+        card = card.child(
+            div()
+                .mt(px(12.))
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(p.line)
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .min_h(px(380.))
+                        .child(gpui_kit::component::input::Textarea::new(&self.note_editor).bordered(false).h(px(400.))),
+                ),
+        );
+
+        let content = div().flex().flex_col().w_full().child(back_row).child(card);
+        self.page_shell_full("note_editor_scroll", "Notes", "", None, None, content.into_any_element())
     }
 }
 

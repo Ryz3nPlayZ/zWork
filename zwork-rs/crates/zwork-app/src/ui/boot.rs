@@ -103,7 +103,7 @@ pub(crate) fn render(root: &Root, _window: &mut Window, cx: &mut Context<Root>) 
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.ink)
-                                        .child("Couldn't start the local engine"),
+                                        .child("zWork couldn't start"),
                                 )
                                 .child(
                                     div()

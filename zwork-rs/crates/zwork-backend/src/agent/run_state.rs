@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use futures_util::{Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
@@ -215,6 +216,7 @@ struct GateEntry {
     tool: String,
     reason: String,
     tool_use_id: String,
+    input: Value,
     created_at: u64,
     tx: oneshot::Sender<bool>,
 }
@@ -230,6 +232,7 @@ pub fn open_gate(
     tool: &str,
     reason: &str,
     tool_use_id: &str,
+    input: Value,
 ) -> (String, oneshot::Receiver<bool>) {
     prune_stale_gates();
     let gate_id = format!("gate_{}", uuid::Uuid::new_v4().simple());
@@ -241,6 +244,7 @@ pub fn open_gate(
             tool: tool.to_string(),
             reason: reason.to_string(),
             tool_use_id: tool_use_id.to_string(),
+            input,
             created_at: now_ms(),
             tx,
         },
@@ -277,10 +281,38 @@ pub fn chat_gates(chat_id: &str) -> Vec<Value> {
                 "tool": g.tool,
                 "reason": g.reason,
                 "tool_use_id": g.tool_use_id,
+                "input": g.input,
                 "created_at": g.created_at,
             })
         })
         .collect()
+}
+
+/// What a prompt shows of a step: all of its input, but only the path of a
+/// file being written, whose text can be very long.
+pub fn gate_input(tool: &str, params: &Value) -> Value {
+    if matches!(tool, "write" | "edit") { json!({ "path": params["path"] }) } else { params.clone() }
+}
+
+/// A re-attached stream plus the permission prompts it would miss: they are not
+/// harness events, so a reopened chat would wait on a question nobody sees.
+pub fn with_gates(chat_id: String, stream: impl Stream<Item = Value> + Send + 'static) -> impl Stream<Item = Value> + Send {
+    let state = (Box::pin(stream), std::collections::HashSet::<String>::new(), chat_id);
+    futures_util::stream::unfold(state, |(mut stream, mut sent, chat_id)| async move {
+        loop {
+            tokio::select! {
+                event = stream.next() => return event.map(|e| (e, (stream, sent, chat_id))),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+                    let new = chat_gates(&chat_id).into_iter().find(|g| sent.insert(g["gate_id"].to_string()));
+                    if let Some(mut gate) = new {
+                        gate["type"] = json!("permission");
+                        gate["blocked"] = json!(true);
+                        return Some((gate, (stream, sent, chat_id)));
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn prune_stale_gates() {
@@ -857,11 +889,12 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn gates_open_list_resolve() {
-        let (gate_id, rx) = open_gate("chat-g", "run_command", "rm -rf", "tc9");
+        let (gate_id, rx) = open_gate("chat-g", "bash", "rm -rf", "tc9", json!({ "command": "cd a && rm -rf b" }));
         let listed = chat_gates("chat-g");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["gate_id"], gate_id.as_str());
-        assert_eq!(listed[0]["tool"], "run_command");
+        assert_eq!(listed[0]["tool"], "bash");
+        assert_eq!(listed[0]["input"]["command"], "cd a && rm -rf b");
         assert_eq!(listed[0]["reason"], "rm -rf");
         assert_eq!(listed[0]["tool_use_id"], "tc9");
         assert!(chat_gates("chat-other").is_empty());
@@ -874,8 +907,29 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_reattached_stream_asks_what_is_still_waiting() {
+        let (first, _rx) = open_gate("chat-g3", "bash", "why", "t1", json!({ "command": "cp a b" }));
+        let mut events = Box::pin(with_gates("chat-g3".into(), futures_util::stream::iter([json!({ "type": "run_state" })]).chain(futures_util::stream::pending())));
+        // The run's own events come first.
+        assert_eq!(events.next().await.unwrap()["type"], "run_state");
+        let asked = events.next().await.unwrap();
+        assert_eq!((&asked["type"], &asked["gate_id"]), (&json!("permission"), &json!(first)));
+        assert_eq!(asked["input"]["command"], "cp a b");
+        // One that opens later is asked too, and none is asked twice.
+        let (second, _rx2) = open_gate("chat-g3", "bash", "why", "t2", Value::Null);
+        assert_eq!(events.next().await.unwrap()["gate_id"], second.as_str());
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(1200), events.next()).await.is_err());
+    }
+
+    #[test]
+    fn a_prompt_gets_the_command_but_not_a_whole_file() {
+        assert_eq!(gate_input("bash", &json!({ "command": "x" })), json!({ "command": "x" }));
+        assert_eq!(gate_input("write", &json!({ "path": "/a", "content": "long" })), json!({ "path": "/a" }));
+    }
+
+    #[tokio::test]
     async fn gates_drop_removes_without_answering() {
-        let (gate_id, rx) = open_gate("chat-g2", "write_file", "overwrite", "tc1");
+        let (gate_id, rx) = open_gate("chat-g2", "write_file", "overwrite", "tc1", Value::Null);
         drop_gate(&gate_id);
         assert!(chat_gates("chat-g2").is_empty());
         drop(rx);

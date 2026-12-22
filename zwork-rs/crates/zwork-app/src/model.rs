@@ -5,6 +5,8 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::plain::step_label;
+
 #[derive(Clone, Debug, Default)]
 pub struct ChatSummaryUi {
     pub id: String,
@@ -241,6 +243,8 @@ pub struct PendingGate {
     pub risk: String,
     pub reason: String,
     pub tool_use_id: String,
+    /// What the step was called with. The step itself may be gone from the chat after a reload.
+    pub input: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -495,10 +499,14 @@ impl UiChat {
             "tool_use" | "tool_start" => {
                 let name = if ty == "tool_use" { s(ev, "name") } else { s(ev, "tool") };
                 let id = if ty == "tool_use" { s(ev, "id") } else { format!("tool_{}", self.messages.len()) };
+                // The question about a step can arrive just before the step itself.
+                let gate = self.pending_gates.iter().find(|g| !g.tool_use_id.is_empty() && g.tool_use_id == id);
+                let pending_gate = gate.map(|g| g.gate_id.clone());
                 let msg = self.ensure_assistant();
                 msg.tools.push(UiTool {
                     id,
-                    label: tool_step_label(&name, false),
+                    pending_gate,
+                    label: step_label(&name, false),
                     name,
                     input: ev.get("input").cloned().filter(|v| !v.is_null()),
                     ok: true,
@@ -552,14 +560,18 @@ impl UiChat {
                     tool.pending_gate = None;
                     tool.done = true;
                     tool.ok = ok;
-                    tool.label = tool_step_label(&tool.name, true);
+                    // Still our own words: the backend sends better ones for a step that ran.
+                    let running = step_label(&tool.name, false);
+                    if tool.label == running {
+                        tool.label = if ok { step_label(&tool.name, true) } else { format!("{running} (not done)") };
+                    }
                     if !message.is_empty() {
                         tool.result = Some(message);
                     }
                 } else {
                     msg.tools.push(UiTool {
                         id: if id.is_empty() { format!("tool_{}", msg.tools.len()) } else { id.clone() },
-                        label: tool_step_label(&name, true),
+                        label: step_label(&name, true),
                         name: name.clone(),
                         result: Some(message),
                         ok,
@@ -844,7 +856,7 @@ impl UiChat {
     pub fn take_gates_for_file_changes(&mut self) -> Vec<PendingGate> {
         let (edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_gates)
             .into_iter()
-            .partition(|g| matches!(g.tool.as_str(), "write" | "edit") && g.reason.starts_with("Changing a file outside the zWork workspace"));
+            .partition(|g| matches!(g.tool.as_str(), "write" | "edit") && g.reason.starts_with(crate::plain::OUTSIDE_FILE));
         self.pending_gates = rest;
         for gate in &edits {
             self.unmark_gate(gate);
@@ -931,16 +943,6 @@ fn split_attachments(text: &str) -> Vec<String> {
     vec![text.to_string()]
 }
 
-/// Friendly process-panel label for tool calls. The native `create_artifact`
-/// call reads as a plain-language step instead of a raw snake_case tool name.
-fn tool_step_label(name: &str, done: bool) -> String {
-    match name {
-        "create_artifact" => if done { "Created artifact" } else { "Creating artifact" }.to_string(),
-        "show_card" => if done { "Showed a card" } else { "Showing a card" }.to_string(),
-        _ => name.to_string(),
-    }
-}
-
 impl PendingGate {
     fn from_json(v: &Value) -> Self {
         PendingGate {
@@ -949,6 +951,7 @@ impl PendingGate {
             risk: s(v, "risk"),
             reason: s(v, "reason"),
             tool_use_id: s(v, "tool_use_id"),
+            input: v.get("input").filter(|i| !i.is_null()).cloned(),
         }
     }
 }
@@ -1011,7 +1014,7 @@ pub fn parse_message(v: &Value) -> UiMessage {
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("tool").to_string();
                             msg.tools.push(UiTool {
                                 id: block.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
-                                label: name.clone(),
+                                label: step_label(&name, true),
                                 name,
                                 input: block.get("input").cloned(),
                                 ok: true,
@@ -1150,6 +1153,39 @@ mod tests {
         assert_eq!(handed_back(&json!({"success":true,"steer":["now"],"follow_up":["later"]})), ["now", "later"]);
         assert_eq!(add_to_draft("typed since", "now"), "now\n\ntyped since");
         assert_eq!(add_to_draft(" ", "now"), "now");
+    }
+
+    #[test]
+    fn a_reopened_chat_still_knows_the_command() {
+        let gate = json!({"gate_id":"g","tool":"bash","reason":"Changing a file outside the zWork workspace: /b","tool_use_id":"t","input":{"command":"cp a /b && x"}});
+        let c = UiChat::from_json(&json!({"id":"c1","messages":[],"gates":[gate]}));
+        let g = &c.pending_gates[0];
+        assert_eq!(crate::plain::ask(&g.reason, &g.tool, g.input.as_ref()).detail, "cp a /b && x");
+    }
+
+    #[test]
+    fn a_step_is_marked_waiting_even_when_its_question_came_first() {
+        let mut c = convo();
+        c.apply_event(&json!({"type":"permission","tool":"bash","reason":"x","blocked":true,"gate_id":"g1","tool_use_id":"t1"}));
+        c.apply_event(&json!({"type":"tool_use","id":"t1","name":"bash","input":{"command":"x"}}));
+        assert_eq!(c.messages.last().unwrap().tools.last().unwrap().pending_gate.as_deref(), Some("g1"));
+        c.take_gate();
+        assert_eq!(c.messages.last().unwrap().tools.last().unwrap().pending_gate, None);
+    }
+
+    #[test]
+    fn a_finished_step_keeps_the_words_the_backend_sent() {
+        let mut c = convo();
+        c.apply_event(&json!({"type":"tool_use","id":"t1","name":"read","input":{"path":"/a/b.csv"}}));
+        let label = |c: &UiChat| c.messages.last().unwrap().tools.last().unwrap().label.clone();
+        assert_eq!(label(&c), "Reading a file");
+        c.apply_event(&json!({"type":"activity","id":"a1","label":"Read b.csv","done":true,"tool_use_id":"t1"}));
+        c.apply_event(&json!({"type":"tool_result","tool":"read","ok":true,"message":"x","tool_use_id":"t1"}));
+        assert_eq!(label(&c), "Read b.csv");
+        // Refused: it never ran, so it doesn't say it did.
+        c.apply_event(&json!({"type":"tool_use","id":"t2","name":"bash","input":{}}));
+        c.apply_event(&json!({"type":"tool_result","tool":"bash","ok":false,"message":"no","tool_use_id":"t2"}));
+        assert_eq!(label(&c), "Running a command (not done)");
     }
 
     #[test]
