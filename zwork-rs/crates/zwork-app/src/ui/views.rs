@@ -27,8 +27,10 @@ use crate::ui::widgets::{self, BtnKind};
 pub(crate) mod crew;
 pub(crate) mod crew_extras;
 mod finance;
+pub(crate) mod group;
 mod mail;
 mod meetings;
+pub(crate) mod mention;
 mod project_extras;
 mod today_widgets;
 pub(crate) mod week;
@@ -921,9 +923,7 @@ impl Root {
                 .active(move |s| s.bg(pressed))
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                     clear_hover_state();
-                    this.composer.update(cx, |state, cx| state.set_value(prompt, window, cx));
-                    this.new_chat(cx);
-                    this.open_view(View::Chat, window, cx);
+                    this.ask_in_new_chat(prompt, window, cx);
                 }))
                 .child(widgets::icon(IconName::Sparkles, alpha(p.paper, 0.6), 12.))
                 .child(label.to_string())

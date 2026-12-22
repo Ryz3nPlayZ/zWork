@@ -198,6 +198,18 @@ fn notes(tasks: &[Value]) -> Vec<String> {
     out
 }
 
+/// The message box's text once `prompt` is added: what was typed stays, and nothing goes in twice.
+fn with_prompt(typed: &str, prompt: &str) -> String {
+    let kept = typed.trim_end();
+    if kept.is_empty() {
+        prompt.to_string()
+    } else if kept.ends_with(prompt.trim_end()) {
+        typed.to_string()
+    } else {
+        format!("{kept}\n\n{prompt}")
+    }
+}
+
 /// The chat request behind "Plan my week": what's still to come this week, in plain lines.
 fn plan_prompt(days: &[Vec<Item>], week: NaiveDate) -> String {
     let mut lines = Vec::new();
@@ -255,6 +267,14 @@ pub(crate) fn week_reset() {
 }
 
 impl Root {
+    /// Opens a new chat with `prompt` ready to send, after anything typed and not sent yet.
+    pub(crate) fn ask_in_new_chat(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = with_prompt(&self.composer.read(cx).value(), prompt);
+        self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
+        self.new_chat(cx);
+        self.open_view(View::Chat, window, cx);
+    }
+
     fn week_fetch(&self, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let (tx, rx) = async_channel::bounded(1);
@@ -373,10 +393,7 @@ impl Root {
             let this_week = start_of_week(today);
             let prompt = plan_prompt(&week_items(&Local, &tasks, &events, this_week, now.timestamp_millis()), this_week);
             buttons = buttons.child(vbtn("week_plan", Some(IconName::CalendarRange), "Plan my week", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
-                let prompt = prompt.clone();
-                this.composer.update(cx, |state, cx| state.set_value(prompt, window, cx));
-                this.new_chat(cx);
-                this.open_view(View::Chat, window, cx);
+                this.ask_in_new_chat(&prompt, window, cx);
             }));
         }
         let toolbar = div()
@@ -757,6 +774,13 @@ mod tests {
         let t = json!([{ "enabled": false }, { "trigger_type": "email" }, { "trigger_type": "email", "enabled": false }, {}]);
         assert_eq!(notes(t.as_array().unwrap()), ["1 task runs when an email arrives, so it isn't on the calendar.", "2 paused tasks aren't shown."]);
         assert!(notes(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_ready_request_keeps_what_was_typed() {
+        assert_eq!(with_prompt("  \n", "Plan: "), "Plan: ");
+        assert_eq!(with_prompt("Dear Sam, ", "Plan: "), "Dear Sam,\n\nPlan: ");
+        assert_eq!(with_prompt("Dear Sam,\n\nPlan: ", "Plan: "), "Dear Sam,\n\nPlan: ");
     }
 
     #[test]
