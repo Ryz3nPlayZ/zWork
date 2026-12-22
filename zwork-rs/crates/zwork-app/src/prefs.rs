@@ -169,6 +169,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_look_survives_a_restart_and_older_files_get_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("zwork-prefs-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = prefs_path(&dir);
+        let preset = &crate::appearance::presets()[12];
+        let mut prefs = Prefs { scheme: "custom".into(), own_colors: preset.colors.clone(), ..Prefs::default() };
+        prefs.look = Look { message_font: "serif".into(), message_size: 18, ..preset.look.clone() };
+        prefs.save(&path);
+        let back = Prefs::load(&path);
+        assert_eq!((back.scheme, back.own_colors, back.look), (prefs.scheme, prefs.own_colors, prefs.look));
+
+        std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        let old = Prefs::load(&path);
+        assert_eq!((old.theme.as_str(), old.scheme.as_str(), old.look), ("dark", DEFAULT_SCHEME, Look::default()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_damaged_file_is_kept_and_saves_are_whole_and_private() {
         let dir = std::env::temp_dir().join(format!("zwork-prefs-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();

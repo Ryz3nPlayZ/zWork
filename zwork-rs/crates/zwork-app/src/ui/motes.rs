@@ -3550,7 +3550,6 @@ impl Root {
             .px(px(20.))
             .pt(px(4.))
             .pb(px(16.))
-            .bg(p.paper)
             .child(composer_box);
 
         let mut root = div()
@@ -3558,7 +3557,6 @@ impl Root {
             .relative()
             .flex()
             .flex_col()
-            .bg(p.paper)
             .text_color(p.ink)
             .child(thread)
             .when_some(queued_row, |d, row| d.child(row))

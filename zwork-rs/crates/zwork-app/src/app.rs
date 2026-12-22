@@ -775,6 +775,12 @@ impl Root {
             _events_task: None,
             _tick_task: None,
             _subs: vec![
+                // The computer switched between light and dark while zWork is open.
+                cx.observe_window_appearance(window, |this, _w, cx| {
+                    if this.prefs.theme == "system" {
+                        this.apply_theme(cx);
+                    }
+                }),
                 focus_lost_sub,
                 composer_sub,
                 edit_sub,
@@ -2212,7 +2218,7 @@ impl Root {
         let dark = match self.prefs.theme.as_str() {
             "dark" => true,
             "light" => false,
-            _ => self.prefs.theme == "system" && system_prefers_dark(),
+            _ => self.prefs.theme == "system" && system_prefers_dark(cx),
         };
         self.palette = crate::appearance::palette(&self.prefs.scheme, &self.prefs.own_colors, dark);
         self.wallpaper.base = Some(self.palette);
@@ -5852,9 +5858,10 @@ pub fn api_error_text(e: &ApiError) -> String {
     }
 }
 
-fn system_prefers_dark() -> bool {
+fn system_prefers_dark(cx: &App) -> bool {
     #[cfg(target_os = "windows")]
     {
+        let _ = cx;
         // AppsUseLightTheme = 0 means dark.
         if let Ok(out) = std::process::Command::new("reg")
             .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
@@ -5870,7 +5877,7 @@ fn system_prefers_dark() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
     }
 }
 
