@@ -1332,6 +1332,7 @@ impl Root {
             .pl(px(gutter_left))
             .pr(px(gutter_right))
             .bg(header_bg)
+            .rounded_t(px(13.)) // the pane's corners: GPUI doesn't clip children to them
             // The whole header strip is a Windows title-bar drag area: grab
             // any empty spot (around the title, cost, gutters) to move the
             // window. Interactive header controls are `.occlude()`d above so
@@ -1344,6 +1345,7 @@ impl Root {
                     .left(px(0.))
                     .right(px(0.))
                     .h(px(44.))
+                    .rounded_t(px(13.))
                     .bg(p.paper),
             )
             .child(
@@ -1639,6 +1641,7 @@ impl Root {
             .px(px(24.))
             .pb(px(20.))
             .pt(px(40.))
+            .rounded_b(px(13.))
             .bg(bottom_bg)
             .child(bottom_col);
 
