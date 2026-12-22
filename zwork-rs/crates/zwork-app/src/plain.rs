@@ -78,13 +78,15 @@ fn fields(input: Option<&Value>) -> String {
 }
 
 /// Keeps "rm -rf /" from ending a line when the path goes on: that reads as the
-/// whole disk. A word joiner is invisible and stops the line breaking there.
+/// whole disk. Options ("-rf", "--force") stay in one piece too. A word joiner is
+/// invisible and stops the line breaking there.
 pub fn keep_paths_whole(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut before = ' ';
     for c in text.chars() {
         out.push(c);
-        if matches!(c, '/' | '~') && (before.is_whitespace() || matches!(before, '\'' | '"' | '=' | '~')) {
+        let starts = before.is_whitespace() || matches!(before, '\'' | '"' | '=');
+        if (matches!(c, '/' | '~') && (starts || before == '~')) || (c == '-' && (starts || before == '-')) {
             out.push('\u{2060}');
         }
         before = c;
@@ -162,7 +164,7 @@ mod tests {
 
     #[test]
     fn a_line_never_ends_at_the_slash_that_starts_a_path() {
-        assert_eq!(keep_paths_whole("rm -rf /home/me ~/a"), "rm -rf /\u{2060}home/me ~\u{2060}/\u{2060}a");
+        assert_eq!(keep_paths_whole("rm -rf /home/me ~/a"), "rm -\u{2060}rf /\u{2060}home/me ~\u{2060}/\u{2060}a");
     }
 
     #[test]

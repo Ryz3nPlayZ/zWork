@@ -497,9 +497,13 @@ impl UiChat {
             "tool_use" | "tool_start" => {
                 let name = if ty == "tool_use" { s(ev, "name") } else { s(ev, "tool") };
                 let id = if ty == "tool_use" { s(ev, "id") } else { format!("tool_{}", self.messages.len()) };
+                // The question about a step can arrive just before the step itself.
+                let gate = self.pending_gates.iter().find(|g| !g.tool_use_id.is_empty() && g.tool_use_id == id);
+                let pending_gate = gate.map(|g| g.gate_id.clone());
                 let msg = self.ensure_assistant();
                 msg.tools.push(UiTool {
                     id,
+                    pending_gate,
                     label: step_label(&name, false),
                     name,
                     input: ev.get("input").cloned().filter(|v| !v.is_null()),
@@ -1146,6 +1150,16 @@ mod tests {
         assert_eq!(handed_back(&json!({"success":true,"steer":["now"],"follow_up":["later"]})), ["now", "later"]);
         assert_eq!(add_to_draft("typed since", "now"), "now\n\ntyped since");
         assert_eq!(add_to_draft(" ", "now"), "now");
+    }
+
+    #[test]
+    fn a_step_is_marked_waiting_even_when_its_question_came_first() {
+        let mut c = convo();
+        c.apply_event(&json!({"type":"permission","tool":"bash","reason":"x","blocked":true,"gate_id":"g1","tool_use_id":"t1"}));
+        c.apply_event(&json!({"type":"tool_use","id":"t1","name":"bash","input":{"command":"x"}}));
+        assert_eq!(c.messages.last().unwrap().tools.last().unwrap().pending_gate.as_deref(), Some("g1"));
+        c.take_gate();
+        assert_eq!(c.messages.last().unwrap().tools.last().unwrap().pending_gate, None);
     }
 
     #[test]
