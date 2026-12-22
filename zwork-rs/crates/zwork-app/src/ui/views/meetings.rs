@@ -499,9 +499,7 @@ impl Root {
 
     fn meetings_ask(&mut self, title: String, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = format!("About my meeting \"{title}\": ");
-        self.composer.update(cx, |state, cx| state.set_value(prompt, window, cx));
-        self.new_chat(cx);
-        self.open_view(View::Chat, window, cx);
+        self.ask_in_new_chat(&prompt, window, cx);
     }
 
     // -----------------------------------------------------------------------
