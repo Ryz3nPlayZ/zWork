@@ -70,6 +70,10 @@ impl Api {
     }
 
     async fn send_json(&self, method: reqwest::Method, path: &str, body: Option<&Value>) -> ApiResult<Value> {
+        Ok(self.send_json_with_headers(method, path, body).await?.1)
+    }
+
+    async fn send_json_with_headers(&self, method: reqwest::Method, path: &str, body: Option<&Value>) -> ApiResult<(reqwest::header::HeaderMap, Value)> {
         let url = format!("{}{}", self.base, path);
         let mut rb = self.client.request(method, url);
         rb = self.apply_headers(rb, None, None, None);
@@ -78,14 +82,24 @@ impl Api {
         }
         let resp = rb.send().await?;
         let status = resp.status();
+        let headers = resp.headers().clone();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(ApiError::Status { status: status.as_u16(), body: text });
         }
         if text.trim().is_empty() {
-            return Ok(Value::Null);
+            return Ok((headers, Value::Null));
         }
-        serde_json::from_str(&text).map_err(|e| ApiError::Other(format!("bad JSON from {path}: {e}: {text:.200}")))
+        let value = serde_json::from_str(&text).map_err(|e| ApiError::Other(format!("bad JSON from {path}: {e}: {text:.200}")))?;
+        Ok((headers, value))
+    }
+
+    /// The converter's answer, and how many characters the file couldn't show.
+    pub async fn export_document(&self, ext: &str, title: &str, content: &str) -> ApiResult<(Value, usize)> {
+        let body = serde_json::json!({ "title": title, "content": content });
+        let (headers, answer) = self.send_json_with_headers(reqwest::Method::POST, &format!("/api/export/{ext}"), Some(&body)).await?;
+        let missing = headers.get("x-zwork-missing-characters").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        Ok((answer, missing))
     }
 
     pub async fn get(&self, path: &str) -> ApiResult<Value> {
