@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { betterAuth } from "better-auth";
+import { revokeUnprovenAccountAccess } from "better-auth/db";
 import nodemailer from "nodemailer";
 import { Pool } from "pg";
 
@@ -128,6 +129,18 @@ export const auth = betterAuth({
       clientId: process.env.GOOGLE_CLIENT_ID || "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
       redirectURI: "https://api.tryzwork.app/api/auth/callback/google",
+      // Google sign-in only joins verified accounts. Google has confirmed this
+      // email, so a waiting account is verified here and starts fresh: earlier
+      // sign-in methods and sessions are cleared.
+      mapProfileToUser: async (profile) => {
+        if (profile.email_verified !== true || !profile.email) return {};
+        const context = await auth.$context;
+        const found = await context.internalAdapter.findUserByEmail(profile.email.toLowerCase());
+        if (found && !found.user.emailVerified) {
+          await revokeUnprovenAccountAccess({ context } as Parameters<typeof revokeUnprovenAccountAccess>[0], found.user.id);
+        }
+        return {};
+      },
     },
   },
   trustedOrigins: TRUSTED_ORIGINS,
@@ -148,6 +161,12 @@ export const auth = betterAuth({
     },
   },
 });
+
+// The Google start routes only send people back to our own origins.
+async function untrustedCallback(...urls: (string | undefined)[]) {
+  const context = await auth.$context;
+  return urls.some((url) => url && !context.isTrustedOrigin(url));
+}
 
 const app = new Hono();
 
@@ -182,6 +201,9 @@ app.get("/api/auth/desktop/google", async (c) => {
   if (!callbackURL) {
     return c.text("Missing callbackURL", 400);
   }
+  if (await untrustedCallback(callbackURL, errorCallbackURL)) {
+    return c.text("Untrusted callbackURL", 403);
+  }
 
   const response = await auth.api.signInSocial({
     body: {
@@ -210,6 +232,9 @@ app.get("/api/auth/web/google", async (c) => {
 
   if (!callbackURL) {
     return c.text("Missing callbackURL", 400);
+  }
+  if (await untrustedCallback(callbackURL, errorCallbackURL)) {
+    return c.text("Untrusted callbackURL", 403);
   }
 
   const response = await auth.api.signInSocial({
