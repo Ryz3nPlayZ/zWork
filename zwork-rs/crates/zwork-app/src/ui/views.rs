@@ -79,33 +79,6 @@ pub(crate) fn fade_in(el: Div, id: impl Into<ElementId>, ms: u64, rise: f32) -> 
     )
 }
 
-/// Staggered variant of [`fade_in`]: tile `index` holds at opacity 0 for its
-/// slice of the total duration, then eases in over `base_ms` with the house
-/// smooth curve. Total = base + step * index, so the last tile still eases in
-/// over the full base duration.
-pub(crate) fn fade_in_stagger<E>(el: E, id: impl Into<ElementId>, index: usize, rise: f32) -> AnimationElement<E>
-where
-    E: IntoElement + Styled + 'static,
-{
-    let base = 200u64;
-    let step = 55u64;
-    let idx = index as u64;
-    let total = base + step * idx;
-    let start = (step * idx) as f32 / total as f32;
-    el.with_animation(
-        id,
-        Animation::new(Duration::from_millis(total)).with_easing(move |t| {
-            let t = t.clamp(0.0, 1.0);
-            if t <= start {
-                0.0
-            } else {
-                ease_smooth((t - start) / (1.0 - start))
-            }
-        }),
-        move |el, delta| el.relative().top(px((1.0 - delta) * rise)).opacity(delta),
-    )
-}
-
 thread_local! {
     /// Per-row hover state: (generation, 0 idle | 1 hovered | 2 left).
     static HOVER_STATE: RefCell<HashMap<String, (u32, u8)>> = RefCell::new(HashMap::new());
@@ -629,10 +602,6 @@ fn parse_meeting_dt(iso: &str) -> Option<chrono::DateTime<chrono::Local>> {
         }
     }
     None
-}
-
-fn clock_of(iso: &str) -> String {
-    parse_meeting_dt(iso).map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
 }
 
 fn time_of_ms(ms: i64) -> String {
