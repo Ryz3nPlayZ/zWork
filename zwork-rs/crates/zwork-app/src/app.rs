@@ -439,6 +439,8 @@ pub struct Root {
     voice_recorder: Option<crate::dictation::Recorder>,
     /// Composer text waiting to be applied in `Render::render` (which has a Window).
     pub pending_composer_set: Option<String>,
+    /// The open chat just finished loading: put the cursor back in its message box.
+    pub pending_composer_focus: bool,
     composer_voice_task: Option<Task<()>>,
     /// Thinking-globe hand-off: (chat key, assistant message index, generation).
     /// Set when a reply finishes so the spinning globe can cross-fade into its
@@ -884,6 +886,7 @@ impl Root {
             voice_seq: 0,
             voice_recorder: None,
             pending_composer_set: None,
+            pending_composer_focus: false,
             composer_voice_task: None,
             globe_linger: None,
             globe_linger_seq: 0,
@@ -1613,11 +1616,14 @@ impl Root {
             }
             AppEvent::ChatLoaded { key, chat } => {
                 let mut ui = UiChat::from_json(&chat);
-                ui.last_send = self.chats.get(&key).and_then(|c| c.last_send.clone());
+                let old = self.chats.get(&key);
+                ui.last_send = old.and_then(|c| c.last_send.clone());
+                let opening = old.is_some_and(|c| c.loading);
                 let group_busy = !ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat);
                 // If the chat was deleted while loading, ignore.
                 self.chats.insert(key.clone(), ui);
                 let here = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key.as_str());
+                self.pending_composer_focus |= opening && here && self.view == View::Chat && !self.palette_open;
                 if group_busy && here && self.view == View::Chat {
                     self.group_watch(key.clone(), cx);
                 }
@@ -4981,7 +4987,7 @@ impl Root {
     }
 
     pub fn answer_question(&mut self, answer: &str, cx: &mut Context<Self>) {
-        let Some(key) = self.active_chat_id.clone() else { return };
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
         let Some(chat) = self.chats.get_mut(&key) else { return };
         let Some(q) = chat.pending_question.take() else { return };
         if let Some(m) = chat.messages.last_mut() {

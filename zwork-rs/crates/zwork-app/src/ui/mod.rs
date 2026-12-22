@@ -49,6 +49,9 @@ impl Render for Root {
                 self.open_chat(&chat_id, window, cx);
             }
         }
+        if std::mem::take(&mut self.pending_composer_focus) {
+            self.focus_composer(window, cx);
+        }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
             self.composer.update(cx, |state, cx| state.set_value(text, window, cx));

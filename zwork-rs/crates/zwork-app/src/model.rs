@@ -508,7 +508,7 @@ impl UiChat {
             }
             "tool_progress" | "activity" => {
                 let id = s(ev, "id");
-                let tool_id = s(ev, "tool_id");
+                let tool_id = Some(s(ev, "tool_use_id")).filter(|id| !id.is_empty()).unwrap_or_else(|| s(ev, "tool_id"));
                 let label = s(ev, "label");
                 let done = ev.get("done").and_then(Value::as_bool);
                 let msg = self.ensure_assistant();
@@ -558,7 +558,7 @@ impl UiChat {
                     }
                 } else {
                     msg.tools.push(UiTool {
-                        id: if id.is_empty() { format!("tool_{}", msg.tools.len()) } else { id },
+                        id: if id.is_empty() { format!("tool_{}", msg.tools.len()) } else { id.clone() },
                         label: tool_step_label(&name, true),
                         name: name.clone(),
                         result: Some(message),
@@ -1180,6 +1180,9 @@ mod tests {
         assert_eq!(c.error, None);
         assert_eq!(c.pending_gates[0].reason, "Deletes files");
         assert_eq!(c.last_assistant().unwrap().tools[0].pending_gate.as_deref(), Some("g1"));
+        // Progress of the first step isn't shown on the second, which still waits.
+        c.apply_event(&json!({"type":"activity","id":"a1","label":"Ran a command","done":true,"tool_use_id":"t1"}));
+        assert!(c.last_assistant().unwrap().tools[0].done && !c.last_assistant().unwrap().tools[1].done);
         // A replayed event doesn't ask twice; answering the first shows the second.
         c.apply_event(&gate_event("g2", "t2"));
         assert_eq!(c.take_gate().unwrap().gate_id, "g1");
@@ -1191,6 +1194,20 @@ mod tests {
         // No gate to answer: only then is it an error.
         c.apply_event(&json!({"type":"permission","tool":"bash","reason":"Not allowed","blocked":true}));
         assert_eq!(c.error.as_deref(), Some("Not allowed"));
+    }
+
+    #[test]
+    fn only_plain_file_changes_pass_without_asking() {
+        let gate = |id: &str, tool: &str, reason: &str| json!({"gate_id":id,"tool":tool,"reason":reason,"tool_use_id":id});
+        let mut c = UiChat::from_json(&json!({"id":"c1","messages":[],"gates":[
+            gate("1", "write", "Changing a file outside the zWork workspace: /home/me/Documents/a.txt"),
+            gate("2", "bash", "Changing a file outside the zWork workspace: /home/me/Documents/a.txt"),
+            gate("3", "edit", "Writing to sensitive backend configuration file: 'settings.json'"),
+            gate("4", "bash", "Executing potentially destructive command: 'rm -rf x'"),
+        ]}));
+        let ids = |g: &[PendingGate]| g.iter().map(|g| g.gate_id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&c.take_gates_for_file_changes()), ["1"]);
+        assert_eq!(ids(&c.pending_gates), ["2", "3", "4"]);
     }
 
     #[test]
