@@ -3,15 +3,18 @@
 // which froze zWork on Windows (WebView2, ANGLE over Direct3D). Our patch
 // (patches/img-fx+0.5.1.patch) reads it with an async GPU copy instead. These
 // tests check that no blocking read is left, that the new read gives the same
-// pixels as the old one, and log how both behave on this machine. CI runs
-// this file on Linux and on Windows (playwright.reveal.config.ts).
+// pixels as the old one, and log how both behave on this machine. Windows
+// gets no reveal at all (it still froze there), so the reveal tests run on
+// Linux and the Windows job checks the still card (playwright.reveal.config.ts).
 import type { Page, TestInfo } from "@playwright/test";
 import { test, expect } from "./test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { shot } from "./helpers";
 
-test.use({ reducedMotion: "no-preference" });
+// "Desktop Chrome" sends a Windows user agent on every OS, and Windows gets no
+// reveal, so these pages say Mac (the Windows tests below set their own).
+test.use({ reducedMotion: "no-preference", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" });
 // Machines without a GPU (CI) draw WebGL on the CPU and get a frame every few seconds.
 test.setTimeout(180_000);
 
@@ -141,6 +144,7 @@ async function runReveal(page: Page, testInfo: TestInfo, label: string) {
 }
 
 test("a generated image dissolves in without any blocking GPU read", async ({ page }, testInfo) => {
+  test.skip(process.platform === "win32", "Windows gets the still card, no reveal");
   await instrument(page, false);
   const { reveal, done, software } = await runReveal(page, testInfo, "new async read");
   expect(reveal, "the page should still answer after the reveal").not.toBe("frozen");
@@ -159,6 +163,7 @@ test("for comparison: the old blocking read on this machine", async ({ page }, t
   // Only logs: shows what the patch removed (blocking reads, longest frame gap).
   // Without a GPU both paths crawl, so there is nothing to compare.
   test.skip(!!process.env.CI, "needs a real GPU to say anything");
+  test.skip(process.platform === "win32", "Windows gets the still card, no reveal");
   await instrument(page, true);
   const r = await runReveal(page, testInfo, "old blocking read");
   // Sanity check that this run really took the old path.
@@ -298,4 +303,20 @@ test("on Windows' CPU fallback renderer the card stays still, then shows the ima
   await expect(page.locator("figure img")).toBeVisible();
   await expect(page.locator("figure canvas")).toHaveCount(0);
   await shot(page, testInfo, "still card, image shown");
+});
+
+test.describe("on Windows", () => {
+  // A Windows user agent, so this also runs on Mac and Linux.
+  test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0" });
+
+  test("the card stays still even with a GPU, then shows the image", async ({ page }, testInfo) => {
+    await page.route("**/api/files/output-image", (r) => r.fulfill({ contentType: "image/svg+xml", body: SVG }));
+    await page.goto("/e2e/fixtures/image-reveal.html");
+    await expect(page.getByText("Making the image…")).toBeVisible();
+    await expect(page.locator("figure canvas")).toHaveCount(0);
+    await page.evaluate(() => (window as unknown as { finishImage: () => void }).finishImage());
+    await expect(page.locator("figure img")).toBeVisible();
+    await expect(page.locator("figure canvas")).toHaveCount(0);
+    await shot(page, testInfo, "windows still card, image shown");
+  });
 });

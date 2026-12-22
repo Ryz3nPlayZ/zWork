@@ -3,7 +3,7 @@ import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "reac
 /**
  * A few pages don't need a routing library: the path lives in the History
  * API, components subscribe to it, and <Link> turns same-origin clicks into
- * pushState calls. Vercel rewrites every path to index.html (vercel.json).
+ * pushState calls. Each page is prerendered to its own HTML file (scripts/prerender.mjs).
  */
 
 const listeners = new Set<() => void>();
@@ -21,18 +21,22 @@ function subscribe(l: () => void) {
 
 const normalize = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 
+// The path the build-time prerender is rendering (scripts/prerender.mjs).
+let serverPath = "/";
+export const setServerPath = (p: string) => (serverPath = p);
+
 export function usePath() {
-  return useSyncExternalStore(subscribe, () => normalize(window.location.pathname));
+  return useSyncExternalStore(subscribe, () => normalize(window.location.pathname), () => serverPath);
 }
 
 export function useHash() {
-  return useSyncExternalStore(subscribe, () => window.location.hash);
+  return useSyncExternalStore(subscribe, () => window.location.hash, () => "");
 }
 
 // Bumped on every navigation, so clicking the same #link twice scrolls again.
 let seq = 0;
 export function useNavSeq() {
-  return useSyncExternalStore(subscribe, () => seq);
+  return useSyncExternalStore(subscribe, () => seq, () => 0);
 }
 
 export function navigate(to: string) {

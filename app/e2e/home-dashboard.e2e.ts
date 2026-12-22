@@ -75,7 +75,9 @@ async function seedWeek(request: APIRequestContext) {
   await clearWeek(request);
   await request.post(`${backend}/api/schedules`, {
     headers,
-    data: { title: "Morning email summary", prompt: "List the emails that need a reply.", daily_time: "08:00", daily_weekdays: [1, 2, 3, 4, 5] },
+    // Every day, late: the week block drops runs from before the task was created, so a weekday-only
+    // or early task has nothing left to show when the suite runs on a weekend or after 08:00.
+    data: { title: "Evening email summary", prompt: "List the emails that need a reply.", daily_time: "23:30", daily_weekdays: [0, 1, 2, 3, 4, 5, 6] },
   });
   const d = new Date(NOW);
   const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -155,7 +157,7 @@ test("a new user gets a starter block, and templates open a prefilled chat", asy
   await home(page);
   const starter = block(page, "Add a widget");
   await expect(starter).toBeVisible();
-  await expect(block(page, "This week")).toContainText("Morning email summary");
+  await expect(block(page, "This week")).toContainText("Evening email summary");
   await expect(block(page, "This week")).toContainText("Dentist");
 
   await starter.getByRole("button", { name: "World clock" }).click();
