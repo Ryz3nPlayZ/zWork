@@ -1052,6 +1052,7 @@ pub async fn save_live_replies() -> impl IntoResponse {
 pub async fn stop_chat(Path(chat_id): Path<String>) -> impl IntoResponse {
     // A group chat's reply that was stopped hands nothing over; the messages waiting their turn stay.
     crate::crewgroup::note_stop(&chat_id);
+    crate::motes::stop_party_talk(&chat_id);
     // Durable abort first so the open operation reconciles as cancelled
     // (never auto-resumes) even when the task is killed before it settles.
     // Unconsumed steer/follow-up messages come back for the composer.
@@ -1571,6 +1572,7 @@ pub async fn chat_stream_route(
         let web_search = req.web_search_enabled;
         let effort = req.effort.clone();
         let message = req.message.clone();
+        let talk = crate::motes::begin_party_talk(&chat_id);
         tokio::spawn(async move {
             use futures_util::StreamExt;
             use std::collections::VecDeque;
@@ -1583,8 +1585,15 @@ pub async fn chat_stream_route(
                 responders.iter().cloned().map(|m| (m, None)).collect();
             let mut turns = 0usize;
             while let Some((m, handed_from)) = queue.pop_front() {
-                if turns >= MAX_PARTY_TURNS {
+                // Stop, a newer message or a closed window ends the exchange here.
+                if turns >= MAX_PARTY_TURNS || tx.is_closed() || !crate::motes::party_talk_goes_on(&chat_id, &talk) {
                     break;
+                }
+                if turns > 0 {
+                    if let crate::spend::Gate::Stop(text) = crate::spend::check(&model_id) {
+                        let _ = tx.send(Ok(Event::default().data(json!({ "type": "error", "text": text }).to_string()))).await;
+                        break;
+                    }
                 }
                 let mid = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                 if mid.is_empty() {
@@ -1634,7 +1643,7 @@ pub async fn chat_stream_route(
                     false,
                     web_search,
                     Some(note),
-                    None,
+                    crate::motes::jobs_data(&mid),
                     effort.clone(),
                     Some(turn),
                 );
@@ -1742,6 +1751,7 @@ pub async fn chat_stream_route(
         .and_then(|a| crate::cards::set_answer(&chat_id, &a.card_id, &a.value).ok())
         .and_then(|card| crate::cards::answer_note(&card));
     let mote_note = req.mote_id.as_deref().and_then(crate::motes::persona_note);
+    let mote_jobs = req.mote_id.as_deref().and_then(crate::motes::jobs_data);
     let extra = [screen_context_block(req.screen_context.as_deref()), card_note, mote_note]
         .into_iter()
         .flatten()
@@ -1770,7 +1780,7 @@ pub async fn chat_stream_route(
         req.artifact_mode,
         req.web_search_enabled,
         context,
-        None,
+        mote_jobs,
         req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
         None,
     );

@@ -400,6 +400,10 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
         extra.push_str("\n\n");
         extra.push_str(&note);
     }
+    let saved_notes = [saved_notes, mote_owner.and_then(crate::motes::jobs_data)]
+        .into_iter()
+        .flatten()
+        .reduce(|notes, jobs| format!("{notes}\n\n{jobs}"));
 
     // 3. Run the agent turn. Drained below — no HTTP SSE involved.
     // Unique per run: the router counts a run's first call against the quota
