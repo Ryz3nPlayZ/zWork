@@ -3096,7 +3096,8 @@ fn rgba_bytes(c: Rgba) -> (u8, u8, u8) {
 /// preview files so both can coexist.
 fn live_webview_url(artifact: &Artifact, cache_dir: &Path) -> Option<String> {
     let id = stable_hash(&format!("live:{}:{}:{}", artifact.title, artifact.filename, artifact.content));
-    let path = cache_dir.join(format!("live_{id:016x}.html"));
+    // `page_`, not the older `live_`: those files were saved without PAGE_RULES.
+    let path = cache_dir.join(format!("page_{id:016x}.html"));
     if !path.exists() {
         std::fs::create_dir_all(cache_dir).ok()?;
         std::fs::write(&path, html_document(artifact)).ok()?;
@@ -3169,7 +3170,20 @@ fn inject_theme_prelude(html: &str) -> String {
     format!("<!doctype html><html><head><meta charset=\"utf-8\">{prelude}</head><body>{html}</body></html>")
 }
 
+/// Rules every preview page starts with. A page is written by a model that may
+/// have been steered by something it read, and it runs without a click (as in
+/// the current app), so it gets its own scripts and styles and nothing else:
+/// no internet, no local server, no frames, no forms. Leaving the page is
+/// blocked in `webview.rs`, which a rule in the page can't do.
+const PAGE_RULES: &str = "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><meta name=\"referrer\" content=\"no-referrer\">";
+
+/// The page to show. The rules come before anything the page itself says: a
+/// place inside it (its `<head>`) can be faked with a comment.
 fn html_document(artifact: &Artifact) -> String {
+    format!("{PAGE_RULES}{}", page_html(artifact))
+}
+
+fn page_html(artifact: &Artifact) -> String {
     match artifact.kind {
         ArtifactKind::Svg => {
             let content = &artifact.content;
@@ -3277,6 +3291,9 @@ async fn render_preview_png(artifact: &Artifact, cache_dir: &Path, seq: u64, dar
         .arg("--disable-background-networking")
         .arg("--disable-sync")
         .arg("--mute-audio")
+        // The page may not reach any server while its picture is taken, by a link or a redirect either.
+        .arg("--host-resolver-rules=MAP * ~NOTFOUND")
+        .arg("--proxy-server=direct://")
         .arg(if dark {
             "--blink-settings=preferredColorScheme=0"
         } else {
@@ -3371,6 +3388,30 @@ fn open_artifact_file(artifact: &Artifact, cache_dir: &Path) -> Result<(), Strin
     let path = cache_dir.join(format!("open_{id:016x}.html"));
     std::fs::write(&path, html_document(artifact)).map_err(|e| format!("couldn't write the preview page: {e}"))?;
     open_path(&path)
+}
+
+#[cfg(test)]
+mod page_rules_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn every_page_starts_with_the_rules() {
+        for kind in [ArtifactKind::Web, ArtifactKind::Svg, ArtifactKind::Code] {
+            for content in ["<!-- <head> --><script>1</script><html><head></head></html>", "<p>hi", "<?xml ?><svg/>", "<!doctype html><body>x", ""] {
+                let page = html_document(&Artifact {
+                    title: String::new(),
+                    kind,
+                    language: String::new(),
+                    content: content.into(),
+                    filename: String::new(),
+                });
+                assert!(page.starts_with(PAGE_RULES), "{page}");
+            }
+        }
+        assert!(PAGE_RULES.contains("default-src 'none'") && PAGE_RULES.contains("connect-src 'none'"));
+        assert!(!PAGE_RULES.contains("http://") && !PAGE_RULES.contains("https:"));
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]
