@@ -283,7 +283,6 @@ pub struct Root {
     _events_task: Option<Task<()>>,
     _tick_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
-    _quit_sub: Option<Subscription>,
 
     pub prefs: Prefs,
     pub prefs_path: PathBuf,
@@ -729,12 +728,15 @@ impl Root {
         let focus_handle = cx.focus_handle();
         let palette = Palette::light();
         let quit_backend = backend.clone();
-        // Blocks on purpose: GPUI gives the returned future 200 ms, too short to
-        // save replies and stop the backend, which would then outlive the app.
-        let quit_sub = cx.on_app_quit(move |_this, _cx| {
+        // On the app, not on this view: closing the window drops the view before
+        // the quit handlers run. Blocks on purpose: GPUI gives the returned future
+        // 200 ms, too short to save replies and stop the backend, which would
+        // then outlive the app.
+        App::on_app_quit(cx, move |_cx| {
             runtime().block_on(quit_backend.shutdown());
             async {}
-        });
+        })
+        .detach();
 
         // Composer Enter submits; Shift+Enter inserts a newline (handled by the textarea).
         let composer_sub = cx.subscribe_in(&composer, window, Root::on_composer_event);
@@ -788,7 +790,6 @@ impl Root {
                 avatar_zoom_sub,
                 activation_sub,
             ],
-            _quit_sub: Some(quit_sub),
             prefs,
             prefs_path,
             palette,
