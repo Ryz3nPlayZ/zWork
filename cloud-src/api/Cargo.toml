@@ -15,7 +15,6 @@ tower-http = { version = "0.5.2", features = ["cors", "trace"] }
 tower_governor = "0.4"
 dotenvy = "0.15"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid"] }
-async-stripe = { version = "0.41", features = ["runtime-tokio-hyper-rustls"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.0", features = ["serde", "v4"] }
 urlencoding = "2.1"

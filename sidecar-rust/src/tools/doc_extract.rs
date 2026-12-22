@@ -454,6 +454,7 @@ fn pptx(zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>, range: Option<(usize, usize)
         let mut v: Vec<(usize, String)> = zip
             .file_names()
             .filter_map(|n| {
+                let n = n.ok()?;
                 let num = n.strip_prefix(prefix)?.strip_suffix(".xml")?.parse().ok()?;
                 Some((num, n.to_string()))
             })
