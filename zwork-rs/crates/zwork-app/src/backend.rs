@@ -458,6 +458,15 @@ pub fn append_log(log_file: &Path, msg: &str) {
     }
 }
 
+/// When the app started; `main` touches it first.
+pub static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// How far the start has come, in backend.log. The package check waits for
+/// "[start] Login shown" and "[start] Main shown" (scripts/smoke-package.py).
+pub fn log_start(backend: &Backend, step: &str) {
+    log_line(backend, &format!("[start] {step} after {} ms", STARTED.elapsed().as_millis()));
+}
+
 fn timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }

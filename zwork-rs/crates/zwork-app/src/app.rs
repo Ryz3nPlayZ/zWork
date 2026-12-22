@@ -316,6 +316,8 @@ pub struct Root {
     pub view: View,
     pub boot_error: Option<String>,
     pub backend_ready: bool,
+    /// The first screen after the start screen is in the log.
+    pub start_logged: bool,
     pub offline: bool,
     pub local_mode: bool,
     pub user: Option<Value>,
@@ -843,6 +845,7 @@ impl Root {
             backend_ready: false,
             offline: false,
             local_mode: false,
+            start_logged: false,
             user: None,
             auth_busy: false,
             auth_error: None,
@@ -1132,6 +1135,7 @@ impl Root {
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
+            crate::backend::log_start(&backend, "backend answered");
             let _ = tx
                 .send(AppEvent::BackendReady {
                     healthy,
@@ -1171,13 +1175,14 @@ impl Root {
     pub(crate) fn spawn_bootstrap(&self) {
         let api = self.api.clone();
         let tx = self.tx.clone();
+        let backend = self.backend.clone();
         runtime().spawn(async move {
             let (settings, providers, chats, onboard, me) = tokio::join!(
-                api.settings(),
-                api.providers(),
-                api.list_chats(),
-                api.onboard_status(),
-                api.me(),
+                timed(&backend, "settings", api.settings()),
+                timed(&backend, "providers", api.providers()),
+                timed(&backend, "chats", api.list_chats()),
+                timed(&backend, "onboard", api.onboard_status()),
+                timed(&backend, "me", api.me()),
             );
             let _ = tx
                 .send(AppEvent::Boot {
@@ -1465,6 +1470,7 @@ impl Root {
                 }
             },
             AppEvent::Boot { settings, providers, chats, onboard, me } => {
+                crate::backend::log_start(&self.backend, "TEMP boot event handled");
                 match settings {
                     Ok(v) => self.settings = v,
                     Err(e) => self.toast(format!("Settings: {e}")),
@@ -5976,4 +5982,10 @@ mod tests {
         assert!(matches!(SavedSession::from_answer(Err(ApiError::Other("timed out".into()))), SavedSession::Unknown));
         assert!(matches!(SavedSession::from_answer(Ok(json!({"user":{"id":"u"}}))), SavedSession::Valid(u) if u["id"] == "u"));
     }
+}
+
+async fn timed<T>(backend: &Backend, name: &str, f: impl std::future::Future<Output = T>) -> T {
+    let r = f.await;
+    crate::backend::log_start(backend, &format!("TEMP {name}"));
+    r
 }

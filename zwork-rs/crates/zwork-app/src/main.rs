@@ -54,6 +54,7 @@ fn load_fonts(cx: &mut App) {
 }
 
 fn main() {
+    std::sync::LazyLock::force(&backend::STARTED);
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)

@@ -8,6 +8,7 @@ of the test build and ends its processes. Logs and a screenshot go to smoke/.
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -23,6 +24,7 @@ BASE = Path.home() / "Library/Application Support" if MAC else Path(os.environ["
 DATA, SHIPPED_DATA = BASE / NAME, BASE / "zWork"
 BACKEND = "rwork-backend"
 OUT = RS / "smoke"
+START_LIMIT = 60
 OUT.mkdir(exist_ok=True)
 
 
@@ -85,6 +87,25 @@ def open_app():
             subprocess.Popen([APP / f"{NAME}.exe"], cwd="C:\\", stdout=log, stderr=log)
 
 
+def start_app(screen):
+    """Opens the app and waits for the app's own note in backend.log that it has
+    drawn `screen`. A picture can't tell a slow start from a stuck one."""
+    log = DATA / "backend.log"
+    seen = log.stat().st_size if log.exists() else 0
+    opened = time.time()
+    open_app()
+
+    def reached():
+        new = log.read_bytes()[seen:].decode("utf-8", "replace") if log.exists() else ""
+        return re.search(rf"\[start\] {screen} shown after \d+ ms", new)
+
+    wait_until(f"it shows the {screen} screen within {START_LIMIT} seconds", reached, START_LIMIT)
+    print(f"start time, {screen}: {time.time() - opened:.1f} s from opening it; its log:")
+    for line in log.read_bytes()[seen:].decode("utf-8", "replace").splitlines():
+        if "[start]" in line:
+            print(f"  {line}")
+
+
 def quit_app():
     # macOS: what Quit in the Dock sends. Windows: what the close button sends.
     print(run("osascript", "-e", f'tell application "{APP}" to quit') if MAC else run("taskkill", "/IM", f"{NAME}.exe"))
@@ -106,9 +127,9 @@ shutil.copytree(RS / "dist" / APP.name, APP)  # fails if one is installed alread
 assert not listening(PORT) and not listening(SHIPPED_PORT) and not SHIPPED_DATA.exists()
 before = files()
 
-open_app()
-time.sleep(15)
-check("the app is still open after 15 seconds", len(pids(NAME)) == 1)
+start_app("Login")
+time.sleep(10)
+check("the app is still open 10 seconds later", len(pids(NAME)) == 1)
 wait_until("its backend answers on its own port", lambda: listening(PORT), 15)
 first = pids(BACKEND)
 check(f"one backend is running {first}", len(first) == 1)
@@ -129,9 +150,9 @@ for p in pids(NAME):
     force(p)
 time.sleep(2)
 print("backend left behind by a force quit:", pids(BACKEND) or "none")
-open_app()
-wait_until("after a force quit it opens with a new backend",
-           lambda: len(pids(BACKEND)) == 1 and pids(BACKEND) != first and listening(PORT), 30)
+start_app("Main")
+check("after a force quit it opens with a new backend",
+      len(pids(BACKEND)) == 1 and pids(BACKEND) != first and listening(PORT))
 time.sleep(5)
 check("and stays open", len(pids(NAME)) == 1)
 screenshot("main")
