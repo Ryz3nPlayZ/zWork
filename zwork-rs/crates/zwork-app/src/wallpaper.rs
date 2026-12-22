@@ -274,7 +274,7 @@ fn fit(img: &RgbaImage, job: &Job) -> Fit {
 
     let solid_enough = |surface: Rgba, behind: [Rgba; 2], wanted: f32| {
         let mut a = wanted;
-        while a < 1.0 && behind.iter().any(|b| contrast(p.ink_soft, mix(*b, surface, a)) < TEXT) {
+        while a < 1.0 && behind.iter().any(|b| contrast(p.ink_soft, mix(*b, surface, a)) < TEXT + 0.5) {
             a += 0.01;
         }
         a.min(1.0)
@@ -293,7 +293,7 @@ fn fit(img: &RgbaImage, job: &Job) -> Fit {
             if sides.iter().chain(&panes).all(|b| contrast(*c, *b) >= min) {
                 break;
             }
-            *c = mix(*c, p.ink_soft, 0.15);
+            *c = mix(*c, p.ink, 0.1);
         }
     }
     for c in [&mut palette.success, &mut palette.warning, &mut palette.error, &mut palette.info] {
