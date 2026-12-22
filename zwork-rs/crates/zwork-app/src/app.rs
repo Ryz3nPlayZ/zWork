@@ -1191,6 +1191,7 @@ impl Root {
             if let Ok(v) = api.get("/api/crew").await {
                 let _ = tx.send(AppEvent::CrewLoaded(v)).await;
             }
+            crate::ui::views::crew_extras::load_rooms(&api).await;
             if let Ok(v) = api.commands().await {
                 let _ = tx.send(AppEvent::CommandsLoaded(Ok(v))).await;
             }
@@ -1327,6 +1328,7 @@ impl Root {
                     let r = api.list_schedules().await.map_err(|e| api_error_text(&e));
                     let _ = tx.send(AppEvent::SchedulesLoaded(r)).await;
                 });
+                self.week_open(cx);
             }
             View::Notes => {
                 let q = self.notes_query.clone();
@@ -1686,7 +1688,7 @@ impl Root {
                 let old = self.chats.get(&key);
                 ui.last_send = old.and_then(|c| c.last_send.clone());
                 let opening = old.is_some_and(|c| c.loading);
-                let group_busy = !ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat);
+                let group_busy = crate::ui::views::crew_extras::is_shared(&ui) || (!ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat));
                 // If the chat was deleted while loading, ignore.
                 self.chats.insert(key.clone(), ui);
                 let here = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key.as_str());
@@ -2828,7 +2830,7 @@ impl Root {
             Some(chat) => {
                 if chat.pending_question.is_some() {
                     "Other — type your own answer…"
-                } else if !chat.crew_ids.is_empty() {
+                } else if crate::ui::views::crew_extras::is_group(chat) {
                     "Message the group, or @name someone"
                 } else if chat.loaded || !chat.messages.is_empty() {
                     "Reply to zWork"
@@ -3097,6 +3099,7 @@ impl Root {
 
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.view = view;
+        crate::ui::views::week::week_reset();
         self.active_project = None;
         self.show_model_picker = false;
         self.preset_menu_open = false;
@@ -3125,6 +3128,7 @@ impl Root {
         }
         if view == View::Chat {
             self.focus_composer(window, cx);
+            self.room_follow(cx);
         }
         cx.notify();
     }
@@ -3193,6 +3197,7 @@ impl Root {
         self.slash_close_state();
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
+        self.room_follow(cx);
         if !self.load_chat(&id) && self.chats.get(&id).is_some_and(|c| !c.crew_ids.is_empty()) {
             // Members may have answered while another chat was open.
             self.group_watch(id.clone(), cx);
@@ -4361,7 +4366,7 @@ impl Root {
             .active_chat_id
             .as_deref()
             .map(|k| self.resolve_chat_key(k))
-            .filter(|k| self.chats.get(k).is_some_and(|c| !c.crew_ids.is_empty()));
+            .filter(|k| self.chats.get(k).is_some_and(crate::ui::views::crew_extras::is_group));
         if let Some(gk) = group_key {
             self.group_send(&gk, text, window, cx);
             return;

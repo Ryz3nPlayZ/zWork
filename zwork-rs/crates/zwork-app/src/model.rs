@@ -483,7 +483,7 @@ impl UiChat {
                     msg.meta = Some(l);
                 }
             }
-            "backup_model" | "spend_warning" | "spend_limit" => {
+            "backup_model" | "notice" | "spend_warning" | "spend_limit" => {
                 let text = s(ev, "text");
                 if !text.is_empty() {
                     self.notice = Some(text);

@@ -526,7 +526,7 @@ pub async fn probe_health(host: &str, port: u16, token: &str, timeout: Duration)
 
 /// Asks the backend to persist in-flight live replies before shutdown.
 pub async fn save_live_replies(base_url: &str, token: &str) {
-    let client = match reqwest::Client::builder().timeout(Duration::from_secs(2)).build() {
+    let client = match crate::api::local_client().timeout(Duration::from_secs(2)).build() {
         Ok(c) => c,
         Err(_) => return,
     };

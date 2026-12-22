@@ -52,6 +52,9 @@ pub struct Prefs {
     /// Finance in the sidebar: None = shown once a Finance chat exists (React's default).
     #[serde(default)]
     pub show_finance: Option<bool>,
+    /// The saved file is there but couldn't be read, so nothing may be saved over it.
+    #[serde(skip)]
+    pub unreadable: bool,
 }
 
 fn default_true() -> bool {
@@ -87,6 +90,7 @@ impl Default for Prefs {
             avatar_path: String::new(),
             notifications: true,
             show_finance: None,
+            unreadable: false,
         }
     }
 }
@@ -124,23 +128,57 @@ impl Prefs {
     }
 
     pub fn load(path: &Path) -> Self {
-        let mut prefs: Self = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut tries = 0;
+        let bytes = loop {
+            match std::fs::read(path) {
+                Ok(b) => break b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Prefs::default(),
+                // Another program may hold it for a moment (antivirus on Windows).
+                Err(_) if tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+                Err(_) => return Prefs { unreadable: true, ..Prefs::default() },
+            }
+        };
+        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            // Damaged: keep a copy beside it before the defaults replace it.
+            let aside = path.with_extension(format!("json.unreadable-{}", chrono::Utc::now().timestamp_millis()));
+            Prefs { unreadable: write_private(&aside, &bytes).is_err(), ..Prefs::default() }
+        });
         let preset = prefs.security_preset.clone();
         prefs.set_preset(&preset);
         prefs
     }
 
+    /// Through a temp file and a rename: a save cut short leaves the old file whole.
     pub fn save(&self, path: &Path) {
+        if self.unreadable {
+            return;
+        }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, text);
+            let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+            if write_private(&tmp, text.as_bytes()).and_then(|()| std::fs::rename(&tmp, path)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
+}
+
+/// A new file only this person can read: it holds their sign-in.
+/// On Windows their data folder already is private.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 pub fn prefs_path(data_dir: &Path) -> PathBuf {
@@ -184,5 +222,39 @@ mod tests {
         p.save(&path);
         assert_eq!(Prefs::load(&path).mode(), "full");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_and_saves_are_whole_and_private() {
+        let dir = std::env::temp_dir().join(format!("zwork-prefs-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = prefs_path(&dir);
+        let files = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>();
+
+        std::fs::write(&path, r#"{"theme":"dark","cloud_tok"#).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.theme, "system");
+        prefs.save(&path);
+        let kept: Vec<_> = files().into_iter().filter(|p| p.to_string_lossy().contains("unreadable")).collect();
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), r#"{"theme":"dark","cloud_tok"#);
+        assert_eq!(files().len(), 2, "no temp file is left behind");
+        assert_eq!(Prefs::load(&path).theme, "system");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in files() {
+                assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+
+        // Can't be read at all: never replaced.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let prefs = Prefs::load(&path);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        prefs.save(&path);
+        assert_eq!(Prefs::load(&path).theme, "dark");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

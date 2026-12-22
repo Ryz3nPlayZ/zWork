@@ -74,7 +74,7 @@ struct BashArgs {
 }
 
 #[cfg(unix)]
-fn kill_process_group(pid: u32) {
+pub fn kill_process_group(pid: u32) {
     use nix::sys::signal::{killpg, Signal};
     use nix::unistd::Pid;
     let pgid = Pid::from_raw(pid as i32);
@@ -112,7 +112,7 @@ fn shell_command(command: &str) -> Command {
 /// Windows has no process groups to signal; `taskkill /T` takes down the
 /// command's whole process tree instead.
 #[cfg(windows)]
-fn kill_process_group(pid: u32) {
+pub fn kill_process_group(pid: u32) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("taskkill")
