@@ -848,6 +848,30 @@ impl UiChat {
         self.pending_question = None;
     }
 
+    /// A chat that is on screen while its messages are still being fetched.
+    pub fn opening(id: &str, title: String) -> Self {
+        UiChat {
+            server_id: (!id.starts_with("tmp_")).then(|| id.to_string()),
+            loaded: false,
+            loading: true,
+            ..Self::new_temp(id.to_string(), title, String::new())
+        }
+    }
+
+    /// The reply ended early (Stop, or the connection is gone). Returns the
+    /// messages that were still waiting for it, so they aren't lost.
+    pub fn cut_short(&mut self) -> Vec<String> {
+        self.streaming = false;
+        self.status = None;
+        self.drop_prompts();
+        if let Some(m) = self.messages.last_mut().filter(|m| m.role == Role::Assistant) {
+            m.streaming = false;
+            m.artifact_build = None;
+            m.finish_timing();
+        }
+        std::mem::take(&mut self.queued).iter().map(|q| s(q, "text")).filter(|t| !t.trim().is_empty()).collect()
+    }
+
     fn purge_empty_assistant(&mut self) {
         if let Some(last) = self.messages.last() {
             let empty = last.role == Role::Assistant
@@ -1050,6 +1074,18 @@ pub fn s(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// The messages a stopped reply hands back (`/stop` answers with both lists).
+pub fn handed_back(answer: &Value) -> Vec<String> {
+    let mut all = str_list(answer, "steer");
+    all.extend(str_list(answer, "follow_up"));
+    all
+}
+
+/// Puts text back in a message box without replacing what is already there.
+pub fn add_to_draft(draft: &str, back: &str) -> String {
+    if draft.trim().is_empty() { back.to_string() } else { format!("{back}\n\n{draft}") }
+}
+
 /// Drop one waiting message (the chip's x) from the queue list. Returns the
 /// removed item's text, or None if no chip has that id.
 pub fn remove_queued(items: &mut Vec<Value>, entry_id: &str) -> Option<String> {
@@ -1073,6 +1109,26 @@ mod tests {
         assert_eq!(q.len(), 1);
         assert_eq!(remove_queued(&mut q, "nope"), None);
         assert_eq!(q[0]["entry_id"], "b");
+    }
+
+    #[test]
+    fn stopping_hands_back_the_messages_that_were_waiting() {
+        let mut c = UiChat::new_temp("tmp_x".into(), "T".into(), "m".into());
+        c.push_user_message("a");
+        c.push_assistant_placeholder();
+        c.apply_event(&json!({"type":"queue","items":[{"entry_id":"1","text":"first"},{"entry_id":"2","text":"second"}]}));
+        assert_eq!(c.cut_short(), ["first", "second"]);
+        assert!(!c.streaming && !c.last_assistant().unwrap().streaming && c.queued.is_empty());
+        assert_eq!(handed_back(&json!({"success":true,"steer":["now"],"follow_up":["later"]})), ["now", "later"]);
+        assert_eq!(add_to_draft("typed since", "now"), "now\n\ntyped since");
+        assert_eq!(add_to_draft(" ", "now"), "now");
+    }
+
+    #[test]
+    fn a_chat_being_opened_is_not_a_blank_new_one() {
+        let c = UiChat::opening("c1", "Budget".into());
+        assert!(c.loading && !c.loaded);
+        assert_eq!((c.server_id.as_deref(), c.title.as_str()), (Some("c1"), "Budget"));
     }
 
     fn convo() -> UiChat {

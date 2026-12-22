@@ -195,6 +195,23 @@ impl Root {
         cx.notify();
     }
 
+    /// Regenerate in a group: the message is already in the chat, so it is answered again, not added again.
+    pub(crate) fn group_answer(&mut self, key: &str, row_id: String, cx: &mut Context<Self>) {
+        let Some(sid) = self.server_key(key) else { return };
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let body = json!({ "message": "", "answer_row": row_id, "model": self.model, "effort": self.prefs.effort });
+        with(State::send_started);
+        runtime().spawn(async move {
+            let r = api.post(&format!("/api/chats/{sid}/group/send"), body).await;
+            with(State::send_done);
+            if !matches!(&r, Ok(v) if answer_error(v).is_none()) {
+                let _ = tx.send(AppEvent::Toast("Couldn't ask for another answer. Try again.".into())).await;
+            }
+        });
+        self.group_watch(key.to_string(), cx);
+        cx.notify();
+    }
+
     /// Keep a group chat fresh while its members reply. Stops when the chat is left or quiet.
     pub(crate) fn group_watch(&mut self, key: String, cx: &mut Context<Self>) {
         if self.group_poll.as_ref().is_some_and(|(k, _)| *k == key) {

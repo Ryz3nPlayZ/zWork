@@ -743,6 +743,22 @@ impl Root {
                         .child("Loading chat…"),
                 )
                 .into_any_element(),
+            Some((key, chat)) if chat.error.is_some() => div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .bg(p.paper)
+                .child(div().absolute().top(px(0.)).left(px(0.)).right(px(0.)).child(self.drag_band(cx)))
+                .child(div().text_size(px(13.)).text_color(p.ink_muted).child("Couldn't open this chat. Your messages are still saved."))
+                .child(widgets::button("chat_open_again", "Try again", widgets::BtnKind::Secondary, &p, false, cx, move |this, _w, cx| {
+                    this.load_chat(&key);
+                    cx.notify();
+                }))
+                .into_any_element(),
             _ => self.render_landing(window, cx),
         }
     }
