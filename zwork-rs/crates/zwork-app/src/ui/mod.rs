@@ -49,6 +49,9 @@ impl Render for Root {
                 self.open_chat(&chat_id, window, cx);
             }
         }
+        if std::mem::take(&mut self.pending_composer_focus) {
+            self.focus_composer(window, cx);
+        }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
             self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
@@ -333,8 +336,7 @@ impl Root {
 
         // Floating main pane.
         // Offline banner (App.tsx:104-121): `border-b border-warning/20
-        // bg-warning/5 px-4 py-2 text-[11px]`, AlertTriangle 14 warning, bold
-        // "Running Offline:" + warning/90 text, "Reconnect" pill
+        // bg-warning/5 px-4 py-2 text-[11px]`, AlertTriangle 14 warning, ink text, "Reconnect" pill
         // (`bg-warning/10 hover:bg-warning/20 border-warning/30 rounded-lg`).
         let offline_banner = {
             let retry_feel = motion::Feel::new(motion::key("shell.offline", "retry"), window, cx);
@@ -366,13 +368,7 @@ impl Root {
                         .gap(px(4.))
                         .text_size(px(11.))
                         .line_height(px(16.))
-                        .text_color(p.warning.opacity(0.95))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Running Offline:"),
-                        )
+                        .text_color(p.ink)
                         .child(
                             div()
                                 .flex_1()
@@ -380,7 +376,7 @@ impl Root {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .child("zWork can't reach its local engine yet. Retrying…"),
+                                .child("zWork can't reach its helper program. Trying again…"),
                         ),
                 )
                 .child(
@@ -398,7 +394,7 @@ impl Root {
                         .bg(retry_bg)
                         .text_size(px(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.warning)
+                        .text_color(p.ink)
                         .opacity(retry_fx.press_opacity())
                         .cursor_pointer()
                         .on_hover(retry_feel.on_hover())
@@ -406,7 +402,7 @@ impl Root {
                         .on_mouse_up(MouseButton::Left, retry_feel.on_up())
                         .on_mouse_up_out(MouseButton::Left, retry_feel.on_up())
                         .on_click(cx.listener(|this, _ev: &ClickEvent, _w, _cx| {
-                            this.spawn_bootstrap();
+                            this.reconnect();
                         }))
                         .child("Reconnect"),
                 )
@@ -470,7 +466,8 @@ impl Root {
             // painted above this hitbox, so they are unaffected; empty pane
             // space is handled by `drag_band` (non-chat pages) instead.
             .occlude()
-            .when(!is_active_chat, |d| d.child(self.drag_band(cx)))
+            // The banner sits below the window buttons, also in a chat.
+            .when(!is_active_chat || offline, |d| d.child(self.drag_band(cx)))
             .when(offline, |d| d.child(offline_banner))
             .child(view_body);
 

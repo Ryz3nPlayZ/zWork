@@ -41,6 +41,27 @@ pub enum Screen {
     Main,
 }
 
+/// What became of the sign-in saved on this computer.
+#[derive(Debug)]
+pub enum SavedSession {
+    None,
+    Valid(Value),
+    /// The service refused it (401 or 403): the only reason to forget it.
+    Refused(String),
+    /// No answer, or the service is having trouble. Says nothing about the sign-in.
+    Unknown,
+}
+
+impl SavedSession {
+    fn from_answer(answer: Result<Value, crate::api::ApiError>) -> Self {
+        match answer {
+            Ok(v) => SavedSession::Valid(v.get("user").cloned().unwrap_or(v)),
+            Err(e @ crate::api::ApiError::Status { status: 401 | 403, .. }) => SavedSession::Refused(cloud_error_text(&e)),
+            Err(_) => SavedSession::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Chat,
@@ -82,7 +103,9 @@ pub enum SettingsTab {
 
 pub enum AppEvent {
     BackendReady { healthy: bool, crashed: bool, detail: Option<String> },
-    SessionChecked { result: Result<Value, String>, had_token: bool },
+    /// The backend stopped answering, or answers again, after the app had started.
+    BackendUp(bool),
+    SessionChecked { session: SavedSession, token: String },
     Boot {
         settings: Result<Value, String>,
         providers: Result<Value, String>,
@@ -112,7 +135,8 @@ pub enum AppEvent {
     SchedulesLoaded(Result<Value, String>),
     NotesLoaded(Result<Value, String>),
     NoteLoaded { id: String, result: Result<Value, String> },
-    NoteSaved { result: Result<Value, String> },
+    /// `saved_as` is the note's id now, or None when the save failed.
+    NoteSaved { id: String, saved_as: Option<String> },
     ProjectsLoaded(Result<Value, String>),
     ProjectCreated(Result<Value, String>),
     /// Rename/instructions saved (Ok) or the project removed; closes the dialog.
@@ -360,6 +384,8 @@ pub struct Root {
     pub streaming_keys: HashSet<String>,
     /// Last event number seen per streaming chat, so Retry can re-attach to a run that is still going.
     pub stream_seq: HashMap<String, i64>,
+    /// Chats stopped before the backend told us their id: stopped for real once it does.
+    pub stop_wanted: HashSet<String>,
     pub scroll: ScrollHandle,
     /// Whether the message list should keep auto-scrolling to the bottom as the
     /// reply streams. Cleared when the user scrolls up (so they can read while
@@ -436,6 +462,8 @@ pub struct Root {
     voice_recorder: Option<crate::dictation::Recorder>,
     /// Composer text waiting to be applied in `Render::render` (which has a Window).
     pub pending_composer_set: Option<String>,
+    /// The open chat just finished loading: put the cursor back in its message box.
+    pub pending_composer_focus: bool,
     composer_voice_task: Option<Task<()>>,
     /// Thinking-globe hand-off: (chat key, assistant message index, generation).
     /// Set when a reply finishes so the spinning globe can cross-fade into its
@@ -503,12 +531,10 @@ pub struct Root {
     pub project_instr_orig: Option<String>,
     pub project_instr_pending: Option<String>,
     pub note_editing: Option<String>,
-    pub note_title: String,
     pub note_editor: Entity<TextareaState>,
     pub note_title_input: Entity<InputState>,
     /// (title, content) waiting to be applied to the note editor in render.
     pub note_pending: Option<(String, String)>,
-    pub note_dirty: bool,
 
     // Motes (always-on helpers, our take on ChatGPT's dots)
     pub motes: Value,
@@ -726,6 +752,13 @@ impl Root {
         });
 
         let focus_handle = cx.focus_handle();
+        // Before the quit handler below: notes need the backend that one stops.
+        // Closing the window drops this view first, hence both.
+        let quit_notes = cx.on_app_quit(|this, _cx| {
+            this.notes_save_on_quit();
+            async {}
+        });
+        let close_notes = cx.on_release(|this, _cx| this.notes_save_on_quit());
         let palette = Palette::light();
         let quit_backend = backend.clone();
         // On the app, not on this view: closing the window drops the view before
@@ -773,6 +806,8 @@ impl Root {
             _events_task: None,
             _tick_task: None,
             _subs: vec![
+                quit_notes,
+                close_notes,
                 focus_lost_sub,
                 composer_sub,
                 edit_sub,
@@ -844,6 +879,7 @@ impl Root {
             stream_tasks: HashMap::new(),
             streaming_keys: HashSet::new(),
             stream_seq: HashMap::new(),
+            stop_wanted: HashSet::new(),
             scroll: ScrollHandle::default(),
             stream_follow: true,
             sidebar_scroll: ScrollHandle::default(),
@@ -882,6 +918,7 @@ impl Root {
             voice_seq: 0,
             voice_recorder: None,
             pending_composer_set: None,
+            pending_composer_focus: false,
             composer_voice_task: None,
             globe_linger: None,
             globe_linger_seq: 0,
@@ -930,11 +967,9 @@ impl Root {
             project_instr_orig: None,
             project_instr_pending: None,
             note_editing: None,
-            note_title: String::new(),
             note_editor,
             note_title_input,
             note_pending: None,
-            note_dirty: false,
             motes: Value::Null,
             motes_loaded: false,
             motes_poll_at: None,
@@ -1069,6 +1104,12 @@ impl Root {
         self._tick_task = Some(task);
     }
 
+    /// "Reconnect" and "Try again": start the backend now instead of waiting for the next automatic try.
+    pub(crate) fn reconnect(&self) {
+        let backend = self.backend.clone();
+        runtime().spawn(async move { backend.ensure().await });
+    }
+
     pub(crate) fn spawn_boot(&self) {
         let backend = self.backend.clone();
         let tx = self.tx.clone();
@@ -1097,17 +1138,23 @@ impl Root {
         let tx = self.tx.clone();
         runtime().spawn(async move {
             if token.trim().is_empty() {
-                let _ = tx.send(AppEvent::SessionChecked { result: Err("no stored sign-in".into()), had_token: false }).await;
+                let _ = tx.send(AppEvent::SessionChecked { session: SavedSession::None, token }).await;
                 return;
             }
-            let result = match cloud.session(&token).await {
-                Ok(v) => {
-                    let user = v.get("user").cloned().unwrap_or(v);
-                    Ok(user)
+            let mut told = false;
+            loop {
+                let session = SavedSession::from_answer(cloud.session(&token).await);
+                let unknown = matches!(session, SavedSession::Unknown);
+                // Offline: start with what is saved, and ask again until there is an answer.
+                if !(unknown && told) && tx.send(AppEvent::SessionChecked { session, token: token.clone() }).await.is_err() {
+                    return;
                 }
-                Err(e) => Err(cloud_error_text(&e)),
-            };
-            let _ = tx.send(AppEvent::SessionChecked { result, had_token: true }).await;
+                if !unknown {
+                    return;
+                }
+                told = true;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
         });
     }
 
@@ -1334,6 +1381,7 @@ impl Root {
     pub fn handle_event(&mut self, evt: AppEvent, cx: &mut Context<Self>) {
         match evt {
             AppEvent::BackendReady { healthy, crashed, detail } => {
+                let first = !self.backend_ready;
                 self.backend_ready = healthy;
                 self.offline = !healthy;
                 if !healthy {
@@ -1348,45 +1396,64 @@ impl Root {
                 } else {
                     self.boot_error = None;
                     self.spawn_session_check();
+                    self.notes_restore_unsaved(cx);
+                    if first {
+                        runtime().spawn(self.backend.clone().watch(self.tx.clone()));
+                    }
                 }
             }
-            AppEvent::SessionChecked { result, had_token } => {
-                match result {
-                    Ok(user) => {
-                        self.user = Some(user.clone());
-                        self.analytics = Value::Null;
-                        self.analytics_loaded = false;
-                        self.analytics_failed = false;
-                        let token = self.prefs.cloud_token.clone();
-                        let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
-                        self.spawn_cloud_sync(token, tier);
-                        self.prefs.cloud_user = Some(user);
+            AppEvent::BackendUp(up) => {
+                self.backend_ready = up;
+                self.offline = !up;
+                if up {
+                    self.spawn_bootstrap();
+                    self.spawn_load_view(self.view, cx);
+                    // A chat that couldn't be opened meanwhile opens now.
+                    let active = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+                    if let Some(key) = active.filter(|k| self.chats.get(k).is_some_and(|c| !c.loaded)) {
+                        self.load_chat(&key);
+                    }
+                    self.notes_save_now(cx);
+                }
+            }
+            // Signed out or in as someone else since the question was asked.
+            AppEvent::SessionChecked { token, .. } if token != self.prefs.cloud_token => {}
+            AppEvent::SessionChecked { session, .. } => match session {
+                SavedSession::Valid(user) => {
+                    self.user = Some(user.clone());
+                    self.analytics = Value::Null;
+                    self.analytics_loaded = false;
+                    self.analytics_failed = false;
+                    let token = self.prefs.cloud_token.clone();
+                    let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
+                    self.spawn_cloud_sync(token, tier);
+                    self.prefs.cloud_user = Some(user);
+                    self.prefs.save(&self.prefs_path);
+                    self.local_mode = false;
+                    self.spawn_bootstrap();
+                }
+                SavedSession::Unknown => {
+                    self.user = self.prefs.cloud_user.clone();
+                    self.local_mode = false;
+                    self.spawn_bootstrap();
+                }
+                SavedSession::Refused(_) | SavedSession::None => {
+                    if let SavedSession::Refused(msg) = &session {
+                        self.prefs.cloud_token.clear();
+                        self.prefs.cloud_user = None;
                         self.prefs.save(&self.prefs_path);
-                        self.local_mode = false;
-                        self.spawn_bootstrap();
+                        self.user = None;
+                        self.auth_error = Some(format!("Your session expired. Sign in again. ({msg})"));
                     }
-                    Err(msg) => {
-                        if had_token {
-                            // Stored token is no longer valid.
-                            self.prefs.cloud_token.clear();
-                            self.prefs.cloud_user = None;
-                            self.prefs.save(&self.prefs_path);
-                            if self.prefs.local_mode {
-                                self.local_mode = true;
-                                self.spawn_bootstrap();
-                            } else {
-                                self.screen = Screen::Login;
-                                self.auth_error = Some(format!("Your session expired. Sign in again. ({msg})"));
-                            }
-                        } else if self.prefs.local_mode {
-                            self.local_mode = true;
-                            self.spawn_bootstrap();
-                        } else {
-                            self.screen = Screen::Login;
-                        }
+                    if self.prefs.local_mode {
+                        self.auth_error = None;
+                        self.local_mode = true;
+                        self.spawn_bootstrap();
+                    } else {
+                        self.screen = Screen::Login;
                     }
                 }
-            }
+            },
             AppEvent::Boot { settings, providers, chats, onboard, me } => {
                 match settings {
                     Ok(v) => self.settings = v,
@@ -1474,10 +1541,23 @@ impl Root {
                     let title = s(&event, "title");
                     if !new_id.is_empty() && !new_id.starts_with("tmp_") {
                         self.rekey_chat(&key, &new_id, &title, cx);
+                        if self.stop_wanted.remove(&key) {
+                            if let Some(handle) = self.stream_tasks.remove(&new_id) {
+                                handle.abort();
+                            }
+                            self.tell_backend_to_stop(new_id, Vec::new());
+                        }
                     }
+                } else if !self.streaming_keys.contains(&key) {
+                    // Stopped: a piece of the reply that was still on its way must not start it again.
                 } else {
                     if let Some(chat) = self.chats.get_mut(&key) {
                         chat.apply_event(&event);
+                        if ty == "permission" {
+                            self.allow_file_changes(&key);
+                        }
+                    }
+                    if let Some(chat) = self.chats.get_mut(&key) {
                         // A steered message that has just rotated into the run is
                         // no longer waiting in the queue.
                         if ty == "user_message" && !chat.queued.is_empty() {
@@ -1510,18 +1590,10 @@ impl Root {
             AppEvent::StreamClosed { key, error } => {
                 let key = self.resolve_chat_key(&key);
                 let had_error = error.is_some();
+                self.stop_wanted.remove(&key);
+                let mut waiting = Vec::new();
                 if let Some(chat) = self.chats.get_mut(&key) {
-                    chat.streaming = false;
-                    chat.status = None;
-                    // The run is over; any waiting-message chips are stale.
-                    chat.queued.clear();
-                    if let Some(msg) = chat.messages.last_mut() {
-                        if msg.role == crate::model::Role::Assistant {
-                            msg.streaming = false;
-                            msg.artifact_build = None;
-                            msg.finish_timing();
-                        }
-                    }
+                    waiting = chat.cut_short();
                     if let Some(err) = error {
                         if chat.error.is_none() {
                             chat.error = Some(err.clone());
@@ -1532,6 +1604,10 @@ impl Root {
                             }
                         }
                     }
+                }
+                // The connection is gone, so nobody will answer these.
+                if had_error {
+                    self.give_back(&waiting);
                 }
                 self.streaming_keys.remove(&key);
                 self.stream_tasks.remove(&key);
@@ -1603,15 +1679,27 @@ impl Root {
                 self.artifact_previews.insert(key, state);
                 cx.notify();
             }
+            AppEvent::ChatLoaded { key, chat } if crate::ui::views::crew::answer_error(&chat).is_some() => {
+                let error = crate::ui::views::crew::answer_error(&chat).unwrap_or_default();
+                self.handle_event(AppEvent::ChatLoadFailed { key, error }, cx);
+            }
             AppEvent::ChatLoaded { key, chat } => {
                 let mut ui = UiChat::from_json(&chat);
-                ui.last_send = self.chats.get(&key).and_then(|c| c.last_send.clone());
+                let old = self.chats.get(&key);
+                ui.last_send = old.and_then(|c| c.last_send.clone());
+                let opening = old.is_some_and(|c| c.loading);
                 let group_busy = crate::ui::views::crew_extras::is_shared(&ui) || (!ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat));
                 // If the chat was deleted while loading, ignore.
                 self.chats.insert(key.clone(), ui);
                 let here = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key.as_str());
+                self.pending_composer_focus |= opening && here && self.view == View::Chat && !self.palette_open;
                 if group_busy && here && self.view == View::Chat {
                     self.group_watch(key.clone(), cx);
+                }
+                // Its reply is still being written: follow it from where the saved text ends.
+                if chat.get("running").and_then(Value::as_bool) == Some(true) && !group_busy && !self.streaming_keys.contains(&key) {
+                    let after = chat.get("live_after").and_then(Value::as_i64).unwrap_or(-1);
+                    self.attach_stream(&key, key.clone(), after);
                 }
                 if self.view == View::Motes && self.active_chat_id.as_deref() == Some(key.as_str()) {
                     self.mote_thread_scroll.scroll_to_bottom();
@@ -1787,34 +1875,14 @@ impl Root {
                             let body = s(note, "body");
                             if body.is_empty() { s(note, "content") } else { body }
                         };
-                        self.note_editing = Some(id);
-                        self.note_title = title.clone();
-                        self.note_pending = Some((title, content));
-                        self.note_dirty = false;
+                        self.note_show(id, (title, content), cx);
                     } else if let Some(err) = v.get("error").and_then(Value::as_str) {
                         self.toast(format!("Note: {err}"));
                     }
                 }
                 Err(e) => self.toast(format!("Note: {e}")),
             },
-            AppEvent::NoteSaved { result } => match result {
-                Ok(_) => {
-                    self.note_dirty = false;
-                    self.toast("Note saved");
-                    self.notes_loaded = false;
-                    if self.view == View::Notes {
-                        // refresh list lazily on next open or immediately
-                        self.notes_loaded = false;
-                        let api = self.api.clone();
-                        let tx = self.tx.clone();
-                        runtime().spawn(async move {
-                            let r = api.list_notes("").await.map_err(|e| api_error_text(&e));
-                            let _ = tx.send(AppEvent::NotesLoaded(r)).await;
-                        });
-                    }
-                }
-                Err(e) => self.toast(format!("Couldn't save note: {e}")),
-            },
+            AppEvent::NoteSaved { id, saved_as } => self.note_saved(id, saved_as, cx),
             AppEvent::ProjectsLoaded(r) => {
                 self.projects_loaded = true;
                 match r {
@@ -1974,7 +2042,9 @@ impl Root {
             }
             AppEvent::MoteQueueSynced { chat_key, items } => {
                 let key = self.resolve_chat_key(&chat_key);
-                if let Some(chat) = self.chats.get_mut(&key) {
+                let live = self.streaming_keys.contains(&key);
+                // After Stop these are back in the message box, not waiting.
+                if let Some(chat) = self.chats.get_mut(&key).filter(|_| live) {
                     chat.queued = items.as_array().cloned().unwrap_or_default();
                 }
                 cx.notify();
@@ -2013,10 +2083,8 @@ impl Root {
                 cx.notify();
             }
             AppEvent::ComposerRestore(text) => {
-                if self.pending_composer_set.is_none() {
-                    self.pending_composer_set = Some(text);
-                }
-                self.toast("The reply just finished. Press send to deliver that message.");
+                let draft = self.pending_composer_set.take().unwrap_or_else(|| self.composer_text(cx));
+                self.pending_composer_set = Some(crate::model::add_to_draft(&draft, &text));
                 cx.notify();
             }
             AppEvent::ProjectCreated(r) => {
@@ -2781,7 +2849,7 @@ impl Root {
         };
         match self.chats.get(&self.resolve_chat_key(id)) {
             Some(chat) if chat.loaded || !chat.messages.is_empty() => false,
-            Some(chat) if chat.loading => false,
+            Some(chat) if chat.loading || chat.error.is_some() => false,
             _ => true,
         }
     }
@@ -2847,9 +2915,7 @@ impl Root {
     }
 
     pub fn set_preset(&mut self, next: &str, cx: &mut Context<Self>) {
-        self.prefs.security_preset = next.to_string();
-        self.prefs.plan_mode = next == "plan";
-        self.prefs.auto_approve_destructive = next == "full";
+        self.prefs.set_preset(next);
         self.prefs.save(&self.prefs_path);
         self.preset_menu_open = false;
         cx.notify();
@@ -3132,30 +3198,30 @@ impl Root {
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
         self.room_follow(cx);
-        let need_load = match self.chats.get(&id) {
-            Some(c) => !c.loaded && !c.loading,
-            None => true,
-        };
-        if need_load {
-            if let Some(c) = self.chats.get_mut(&id) {
-                c.loading = true;
-            }
-            let api = self.api.clone();
-            let tx = self.tx.clone();
-            let key = id.clone();
-            runtime().spawn(async move {
-                match api.get_chat(&key).await {
-                    Ok(v) => {
-                        let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
-                    }
-                    Err(e) => {
-                        let _ = tx.send(AppEvent::ChatLoadFailed { key, error: api_error_text(&e) }).await;
-                    }
-                }
-            });
+        if !self.load_chat(&id) && self.chats.get(&id).is_some_and(|c| !c.crew_ids.is_empty()) {
+            // Members may have answered while another chat was open.
+            self.group_watch(id.clone(), cx);
         }
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// Fetches a chat's messages. False when they are here already or on their way.
+    pub(crate) fn load_chat(&mut self, id: &str) -> bool {
+        if self.chats.get(id).is_some_and(|c| c.loaded || c.loading) {
+            return false;
+        }
+        let title = self.chat_summaries.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_default();
+        self.chats.insert(id.to_string(), UiChat::opening(id, title));
+        let (api, tx, key) = (self.api.clone(), self.tx.clone(), id.to_string());
+        runtime().spawn(async move {
+            let evt = match api.get_chat(&key).await {
+                Ok(chat) => AppEvent::ChatLoaded { key, chat },
+                Err(e) => AppEvent::ChatLoadFailed { key, error: api_error_text(&e) },
+            };
+            let _ = tx.send(evt).await;
+        });
+        true
     }
 
     /// Chip x: hide the waiting message now, then tell the run to forget it and
@@ -3750,33 +3816,7 @@ impl Root {
             if self.active_chat_id.as_deref() != Some(chat_id.as_str()) {
                 self.active_chat_id = Some(chat_id.clone());
             }
-            let need_load = match self.chats.get(&chat_id) {
-                Some(c) => !c.loaded && !c.loading,
-                None => true,
-            };
-            if need_load {
-                if let Some(c) = self.chats.get_mut(&chat_id) {
-                    c.loading = true;
-                }
-                let api = self.api.clone();
-                let tx = self.tx.clone();
-                let key = chat_id.clone();
-                runtime().spawn(async move {
-                    match api.get_chat(&key).await {
-                        Ok(v) => {
-                            let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
-                        }
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ChatLoadFailed {
-                                    key,
-                                    error: api_error_text(&e),
-                                })
-                                .await;
-                        }
-                    }
-                });
-            } else {
+            if !self.load_chat(&chat_id) {
                 self.mote_thread_scroll.scroll_to_bottom();
             }
             return;
@@ -3800,33 +3840,7 @@ impl Root {
         if self.active_chat_id.as_deref() != Some(chat_id.as_str()) {
             self.active_chat_id = Some(chat_id.clone());
         }
-        let need_load = match self.chats.get(&chat_id) {
-            Some(c) => !c.loaded && !c.loading,
-            None => true,
-        };
-        if need_load {
-            if let Some(c) = self.chats.get_mut(&chat_id) {
-                c.loading = true;
-            }
-            let api = self.api.clone();
-            let tx = self.tx.clone();
-            let key = chat_id.clone();
-            runtime().spawn(async move {
-                match api.get_chat(&key).await {
-                    Ok(v) => {
-                        let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
-                    }
-                    Err(e) => {
-                        let _ = tx
-                            .send(AppEvent::ChatLoadFailed {
-                                key,
-                                error: api_error_text(&e),
-                            })
-                            .await;
-                    }
-                }
-            });
-        } else {
+        if !self.load_chat(&chat_id) {
             self.mote_thread_scroll.scroll_to_bottom();
         }
     }
@@ -4357,6 +4371,22 @@ impl Root {
             self.group_send(&gk, text, window, cx);
             return;
         }
+        // Not on screen yet, or still being stopped: keep the text in the box.
+        // Sending now would quietly start another chat.
+        let active = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        if let Some(key) = &active {
+            let why = if self.stop_wanted.contains(key) {
+                Some("One second, still stopping the last reply.")
+            } else if self.chats.get(key).is_some_and(|c| !c.loaded) {
+                Some("This chat isn't open yet, so your message wasn't sent.")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                self.toast(why);
+                return cx.notify();
+            }
+        }
         // Sending in a chat that is still streaming: steer into its live run
         // (the stream rotates the thread) instead of starting a second run on
         // the same chat. Other chats are free to start their own streams in
@@ -4403,6 +4433,7 @@ impl Root {
                         }
                     }
                     Ok(_) => {
+                        let _ = tx.send(AppEvent::Toast("The reply just finished. Press send to deliver that message.".into())).await;
                         let _ = tx.send(AppEvent::ComposerRestore(text)).await;
                     }
                     Err(e) => {
@@ -4428,13 +4459,9 @@ impl Root {
         self.slash_close_state();
 
         // Determine / create the target chat.
-        let existing_ok = self
-            .active_chat_id
-            .as_ref()
-            .and_then(|id| self.chats.get(id))
-            .is_some_and(|c| c.loaded && !c.streaming && !c.id.starts_with("tmp_"));
-        let chat_key = if existing_ok {
-            self.active_chat_id.clone().unwrap()
+        let existing = active.filter(|key| self.chats.contains_key(key) && !key.starts_with("tmp_"));
+        let chat_key = if let Some(key) = existing {
+            key
         } else {
             // Reuse an empty loaded active chat even if it was created on the server.
             if let Some(id) = self.active_chat_id.clone() {
@@ -4642,6 +4669,7 @@ impl Root {
         let text = msg.text.clone();
         self.edit_input.update(cx, |st, cx| st.set_value(text, window, cx));
         self.editing_msg = Some((key, idx));
+        self.edit_input.update(cx, |st, cx| st.focus(window, cx));
         cx.notify();
     }
 
@@ -4738,8 +4766,13 @@ impl Root {
                     return cx.notify();
                 }
                 let Some(chat) = root.chats.get_mut(&key) else { return };
-                // The question goes too: sending it again adds it back.
-                let Some((u, _, text)) = chat.cut_reply(idx) else { return };
+                // In a normal chat the question goes too: sending it again adds it back.
+                let Some((u, id, text)) = chat.cut_reply(idx) else { return };
+                if !chat.crew_ids.is_empty() {
+                    // The members answer the message that is already there.
+                    chat.messages.truncate(u + 1);
+                    return root.group_answer(&key, id, cx);
+                }
                 chat.messages.truncate(u);
                 root.send_keeping_draft(&text, window, cx);
             });
@@ -4759,55 +4792,82 @@ impl Root {
     /// Retry after a failed reply. If the backend is still running it, pick
     /// that run back up; otherwise send the message again.
     pub(crate) fn retry_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
+        let chat_id = self.server_chat_id(&key);
+        let Some(chat) = self.chats.get_mut(&key) else { return };
         // Send what was really sent (typed text + the same files), not the
         // bubble text with its `[Attached: x]` lines.
-        let (text, atts) =
-            crate::attach::retry_parts(key.as_ref().and_then(|k| self.chats.get(k)).and_then(|c| c.last_send.as_ref()), text);
-        let chat_id = key.as_ref().and_then(|k| {
-            self.chats
-                .get(k)
-                .and_then(|c| c.server_id.clone())
-                .or_else(|| (!k.starts_with("tmp_")).then(|| k.clone()))
+        let (text, atts) = crate::attach::retry_parts(chat.last_send.as_ref(), text);
+        // The error goes at once, so a second click can't send twice.
+        let error = chat.error.take();
+        let failed = chat.messages.iter().rposition(|m| m.role == crate::model::Role::User).map(|u| {
+            let m = &chat.messages[u];
+            (m.id.clone(), m.text.clone(), chat.user_index_at(u))
         });
-        let (Some(key), Some(chat_id)) = (key, chat_id) else {
-            self.attachments = atts;
-            return self.send_prompt(&text, window, cx);
-        };
+        if let (false, Some((id, ..))) = (chat.crew_ids.is_empty(), &failed) {
+            // The members answer the message that is already there.
+            let id = id.clone();
+            return self.group_answer(&key, id, cx);
+        }
+        chat.status = Some("Trying again…".into());
         let after = self.stream_seq.get(&key).copied().unwrap_or(-1);
-        let api = self.api.clone();
+        let (api, backend) = (self.api.clone(), self.backend.clone());
         cx.spawn_in(window, async move |this, cx| {
             let probe = chat_id.clone();
             let live = runtime()
-                .spawn(async move { crate::stream_run::is_live(&api, &probe, after).await })
+                .spawn(async move {
+                    // Trying again is no use while the backend is down.
+                    backend.ensure().await;
+                    let Some(id) = probe else { return false };
+                    if crate::stream_run::is_live(&api, &id, after).await {
+                        return true;
+                    }
+                    // The failed try may be saved already: sending again would
+                    // save the message twice. Nothing saved is fine too.
+                    if let Some((uid, shown, at)) = failed {
+                        let _ = api.rewind_message(&id, &uid, at, &shown).await;
+                    }
+                    false
+                })
                 .await
                 .unwrap_or(false);
             let _ = this.update_in(cx, |root, window, cx| {
-                if !live {
-                    root.attachments = atts;
-                    return root.send_prompt(&text, window, cx);
+                let here = root.active_chat_id.as_deref().map(|k| root.resolve_chat_key(k)).as_ref() == Some(&key);
+                let Some(chat) = root.chats.get_mut(&key) else { return };
+                chat.status = None;
+                if let (true, Some(chat_id)) = (live, chat_id) {
+                    root.attach_stream(&key, chat_id, after);
+                    root.stream_follow = true;
+                } else if here {
+                    chat.drop_failed_turn();
+                    let typed = std::mem::replace(&mut root.attachments, atts);
+                    root.send_keeping_draft(&text, window, cx);
+                    root.attachments.extend(typed);
+                } else {
+                    // Another chat is open now: sending would put the message there.
+                    chat.error = error;
                 }
-                if let Some(chat) = root.chats.get_mut(&key) {
-                    chat.error = None;
-                    chat.streaming = true;
-                    if let Some(msg) = chat.messages.last_mut().filter(|m| m.role == crate::model::Role::Assistant) {
-                        msg.error = None;
-                        msg.streaming = true;
-                    }
-                }
-                root.streaming_keys.insert(key.clone());
-                root.stream_follow = true;
-                let handle = runtime().spawn(crate::stream_run::run(
-                    root.api.clone(),
-                    root.tx.clone(),
-                    key.clone(),
-                    crate::stream_run::Start::Attach { chat_id, after },
-                ));
-                root.stream_tasks.insert(key, handle.abort_handle());
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Follows a reply the backend is already writing, after event `after`.
+    fn attach_stream(&mut self, key: &str, chat_id: String, after: i64) {
+        if let Some(chat) = self.chats.get_mut(key) {
+            chat.error = None;
+            chat.streaming = true;
+            if let Some(msg) = chat.messages.last_mut().filter(|m| m.role == crate::model::Role::Assistant) {
+                msg.error = None;
+                msg.streaming = true;
+            }
+        }
+        self.streaming_keys.insert(key.to_string());
+        let start = crate::stream_run::Start::Attach { chat_id, after };
+        let handle = runtime().spawn(crate::stream_run::run(self.api.clone(), self.tx.clone(), key.to_string(), start));
+        self.stream_tasks.insert(key.to_string(), handle.abort_handle());
     }
 
     fn create_temp_chat(&mut self, text: &str, _unused: &mut Vec<()>) -> String {
@@ -4965,34 +5025,45 @@ impl Root {
             .or_else(|| self.streaming_keys.iter().next().cloned());
         let Some(key) = key else { return };
         let server_id = self.chats.get(&key).and_then(|c| c.server_id.clone()).or_else(|| (!key.starts_with("tmp_")).then(|| key.clone()));
-        if let Some(handle) = self.stream_tasks.remove(&key) {
-            handle.abort();
-        }
         self.streaming_keys.remove(&key);
-        if let Some(chat) = self.chats.get_mut(&key) {
-            chat.streaming = false;
-            chat.status = None;
-            chat.queued.clear();
-            if let Some(m) = chat.messages.last_mut() {
-                if m.role == crate::model::Role::Assistant {
-                    m.streaming = false;
-                    m.finish_timing();
-                }
-            }
-        }
+        let waiting = self.chats.get_mut(&key).map(UiChat::cut_short).unwrap_or_default();
         if let Some(id) = server_id {
-            let api = self.api.clone();
-            runtime().spawn(async move {
-                let _ = api.stop_chat(&id).await;
-            });
+            if let Some(handle) = self.stream_tasks.remove(&key) {
+                handle.abort();
+            }
+            self.tell_backend_to_stop(id, waiting);
+        } else {
+            // The backend hasn't named this chat yet, so it can't be told to
+            // stop. Keep listening for the name (AppEvent::Stream does the rest).
+            self.stop_wanted.insert(key.clone());
         }
         // Stopping mid-reply settles the globe the same way a finished reply does.
         self.start_globe_linger(&key, cx);
         cx.notify();
     }
 
+    /// Stops the run and puts the messages that were waiting for it back in the
+    /// message box: the backend's list, or ours when it can't be reached.
+    fn tell_backend_to_stop(&self, id: String, waiting: Vec<String>) {
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        let motes = self.view == View::Motes;
+        runtime().spawn(async move {
+            let back = api.stop_chat(&id).await.map_or(waiting, |v| crate::model::handed_back(&v)).join("\n\n");
+            if !back.trim().is_empty() {
+                let _ = tx.send(if motes { AppEvent::MoteResendText(back) } else { AppEvent::ComposerRestore(back) }).await;
+            }
+        });
+    }
+
+    fn give_back(&self, texts: &[String]) {
+        if !texts.is_empty() {
+            let back = AppEvent::ComposerRestore(texts.join("\n\n"));
+            let _ = self.tx.try_send(back);
+        }
+    }
+
     pub fn answer_question(&mut self, answer: &str, cx: &mut Context<Self>) {
-        let Some(key) = self.active_chat_id.clone() else { return };
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
         let Some(chat) = self.chats.get_mut(&key) else { return };
         let Some(q) = chat.pending_question.take() else { return };
         if let Some(m) = chat.messages.last_mut() {
@@ -5015,25 +5086,31 @@ impl Root {
         cx.notify();
     }
 
-    pub fn resolve_gate(&mut self, approve: bool, cx: &mut Context<Self>) {
-        let Some(key) = self.active_chat_id.clone() else { return };
-        let Some(chat) = self.chats.get_mut(&key) else { return };
-        let Some(gate) = chat.pending_gate.take() else { return };
-        for m in chat.messages.iter_mut() {
-            for t in m.tools.iter_mut() {
-                if t.pending_gate.as_deref() == Some(gate.gate_id.as_str()) {
-                    t.pending_gate = None;
-                }
-            }
+    /// "Edit automatically": file changes go through, everything else still asks.
+    pub(crate) fn allow_file_changes(&mut self, key: &str) {
+        if self.prefs.mode() != "edit" {
+            return;
         }
-        let chat_id = chat.server_id.clone().unwrap_or_else(|| key.clone());
-        let api = self.api.clone();
-        let tx = self.tx.clone();
+        let Some(chat) = self.chats.get_mut(key) else { return };
+        for gate in chat.take_gates_for_file_changes() {
+            self.answer_gate(key, gate, true);
+        }
+    }
+
+    fn answer_gate(&self, key: &str, gate: crate::model::PendingGate, approve: bool) {
+        let chat_id = self.server_chat_id(key).unwrap_or_else(|| key.to_string());
+        let (api, tx) = (self.api.clone(), self.tx.clone());
         runtime().spawn(async move {
             if let Err(e) = api.resolve_gate(&chat_id, &gate.gate_id, approve).await {
                 let _ = tx.send(AppEvent::Toast(format!("Couldn't send the decision: {}", api_error_text(&e)))).await;
             }
         });
+    }
+
+    pub fn resolve_gate(&mut self, approve: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
+        let Some(gate) = self.chats.get_mut(&key).and_then(|c| c.take_gate()) else { return };
+        self.answer_gate(&key, gate, approve);
         cx.notify();
     }
 
@@ -5868,3 +5945,22 @@ fn system_prefers_dark() -> bool {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn only_a_refusal_forgets_the_saved_sign_in() {
+        use crate::api::ApiError;
+        let status = |status| SavedSession::from_answer(Err(ApiError::Status { status, body: String::new() }));
+        assert!(matches!(status(401), SavedSession::Refused(_)));
+        assert!(matches!(status(403), SavedSession::Refused(_)));
+        for other in [404, 429, 500, 502, 503] {
+            assert!(matches!(status(other), SavedSession::Unknown), "{other}");
+        }
+        assert!(matches!(SavedSession::from_answer(Err(ApiError::Other("timed out".into()))), SavedSession::Unknown));
+        assert!(matches!(SavedSession::from_answer(Ok(json!({"user":{"id":"u"}}))), SavedSession::Valid(u) if u["id"] == "u"));
+    }
+}
