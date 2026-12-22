@@ -466,7 +466,8 @@ impl Root {
             // painted above this hitbox, so they are unaffected; empty pane
             // space is handled by `drag_band` (non-chat pages) instead.
             .occlude()
-            .when(!is_active_chat, |d| d.child(self.drag_band(cx)))
+            // The banner sits below the window buttons, also in a chat.
+            .when(!is_active_chat || offline, |d| d.child(self.drag_band(cx)))
             .when(offline, |d| d.child(offline_banner))
             .child(view_body);
 

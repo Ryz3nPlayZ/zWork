@@ -4783,21 +4783,15 @@ impl Root {
     /// Retry after a failed reply. If the backend is still running it, pick
     /// that run back up; otherwise send the message again.
     pub(crate) fn retry_reply(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
+        let chat_id = self.server_chat_id(&key);
+        let Some(chat) = self.chats.get_mut(&key) else { return };
         // Send what was really sent (typed text + the same files), not the
         // bubble text with its `[Attached: x]` lines.
-        let (text, atts) =
-            crate::attach::retry_parts(key.as_ref().and_then(|k| self.chats.get(k)).and_then(|c| c.last_send.as_ref()), text);
-        let chat_id = key.as_ref().and_then(|k| {
-            self.chats
-                .get(k)
-                .and_then(|c| c.server_id.clone())
-                .or_else(|| (!k.starts_with("tmp_")).then(|| k.clone()))
-        });
-        let (Some(key), Some(chat_id)) = (key, chat_id) else {
-            self.attachments = atts;
-            return self.send_prompt(&text, window, cx);
-        };
+        let (text, atts) = crate::attach::retry_parts(chat.last_send.as_ref(), text);
+        // The error goes at once, so a second click can't send twice.
+        let error = chat.error.take();
+        chat.status = Some("Trying again…".into());
         let after = self.stream_seq.get(&key).copied().unwrap_or(-1);
         let (api, backend) = (self.api.clone(), self.backend.clone());
         cx.spawn_in(window, async move |this, cx| {
@@ -4806,21 +4800,34 @@ impl Root {
                 .spawn(async move {
                     // Trying again is no use while the backend is down.
                     backend.ensure().await;
-                    crate::stream_run::is_live(&api, &probe, after).await
+                    match probe {
+                        Some(id) => crate::stream_run::is_live(&api, &id, after).await,
+                        None => false,
+                    }
                 })
                 .await
                 .unwrap_or(false);
             let _ = this.update_in(cx, |root, window, cx| {
-                if !live {
-                    root.attachments = atts;
-                    return root.send_prompt(&text, window, cx);
+                let here = root.active_chat_id.as_deref().map(|k| root.resolve_chat_key(k)).as_ref() == Some(&key);
+                let Some(chat) = root.chats.get_mut(&key) else { return };
+                chat.status = None;
+                if let (true, Some(chat_id)) = (live, chat_id) {
+                    root.attach_stream(&key, chat_id, after);
+                    root.stream_follow = true;
+                } else if here {
+                    chat.drop_failed_turn();
+                    let typed = std::mem::replace(&mut root.attachments, atts);
+                    root.send_keeping_draft(&text, window, cx);
+                    root.attachments.extend(typed);
+                } else {
+                    // Another chat is open now: sending would put the message there.
+                    chat.error = error;
                 }
-                root.attach_stream(&key, chat_id, after);
-                root.stream_follow = true;
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     /// Follows a reply the backend is already writing, after event `after`.

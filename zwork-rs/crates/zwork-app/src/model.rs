@@ -866,6 +866,16 @@ impl UiChat {
         self.pending_question = None;
     }
 
+    /// Before a failed message is sent again: takes it and its failed reply
+    /// away, so it isn't shown twice.
+    pub fn drop_failed_turn(&mut self) {
+        while self.messages.last().is_some_and(|m| m.role == Role::Assistant) {
+            self.messages.pop();
+        }
+        self.messages.pop();
+        self.error = None;
+    }
+
     /// A chat that is on screen while its messages are still being fetched.
     pub fn opening(id: &str, title: String) -> Self {
         UiChat {
@@ -1140,6 +1150,16 @@ mod tests {
         assert_eq!(handed_back(&json!({"success":true,"steer":["now"],"follow_up":["later"]})), ["now", "later"]);
         assert_eq!(add_to_draft("typed since", "now"), "now\n\ntyped since");
         assert_eq!(add_to_draft(" ", "now"), "now");
+    }
+
+    #[test]
+    fn retry_shows_the_message_once() {
+        let mut c = convo();
+        c.error = Some("lost".into());
+        c.drop_failed_turn();
+        c.push_user_message("b");
+        assert_eq!(c.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["a", "A", "b"]);
+        assert_eq!(c.error, None);
     }
 
     #[test]
