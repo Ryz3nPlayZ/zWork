@@ -10,7 +10,8 @@ name = "zwork"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# "x11": without it a Linux desktop on X11 gets no window at all (the app runs unseen). No effect on Windows or macOS.
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 zwork-voice = { path = "../zwork-voice" }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
