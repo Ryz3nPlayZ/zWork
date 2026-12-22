@@ -11,7 +11,7 @@ use super::crew::{answer_error, group_busy, initials, member_name};
 use super::crew_extras::{face, ROOM_PREFIX};
 use super::mention::Person;
 use super::*;
-use crate::model::{Role, UiChat};
+use crate::model::{Role, UiChat, UiMessage};
 
 pub(super) const LEAVE_KEY: &str = "group.leave";
 const FAILED: &str = "zWork couldn't do that. Try again.";
@@ -53,9 +53,15 @@ fn live_of(chat: &Value) -> Live {
     Live { replying, busy: group_busy(chat) }
 }
 
-/// Who still needs dots: once a member's words are on screen, those show the progress.
+/// A member's reply with nothing in it to show yet.
+pub(crate) fn is_blank(m: &UiMessage) -> bool {
+    m.role == Role::Assistant && m.speaker.is_some() && m.text.trim().is_empty() && m.tools.is_empty() && m.thinking.trim().is_empty() && m.error.is_none()
+}
+
+/// Who still needs dots: once a member's words are on screen, those show the progress. Looks past
+/// messages sent while they write; a reply gets its (empty) row as soon as it starts.
 fn typing<'a>(chat: &UiChat, replying: &'a [String]) -> Vec<&'a String> {
-    let shown = chat.messages.last().filter(|m| m.role == Role::Assistant && !m.text.trim().is_empty()).and_then(|m| m.speaker.as_deref());
+    let shown = chat.messages.iter().rfind(|m| m.role == Role::Assistant).filter(|m| !is_blank(m)).and_then(|m| m.speaker.as_deref());
     replying.iter().filter(|id| Some(id.as_str()) != shown).collect()
 }
 
@@ -385,6 +391,9 @@ mod tests {
         assert_eq!(typing(&begun, &who).len(), 2);
         let writing = chat(json!([{ "id": "2", "role": "assistant", "speaker": "ada", "content": "Sure" }]));
         assert_eq!(typing(&writing, &who), ["max"]);
+        // Something you send meanwhile doesn't bring the dots back.
+        let more = chat(json!([{ "id": "2", "role": "assistant", "speaker": "ada", "content": "Sure" }, { "id": "3", "role": "user", "content": "ok" }]));
+        assert_eq!(typing(&more, &who), ["max"]);
     }
 
     #[test]

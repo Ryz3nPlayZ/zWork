@@ -2,7 +2,7 @@
 //! keys and Enter (or Tab) pick, Escape closes, a click picks. Typing a name by
 //! hand works the same without it. Mirrors the React `crew/MentionPicker`.
 
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, TextareaState};
 
 use super::*;
 use crate::model::UiChat;
@@ -105,6 +105,23 @@ pub(super) fn window_height() -> f32 {
     with(|s| s.window)
 }
 
+/// Sends the keys an open "/" or "@" menu uses to that menu. The message box gets them as
+/// actions, not as key presses, so that is where they have to be caught.
+pub(crate) fn composer_menu_keys(el: Div, cx: &mut Context<Root>) -> Div {
+    fn on<A: Action>(el: Div, cx: &mut Context<Root>, key: impl Fn(&A) -> Option<&'static str> + 'static) -> Div {
+        el.capture_action(cx.listener(move |this, action: &A, window, cx| {
+            if key(action).is_some_and(|k| this.slash_handle_key(k, window, cx) || this.mention_key(k, window, cx)) {
+                cx.stop_propagation();
+            }
+        }))
+    }
+    let el = on(el, cx, |_: &MoveDown| Some("down"));
+    let el = on(el, cx, |_: &MoveUp| Some("up"));
+    let el = on(el, cx, |_: &IndentInline| Some("tab"));
+    let el = on(el, cx, |_: &Escape| Some("escape"));
+    on(el, cx, |e: &Enter| (!e.secondary && !e.shift).then_some("enter"))
+}
+
 impl Root {
     fn mention_now(&self, cx: &App) -> Option<Open> {
         let chat = self.group_here()?;
@@ -135,12 +152,7 @@ impl Root {
     }
 
     /// Keys while the menu is open. True when the key was for the menu, not the message box.
-    pub(crate) fn mention_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let m = &ev.keystroke.modifiers;
-        let key = ev.keystroke.key.as_str();
-        if m.control || m.alt || m.platform || !["down", "up", "enter", "tab", "escape"].contains(&key) {
-            return false;
-        }
+    fn mention_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = self.mention_now(cx) else { return false };
         let n = open.matches.len();
         match key {

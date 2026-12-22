@@ -1434,6 +1434,9 @@ impl Root {
             .and_then(|(k, seq)| (self.resolve_chat_key(k) == chat_key).then_some(*seq));
         for (idx, msg) in chat.messages.iter().enumerate() {
             let is_last = idx + 1 == msg_count;
+            if crate::ui::views::group::is_blank(msg) {
+                continue;
+            }
             let prefix = format!("md_{}_{}", sanitize_id(chat_key), idx);
             let row = div()
                 .w_full()
@@ -3465,19 +3468,14 @@ impl Root {
         }
 
         // Textarea: text 15px / leading 25px, placeholder ink-faint, px-5 pt-4 pb-2.
-        // The wrapper captures Up/Down/Enter/Tab/Esc while the slash menu is
-        // open (before the textarea handles them) and anchors the menu above.
-        let mut textarea_box = div()
+        // The wrapper takes Up/Down/Enter/Tab/Esc while the slash or @name menu
+        // is open (before the textarea handles them) and anchors the menu above.
+        let mut textarea_box = crate::ui::views::mention::composer_menu_keys(div(), cx)
             .relative()
             .w_full()
             .px(px(20.))
             .pt(px(16.))
             .pb(px(8.))
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.slash_handle_key(ev, window, cx) || this.mention_key(ev, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .child(
                 Textarea::new(&self.composer)
                     .bordered(false)

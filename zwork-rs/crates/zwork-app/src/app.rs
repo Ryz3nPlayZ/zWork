@@ -2410,15 +2410,13 @@ impl Root {
         cx.notify();
     }
 
-    /// Keyboard handling while the slash menu is open. Runs in the capture
-    /// phase around the composer so arrows/Enter/Tab/Esc don't reach the
-    /// textarea. Returns true when the key was consumed.
-    pub fn slash_handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Keyboard handling while the slash menu is open (see `composer_menu_keys`,
+    /// which keeps arrows/Enter/Tab/Esc from the textarea). Returns true when the key was consumed.
+    pub fn slash_handle_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.slash_open {
             return false;
         }
-        let key = ev.keystroke.key.to_string();
-        match key.as_str() {
+        match key {
             "down" => {
                 if !self.slash_matches.is_empty() {
                     self.slash_index = (self.slash_index + 1).min(self.slash_matches.len() - 1);
