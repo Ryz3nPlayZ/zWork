@@ -59,7 +59,7 @@ pub(crate) fn starts_run(prev_speaker: Option<&str>, speaker: Option<&str>) -> b
     speaker.is_some() && prev_speaker != speaker
 }
 
-fn initials(name: &str) -> String {
+pub(super) fn initials(name: &str) -> String {
     name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
 }
 
@@ -165,10 +165,15 @@ impl Root {
         self.stream_follow = true;
         self.scroll.scroll_to_bottom();
         let (api, tx, model) = (self.api.clone(), self.tx.clone(), self.model.clone());
-        let path = format!("/api/chats/{sid}/group/send");
+        // A chat shared with other people goes through its room.
+        let (path, body) = if self.chats.get(key).is_some_and(super::crew_extras::is_shared) {
+            (format!("/api/rooms/{sid}/send"), json!({ "text": text }))
+        } else {
+            (format!("/api/chats/{sid}/group/send"), json!({ "message": text, "model": model }))
+        };
         with(State::send_started);
         runtime().spawn(async move {
-            let err = match api.post(&path, json!({ "message": text, "model": model })).await {
+            let err = match api.post(&path, body).await {
                 Ok(v) => answer_error(&v),
                 Err(e) => Some(api_error_text(&e)),
             };
@@ -219,13 +224,18 @@ impl Root {
             let busy = group_busy(&v);
             let before = self.chats.get(key).map_or(0, |c| c.messages.len());
             let mut ui = crate::model::UiChat::from_json(&v);
+            let shared = super::crew_extras::is_shared(&ui);
+            let last = |c: &crate::model::UiChat| (c.messages.len(), c.messages.last().map(|m| m.id.clone()));
+            if shared && !busy && self.chats.get(key).map(last) == Some(last(&ui)) {
+                return true; // nothing new; keep looking while the chat is open
+            }
             ui.last_send = self.chats.get(key).and_then(|c| c.last_send.clone());
             if ui.messages.len() > before && self.stream_follow {
                 self.scroll.scroll_to_bottom();
             }
             self.chats.insert(key.to_string(), ui);
             cx.notify();
-            if !busy {
+            if !busy && !shared {
                 self.group_poll = None;
                 return false;
             }
@@ -246,7 +256,7 @@ impl Root {
             return None;
         }
         let msg = chat.messages.get(idx)?;
-        if msg.role != crate::model::Role::Assistant {
+        if msg.role != crate::model::Role::Assistant || msg.speaker.as_deref().is_some_and(|s| s.starts_with("room:")) {
             return None;
         }
         let prev = idx.checked_sub(1).and_then(|i| chat.messages.get(i)).filter(|m| m.role == crate::model::Role::Assistant);
@@ -372,16 +382,18 @@ impl Root {
     // Crew page
     // -----------------------------------------------------------------------
 
-    pub(crate) fn crew_open(&mut self, _cx: &mut Context<Self>) {
+    pub(crate) fn crew_open(&mut self, cx: &mut Context<Self>) {
         with(|s| {
             s.error = None;
             s.picking = None;
             s.editing = None;
         });
+        self.crew_extras_open(cx);
         reload_crew(self.api.clone(), self.tx.clone());
     }
 
-    fn crew_edit(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `draft` fills in a new member (a ready-made one, or a file).
+    pub(super) fn crew_edit(&mut self, id: Option<String>, draft: Option<super::crew_extras::Draft>, window: &mut Window, cx: &mut Context<Self>) {
         let member = id.as_ref().and_then(|id| self.crew_members.iter().find(|m| s(m, "id") == *id).cloned());
         let (name, instr) = EDITORS.with(|e| {
             e.borrow_mut()
@@ -396,9 +408,10 @@ impl Root {
                 })
                 .clone()
         });
-        let (n, t) = member.as_ref().map_or((String::new(), String::new()), |m| (s(m, "name"), s(m, "instructions")));
-        name.update(cx, |st, cx| st.set_value(n, window, cx));
-        instr.update(cx, |st, cx| st.set_value(t, window, cx));
+        let start = member.as_ref().map(super::crew_extras::draft_of).or(draft).unwrap_or_default();
+        super::crew_extras::edit(id.is_none(), &start);
+        name.update(cx, |st, cx| st.set_value(start.name, window, cx));
+        instr.update(cx, |st, cx| st.set_value(start.instructions, window, cx));
         with(|s| {
             s.editing = Some(id);
             s.picking = None;
@@ -417,13 +430,20 @@ impl Root {
             cx.notify();
             return;
         }
+        let body = match super::crew_extras::finish(json!({ "name": name, "instructions": instructions })) {
+            Ok(b) => b,
+            Err(e) => {
+                with(|s| s.error = Some(e));
+                cx.notify();
+                return;
+            }
+        };
         with(|s| {
             s.saving = true;
             s.error = None;
         });
         let (api, tx) = (self.api.clone(), self.tx.clone());
         runtime().spawn(async move {
-            let body = json!({ "name": name, "instructions": instructions });
             let r = match &id {
                 Some(id) => api.patch(&format!("/api/crew/{id}"), body).await,
                 None => api.post("/api/crew", body).await,
@@ -500,16 +520,18 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn render_crew(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_crew(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let (editing, saving, error, picking, starting) =
             with(|s| (s.editing.clone(), s.saving, s.error.clone(), s.picking.clone(), s.starting));
         let crew = &self.crew_members;
-        let busy_form = editing.is_some() || picking.is_some();
+        let busy_form = editing.is_some() || picking.is_some() || super::crew_extras::joining();
         let actions = (!busy_form).then(|| {
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(8.))
+                .children(self.crew_extra_buttons(cx))
                 .when(!crew.is_empty(), |d| {
                     d.child(vbtn("crew_group", Some(IconName::Users), "New group chat", VBtn::Secondary, false, &p, cx, |_this, _w, cx| {
                         with(|s| {
@@ -520,12 +542,12 @@ impl Root {
                     }))
                 })
                 .child(vbtn("crew_new", Some(IconName::Plus), "New member", VBtn::Primary, false, &p, cx, |this, window, cx| {
-                    this.crew_edit(None, window, cx)
+                    this.crew_edit(None, None, window, cx)
                 }))
                 .into_any_element()
         });
 
-        let mut col = div().flex().flex_col().gap(px(16.)).w_full();
+        let mut col = div().flex().flex_col().gap(px(16.)).w_full().children(self.render_crew_error()).children(self.render_join(cx));
         if let Some(id) = &editing {
             if let Some((n, t)) = EDITORS.with(|e| e.borrow().clone()) {
                 let title = if id.is_some() { "Edit member" } else { "New crew member" };
@@ -536,6 +558,7 @@ impl Root {
                     .child(section_heading(&p, title, None, Some("Give them a name and a clear job. Pick them from the crew button in any chat.")))
                     .child(widgets::input_box(&p, &n))
                     .child(widgets::textarea_box(&p, &t, true))
+                    .child(self.render_look(cx))
                     .when_some(error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(p.error).child(e)))
                     .child(
                         div()
@@ -578,7 +601,7 @@ impl Root {
                         });
                         cx.notify();
                     }))
-                    .child(widgets::avatar(None, &initials(&s(m, "name")), 28., &p))
+                    .child(super::crew_extras::face(&s(m, "name"), &s(m, "color"), 28., &p))
                     .child(div().flex_1().min_w(px(0.)).text_size(px(13.5)).text_color(p.ink).child(s(m, "name")))
                     .when(on, |d| d.child(widgets::icon(IconName::Check, p.ink, 14.)));
                 rows = rows.child(row);
@@ -650,8 +673,12 @@ impl Root {
                 let edit_id = id.clone();
                 let del_id = id.clone();
                 let mut buttons = vec![widgets::button(format!("crew_edit_{i}"), "Edit", BtnKind::Ghost, &p, false, cx, move |this, window, cx| {
-                    this.crew_edit(Some(edit_id.clone()), window, cx)
+                    this.crew_edit(Some(edit_id.clone()), None, window, cx)
                 })];
+                let file_id = id.clone();
+                buttons.push(widgets::button(format!("crew_save_{i}"), "Save as file", BtnKind::Ghost, &p, false, cx, move |this, _w, cx| {
+                    this.crew_to_file(&file_id, cx)
+                }));
                 buttons.extend(confirm_delete_button(format!("crew_del_{i}"), format!("crew.del.{id}"), "Remove", &p, cx, move |this, _w, cx| {
                     this.crew_delete(del_id.clone(), cx)
                 }));
@@ -659,7 +686,7 @@ impl Root {
                     .flex_row()
                     .items_center()
                     .gap(px(12.))
-                    .child(widgets::avatar(None, &initials(&name), 32., &p))
+                    .child(super::crew_extras::face(&name, &s(m, "color"), 32., &p))
                     .child(
                         div()
                             .flex()
@@ -675,6 +702,9 @@ impl Root {
                 list = list.child(row);
             }
             col = col.child(list);
+        }
+        if !busy_form {
+            col = col.children(self.render_ready_made(window, cx));
         }
 
         self.page_shell_full("crew_scroll", "Crew", "Named helpers for the jobs you ask zWork to do repeatedly.", actions, None, col.into_any_element())

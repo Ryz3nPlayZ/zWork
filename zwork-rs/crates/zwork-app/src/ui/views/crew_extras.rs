@@ -1,0 +1,805 @@
+//! The rest of the Crew page: ready-made members, members as files, a member's
+//! color and app limits, and joining another person's group chat by invite link.
+//! Mirrors the React `components/crew` (crewTemplates, crewFile, CrewEditor,
+//! JoinGroupDialog, and GroupThread's messages from other people).
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{LazyLock, Mutex};
+
+use gpui_kit::component::input::InputEvent;
+
+use super::crew::{answer_error, initials, starts_run};
+use super::week::GRID_MIN_WIDTH;
+use super::*;
+use crate::model::{Role, UiChat};
+
+/// The colors a member can have, as in the React editor. They are saved with the member.
+const COLORS: [&str; 8] = ["#d97757", "#52796f", "#6d597a", "#3a6ea5", "#b5651d", "#a44a3f", "#2a9d8f", "#c9a227"];
+/// The pictures the React app can draw. This app keeps the choice but shows initials.
+const AVATARS: [&str; 18] = [
+    "clover", "flower", "triangle", "square", "blob", "ghost", "circle", "drop", "star", "droid", "mech", "alien", "hexagon", "cat", "cloud", "pill",
+    "pebble", "puddle",
+];
+/// Who wrote a message that came from another person's computer: "room:Kim".
+const ROOM_PREFIX: &str = "room:";
+/// Files bigger than this aren't read: a crew member is a name and a page of instructions.
+const FILE_MAX: usize = 64 * 1024;
+const NAME_MAX: usize = 80;
+const TOO_BIG: &str = "That file is too big to be a crew member.";
+const NOT_A_MEMBER: &str = "That file isn't a saved crew member. Use a file made with \"Save as file\" in zWork.";
+
+/// A ready-made crew member, plus when it works best.
+struct Template {
+    name: &'static str,
+    avatar: &'static str,
+    color: &'static str,
+    when: &'static str,
+    instructions: &'static str,
+}
+
+const TEMPLATES: [Template; 8] = [
+    Template {
+        name: "Chief of Staff",
+        avatar: "star",
+        color: "#3a6ea5",
+        when: "Weekday mornings",
+        instructions: "Each morning, look at my calendar for today and tomorrow and my email since yesterday.\n\
+         Give me one short brief: meetings with anything I should prepare, clashes or double bookings, emails that need a reply today, and anything I promised someone that is now due.\n\
+         Draft replies for the urgent emails but never send them; I'll check each one.",
+    },
+    Template {
+        name: "Support Triage",
+        avatar: "drop",
+        color: "#2a9d8f",
+        when: "A few times a day",
+        instructions: "Read new customer messages in my support inbox.\n\
+         Sort each one: urgent (something is broken or someone is upset), question, feature request, or spam.\n\
+         For questions you can answer from earlier replies, draft an answer. List the urgent ones first with one line each.\n\
+         Never send a reply, refund or promise without my yes.",
+    },
+    Template {
+        name: "Bookkeeper",
+        avatar: "square",
+        color: "#52796f",
+        when: "Mondays",
+        instructions: "Every Monday, collect last week's receipts and invoices from my email and files.\n\
+         Put each one in a spreadsheet row: date, who, what for, amount, currency, and whether it's paid.\n\
+         Point out anything that looks like a duplicate, an unusual amount, or an invoice that is overdue. Don't pay or move money.",
+    },
+    Template {
+        name: "Sales Follow-up",
+        avatar: "flower",
+        color: "#d97757",
+        when: "Weekday afternoons",
+        instructions: "Find conversations with possible customers where the last message was mine and nobody has answered in five days or more.\n\
+         For each, draft a short, friendly follow-up that refers to what we last discussed. Keep it under 80 words.\n\
+         Show me the drafts in a list; never send them without my yes.",
+    },
+    Template {
+        name: "Recruiter",
+        avatar: "cat",
+        color: "#6d597a",
+        when: "When a role is open",
+        instructions: "When I give you a role, read the applications that come in for it.\n\
+         For each applicant, write three lines: relevant experience, what stands out, and what to ask in an interview.\n\
+         Rank them against what the role needs, and say why. Rank on the role's requirements only.\n\
+         Don't contact applicants or reject anyone yourself.",
+    },
+    Template {
+        name: "Researcher",
+        avatar: "cloud",
+        color: "#b5651d",
+        when: "Whenever you ask",
+        instructions: "Find reliable sources on the topic I give you: official sites, recent news, and well-known publications.\n\
+         Compare what they say, point out where they disagree, and give me a short summary with a link for every fact.\n\
+         Say clearly when something is uncertain or out of date.",
+    },
+    Template {
+        name: "Website Coach",
+        avatar: "hexagon",
+        color: "#c9a227",
+        when: "Once a week",
+        instructions: "Once a week, look at my website the way someone arriving from a Google search would.\n\
+         Find pages that load slowly, have a vague title, or don't say in the first lines who they're for.\n\
+         Suggest the five changes most likely to bring more visitors, most useful first, with the exact new wording for each.\n\
+         Don't change the website yourself; I'll decide what to use.",
+    },
+    Template {
+        name: "Social Writer",
+        avatar: "clover",
+        color: "#a44a3f",
+        when: "When you have news",
+        instructions: "When I give you news, a finished project or a link, draft posts for my social accounts.\n\
+         Read my earlier posts first and write the way I do. Fit each site's usual length.\n\
+         Give me two versions of each post to pick from. Never post anything yourself.",
+    },
+];
+
+/// What the editor starts from. Nothing is saved until the person presses Save.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Draft {
+    pub name: String,
+    pub avatar: String,
+    pub color: String,
+    pub instructions: String,
+    pub apps: Vec<String>,
+}
+
+impl Draft {
+    fn of_member(m: &Value) -> Draft {
+        Draft {
+            name: s(m, "name"),
+            avatar: s(m, "avatar"),
+            color: s(m, "color"),
+            instructions: s(m, "instructions"),
+            apps: m.get("apps").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A member as a file (same format as the React app)
+// ---------------------------------------------------------------------------
+
+/// Settings up top, the job below.
+fn to_file(m: &Draft) -> String {
+    let line = |k: &str, v: &str| format!("{k}: {}\n", Value::from(v));
+    format!(
+        "---\n{}{}{}{}---\n\n{}\n",
+        line("name", &m.name),
+        line("avatar", &m.avatar),
+        line("color", &m.color),
+        line("apps", &m.apps.join(", ")),
+        m.instructions.trim()
+    )
+}
+
+/// "Chief of Staff" -> "chief-of-staff.md".
+fn file_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() { "crew-member.md".into() } else { format!("{}.md", words.join("-")) }
+}
+
+/// Reads a member file, treating it as untrusted: settings are plain text only, unknown
+/// ones are skipped, and the picture and color must be ones zWork has.
+fn from_file(bytes: &[u8]) -> Result<Draft, &'static str> {
+    if bytes.len() > FILE_MAX {
+        return Err(TOO_BIG);
+    }
+    let text = String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = text.split('\n');
+    if lines.next().map(str::trim) != Some("---") {
+        return Err(NOT_A_MEMBER);
+    }
+    let mut fields: HashMap<&str, String> = HashMap::new();
+    loop {
+        let raw = lines.next().ok_or(NOT_A_MEMBER)?;
+        if raw.trim() == "---" {
+            break;
+        }
+        let Some((key, value)) = raw.split_once(':').filter(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_lowercase())) else { continue };
+        let value = value.trim();
+        let value = if value.starts_with('"') { serde_json::from_str::<String>(value).map_err(|_| NOT_A_MEMBER)? } else { value.to_string() };
+        fields.insert(key, value);
+    }
+    let field = |k: &str| fields.get(k).map_or("", |v| v.trim());
+    let name: String = field("name").chars().take(NAME_MAX).collect();
+    let instructions = lines.collect::<Vec<_>>().join("\n").trim().to_string();
+    if name.is_empty() || instructions.is_empty() {
+        return Err(NOT_A_MEMBER);
+    }
+    let mut apps: Vec<String> = Vec::new();
+    for a in field("apps").split(',').map(str::trim) {
+        let ok = (1..=64).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
+        if ok && !apps.iter().any(|x| x == a) {
+            apps.push(a.to_string());
+        }
+    }
+    Ok(Draft {
+        name,
+        avatar: AVATARS.iter().find(|a| **a == field("avatar")).unwrap_or(&AVATARS[0]).to_string(),
+        color: COLORS.iter().find(|c| c.eq_ignore_ascii_case(field("color"))).unwrap_or(&COLORS[0]).to_string(),
+        instructions,
+        apps,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+/// The parts of the open editor that aren't text.
+#[derive(Clone, Default)]
+struct Look {
+    /// Adding, not editing.
+    new: bool,
+    avatar: String,
+    color: String,
+    limit: bool,
+    apps: BTreeSet<String>,
+}
+
+impl Look {
+    /// The picked apps to save. A new member only gets apps zWork has; ones a file named but
+    /// aren't here are left out.
+    fn split_apps(&self, known: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+        self.apps.iter().cloned().partition(|a| !self.new || known.iter().any(|(id, _)| id == a))
+    }
+}
+
+#[derive(Default)]
+struct State {
+    look: Look,
+    /// Apps a member can be limited to: (id, name).
+    apps: Vec<(String, String)>,
+    /// The Join dialog, when open.
+    join: Option<Join>,
+    /// Something on the page (not in a form) didn't work.
+    page_error: Option<String>,
+    /// Chats shared with other people.
+    rooms: HashSet<String>,
+}
+
+#[derive(Clone, Default)]
+struct Join {
+    busy: bool,
+    error: Option<String>,
+}
+
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+thread_local! {
+    static LINK_INPUT: RefCell<Option<Entity<InputState>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn reset() {
+    with(|s| {
+        s.join = None;
+        s.page_error = None;
+    });
+}
+
+pub(super) fn joining() -> bool {
+    with(|s| s.join.is_some())
+}
+
+/// The editor opens on `draft` (a member, a ready-made one, or a file).
+pub(super) fn edit(new: bool, draft: &Draft) {
+    with(|s| {
+        s.join = None;
+        s.page_error = None;
+        s.look = Look {
+            new,
+            avatar: if draft.avatar.is_empty() { AVATARS[0].into() } else { draft.avatar.clone() },
+            color: if draft.color.is_empty() { COLORS[0].into() } else { draft.color.clone() },
+            limit: !draft.apps.is_empty(),
+            apps: draft.apps.iter().map(|a| a.to_lowercase()).collect(),
+        };
+    });
+}
+
+pub(super) fn draft_of(m: &Value) -> Draft {
+    Draft::of_member(m)
+}
+
+/// Adds the color, picture and apps to what the editor saves, or says what's missing.
+pub(super) fn finish(mut body: Value) -> Result<Value, String> {
+    let (look, known) = with(|s| (s.look.clone(), s.apps.clone()));
+    let (apps, _) = look.split_apps(&known);
+    if look.limit && apps.is_empty() {
+        return Err("Pick at least one app, or allow every connected app.".into());
+    }
+    body["avatar"] = look.avatar.into();
+    body["color"] = look.color.into();
+    body["apps"] = if look.limit { json!(apps) } else { json!([]) };
+    Ok(body)
+}
+
+/// Which chats are shared with other people. Asked once at start and after joining.
+pub(crate) async fn load_rooms(api: &crate::api::Api) {
+    if let Ok(v) = api.get("/api/rooms").await {
+        let rooms = v.get("rooms").and_then(Value::as_array).into_iter().flatten().map(|r| s(r, "chat_id")).collect();
+        with(|s| s.rooms = rooms);
+    }
+}
+
+/// A chat with people on other computers in it.
+pub(crate) fn is_shared(chat: &UiChat) -> bool {
+    chat.server_id.as_ref().is_some_and(|id| with(|s| s.rooms.contains(id))) || chat.messages.iter().any(|m| from_room(m.speaker.as_deref()).is_some())
+}
+
+/// A chat with crew or other people in it: messages go to the group, not to the assistant.
+pub(crate) fn is_group(chat: &UiChat) -> bool {
+    !chat.crew_ids.is_empty() || is_shared(chat)
+}
+
+fn from_room(speaker: Option<&str>) -> Option<&str> {
+    speaker?.strip_prefix(ROOM_PREFIX)
+}
+
+/// A member's initials on their color.
+pub(super) fn face(name: &str, color: &str, size: f32, p: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(p.paper_raised.blend(member_color(color).opacity(0.28)))
+        .text_size(px((size * 0.38).max(9.)))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.ink)
+        .child(initials(name))
+        .into_any_element()
+}
+
+fn member_color(hex: &str) -> Rgba {
+    Rgba::try_from(hex).or_else(|_| Rgba::try_from(COLORS[0])).unwrap_or_default()
+}
+
+impl Root {
+    pub(super) fn crew_extras_open(&mut self, cx: &mut Context<Self>) {
+        reset();
+        let api = self.api.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime().spawn(async move {
+            if let Ok(v) = api.composio_apps().await {
+                let apps = v.get("apps").and_then(Value::as_array).into_iter().flatten().map(|a| (s(a, "id").to_lowercase(), s(a, "name"))).collect();
+                with(|s| s.apps = apps);
+            }
+            let _ = tx.send(()).await;
+        });
+        self.notify_when_done(rx, cx);
+    }
+
+    /// The file only fills the editor; nothing is saved until Save.
+    fn crew_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        with(|s| s.page_error = None);
+        let Some(path) = rfd::FileDialog::new().set_title("Add from file").add_filter("Crew member", &["md", "txt"]).pick_file() else { return };
+        // Read no more than one byte past the limit, whatever was picked.
+        let read = || -> std::io::Result<Vec<u8>> {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            std::fs::File::open(&path)?.take(FILE_MAX as u64 + 1).read_to_end(&mut buf)?;
+            Ok(buf)
+        };
+        match read().map_err(|_| "Couldn't open that file.").and_then(|b| from_file(&b)) {
+            Ok(draft) => self.crew_edit(None, Some(draft), window, cx),
+            Err(e) => with(|s| s.page_error = Some(e.into())),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn crew_to_file(&mut self, id: &str, cx: &mut Context<Self>) {
+        with(|s| s.page_error = None);
+        let Some(m) = self.crew_members.iter().find(|m| s(m, "id") == id).map(Draft::of_member) else { return };
+        let Some(path) = rfd::FileDialog::new().set_title("Save as file").set_file_name(file_name(&m.name)).save_file() else { return };
+        match std::fs::write(&path, to_file(&m)) {
+            Ok(()) => self.toast(format!("{} saved as a file", m.name)),
+            Err(_) => with(|s| s.page_error = Some("Couldn't save the file. Try again.".into())),
+        }
+        cx.notify();
+    }
+
+    fn join_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = LINK_INPUT.with(|i| {
+            i.borrow_mut()
+                .get_or_insert_with(|| {
+                    let e = cx.new(|cx| InputState::new(window, cx).placeholder("https://tryzwork.app/join/…"));
+                    cx.subscribe_in(&e, window, |this, _e, ev: &InputEvent, window, cx| match ev {
+                        InputEvent::PressEnter { .. } => this.join_submit(window, cx),
+                        _ => cx.notify(),
+                    })
+                    .detach();
+                    e
+                })
+                .clone()
+        });
+        input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        with(|s| {
+            s.join = Some(Join::default());
+            s.page_error = None;
+        });
+        cx.notify();
+    }
+
+    /// The local backend joins through zWork's cloud and brings the messages here, then the chat opens.
+    fn join_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = LINK_INPUT.with(|i| i.borrow().as_ref().map(|e| e.read(cx).value().trim().to_string())).unwrap_or_default();
+        if link.is_empty() || with(|s| s.join.as_ref().is_none_or(|j| j.busy)) {
+            return;
+        }
+        with(|s| s.join = Some(Join { busy: true, error: None }));
+        cx.notify();
+        let api = self.api.clone();
+        let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
+        runtime().spawn(async move {
+            let r = match api.post("/api/rooms/join", json!({ "code": link })).await {
+                Ok(v) => match (answer_error(&v), s(&v, "chat_id")) {
+                    (None, id) if !id.is_empty() => Ok(id),
+                    (e, _) => Err(e.unwrap_or_else(|| "zWork couldn't do that. Try again.".into())),
+                },
+                Err(e) => Err(api_error_text(&e)),
+            };
+            if r.is_ok() {
+                load_rooms(&api).await;
+            }
+            let _ = tx.send(r).await;
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(r) = rx.recv().await else { return };
+            let _ = this.update_in(cx, |root, window, cx| {
+                match r {
+                    Ok(id) => {
+                        root.spawn_refresh_chats();
+                        // Closed or gone elsewhere meanwhile: the chat is in the sidebar, so don't jump to it.
+                        if with(|s| s.join.take().is_some()) && root.view == View::Crew {
+                            root.open_chat(&id, window, cx);
+                        }
+                    }
+                    Err(e) => with(|s| {
+                        if let Some(j) = s.join.as_mut() {
+                            *j = Join { busy: false, error: Some(e) };
+                        }
+                    }),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Other people write without us sending, so a shared chat is followed for as long as it's open.
+    pub(crate) fn room_follow(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) else { return };
+        if self.chats.get(&key).is_some_and(|c| c.loaded && is_shared(c)) {
+            self.group_watch(key, cx);
+        }
+    }
+
+    /// A message another person (or their crew) wrote: on the left, under their name.
+    pub(crate) fn render_room_message(&self, chat: &UiChat, idx: usize, prefix: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let msg = chat.messages.get(idx)?;
+        let name = from_room(msg.speaker.as_deref())?;
+        let prev = idx.checked_sub(1).and_then(|i| chat.messages.get(i)).and_then(|m| m.speaker.as_deref());
+        let first = starts_run(prev, msg.speaker.as_deref());
+        let text: AnyElement = if msg.role == Role::User {
+            // As typed: only a crew's reply is formatted text.
+            div().whitespace_normal().children(msg.text.trim().split('\n').map(|l| div().min_h(px(24.)).child(l.to_string()))).into_any_element()
+        } else {
+            crate::ui::markdown_view::render_markdown(&msg.text, &p, prefix, None, window, cx)
+        };
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .w_full()
+                .child(if first { face(name, "", 28., &p) } else { div().flex_none().w(px(28.)).into_any_element() })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(4.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .when(first, |d| d.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(p.ink_muted).child(name.to_string())))
+                        .child(
+                            div()
+                                .max_w(px(560.))
+                                .min_w(px(0.))
+                                .px(px(16.))
+                                .py(px(10.))
+                                .rounded(px(20.))
+                                .border_1()
+                                .border_color(p.line)
+                                .bg(p.paper_raised)
+                                .text_size(px(15.))
+                                .line_height(px(24.))
+                                .text_color(p.ink)
+                                .child(text),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Crew page
+    // -----------------------------------------------------------------------
+
+    pub(super) fn crew_extra_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = self.palette;
+        vec![
+            vbtn("crew_file", Some(IconName::FileUp), "Add from file", VBtn::Secondary, false, &p, cx, |this, window, cx| this.crew_from_file(window, cx)),
+            vbtn("crew_join", Some(IconName::Link2), "Join a group", VBtn::Secondary, false, &p, cx, |this, window, cx| this.join_open(window, cx)),
+        ]
+    }
+
+    pub(super) fn render_crew_error(&self) -> Option<AnyElement> {
+        let e = with(|s| s.page_error.clone())?;
+        Some(div().text_size(px(13.)).text_color(self.palette.error_text()).child(e).into_any_element())
+    }
+
+    pub(super) fn render_join(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let Join { busy, error } = with(|s| s.join.clone())?;
+        let input = LINK_INPUT.with(|i| i.borrow().clone())?;
+        let empty = input.read(cx).value().trim().is_empty();
+        Some(
+            widgets::card(&p)
+                .child(section_heading(&p, "Join a group chat", None, Some("Paste the invite link someone sent you.")))
+                .child(widgets::input_box(&p, &input))
+                .when_some(error, |d, e| d.child(div().text_size(px(12.5)).text_color(p.error_text()).child(e)))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(widgets::button("crew_join_cancel", "Cancel", BtnKind::Ghost, &p, false, cx, |_this, _w, cx| {
+                            with(|s| s.join = None);
+                            cx.notify();
+                        }))
+                        .child(widgets::button(
+                            "crew_join_go",
+                            if busy { "Joining…" } else { "Join" },
+                            BtnKind::Primary,
+                            &p,
+                            busy || empty,
+                            cx,
+                            |this, window, cx| this.join_submit(window, cx),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Color and apps, under the name and job in the editor.
+    pub(super) fn render_look(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let (look, known) = with(|s| (s.look.clone(), s.apps.clone()));
+        let label = |text: &'static str| div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(text);
+
+        let mut colors = div().flex().flex_wrap().gap(px(8.));
+        for c in COLORS {
+            let on = look.color.eq_ignore_ascii_case(c);
+            colors = colors.child(
+                div()
+                    .id(SharedString::from(format!("crew_color_{c}")))
+                    .size(px(32.))
+                    .p(px(3.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if on { p.ink } else { p.paper_raised })
+                    .cursor_pointer()
+                    .when(!on, |d| d.hover(move |s| s.border_color(p.line_strong)))
+                    .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                        with(|s| s.look.color = c.into());
+                        cx.notify();
+                    }))
+                    .child(div().size_full().rounded_full().bg(member_color(c))),
+            );
+        }
+
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(label("Color"))
+            .child(colors)
+            .child(div().mt(px(4.)).child(label("What can they use?")))
+            .child(div().flex().child(segmented(
+                "crew_limit",
+                &[(false, "Every connected app", None), (true, "Only the apps I pick", None)],
+                &look.limit,
+                &p,
+                cx,
+                |_this, v, _w, cx| {
+                    with(|s| s.look.limit = v);
+                    cx.notify();
+                },
+            )))
+            .child(div().text_size(px(12.)).text_color(p.ink_muted).child(if look.limit {
+                "Everything else stays off for them."
+            } else {
+                "Including apps you connect later."
+            }));
+        if look.limit {
+            let (_, left_out) = look.split_apps(&known);
+            if !left_out.is_empty() {
+                let text = format!("zWork doesn't have these apps, so they're left out: {}.", left_out.join(", "));
+                col = col.child(div().text_size(px(12.)).text_color(p.ink_muted).child(text));
+            }
+            let mut chips = div().flex().flex_wrap().gap(px(6.));
+            // An app the member already has but this list doesn't know still shows, so it can be taken off.
+            let extra = look.apps.iter().filter(|a| !look.new && !known.iter().any(|(id, _)| id == *a)).map(|a| (a.clone(), a.clone()));
+            for (id, name) in known.iter().cloned().chain(extra) {
+                let on = look.apps.contains(&id);
+                chips = chips.child(
+                    div()
+                        .id(SharedString::from(format!("crew_app_{id}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if on { p.ink } else { p.line })
+                        .bg(if on { p.paper.blend(p.overlay_selected) } else { p.paper })
+                        .text_size(px(12.5))
+                        .text_color(if on { p.ink } else { p.ink_soft })
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.paper.blend(p.overlay_hover)))
+                        .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                            with(|s| {
+                                if !s.look.apps.remove(&id) {
+                                    s.look.apps.insert(id.clone());
+                                }
+                            });
+                            cx.notify();
+                        }))
+                        .when(on, |d| d.child(widgets::icon(IconName::Check, p.ink, 12.)))
+                        .child(name),
+                );
+            }
+            col = col.child(chips);
+        }
+        col.into_any_element()
+    }
+
+    /// Ready-made members not added yet (matched by name).
+    pub(super) fn render_ready_made(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let taken: Vec<String> = self.crew_members.iter().map(|m| s(m, "name").trim().to_lowercase()).collect();
+        let list: Vec<&'static Template> = TEMPLATES.iter().filter(|t| !taken.contains(&t.name.to_lowercase())).collect();
+        if list.is_empty() {
+            return None;
+        }
+        let per_row = if self.page_width(960., window) >= GRID_MIN_WIDTH { 3 } else { 2 };
+        let mut grid = div().flex().flex_col().gap(px(12.)).w_full();
+        for row in list.chunks(per_row) {
+            let mut line = div().flex().gap(px(12.)).w_full();
+            for t in row {
+                let t: &'static Template = t;
+                let card = hover_bg(format!("crew_ready_{}", t.name), p.paper_raised, p.paper_raised.blend(p.overlay_hover), cx, move |el, cx| {
+                    el.flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(8.))
+                        .p(px(16.))
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(p.line)
+                        .cursor_pointer()
+                        .active(|s| s.opacity(0.94))
+                        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+                            let draft = Draft {
+                                name: t.name.into(),
+                                avatar: t.avatar.into(),
+                                color: t.color.into(),
+                                instructions: t.instructions.into(),
+                                apps: Vec::new(),
+                            };
+                            this.crew_edit(None, Some(draft), window, cx);
+                        }))
+                        .child(face(t.name, t.color, 40., &p))
+                        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(t.name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .line_height(px(18.))
+                                .line_clamp(3)
+                                .text_ellipsis()
+                                .text_color(p.ink_muted)
+                                .child(t.instructions.replace('\n', " ")),
+                        )
+                        .child(div().text_size(px(12.)).text_color(p.ink_soft).child(format!("Works best: {}", t.when)))
+                });
+                line = line.child(card);
+            }
+            // The last row keeps the same card width.
+            for _ in row.len()..per_row {
+                line = line.child(div().flex_1());
+            }
+            grid = grid.child(line);
+        }
+        let title = if self.crew_members.is_empty() { "Start with a ready-made member" } else { "Ready-made members" };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .mt(px(8.))
+                .child(section_heading(&p, title, None, Some("Each one comes with a job already written. Change anything before you add them.")))
+                .child(grid)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    fn draft() -> Draft {
+        Draft {
+            name: "Chief \"C\" of Staff".into(),
+            avatar: "star".into(),
+            color: "#3a6ea5".into(),
+            instructions: "Read my mail.\n---\nNever send.".into(),
+            apps: vec!["gmail".into(), "one_drive".into()],
+        }
+    }
+
+    #[test]
+    fn a_member_survives_the_trip_through_a_file() {
+        let file = to_file(&draft());
+        assert_eq!(file.lines().nth(1), Some(r#"name: "Chief \"C\" of Staff""#));
+        assert_eq!(from_file(file.as_bytes()), Ok(draft()));
+        // Saved by a Windows editor: line ends and a byte order mark.
+        let windows = format!("\u{feff}{}", file.replace('\n', "\r\n"));
+        assert_eq!(from_file(windows.as_bytes()), Ok(draft()));
+    }
+
+    #[test]
+    fn a_file_is_not_trusted() {
+        let d = from_file(b"---\nname: Ana\nrun: rm -rf\nnot a setting\navatar: ../../x\ncolor: red\napps: gmail, gmail, bad app!, ,slack\n---\nDo things").unwrap();
+        assert_eq!((d.avatar.as_str(), d.color.as_str()), ("clover", COLORS[0]));
+        assert_eq!(d.apps, ["gmail", "slack"]);
+        for bad in ["", "hello", "---\nname: Ana\nDo things", "---\nname: Ana\n---\n \n", "---\ncolor: x\n---\nDo things", "---\nname: \"Ana\n---\nDo things"] {
+            assert_eq!(from_file(bad.as_bytes()), Err(NOT_A_MEMBER), "{bad:?}");
+        }
+        assert_eq!(from_file(&vec![b'a'; FILE_MAX + 1]), Err(TOO_BIG));
+        let long = from_file(format!("---\nname: {}\n---\nJob", "é".repeat(200)).as_bytes()).unwrap();
+        assert_eq!(long.name.chars().count(), NAME_MAX);
+    }
+
+    #[test]
+    fn file_names_come_from_the_name() {
+        assert_eq!(file_name("Chief of Staff"), "chief-of-staff.md");
+        assert_eq!(file_name("  Zoë / Ops!"), "zoë-ops.md");
+        assert_eq!(file_name("../.."), "crew-member.md");
+    }
+
+    #[test]
+    fn ready_made_members_use_looks_the_app_has() {
+        for t in &TEMPLATES {
+            assert!(COLORS.contains(&t.color) && AVATARS.contains(&t.avatar) && !t.instructions.contains("  "), "{}", t.name);
+        }
+        assert!(COLORS.iter().all(|c| Rgba::try_from(*c).is_ok()));
+    }
+
+    #[test]
+    fn a_new_member_only_gets_apps_zwork_has() {
+        let known = [("gmail".to_string(), "Gmail".to_string())];
+        let mut look = Look { new: true, apps: ["gmail".to_string(), "acme".to_string()].into(), ..Look::default() };
+        assert_eq!(look.split_apps(&known), (vec!["gmail".into()], vec!["acme".into()]));
+        look.new = false;
+        assert_eq!(look.split_apps(&known).0.len(), 2);
+    }
+
+    #[test]
+    fn messages_from_other_people_make_a_shared_chat() {
+        let chat = |speaker: &str| UiChat::from_json(&json!({ "id": "c1", "messages": [{ "id": "1", "role": "user", "content": "hi", "speaker": speaker }] }));
+        assert!(is_shared(&chat("room:Kim")) && is_group(&chat("room:Kim")));
+        assert!(!is_group(&chat("")));
+        assert_eq!(from_room(Some("room:Ada (Kim's crew)")), Some("Ada (Kim's crew)"));
+        assert_eq!(from_room(Some("ada")), None);
+    }
+}
