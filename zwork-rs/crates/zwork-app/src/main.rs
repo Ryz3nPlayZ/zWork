@@ -15,6 +15,7 @@ mod palette;
 mod prefs;
 mod runtime;
 mod schedule;
+mod shortcuts;
 mod stream_run;
 mod slash;
 mod theme;
@@ -26,9 +27,7 @@ use std::borrow::Cow;
 
 use gpui_kit::*;
 
-use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionToggleSidebar, Root,
-};
+use crate::app::Root;
 
 fn load_fonts(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
@@ -51,20 +50,6 @@ fn load_fonts(cx: &mut App) {
     theme.mono_font_size = px(12.5);
 }
 
-/// `KeyBinding::new` panics on a key it can't read, so a typo here stops the
-/// app from opening at all (the test below reads every one).
-fn key_bindings() -> [KeyBinding; 7] {
-    [
-        KeyBinding::new("ctrl-n", ActionNewChat, None),
-        KeyBinding::new("ctrl-b", ActionToggleSidebar, None),
-        KeyBinding::new("ctrl-shift-b", ActionToggleSidebar, None),
-        KeyBinding::new("ctrl-l", ActionFocusComposer, None),
-        KeyBinding::new("ctrl-,", ActionOpenSettings, None),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, ActionSearch, None),
-        KeyBinding::new("ctrl-q", ActionQuit, None),
-    ]
-}
-
 fn main() {
     gpui_kit::application()
         .with_assets(assets::AppAssets)
@@ -72,7 +57,7 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
             load_fonts(cx);
-            cx.bind_keys(key_bindings());
+            cx.bind_keys(shortcuts::bindings());
             let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -101,14 +86,4 @@ fn main() {
             .detach();
             cx.activate(true);
         });
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_shortcut_can_be_read() {
-        let keys = super::key_bindings();
-        // Named keys like "comma" parse but never match a real key press.
-        assert!(keys.iter().all(|k| k.keystrokes().iter().all(|s| s.key().chars().count() == 1)));
-    }
 }

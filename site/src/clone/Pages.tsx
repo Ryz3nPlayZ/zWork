@@ -134,7 +134,7 @@ function PageShell({
         <div className="mx-auto w-full max-w-[960px] px-6 pb-16 pt-12">
           <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0">
-              <h1 className="text-[22px] font-semibold tracking-tight text-ink">{title}</h1>
+              <p className="text-[22px] font-semibold tracking-tight text-ink">{title}</p>
               <p className="mt-0.5 text-[13px] text-ink-muted">{subtitle}</p>
             </div>
             {actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}

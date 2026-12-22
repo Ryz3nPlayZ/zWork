@@ -164,7 +164,7 @@ export function Safety() {
   );
 }
 
-const PROVIDERS = ["zWork hosted", "Anthropic", "OpenAI", "Google", "DeepSeek", "OpenRouter", "Ollama (local)", "Claude login", "200+ more"];
+const PROVIDERS = ["zWork hosted", "Anthropic", "OpenAI", "Google", "DeepSeek", "OpenRouter", "Ollama (local)", "Claude Code key", "200+ more"];
 
 const MODEL_POINTS = [
   { icon: Cpu, title: "Our models, free to start", body: "zWork's hosted models work out of the box, no account with anyone else needed." },

@@ -1,4 +1,4 @@
-//! The Edit project dialog's side panels from the React `ProjectView`: the
+//! One project's page, and the side panels from the React `ProjectView`: the
 //! project folder's files (open one, add more) and "What zWork remembers"
 //! (the project's memory notes and history, read-only).
 //!
@@ -55,6 +55,7 @@ struct State {
     /// None while loading.
     files: Option<Vec<Value>>,
     folder_missing: bool,
+    instructions: String,
     memory: String,
     timeline: String,
     uploading: bool,
@@ -65,6 +66,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     id: String::new(),
     files: None,
     folder_missing: false,
+    instructions: String::new(),
     memory: String::new(),
     timeline: String::new(),
     uploading: false,
@@ -96,18 +98,20 @@ impl Root {
         .detach();
     }
 
-    /// Loads the folder's files and the project's notes for the Edit project dialog.
+    /// Loads the folder's files and the project's notes, for its page and the Edit project dialog.
     pub(crate) fn load_project_extras(&mut self, id: String, cx: &mut Context<Self>) {
         with(|s| *s = State { id: id.clone(), ..State::default() });
         let api = self.api.clone();
         let (tx, rx) = async_channel::bounded(1);
         runtime().spawn(async move {
             let text = |v: Option<Value>| v.and_then(|v| v.get("content").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+            let instructions = text(api.get(&format!("/api/projects/{id}/context")).await.ok());
             let memory = text(api.get(&format!("/api/projects/{id}/memory")).await.ok());
             let timeline = text(api.get(&format!("/api/projects/{id}/timeline")).await.ok());
             let (files, missing) = fetch_files(&api, &id).await;
             with(|s| {
                 if s.id == id {
+                    s.instructions = instructions;
                     s.memory = memory;
                     s.timeline = timeline;
                     s.files = Some(files);
@@ -156,7 +160,111 @@ impl Root {
         self.notify_when_done(rx, cx);
     }
 
-    /// Folder files and remembered notes, under the Edit project form.
+    /// One project (`ProjectDetail` in React): its chats, instructions, files and
+    /// notes, and a message box that starts a new chat in it.
+    pub(super) fn render_project(&self, proj: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let id = s(proj, "id");
+        let (to_edit, to_add) = (proj.clone(), proj.clone());
+        let actions = div()
+            .flex()
+            .gap(px(8.))
+            .child(vbtn("project_back", Some(IconName::ArrowLeft), "All projects", VBtn::Ghost, false, &p, cx, |this, window, cx| {
+                this.open_view(View::Projects, window, cx)
+            }))
+            .child(vbtn("project_edit", Some(IconName::Pencil), "Edit project", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
+                this.open_edit_project(&to_edit, window, cx)
+            }))
+            .into_any_element();
+
+        // Newest first, as the sidebar keeps them.
+        let chats: Vec<_> = self.chat_summaries.iter().filter(|c| c.project_id == id).collect();
+        let mut chat_part = div().flex().flex_col().gap(px(10.)).w_full().child(section_heading(&p, "Chats", (!chats.is_empty()).then_some(chats.len()), None));
+        if chats.is_empty() {
+            chat_part = chat_part.child(div().text_size(px(12.5)).line_height(px(19.)).text_color(p.ink_muted).child(
+                "No chats yet. Ask something below to start one. Chats here are kept with this project and use its instructions and files.",
+            ));
+        } else {
+            let rows = chats
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let chat_id = c.id.clone();
+                    let title = if c.title.trim().is_empty() { "New chat".to_string() } else { c.title.clone() };
+                    div()
+                        .id(SharedString::from(format!("project_chat_{}", c.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .w_full()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .when(i > 0, |d| d.border_t_1().border_color(p.line_soft))
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(p.overlay_hover))
+                        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| this.open_chat(&chat_id, window, cx)))
+                        .child(widgets::icon(IconName::MessageSquare, p.ink_muted, 15.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(title),
+                        )
+                        .child(div().flex_none().text_size(px(11.5)).text_color(p.ink_muted).child(rel_time(c.updated_at)))
+                        .into_any_element()
+                })
+                .collect();
+            chat_part = chat_part.child(self.today_list_card(rows));
+        }
+
+        let instructions = with(|st| if st.id == id { st.instructions.trim().to_string() } else { String::new() });
+        let instructions_part = div().flex().flex_col().items_start().gap(px(6.)).w_full().child(section_heading(&p, "Instructions", None, None)).map(|d| {
+            if instructions.is_empty() {
+                d.child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(p.ink_muted)
+                        .child("Tell zWork how to work on this project: who it's for, what to include, the tone to use."),
+                )
+                .child(vbtn("project_add_instructions", Some(IconName::Plus), "Add instructions", VBtn::Secondary, false, &p, cx, move |this, window, cx| {
+                    this.open_edit_project(&to_add, window, cx)
+                }))
+            } else {
+                d.child(div().w_full().text_size(px(12.5)).line_height(px(19.)).text_color(p.ink_soft).line_clamp(6).child(instructions))
+            }
+        });
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .w_full()
+            .child(chat_part)
+            .child(instructions_part)
+            .child(self.render_project_extras(&id, window, cx))
+            .into_any_element();
+        let page = self.page_shell_full("project_scroll", &s(proj, "name"), &s(proj, "description"), Some(actions), None, content);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(div().flex().flex_1().min_h(px(0.)).w_full().child(page))
+            // At the bottom, as in a chat, so its menus have room to open upward.
+            .child(
+                div().flex().flex_none().justify_center().w_full().px(px(24.)).pt(px(8.)).pb(px(16.)).child(
+                    div().w_full().max_w(px(720.)).child(self.render_composer(window, cx, true)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Folder files and remembered notes, on the project's page and under the Edit project form.
     pub(super) fn render_project_extras(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let (files, missing, memory, timeline, uploading, error) = {

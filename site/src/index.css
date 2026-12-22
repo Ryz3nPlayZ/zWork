@@ -643,3 +643,116 @@ body {
     transition-duration: 0ms !important;
   }
 }
+
+/* Guide articles: Markdown rendered at build time (vite.config.ts). */
+.guide-prose {
+  font-size: 17px;
+  line-height: 1.7;
+  color: rgb(var(--ink-soft));
+}
+.guide-prose > * + * {
+  margin-top: 1.1em;
+}
+.guide-prose h2 {
+  margin-top: 2.4em;
+  font-family: var(--font-serif);
+  font-size: 34px;
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+  color: rgb(var(--ink));
+}
+.guide-prose h3 {
+  margin-top: 1.8em;
+  font-size: 18px;
+  font-weight: 600;
+  color: rgb(var(--ink));
+}
+.guide-prose h2 + *,
+.guide-prose h3 + * {
+  margin-top: 0.6em;
+}
+.guide-prose a {
+  color: rgb(var(--ink));
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--line-strong));
+  text-underline-offset: 4px;
+}
+.guide-prose a:hover {
+  text-decoration-color: rgb(var(--ink));
+}
+.guide-prose strong {
+  font-weight: 600;
+  color: rgb(var(--ink));
+}
+.guide-prose ul,
+.guide-prose ol {
+  padding-left: 1.3em;
+}
+.guide-prose ul {
+  list-style: disc;
+}
+.guide-prose ol {
+  list-style: decimal;
+}
+.guide-prose li + li {
+  margin-top: 0.4em;
+}
+.guide-prose li::marker {
+  color: rgb(var(--ink-faint));
+}
+.guide-prose code {
+  border-radius: 6px;
+  background: rgb(var(--paper-raised));
+  padding: 0.1em 0.35em;
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  color: rgb(var(--ink));
+}
+.guide-prose pre {
+  overflow-x: auto;
+  border-radius: 14px;
+  background: rgb(var(--paper-raised));
+  padding: 16px 18px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.guide-prose pre code {
+  background: none;
+  padding: 0;
+}
+/* A blockquote is what you'd type to zWork: drawn like the app's message box. */
+.guide-prose blockquote {
+  border: 1px solid rgb(var(--line));
+  border-radius: 18px;
+  background: rgb(var(--paper-raised));
+  padding: 14px 18px;
+  color: rgb(var(--ink));
+}
+.guide-prose blockquote > * + * {
+  margin-top: 0.6em;
+}
+.guide-prose table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.guide-prose th,
+.guide-prose td {
+  border-bottom: 1px solid rgb(var(--line));
+  padding: 10px 14px 10px 0;
+  text-align: left;
+  vertical-align: top;
+}
+.guide-prose th {
+  font-weight: 600;
+  color: rgb(var(--ink));
+}
+.guide-prose hr {
+  border: 0;
+  border-top: 1px solid rgb(var(--line));
+  margin: 2.4em 0;
+}

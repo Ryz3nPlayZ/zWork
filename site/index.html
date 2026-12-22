@@ -10,6 +10,15 @@
     <meta property="og:description" content="An AI assistant on your computer that does your weekly reports, spreadsheets and emails, in real Excel and Word files." />
     <meta property="og:image" content="/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      // A saved theme choice, applied before the prerendered page paints.
+      try {
+        var t = localStorage.getItem("zwork:theme");
+        if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+    <!-- Without JavaScript the preloader never leaves; show the prerendered page instead. -->
+    <noscript><style>[data-preloader] { display: none; }</style></noscript>
     <link rel="preload" href="/fonts/instrument-serif-regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin />
   </head>
