@@ -473,6 +473,8 @@ pub struct Root {
     pub project_modal_open: bool,
     /// The keyboard shortcuts window (Ctrl+/ or the account menu).
     pub shortcuts_open: bool,
+    /// The project whose page is open; None shows the list of projects.
+    pub active_project: Option<String>,
     pub palette_open: bool,
     pub palette_index: usize,
     pub palette_input: Entity<InputState>,
@@ -900,6 +902,7 @@ impl Root {
             projects_expanded: true,
             project_modal_open: false,
             shortcuts_open: false,
+            active_project: None,
             palette_open: false,
             palette_index: 0,
             palette_input,
@@ -1738,6 +1741,9 @@ impl Root {
                             self.toast(msg);
                         }
                         self.spawn_refresh_organization();
+                        if let Some(id) = self.active_project.clone() {
+                            self.load_project_extras(id, cx);
+                        }
                     }
                     Err(e) => self.project_error = Some(e),
                 }
@@ -2659,6 +2665,7 @@ impl Root {
                         message_count: chat.messages.len(),
                         model: chat.model.clone(),
                         preview: chat.last_user_message.clone().unwrap_or_default(),
+                        project_id: chat.project_id.clone(),
                         ..Default::default()
                     },
                 );
@@ -2710,7 +2717,21 @@ impl Root {
     }
 
     /// Matches the original composer placeholder: landing vs an active conversation.
-    pub(crate) fn composer_placeholder(&self) -> &'static str {
+    pub(crate) fn composer_placeholder(&self) -> String {
+        match self.open_project_name() {
+            Some(name) if !self.voice_listening && !self.voice_writing => format!("Ask anything about {name}"),
+            _ => self.chat_placeholder().into(),
+        }
+    }
+
+    /// The name of the project whose page is showing.
+    fn open_project_name(&self) -> Option<String> {
+        let id = self.active_project.as_deref().filter(|_| self.view == View::Projects)?;
+        let list = self.projects.get("projects").and_then(Value::as_array)?;
+        list.iter().find(|p| s(p, "id") == id).map(|p| s(p, "name"))
+    }
+
+    fn chat_placeholder(&self) -> &'static str {
         if self.voice_listening {
             return "Listening…";
         }
@@ -2998,6 +3019,7 @@ impl Root {
 
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         self.view = view;
+        self.active_project = None;
         self.show_model_picker = false;
         self.preset_menu_open = false;
         self.crew_menu_open = false;
@@ -3205,6 +3227,16 @@ impl Root {
         });
         self.load_project_extras(self.project_edit_id.clone().unwrap_or_default(), cx);
         cx.notify();
+    }
+
+    /// Opens a project's page: its chats and files, and a message box that starts a chat in it.
+    pub fn open_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // What is typed on this page starts a new chat, so no other chat may stay open behind it.
+        self.new_chat(cx);
+        self.load_project_extras(id.to_string(), cx);
+        self.open_view(View::Projects, window, cx);
+        self.active_project = Some(id.to_string());
+        self.focus_composer(window, cx);
     }
 
     /// Removes the project; its chats move to the main list and the folder is never touched.
@@ -4370,6 +4402,8 @@ impl Root {
         }
         let atts = std::mem::take(&mut self.attachments);
         let shown = crate::attach::with_names(&text, &atts);
+        // Sent from a project's page: the new chat belongs to that project.
+        let in_project = self.active_project.clone().filter(|_| self.view == View::Projects);
         // First message from the landing: let it collapse before revealing the chat.
         let from_landing = self.view == View::Chat && self.shows_landing();
         // Clear the composer.
@@ -4429,6 +4463,9 @@ impl Root {
             if !already_added {
                 chat.push_user_message(&shown);
                 chat.push_assistant_placeholder();
+            }
+            if let Some(project) = in_project {
+                chat.project_id = project;
             }
             chat.error = None;
             chat.last_send = Some((text.clone(), atts.clone()));

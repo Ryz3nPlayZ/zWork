@@ -90,7 +90,7 @@ impl Render for Root {
         // Keep the composer placeholder in step with landing vs. conversation.
         let want_ph = self.composer_placeholder();
         if self.placeholder_synced != want_ph {
-            self.placeholder_synced = want_ph.to_string();
+            self.placeholder_synced = want_ph.clone();
             self.composer.update(cx, |state, cx| state.set_placeholder(want_ph, window, cx));
         }
 

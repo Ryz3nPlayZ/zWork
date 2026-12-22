@@ -612,7 +612,7 @@ impl Root {
                 motion::key("sidebar.all_projects", "row"),
                 IconName::FolderOpen,
                 if projects.is_empty() { "Start a project" } else { "All projects" },
-                all_projects_active,
+                all_projects_active && self.active_project.is_none(),
                 None,
                 None,
                 &p,
@@ -1210,9 +1210,7 @@ impl Root {
     }
 
     /// Project row: SidebarButton small (12.5px, Folder 16, trailing
-    /// ChevronRight 14 ink-faint). `active` highlighting per project needs an
-    /// active-project id on `Root`, which the shell does not carry yet, so only
-    /// the "All projects" row reflects the Projects view.
+    /// ChevronRight 14 ink-faint). Opens the project's page.
     fn project_row(
         &self,
         project_id: &str,
@@ -1228,15 +1226,14 @@ impl Root {
             motion::key("sidebar.proj", project_id.to_string()),
             IconName::Folder,
             name.to_string(),
-            false,
+            self.view == View::Projects && self.active_project.as_deref() == Some(project_id),
             Some(IconName::ChevronRight),
             None,
             p,
             window,
             cx,
             move |this, window, cx| {
-                let _ = &pid;
-                this.open_view(View::Projects, window, cx);
+                this.open_project(&pid, window, cx);
             },
         )
     }
@@ -1455,6 +1452,7 @@ impl Root {
         let tag: Option<AnyElement> = project_names.get(&c.project_id).map(|proj_name| {
             let tag_feel = Feel::new(motion::key("sidebar.chat_tag", c.id.clone()), window, cx);
             let tag_fx = tag_feel.sample(window, cx);
+            let tag_project = c.project_id.clone();
             let tag_fg: Rgba = motion::mix_rgb(p.ink_faint, p.ink, tag_fx.hover);
             div()
                 .id(format!("chat_tag_{}", c.id))
@@ -1480,8 +1478,8 @@ impl Root {
                 .on_mouse_down(MouseButton::Left, tag_feel.on_down())
                 .on_mouse_up(MouseButton::Left, tag_feel.on_up())
                 .on_mouse_up_out(MouseButton::Left, tag_feel.on_up())
-                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
-                    this.open_view(View::Projects, window, cx);
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+                    this.open_project(&tag_project, window, cx);
                 }))
                 .child(proj_name.clone())
                 .into_any_element()

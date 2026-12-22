@@ -3770,6 +3770,7 @@ impl Root {
         let base = p.paper_raised;
         let hover = p.paper_raised.blend(p.overlay_hover);
         let proj_edit = proj.clone();
+        let open_id = project_id.to_string();
         let edit_key = format!("proj_edit_{key}");
         hover_bg(format!("proj_card_{key}"), base, hover, cx, move |el, cx| {
             let mut el = el
@@ -3784,7 +3785,9 @@ impl Root {
                 .rounded(px(16.))
                 .border_1()
                 .border_color(p.line)
-                .hover(move |s| s.border_color(p.line_strong).shadow_sm());
+                .hover(move |s| s.border_color(p.line_strong).shadow_sm())
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| this.open_project(&open_id, window, cx)));
             el = el.child(
                 div()
                     .flex()
@@ -3800,9 +3803,15 @@ impl Root {
                             .items_center()
                             .gap(px(4.))
                             .when(starred, |d| d.child(widgets::icon(IconName::StarFill, p.warning, 14.)))
-                            .child(row_icon_btn(edit_key, IconName::Pencil, &p, cx, move |this, window, cx| {
-                                this.open_edit_project(&proj_edit, window, cx);
-                            })),
+                            .child(
+                                div()
+                                    .id("project_card_edit")
+                                    // Edit only: don't open the project underneath as well.
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(row_icon_btn(edit_key, IconName::Pencil, &p, cx, move |this, window, cx| {
+                                        this.open_edit_project(&proj_edit, window, cx);
+                                    })),
+                            ),
                     ),
             );
             el = el.child(
@@ -3890,6 +3899,10 @@ impl Root {
     pub(crate) fn render_projects(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let projects = self.projects.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
+        // A project that was deleted falls through to the list.
+        if let Some(proj) = projects.iter().find(|proj| self.active_project.as_deref() == Some(s(proj, "id").as_str())) {
+            return self.render_project(proj, window, cx);
+        }
         let search_input = cached_search_input(1, "Search projects", window, cx);
         let query = search_input.read(cx).value().trim().to_lowercase();
 

@@ -495,10 +495,12 @@ def project(s):
     nav(s, "home")
     s.scroll(100, 440, -30)
     s.click(100, 440, 1.5)
-    s.shot("projects")
-    s.click(*((776, 450) if s.size[0] < 1000 else (1124, 251)), 1.5)
+    s.shot("project")
+    s.click(*((435, 167) if s.size[0] < 1000 else (1100, 119)), 1.5)
     s.shot("edit-project")
     s.key("Escape")
+    s.click(*((335, 167) if s.size[0] < 1000 else (980, 119)), 1.5)
+    s.shot("projects")
 
 
 def shortcuts(s):
