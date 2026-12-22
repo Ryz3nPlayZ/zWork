@@ -63,6 +63,11 @@ pub enum MdBlock {
     Chart(ChartSpec),
 }
 
+/// Lists nested deeper than this are drawn flat at the last level. Parsing,
+/// drawing and dropping a list all go one call deeper per level, and a reply
+/// can nest thousands: that used to end the app, again on every start.
+const MAX_LIST_DEPTH: usize = 8;
+
 pub fn parse_markdown(src: &str) -> Vec<MdBlock> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -123,7 +128,7 @@ where
                 out.push(parse_code_block(it, kind));
             }
             Event::Start(Tag::List(start)) => {
-                out.push(parse_list(it, start));
+                out.push(parse_list(it, start, 1));
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 let inline = collect_inline(it);
@@ -140,7 +145,7 @@ where
 }
 
 /// Consumes events until `TagEnd::List`, collecting items (which may contain nested lists).
-fn parse_list<'a, I>(it: &mut std::iter::Peekable<I>, start: Option<u64>) -> MdBlock
+fn parse_list<'a, I>(it: &mut std::iter::Peekable<I>, start: Option<u64>, depth: usize) -> MdBlock
 where
     I: Iterator<Item = Event<'a>>,
 {
@@ -149,7 +154,7 @@ where
     while let Some(next) = it.next() {
         match next {
             Event::End(TagEnd::List(_)) => break,
-            Event::Start(Tag::Item) => items.push(parse_item(it)),
+            Event::Start(Tag::Item) => items.push(parse_item(it, depth)),
             _ => {}
         }
     }
@@ -158,24 +163,29 @@ where
 
 /// Parses one list item: leading inline text (tight or loose paragraph), task marker,
 /// and nested blocks (nested lists, code blocks, quotes, tables, rules).
-fn parse_item<'a, I>(it: &mut std::iter::Peekable<I>) -> ListItem
+fn parse_item<'a, I>(it: &mut std::iter::Peekable<I>, depth: usize) -> ListItem
 where
     I: Iterator<Item = Event<'a>>,
 {
     let mut item = ListItem::default();
     let mut style = InlineStyle::default();
+    // Items of lists past the depth limit, read as lines of this one.
+    let mut flat = 0usize;
     loop {
         let Some(ev) = it.next() else { break };
         match ev {
+            Event::End(TagEnd::Item) if flat > 0 => flat -= 1,
             Event::End(TagEnd::Item) => break,
-            Event::Start(Tag::Paragraph) => {
+            Event::Start(Tag::List(_)) if depth >= MAX_LIST_DEPTH => {}
+            Event::Start(Tag::Paragraph | Tag::Item) => {
+                flat += usize::from(matches!(ev, Event::Start(Tag::Item)));
                 if !item.inline.text.is_empty() && !item.inline.text.ends_with('\n') {
                     item.inline.text.push('\n');
                 }
             }
             Event::End(TagEnd::Paragraph) => {}
             Event::TaskListMarker(checked) => item.checked = Some(checked),
-            Event::Start(Tag::List(start)) => item.children.push(parse_list(it, start)),
+            Event::Start(Tag::List(start)) => item.children.push(parse_list(it, start, depth + 1)),
             Event::Start(Tag::CodeBlock(kind)) => item.children.push(parse_code_block(it, kind)),
             Event::Start(Tag::BlockQuote(_)) => item.children.push(MdBlock::Quote(collect_inline(it))),
             Event::Start(Tag::Table(_)) => item.children.push(parse_table(it)),
@@ -423,6 +433,50 @@ mod tests {
         assert!(matches!(&blocks[1], MdBlock::Chart(_)));
         assert!(matches!(&blocks[2], MdBlock::Code { lang, code } if lang == "ui" && code == "not json"));
         assert!(matches!(&blocks[3], MdBlock::Code { lang, .. } if lang == "chart"));
+    }
+
+    fn depth(blocks: &[MdBlock]) -> usize {
+        blocks.iter().map(|b| match b {
+            MdBlock::List { items, .. } => 1 + items.iter().map(|i| depth(&i.children)).max().unwrap_or(0),
+            _ => 0,
+        }).max().unwrap_or(0)
+    }
+
+    /// On a thread with the 1 MB stack a Windows main thread has: running out ends the whole test run.
+    #[test]
+    fn deep_nesting_never_runs_out_of_stack() {
+        std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+            let n = 20_000;
+            let mut hostile: Vec<String> = ["- ", "1. ", "> ", "- > ", "[", "![", "**", "*a ", "~~", "<div>", "`", "|", "- [ ] "].iter().map(|s| s.repeat(n)).collect();
+            hostile.push((0..400).map(|i| format!("{}- line {i}\n", "  ".repeat(i))).collect());
+            hostile.push(format!("| a |\n|---|\n| {} |", "[".repeat(n)));
+            hostile.push(format!("$${}$$", "{".repeat(n)));
+            for open in ["[", "{\"a\":", "{\"type\":\"card\",\"items\":["] {
+                for lang in ["ui", "chart", "html", "svg", "mermaid", "json"] {
+                    hostile.push(format!("```{lang}\n{}\n```", open.repeat(n)));
+                }
+            }
+            for src in hostile {
+                let src = format!("{src}x");
+                let blocks = parse_markdown(&src);
+                assert!(depth(&blocks) <= MAX_LIST_DEPTH);
+                strip_markdown(&src);
+                crate::artifacts::split_message(&src);
+                crate::artifacts::split_streaming(&src);
+                crate::files::reply_file_paths(&src);
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn lists_past_the_limit_keep_their_text() {
+        let src: String = (0..12).map(|i| format!("{}- line {i}\n", "  ".repeat(i))).collect();
+        let text = strip_markdown(&src);
+        for i in 0..12 {
+            assert!(text.contains(&format!("line {i}")), "{text}");
+        }
+        let blocks = parse_markdown("- a\n  - b\n- c\n");
+        assert!(matches!(&blocks[0], MdBlock::List { items, .. } if items.len() == 2 && items[1].inline.text == "c"));
     }
 
     #[test]

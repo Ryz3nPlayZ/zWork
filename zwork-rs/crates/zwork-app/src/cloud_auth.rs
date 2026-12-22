@@ -2,37 +2,13 @@
 //! page and captures the one-time code on a loopback listener (same flow the
 //! Tauri host implemented in `begin_desktop_auth`).
 
-use std::process::Command;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::api::{ApiError, CloudApi};
-
-pub fn open_url(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // Pass the URL quoted through raw_arg: `&` in the query string would
-        // otherwise split the command inside `cmd /C start`.
-        Command::new("cmd")
-            .arg("/C")
-            .raw_arg(format!("start \"\" \"{url}\""))
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("couldn't open the browser: {e}"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
-}
+use crate::open::open_url;
 
 pub async fn google_desktop_auth(cloud: &CloudApi) -> Result<serde_json::Value, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| format!("couldn't start the sign-in listener: {e}"))?;

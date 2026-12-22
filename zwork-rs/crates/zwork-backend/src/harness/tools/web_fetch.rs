@@ -272,9 +272,42 @@ async fn extract_document(bytes: &[u8], ext: &str) -> Result<String, String> {
 
 /// HTML → CommonMark, dropping scripts, styles and site chrome.
 pub fn html_to_markdown(html: &str) -> String {
-    let converter = htmd::HtmlToMarkdown::builder().skip_tags(SKIP_TAGS.to_vec()).build();
-    let md = converter.convert(html).unwrap_or_default();
-    collapse_blank_lines(&md)
+    collapse_blank_lines(&convert_html(html, SKIP_TAGS).unwrap_or_default())
+}
+
+/// HTML from outside, as Markdown. The converter goes one call deeper per
+/// nested tag, so a page or email with thousands would run the backend out of
+/// stack and end every chat. Those get their plain text instead.
+pub fn convert_html(html: &str, skip: &[&str]) -> Option<String> {
+    if nested_too_deep(html) {
+        static TAG: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let tag = TAG.get_or_init(|| regex::Regex::new(r"<[^>]*>").expect("valid tag pattern"));
+        return Some(tag.replace_all(html, " ").into_owned());
+    }
+    htmd::HtmlToMarkdown::builder().skip_tags(skip.to_vec()).build().convert(html).ok()
+}
+
+/// Whether tags are open inside each other past any real page's depth. Tags
+/// that hold nothing, or that the next one closes, don't count.
+fn nested_too_deep(html: &str) -> bool {
+    const FLAT: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
+        "p", "li", "dt", "dd", "tr", "td", "th", "tbody", "thead", "tfoot", "option", "path",
+    ];
+    let mut depth = 0usize;
+    for part in html.split('<').skip(1) {
+        let close = part.starts_with('/');
+        let name = part.trim_start_matches('/');
+        let name = &name[..name.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(name.len())];
+        if name.is_empty() || FLAT.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        depth = if close { depth.saturating_sub(1) } else { depth + 1 };
+        if depth > 400 {
+            return true;
+        }
+    }
+    false
 }
 
 /// The page's own content region when it marks one — a single `<main>`, else
@@ -360,13 +393,28 @@ fn page_title(html: &str) -> Option<String> {
     let start = lower.find("<title")?;
     let open_end = start + lower[start..].find('>')? + 1;
     let end = open_end + lower[open_end..].find("</title>")?;
-    let title = htmd::convert(&html[open_end..end]).ok()?.trim().to_string();
+    let title = convert_html(&html[open_end..end], &["script"])?.trim().to_string();
     (!title.is_empty()).then_some(title)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a thread with the stack a backend worker has.
+    #[test]
+    fn a_page_nested_very_deep_is_read_as_text() {
+        std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
+            for tag in ["div", "b", "blockquote", "table", "ul><li"] {
+                let md = html_to_markdown(&format!("{}hello", format!("<{tag}>").repeat(50_000)));
+                assert!(md.contains("hello"), "{tag}");
+            }
+            let deepest = format!("{}hello", "<div>".repeat(400));
+            assert_eq!(html_to_markdown(&deepest), "hello");
+        }).unwrap().join().unwrap();
+        // A long page of unclosed paragraphs isn't deep.
+        assert!(!nested_too_deep(&"<p>one<br><li>two".repeat(5_000)));
+    }
 
     #[test]
     fn converts_html_and_drops_chrome() {
