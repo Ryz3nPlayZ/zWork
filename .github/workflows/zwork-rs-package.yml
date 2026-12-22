@@ -12,7 +12,7 @@ on:
   pull_request:
     types: [labeled, synchronize]
   push:
-    branches: [gpui, gpui-windows-start] # gpui-windows-start: TEMPORARY
+    branches: [gpui]
     paths: ["zwork-rs/**", "zWork-Skills/**", ".github/workflows/zwork-rs-package.yml"]
 
 concurrency:
