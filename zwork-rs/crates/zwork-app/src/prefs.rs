@@ -6,11 +6,20 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::appearance::{Look, ThemeColors, DEFAULT_SCHEME};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Prefs {
     /// "system" | "light" | "dark"
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// A palette id from `appearance.rs`, or "custom" for `own_colors`.
+    #[serde(default = "default_scheme")]
+    pub scheme: String,
+    #[serde(default)]
+    pub own_colors: ThemeColors,
+    #[serde(default)]
+    pub look: Look,
     #[serde(default)]
     pub cloud_token: String,
     #[serde(default)]
@@ -63,6 +72,9 @@ fn default_true() -> bool {
 fn default_theme() -> String {
     "system".into()
 }
+fn default_scheme() -> String {
+    DEFAULT_SCHEME.into()
+}
 fn default_effort() -> String {
     "medium".into()
 }
@@ -74,6 +86,9 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             theme: default_theme(),
+            scheme: default_scheme(),
+            own_colors: ThemeColors::default(),
+            look: Look::default(),
             cloud_token: String::new(),
             cloud_user: None,
             local_mode: false,
@@ -148,6 +163,7 @@ impl Prefs {
         });
         let preset = prefs.security_preset.clone();
         prefs.set_preset(&preset);
+        prefs.look = std::mem::take(&mut prefs.look).sanitized();
         prefs
     }
 
@@ -188,6 +204,24 @@ pub fn prefs_path(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_look_survives_a_restart_and_older_files_get_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("zwork-prefs-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = prefs_path(&dir);
+        let preset = &crate::appearance::presets()[12];
+        let mut prefs = Prefs { scheme: "custom".into(), own_colors: preset.colors.clone(), ..Prefs::default() };
+        prefs.look = Look { message_font: "serif".into(), message_size: 18, ..preset.look.clone() };
+        prefs.save(&path);
+        let back = Prefs::load(&path);
+        assert_eq!((back.scheme, back.own_colors, back.look), (prefs.scheme, prefs.own_colors, prefs.look));
+
+        std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        let old = Prefs::load(&path);
+        assert_eq!((old.theme.as_str(), old.scheme.as_str(), old.look), ("dark", DEFAULT_SCHEME, Look::default()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_composer_says_what_will_really_happen() {

@@ -23,6 +23,7 @@ use crate::app::{Root, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
 use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSubagent, UiTool};
 use crate::slash::SlashKind;
 use crate::theme::Palette;
+use crate::ui::markdown_view::body_px;
 use crate::ui::artifact::{render_artifact_building, render_message_body, render_panel, InlineArtifactLayout};
 use crate::ui::selectable_text::SelectableRichText;
 use crate::ui::thinking_logo;
@@ -870,7 +871,6 @@ impl Root {
             .relative()
             .flex()
             .flex_col()
-            .bg(p.paper)
             // Top strip drags the window on the new-chat screen too (no chat
             // header there); interactive content is centered well below it.
             .child(
@@ -1317,8 +1317,8 @@ impl Root {
         );
         // With the panel open, the caption buttons float over the panel rather
         // than the chat column, so the chat header reclaims that right gutter.
-        let gutter_left = if panel_open { 14.0 } else if self.sidebar_open { 20.0 } else { 72.0 };
-        let gutter_right = if panel_open { 14.0 } else { 150.0 };
+        let gutter_left = if panel_open { 14.0 } else if self.sidebar_open { 20.0 } else if super::TRAFFIC_LIGHTS { 146.0 } else { 72.0 };
+        let gutter_right = if panel_open { 14.0 } else if super::TRAFFIC_LIGHTS { 20.0 } else { 150.0 };
         let _ = chat_key;
         div()
             .id("chat_header_drag")
@@ -1332,6 +1332,7 @@ impl Root {
             .pl(px(gutter_left))
             .pr(px(gutter_right))
             .bg(header_bg)
+            .rounded_t(px(13.)) // the pane's corners: GPUI doesn't clip children to them
             // The whole header strip is a Windows title-bar drag area: grab
             // any empty spot (around the title, cost, gutters) to move the
             // window. Interactive header controls are `.occlude()`d above so
@@ -1344,6 +1345,7 @@ impl Root {
                     .left(px(0.))
                     .right(px(0.))
                     .h(px(44.))
+                    .rounded_t(px(13.))
                     .bg(p.paper),
             )
             .child(
@@ -1459,7 +1461,12 @@ impl Root {
                 .children(self.group_reply_label(chat, idx))
                 .child(match self.render_room_message(chat, idx, &prefix, window, cx) {
                     Some(theirs) => theirs,
-                    None => self.render_message(chat_key, chat, idx, msg, streaming_here, is_last, inline_layout, window, cx),
+                    None => {
+                        let (font, size) = self.prefs.look.reply_style();
+                        crate::ui::markdown_view::with_reply_style(font, size, || {
+                            self.render_message(chat_key, chat, idx, msg, streaming_here, is_last, inline_layout, window, cx)
+                        })
+                    }
                 });
             let row = if let Some(split_idx) = fork_split_idx {
                 if idx <= split_idx {
@@ -1634,6 +1641,7 @@ impl Root {
             .px(px(24.))
             .pb(px(20.))
             .pt(px(40.))
+            .rounded_b(px(13.))
             .bg(bottom_bg)
             .child(bottom_col);
 
@@ -1644,7 +1652,6 @@ impl Root {
             .relative()
             .flex()
             .flex_col()
-            .bg(p.paper)
             .child(scroll)
             .child(header)
             .child(bottom);
@@ -2544,14 +2551,14 @@ impl Root {
                     .bg(p.overlay_selected)
                     .px(px(16.))
                     .py(px(10.))
-                    .text_size(px(15.))
-                    .line_height(px(24.))
+                    .text_size(px(body_px()))
+                    .line_height(px(body_px() * 1.6))
                     .text_color(p.ink)
                     .whitespace_normal();
                 // whitespace-pre-wrap equivalent: one row per source line so hard breaks and blank
                 // lines survive even though GPUI's div text only wraps at spaces.
                 for (li, line) in bubble_text.split('\n').enumerate() {
-                    bubble = bubble.child(div().min_h(px(24.)).child(SelectableRichText::new(
+                    bubble = bubble.child(div().min_h(px(body_px() * 1.6)).child(SelectableRichText::new(
                         ElementId::Name(format!("chat_sel_user_{prefix}_{li}").into()),
                         line.to_string(),
                     )));
@@ -5836,17 +5843,19 @@ pub(crate) fn render_streaming_text(text: &str, p: &Palette, prefix: &str) -> An
         lines.push("");
     }
     let last_idx = lines.len() - 1;
+    let line = body_px() * 26.0 / 15.0;
     let mut col = div()
         .flex()
         .flex_col()
         .w_full()
-        .text_size(px(15.))
-        .line_height(px(26.))
+        .font_family(crate::ui::markdown_view::reply_font())
+        .text_size(px(body_px()))
+        .line_height(px(line))
         .text_color(p.ink);
-    for (i, line) in lines.iter().enumerate() {
+    for (i, text) in lines.iter().enumerate() {
         if i == last_idx {
-            let mut row = div().flex().flex_row().items_start().w_full().min_h(px(26.));
-            if !line.is_empty() {
+            let mut row = div().flex().flex_row().items_start().w_full().min_h(px(line));
+            if !text.is_empty() {
                 row = row.child(
                     div()
                         .flex_none()
@@ -5854,7 +5863,7 @@ pub(crate) fn render_streaming_text(text: &str, p: &Palette, prefix: &str) -> An
                         .whitespace_normal()
                         .child(SelectableRichText::new(
                             ElementId::Name(format!("chat_sel_stream_{prefix}_{i}").into()),
-                            line.to_string(),
+                            text.to_string(),
                         )),
                 );
             }
@@ -5877,11 +5886,11 @@ pub(crate) fn render_streaming_text(text: &str, p: &Palette, prefix: &str) -> An
             col = col.child(
                 div()
                     .w_full()
-                    .min_h(px(26.))
+                    .min_h(px(line))
                     .whitespace_normal()
                     .child(SelectableRichText::new(
                         ElementId::Name(format!("chat_sel_stream_{prefix}_{i}").into()),
-                        line.to_string(),
+                        text.to_string(),
                     )),
             );
         }

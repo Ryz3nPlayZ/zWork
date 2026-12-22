@@ -6,6 +6,7 @@ shipped zWork, and stops cleanly.
 For CI machines and other throwaway computers: it uses the real data folder
 of the test build and ends its processes. Logs and a screenshot go to smoke/.
 """
+import json
 import os
 import shutil
 import socket
@@ -119,6 +120,10 @@ if not MAC:
     print(run("taskkill", "/F", "/IM", "zwork-backend.exe"))
     check("the shipped app's cleanup leaves it alone", pids(BACKEND) == first)
 screenshot("open")
+# Next time, go past sign-in so there is a picture of the main window too.
+prefs = DATA / "prefs.json"
+saved = json.loads(prefs.read_text("utf-8")) if prefs.exists() else {}
+prefs.write_text(json.dumps(saved | {"local_mode": True, "onboarding_done": True}), "utf-8")
 
 for p in pids(NAME):
     force(p)
@@ -129,6 +134,7 @@ wait_until("after a force quit it opens with a new backend",
            lambda: len(pids(BACKEND)) == 1 and pids(BACKEND) != first and listening(PORT), 30)
 time.sleep(5)
 check("and stays open", len(pids(NAME)) == 1)
+screenshot("main")
 
 quit_app()
 wait_until("quitting closes the app", lambda: not pids(NAME), 15)

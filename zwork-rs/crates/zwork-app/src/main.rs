@@ -4,6 +4,7 @@ pub mod dictation;
 mod api;
 mod attach;
 mod app;
+mod appearance;
 pub mod artifacts;
 mod assets;
 mod backend;
@@ -22,6 +23,7 @@ mod slash;
 mod theme;
 mod ui;
 mod ui_blocks;
+mod wallpaper;
 mod window_lock;
 
 use std::borrow::Cow;
@@ -66,7 +68,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some(backend::APP_NAME.into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(12.))),
+                    traffic_light_position: Some(point(px(20.), px(25.))),
                 }),
                 ..Default::default()
             };

@@ -23,10 +23,29 @@ use crate::ui::selectable_text::SelectableRichText;
 use crate::ui::ui_blocks_view::{render_chart, render_ui_parts};
 use crate::ui::widgets;
 
-pub const BODY_PX: f32 = 15.0;
-pub const BODY_LINE_PX: f32 = 25.5;
+/// Size of reply text: 15 unless a chat is drawn in the person's own size.
+pub fn body_px() -> f32 {
+    REPLY_STYLE.get().1
+}
+
+fn body_line_px() -> f32 {
+    body_px() * 1.7
+}
+
+pub fn reply_font() -> &'static str {
+    REPLY_STYLE.get().0
+}
+
+/// Runs `f` with replies set in this font and size (Settings, Appearance).
+pub fn with_reply_style<R>(font: &'static str, size: f32, f: impl FnOnce() -> R) -> R {
+    let prev = REPLY_STYLE.replace((font, size));
+    let out = f();
+    REPLY_STYLE.set(prev);
+    out
+}
 
 thread_local! {
+    static REPLY_STYLE: std::cell::Cell<(&'static str, f32)> = const { std::cell::Cell::new(("Inter", 15.0)) };
     /// Parsed-block cache: streaming re-renders the whole thread on every token, so
     /// settled replies must not re-parse their markdown each frame.
     static MD_CACHE: RefCell<HashMap<String, Vec<MdBlock>>> = RefCell::new(HashMap::new());
@@ -183,8 +202,8 @@ fn render_block(
                     &inline,
                     p,
                     p.ink,
-                    BODY_PX,
-                    BODY_LINE_PX,
+                    body_px(),
+                    body_line_px(),
                     None,
                     false,
                 ))
@@ -211,8 +230,8 @@ fn render_block(
                     &inline,
                     p,
                     p.ink_muted,
-                    BODY_PX,
-                    BODY_LINE_PX,
+                    body_px(),
+                    body_line_px(),
                     None,
                     true,
                 ))
@@ -429,8 +448,8 @@ fn list_marker(ordered: bool, number: usize, item: &ListItem, p: &Palette) -> An
         .w(px(18.))
         .flex()
         .justify_end()
-        .text_size(px(if ordered { BODY_PX } else { 14.0 }))
-        .line_height(px(BODY_LINE_PX))
+        .text_size(px(if ordered { body_px() } else { 14.0 }))
+        .line_height(px(body_line_px()))
         .text_color(p.ink_faint)
         .child(marker)
         .into_any_element()
@@ -459,8 +478,8 @@ fn render_list(
                 &item.inline,
                 p,
                 p.ink,
-                BODY_PX,
-                BODY_LINE_PX,
+                body_px(),
+                body_line_px(),
                 None,
                 false,
             ));
@@ -680,7 +699,7 @@ fn inline_runs(inline: &Inline, p: &Palette, color: Hsla, weight: FontWeight, ba
         let is_link = st.is_some_and(|s| s.link);
         let strike = st.is_some_and(|s| s.strike);
         let is_mention = mention && !is_code && !is_link;
-        let mut f: Font = if is_code { font("Consolas") } else { font("Inter") };
+        let mut f: Font = if is_code { font("Consolas") } else { font(reply_font()) };
         f.weight = if is_mention || bold {
             FontWeight::SEMIBOLD
         } else if is_code {

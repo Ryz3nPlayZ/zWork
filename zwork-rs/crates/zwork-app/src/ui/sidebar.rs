@@ -468,7 +468,7 @@ impl Root {
             .items_center()
             .px(px(8.))
             .pb(px(4.))
-            .pt(px(8.))
+            .pt(px(if super::TRAFFIC_LIGHTS { 56. } else { 8. }))
             .child(
                 div()
                     .id("sidebar_brand")
