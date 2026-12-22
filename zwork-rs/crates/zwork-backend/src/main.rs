@@ -238,6 +238,7 @@ async fn run() {
                 .delete(server::delete_chat),
         )
         .route("/api/chats/:chat_id/group/send", post(server::group_send))
+        .route("/api/chats/:chat_id/group/stop", post(server::stop_group))
         .route("/api/chats/:chat_id/members", post(server::add_group_member))
         .route("/api/chats/:chat_id/members/:crew_id", delete(server::remove_group_member))
         .route("/api/chats/:chat_id/messages/:message_id", patch(server::patch_message))
