@@ -25,6 +25,12 @@ pub enum ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// For calls to our own backend on this computer. Never through a proxy, which
+/// would be handed the run's token and every chat in plain text.
+pub fn local_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().no_proxy()
+}
+
 /// Client for the local sidecar on 127.0.0.1:8787.
 #[derive(Clone)]
 pub struct Api {
@@ -36,7 +42,7 @@ pub struct Api {
 
 impl Api {
     pub fn new(base: impl Into<String>, token: impl Into<String>) -> Self {
-        let client = reqwest::Client::builder()
+        let client = local_client()
             .connect_timeout(Duration::from_secs(8))
             .build()
             .expect("reqwest client");
@@ -651,5 +657,43 @@ impl CloudApi {
     pub async fn redeem(&self, code: &str, token: Option<&str>) -> ApiResult<Value> {
         let path = if code.starts_with("team-") { "/api/team/redeem" } else { "/api/dev/redeem-coupon" };
         self.call(reqwest::Method::POST, path, token, Some(json!({ "code": code }))).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Answers every request with `{"from":"<name>"}`.
+    async fn server(name: &'static str) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let body = format!("{{\"from\":\"{name}\"}}");
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn calls_to_our_backend_skip_the_proxy() {
+        let (backend, proxy) = (server("backend").await, server("proxy").await);
+        let names = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "NO_PROXY", "no_proxy"];
+        let before = names.map(std::env::var_os);
+        names[..3].iter().for_each(|n| std::env::set_var(n, &proxy));
+        names[3..].iter().for_each(|n| std::env::remove_var(n));
+        let api = Api::new(backend.clone(), "token");
+        let plain = reqwest::Client::new();
+        for (n, v) in names.iter().zip(before) {
+            v.map_or_else(|| std::env::remove_var(n), |v| std::env::set_var(n, v));
+        }
+        let through = plain.get(format!("{backend}/api/health")).send().await.unwrap().text().await.unwrap();
+        assert!(through.contains("proxy"), "the test's proxy settings had no effect");
+        assert_eq!(api.get("/api/health").await.unwrap()["from"], "backend");
     }
 }

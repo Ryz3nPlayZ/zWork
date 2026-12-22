@@ -11,7 +11,7 @@ use gpui_kit::*;
 use serde_json::{json, Value};
 
 use crate::app::{Root, SettingsTab, View};
-use crate::cloud_auth::open_url;
+use crate::open::open_url;
 use crate::model::s;
 use crate::theme::Palette;
 use crate::ui::views::{

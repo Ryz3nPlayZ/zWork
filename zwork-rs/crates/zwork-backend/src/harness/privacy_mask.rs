@@ -551,6 +551,28 @@ impl Mask {
     }
 }
 
+/// Puts real values back into one plain stream of text that arrives in pieces
+/// (the Claude Code and Codex programs in `direct.rs`).
+pub struct Unmasker {
+    mask: Mask,
+    held: std::collections::HashMap<usize, String>,
+}
+
+impl Unmasker {
+    pub fn new(mask: Mask) -> Self {
+        Unmasker { mask, held: Default::default() }
+    }
+
+    pub fn push(&mut self, text: &str) -> String {
+        self.mask.release(&mut self.held, 0, text, false)
+    }
+
+    /// Whatever was held back when the text ended.
+    pub fn finish(&mut self) -> String {
+        self.mask.unmask_text(&self.held.remove(&0).unwrap_or_default())
+    }
+}
+
 /// Where a trailing, possibly unfinished placeholder starts (`s.len()` if none).
 fn open_placeholder_start(s: &str) -> usize {
     let Some(at) = s.rfind('[') else { return s.len() };

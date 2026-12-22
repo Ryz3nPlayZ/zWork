@@ -59,6 +59,36 @@ impl ArtifactWebviews {
     pub fn close_all(&self) {}
 }
 
+/// Whether a preview may go to `to`: only the page zWork wrote for it, a file on
+/// this computer with that exact name. A page that could leave would carry what
+/// it knows along in the address.
+#[cfg(any(target_os = "windows", test))]
+fn stays_on_page(page: &str, to: &str) -> bool {
+    let file = |u: &str| {
+        let u = reqwest::Url::parse(u).ok()?;
+        (u.scheme() == "file" && u.host_str().unwrap_or("").is_empty()).then(|| u.path().rsplit('/').next().unwrap_or("").to_string())
+    };
+    file(page).is_some_and(|name| !name.is_empty() && file(to).as_ref() == Some(&name))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_preview_cannot_leave_its_page() {
+        let page = "file:///C:/Users/Zoë/AppData/Local/zWork/artifact-previews/live_00ab.html";
+        let ok = |to| super::stays_on_page(page, to);
+        assert!(ok(page));
+        assert!(ok("file:///C:/Users/Zo%C3%AB/AppData/Local/zWork/artifact-previews/live_00ab.html?v=400#top"));
+        for bad in [
+            "https://evil.example/?d=secret", "http://127.0.0.1:8787/api/chats", "https://evil.example/live_00ab.html",
+            "file://evil.example/share/live_00ab.html", "file:///C:/Users/me/taxes.html", "about:blank", "javascript:1", "ms-settings:", "",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        assert!(!super::stays_on_page("", ""));
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::cell::RefCell;
@@ -69,7 +99,8 @@ mod imp {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{
         CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-        WebMessageReceivedEventHandler,
+        DownloadStartingEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+        PermissionRequestedEventHandler, WebMessageReceivedEventHandler,
     };
     use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -192,7 +223,8 @@ mod imp {
         webview: ICoreWebView2,
         /// The WebView2 child HWND under the GPUI window, used for region clipping.
         hwnd: Option<isize>,
-        url: String,
+        /// The page on show, also read by the guard that keeps it there.
+        url: Rc<RefCell<String>>,
         bounds: Option<(i32, i32, i32, i32)>,
         /// Last applied region: ((left, top, right, bottom) in child coords, radius).
         region: Option<((i32, i32, i32, i32), i32)>,
@@ -477,6 +509,9 @@ mod imp {
                             }
                             let initial_dark = st.requests.get(&key).map(|r| r.dark).unwrap_or(true);
                             let configured = configure_controller(&controller, initial_dark);
+                            let page = Rc::new(RefCell::new(String::new()));
+                            // A preview that can't be kept in place isn't shown at all.
+                            let configured = configured.and_then(|w| keep_in_place(&w, page.clone()).map(|()| w));
                             match configured {
                                 Ok(webview) => {
                                     // Theme bridge + content-fit measuring script + message bridge.
@@ -512,17 +547,6 @@ mod imp {
                                                     if changed {
                                                         let _ = tx_msg.try_send(AppEvent::ArtifactsChanged);
                                                     }
-                                                } else if text.contains("\"mote_visi_log\"") {
-                                                    // Temporary diagnostics from the mote face page.
-                                                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                                                        .create(true)
-                                                        .append(true)
-                                                        .open(std::env::temp_dir().join("zwork-mote-visi.log"))
-                                                    {
-                                                        use std::io::Write;
-                                                        let _ = writeln!(f, "{text}");
-                                                    }
-                                                    let _ = tx_msg.try_send(AppEvent::ArtifactsChanged);
                                                 } else if text.contains("\"mote_visi_ready\"") {
                                                     // The mote face page mounted and is listening for
                                                     // state messages: repaint so the app can send it.
@@ -538,7 +562,7 @@ mod imp {
                                         controller,
                                         webview,
                                         hwnd,
-                                        url: String::new(),
+                                        url: page,
                                         bounds: None,
                                         region: None,
                                         bg: None,
@@ -612,6 +636,35 @@ mod imp {
         Ok(webview)
     }
 
+    /// A preview never leaves its page, opens a window, saves a file or uses the camera.
+    fn keep_in_place(webview: &ICoreWebView2, page: Rc<RefCell<String>>) -> windows::core::Result<()> {
+        let mut token = 0;
+        let stay = NavigationStartingEventHandler::create(Box::new(move |_w, args| {
+            if let Some(args) = args {
+                let mut raw = PWSTR::null();
+                unsafe { args.Uri(&mut raw)? };
+                let to = CoTaskMemPWSTR::from(raw).to_string();
+                if !super::stays_on_page(&page.borrow(), &to) {
+                    unsafe { args.SetCancel(true)? };
+                }
+            }
+            Ok(())
+        }));
+        unsafe { webview.add_NavigationStarting(&stay, &mut token)? };
+        let no_window = NewWindowRequestedEventHandler::create(Box::new(|_w, args| {
+            args.map_or(Ok(()), |a| unsafe { a.SetHandled(true) })
+        }));
+        unsafe { webview.add_NewWindowRequested(&no_window, &mut token)? };
+        let deny = PermissionRequestedEventHandler::create(Box::new(|_w, args| {
+            args.map_or(Ok(()), |a| unsafe { a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY) })
+        }));
+        unsafe { webview.add_PermissionRequested(&deny, &mut token)? };
+        let no_download = DownloadStartingEventHandler::create(Box::new(|_w, args| {
+            args.map_or(Ok(()), |a| unsafe { a.SetCancel(true) })
+        }));
+        unsafe { webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&no_download, &mut token) }
+    }
+
     fn apply_request(slot: &mut Slot, req: &WvRequest) {
         let visible_area = req.allow && req.clip.2 > req.clip.0 && req.clip.3 > req.clip.1;
         if !visible_area {
@@ -621,9 +674,9 @@ mod imp {
             }
             return;
         }
-        if slot.url != req.url {
+        if *slot.url.borrow() != req.url {
+            *slot.url.borrow_mut() = req.url.clone();
             let _ = unsafe { slot.webview.Navigate(&HSTRING::from(req.url.as_str())) };
-            slot.url = req.url.clone();
         }
         let b = req.bounds;
         if slot.bounds != Some(b) {
