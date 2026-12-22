@@ -79,6 +79,46 @@ struct State {
     /// The group chat being polled: its latest answer, and whether a request is out.
     polled: Option<(String, Value)>,
     asking: bool,
+    /// Sends the backend hasn't saved yet. Until then its copy of the chat lacks the message and looks quiet.
+    sending: u32,
+    /// Goes up when requests already out have become stale; their answers are dropped.
+    round: u64,
+}
+
+impl State {
+    /// Forget the latest answer and any request still out.
+    fn drop_stale(&mut self) {
+        self.polled = None;
+        self.asking = false;
+        self.round += 1;
+    }
+
+    fn send_started(&mut self) {
+        self.sending += 1;
+        self.drop_stale();
+    }
+
+    fn send_done(&mut self) {
+        self.sending = self.sending.saturating_sub(1);
+        self.drop_stale();
+    }
+
+    /// Start a refresh: its round, or `None` while a send or another refresh is out.
+    fn ask(&mut self) -> Option<u64> {
+        if self.sending > 0 || self.asking {
+            return None;
+        }
+        self.asking = true;
+        Some(self.round)
+    }
+
+    fn answered(&mut self, round: u64, key: String, chat: Option<Value>) {
+        if round != self.round {
+            return;
+        }
+        self.asking = false;
+        self.polled = chat.map(|v| (key, v));
+    }
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
@@ -126,11 +166,13 @@ impl Root {
         self.scroll.scroll_to_bottom();
         let (api, tx, model) = (self.api.clone(), self.tx.clone(), self.model.clone());
         let path = format!("/api/chats/{sid}/group/send");
+        with(State::send_started);
         runtime().spawn(async move {
             let err = match api.post(&path, json!({ "message": text, "model": model })).await {
                 Ok(v) => answer_error(&v),
                 Err(e) => Some(api_error_text(&e)),
             };
+            with(State::send_done);
             if let Some(e) = err {
                 let _ = tx.send(AppEvent::Toast(e)).await;
                 let _ = tx.send(AppEvent::ComposerRestore(text)).await;
@@ -146,10 +188,7 @@ impl Root {
             return;
         }
         let Some(sid) = self.server_key(&key) else { return };
-        with(|s| {
-            s.polled = None;
-            s.asking = false;
-        });
+        with(State::drop_stale);
         let watched = key.clone();
         let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
             let mut tick = 0u32;
@@ -172,6 +211,11 @@ impl Root {
             return false;
         }
         if let Some(v) = with(|s| s.polled.take().filter(|(k, _)| k == key).map(|(_, v)| v)) {
+            // The chat is gone (deleted elsewhere): keep what's on screen.
+            if answer_error(&v).is_some() {
+                self.group_poll = None;
+                return false;
+            }
             let busy = group_busy(&v);
             let before = self.chats.get(key).map_or(0, |c| c.messages.len());
             let mut ui = crate::model::UiChat::from_json(&v);
@@ -186,16 +230,11 @@ impl Root {
                 return false;
             }
         }
-        if tick.is_multiple_of(POLL_TICKS) && !with(|s| std::mem::replace(&mut s.asking, true)) {
+        if let Some(round) = tick.is_multiple_of(POLL_TICKS).then(|| with(State::ask)).flatten() {
             let (api, key, sid) = (self.api.clone(), key.to_string(), sid.to_string());
             runtime().spawn(async move {
-                let r = api.get_chat(&sid).await.ok();
-                with(|s| {
-                    s.asking = false;
-                    if let Some(v) = r {
-                        s.polled = Some((key, v));
-                    }
-                });
+                let chat = api.get_chat(&sid).await.ok();
+                with(|s| s.answered(round, key, chat));
             });
         }
         true
@@ -444,15 +483,17 @@ impl Root {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(v) = done_rx.recv().await {
-                let _ = this.update_in(cx, |root, window, cx| {
+            let started = done_rx.recv().await;
+            let _ = this.update_in(cx, |root, window, cx| {
+                if let Ok(v) = started {
                     with(|s| s.picking = None);
                     let id = s(&v, "id");
                     root.chats.insert(id.clone(), crate::model::UiChat::from_json(&v));
                     root.spawn_refresh_chats();
                     root.open_chat(&id, window, cx);
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
         cx.notify();
@@ -461,7 +502,7 @@ impl Root {
     pub(crate) fn render_crew(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let (editing, saving, error, picking, starting) =
-            STATE.lock().map_or((None, false, None, None, false), |s| (s.editing.clone(), s.saving, s.error.clone(), s.picking.clone(), s.starting));
+            with(|s| (s.editing.clone(), s.saving, s.error.clone(), s.picking.clone(), s.starting));
         let crew = &self.crew_members;
         let busy_form = editing.is_some() || picking.is_some();
         let actions = (!busy_form).then(|| {
@@ -664,6 +705,24 @@ mod tests {
         assert!(group_busy(&json!({"running": true})));
         assert!(!group_busy(&json!({"group_busy": false, "replying": []})));
         assert!(!group_busy(&json!({})));
+    }
+
+    #[test]
+    fn a_refresh_from_before_a_send_is_dropped() {
+        let quiet = || Some(json!({"group_busy": false}));
+        let mut st = State::default();
+        let old = st.ask().expect("idle, so it asks");
+        assert_eq!(st.ask(), None);
+        st.send_started();
+        assert_eq!(st.ask(), None);
+        st.answered(old, "c".into(), quiet());
+        assert!(st.polled.is_none());
+        st.send_done();
+        let new = st.ask().expect("saved, so it asks again");
+        st.answered(old, "c".into(), quiet());
+        assert!(st.polled.is_none() && st.asking);
+        st.answered(new, "c".into(), quiet());
+        assert!(st.polled.is_some() && !st.asking);
     }
 
     #[test]
