@@ -6,11 +6,20 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::appearance::{Look, ThemeColors, DEFAULT_SCHEME};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Prefs {
     /// "system" | "light" | "dark"
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// A palette id from `appearance.rs`, or "custom" for `own_colors`.
+    #[serde(default = "default_scheme")]
+    pub scheme: String,
+    #[serde(default)]
+    pub own_colors: ThemeColors,
+    #[serde(default)]
+    pub look: Look,
     #[serde(default)]
     pub cloud_token: String,
     #[serde(default)]
@@ -58,6 +67,9 @@ fn default_true() -> bool {
 fn default_theme() -> String {
     "system".into()
 }
+fn default_scheme() -> String {
+    DEFAULT_SCHEME.into()
+}
 fn default_effort() -> String {
     "medium".into()
 }
@@ -69,6 +81,9 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             theme: default_theme(),
+            scheme: default_scheme(),
+            own_colors: ThemeColors::default(),
+            look: Look::default(),
             cloud_token: String::new(),
             cloud_user: None,
             local_mode: false,
@@ -94,6 +109,7 @@ impl Prefs {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
+            .map(|p: Prefs| Prefs { look: p.look.clone().sanitized(), ..p })
             .unwrap_or_default()
     }
 

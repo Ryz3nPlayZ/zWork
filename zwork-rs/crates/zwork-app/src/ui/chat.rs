@@ -854,7 +854,6 @@ impl Root {
             .relative()
             .flex()
             .flex_col()
-            .bg(p.paper)
             // Top strip drags the window on the new-chat screen too (no chat
             // header there); interactive content is centered well below it.
             .child(
@@ -1621,7 +1620,6 @@ impl Root {
             .relative()
             .flex()
             .flex_col()
-            .bg(p.paper)
             .child(scroll)
             .child(header)
             .child(bottom);

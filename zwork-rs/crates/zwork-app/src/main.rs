@@ -4,6 +4,7 @@ pub mod dictation;
 mod api;
 mod attach;
 mod app;
+mod appearance;
 pub mod artifacts;
 mod assets;
 mod backend;
@@ -21,6 +22,7 @@ mod slash;
 mod theme;
 mod ui;
 mod ui_blocks;
+mod wallpaper;
 mod window_lock;
 
 use std::borrow::Cow;

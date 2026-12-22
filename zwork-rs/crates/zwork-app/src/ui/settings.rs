@@ -19,6 +19,7 @@ use crate::ui::views::{
 };
 use crate::ui::widgets::{self, BtnKind};
 
+pub(crate) mod appearance;
 mod computer;
 mod connectors;
 mod extras;
@@ -101,7 +102,7 @@ fn settings_rail_bg(p: &Palette) -> Rgba {
     if p.is_dark {
         lerp_color(p.paper, p.paper_raised, 0.55)
     } else {
-        rgba(0xfaf9f5ff)
+        lerp_color(p.paper, rgba(0xffffffff), 0.62)
     }
 }
 
@@ -159,46 +160,6 @@ fn hex_of(c: Rgba) -> String {
         (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
         (c.b.clamp(0.0, 1.0) * 255.0).round() as u8
     )
-}
-
-fn swatch(p: &Palette, label: &str, color: Rgba) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .w(px(58.))
-        .items_center()
-        .gap(px(3.))
-        .child(
-            div()
-                .size(px(58.))
-                .h(px(34.))
-                .rounded(px(9.))
-                .bg(color)
-                .border_1()
-                .border_color(p.line),
-        )
-        .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink_soft).child(label.to_string()))
-        .child(div().font_family("Consolas").text_size(px(9.5)).text_color(p.ink_faint).child(hex_of(color)))
-        .into_any_element()
-}
-
-fn palette_group(p: &Palette, title: &str, items: &[(&str, Rgba)]) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .w_full()
-        .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(p.ink_faint).child(title.to_string()))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(10.))
-                .children(items.iter().map(|(label, color)| swatch(p, label, *color))),
-        )
-        .into_any_element()
 }
 
 fn kbd(p: &Palette, key: &str) -> AnyElement {
@@ -284,32 +245,6 @@ fn form_field(p: &Palette, label: &str, hint: Option<&str>, input: &Entity<Input
 
 fn divider(p: &Palette) -> AnyElement {
     div().w_full().h(px(1.)).bg(p.line_soft).into_any_element()
-}
-
-/// Mini theme preview used by the Appearance tiles: a tiny page with an
-/// accent dot, a title bar and three text lines.
-fn theme_preview(surface: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w(px(0.))
-        .h_full()
-        .gap(px(5.))
-        .p(px(8.))
-        .bg(surface.paper)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(5.))
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(surface.chart_2))
-                .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(surface.ink_muted)),
-        )
-        .child(div().w(px(56.)).max_w(relative(0.86)).h(px(5.)).rounded_full().bg(surface.ink_soft))
-        .child(div().w(px(40.)).max_w(relative(0.64)).h(px(5.)).rounded_full().bg(surface.line_strong))
-        .child(div().w(px(48.)).max_w(relative(0.74)).h(px(5.)).rounded_full().bg(surface.line))
 }
 
 /// Round a chart's peak up to a clean axis top (1, 2, 2.5 or 5 × 10ⁿ).
@@ -667,7 +602,7 @@ impl Root {
         })
     }
 
-    pub(crate) fn render_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let rail_bg = settings_rail_bg(&p);
         let groups: [(&str, &[(SettingsTab, &str, IconName)]); 6] = [
@@ -795,7 +730,7 @@ impl Root {
             SettingsTab::Profile => self.settings_profile(window, cx),
             SettingsTab::Account => self.settings_account(cx),
             SettingsTab::General => self.settings_general(cx),
-            SettingsTab::Appearance => self.settings_appearance(cx),
+            SettingsTab::Appearance => self.settings_appearance(window, cx),
             SettingsTab::Models => self.settings_models(window, cx),
             SettingsTab::Usage => self.settings_usage(cx),
             SettingsTab::Computer => self.settings_computer(cx),
@@ -908,7 +843,6 @@ impl Root {
             .size_full()
             .flex()
             .flex_col()
-            .bg(p.paper)
             .child(header)
             .child(
                 div()
@@ -1366,191 +1300,6 @@ impl Root {
             .child(panel_header(&p, "General", "How zWork thinks, chats and acts by default."))
             .child(group(&p, "Replies", None, replies_card))
             .child(group(&p, "Model", None, model_card))
-            .into_any_element()
-    }
-
-    // -----------------------------------------------------------------------
-    // Appearance
-    // -----------------------------------------------------------------------
-
-    fn theme_tile(&self, label: &'static str, value: &'static str, mode: u8, cx: &mut Context<Root>) -> AnyElement {
-        let p = self.palette;
-        let selected = self.prefs.theme == value;
-        let base = p.paper;
-        let hover = p.paper.blend(p.overlay_hover);
-        hover_bg(format!("theme_tile_{value}"), base, hover, cx, move |el, cx| {
-            let light = Palette::light();
-            let dark = Palette::dark();
-            // ThemeTiles preview: 100×62 mini page with an accent dot and text lines.
-            let mut frame = div()
-                .flex()
-                .flex_row()
-                .flex_none()
-                .w(px(100.))
-                .h(px(62.))
-                .rounded(px(8.))
-                .overflow_hidden()
-                .border_1()
-                .border_color(p.line);
-            if mode == 0 {
-                frame = frame.child(theme_preview(&light));
-            } else if mode == 1 {
-                frame = frame.child(theme_preview(&dark));
-            } else {
-                frame = frame.child(theme_preview(&light)).child(theme_preview(&dark));
-            }
-            el.flex()
-                .flex_col()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .p(px(6.))
-                .rounded(px(12.))
-                .border_2()
-                .border_color(if selected { p.ink } else { alpha(p.line, 0.0) })
-                .cursor_pointer()
-                .active(move |s| s.opacity(0.92))
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    this.set_theme(value, cx);
-                }))
-                .child(frame)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                .text_color(if selected { p.ink } else { p.ink_soft })
-                                .child(label),
-                        )
-                        .when(selected, |d| d.child(widgets::icon(IconName::Check, p.ink, 13.))),
-                )
-        })
-    }
-
-    fn settings_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette;
-        let tiles = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_start()
-            .gap(px(8.))
-            .w_full()
-            .child(self.theme_tile("System", "system", 2, cx))
-            .child(self.theme_tile("Light", "light", 0, cx))
-            .child(self.theme_tile("Dark", "dark", 1, cx));
-
-        let light = Palette::light();
-        let dark = Palette::dark();
-        let active = if p.is_dark { dark } else { light };
-        let swatches = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .w_full()
-            .child(palette_group(
-                &p,
-                "Surfaces",
-                &[
-                    ("paper", p.paper),
-                    ("paper-soft", p.paper_soft),
-                    ("raised", p.paper_raised),
-                    ("sunken", p.paper_sunken),
-                    ("sidebar", p.paper_sidebar),
-                ],
-            ))
-            .child(palette_group(
-                &p,
-                "Text",
-                &[
-                    ("ink", p.ink),
-                    ("ink-soft", p.ink_soft),
-                    ("ink-muted", p.ink_muted),
-                    ("ink-faint", p.ink_faint),
-                ],
-            ))
-            .child(palette_group(
-                &p,
-                "Lines",
-                &[("line", p.line), ("line-soft", p.line_soft), ("line-strong", p.line_strong)],
-            ))
-            .child(palette_group(
-                &p,
-                "Accent & status",
-                &[
-                    ("accent", p.accent),
-                    ("success", p.success),
-                    ("warning", p.warning),
-                    ("error", p.error),
-                    ("info", p.info),
-                ],
-            ))
-            .child(palette_group(
-                &p,
-                "Chart series",
-                &[
-                    ("chart-1", p.chart_1),
-                    ("chart-2", p.chart_2),
-                    ("chart-3", p.chart_3),
-                    ("chart-4", p.chart_4),
-                    ("chart-5", p.chart_5),
-                ],
-            ));
-
-        let theme_card = settings_card(&p)
-            .py(px(14.))
-            .gap(px(10.))
-            .child(tiles)
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.ink_muted)
-                    .child("Click a tile to switch instantly. Your choice is saved on this computer."),
-            );
-        let palette_card = settings_card(&p)
-            .py(px(14.))
-            .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(badge(&p, if active.is_dark { "Parchment · Dark" } else { "Parchment · Light" }, Tone::Neutral))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.ink_muted)
-                            .child("Every color in zWork comes from this set of tokens."),
-                    ),
-            )
-            .child(swatches)
-            .child(divider(&p))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(px(18.))
-                    .text_color(p.ink_muted)
-                    .child("Light and dark share the same chart series order: blue, terracotta, teal, ochre, violet."),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(28.))
-            .w_full()
-            .child(panel_header(
-                &p,
-                "Appearance",
-                "Pick a color mode. Parchment is the default palette, in light and dark.",
-            ))
-            .child(group(&p, "Theme", Some("System follows your computer's light or dark setting."), theme_card))
-            .child(group(&p, "Current palette", None, palette_card))
             .into_any_element()
     }
 

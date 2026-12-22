@@ -339,7 +339,7 @@ class Stage:
             "custom_models": [{"id": "test", "name": "Test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
         (data / "prefs.json").write_text(json.dumps({
             "theme": "dark" if self.args.dark else "light", "local_mode": True, "onboarding_done": True,
-            "model": "test", "show_finance": True}))
+            "model": "test", "show_finance": True, **json.loads(self.args.prefs)}))
         dead = "http://127.0.0.1:9"
         env = {**os.environ, "HOME": str(self.tmp), "ZWORK_HOME": str(home), "ZWORK_APP_HOME": str(data), "ZWORK_HOST": "127.0.0.1",
                "ZWORK_SIDECAR_TOKEN": TOKEN, "ZWORK_DISABLE_MODELS_FETCH": "1", "ZWORK_NO_RUNTIME": "1", "ZWORK_ERROR_REPORTS": "0",
@@ -529,6 +529,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--size", default="1180x760", help="window size; the app allows 860x560 and up")
     ap.add_argument("--dark", action="store_true")
+    ap.add_argument("--prefs", default="{}", help='more prefs.json fields as JSON, such as \'{"scheme": "nord"}\' for a palette')
     ap.add_argument("--only", default="", help="comma-separated: " + ", ".join(SCREENS))
     ap.add_argument("--bin", help="folder with zwork and rwork-backend (default target/debug)")
     ap.add_argument("--serve", action="store_true", help="start the app and wait for Ctrl+C")

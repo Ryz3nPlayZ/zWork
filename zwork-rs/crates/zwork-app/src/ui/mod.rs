@@ -282,6 +282,8 @@ impl Root {
     }
 
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // First: it also settles the palette for text over a wallpaper.
+        let wallpaper = self.wallpaper_layer(window, cx);
         let p = self.palette;
         let offline = self.offline;
         let sidebar_open = self.sidebar_open;
@@ -301,6 +303,11 @@ impl Root {
         let (controls_left, controls_top) = if TRAFFIC_LIGHTS { (80.0, 18.0) } else { (12.0 + 170.0 * t, 14.0) };
 
         let mut layer = div().size_full().relative();
+        let mut pane_bg = p.paper;
+        if let Some((picture, tint)) = wallpaper {
+            layer = layer.child(picture);
+            pane_bg = tint;
+        }
 
         // Bottom-most full-window drag surface (behind the sidebar and the
         // pane). The pane occludes it, and the sidebar's controls occlude it,
@@ -457,12 +464,12 @@ impl Root {
             .left(px(pane_left))
             .flex()
             .flex_col()
-            .bg(p.paper)
+            .bg(pane_bg)
             .rounded(px(if maximized { 0.0 } else { 14.0 }))
             .overflow_hidden()
             .border_1()
             .border_color(p.overlay_hairline)
-            .shadow_lg()
+            .map(|d| if self.prefs.look.surface == "3d" { d.shadow(crate::wallpaper::depth(&p)) } else { d.shadow_lg() })
             // Clicking anywhere in the pane (outside an open composer popover,
             // whose wrapper stops propagation) dismisses open popovers.
             .on_mouse_down(
@@ -802,7 +809,7 @@ impl Root {
             .into_any_element()
     }
 
-    fn render_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.view {
             View::Chat => self.render_chat(window, cx),
             View::Today => self.render_today(window, cx),

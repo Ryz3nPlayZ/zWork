@@ -611,6 +611,8 @@ pub struct Root {
     /// Full-screen profile picture crop editor state (set after choosing an image).
     pub avatar_crop: Option<AvatarCropState>,
     pub avatar_zoom_slider: Entity<SliderState>,
+    pub wallpaper: crate::wallpaper::State,
+    pub own_color_pickers: Option<crate::ui::settings::appearance::Pickers>,
 
     pub toast: Option<(String, Instant)>,
 }
@@ -999,6 +1001,8 @@ impl Root {
             cloud_sync_error: None,
             avatar_crop: None,
             avatar_zoom_slider,
+            wallpaper: Default::default(),
+            own_color_pickers: None,
             toast: None,
         };
         root.apply_theme(cx);
@@ -2208,7 +2212,9 @@ impl Root {
             "light" => false,
             _ => self.prefs.theme == "system" && system_prefers_dark(),
         };
-        self.palette = if dark { Palette::dark() } else { Palette::light() };
+        self.palette = crate::appearance::palette(&self.prefs.scheme, &self.prefs.own_colors, dark);
+        self.wallpaper.base = Some(self.palette);
+        let dark = self.palette.is_dark;
         // Static previews are rendered per theme (see `render_preview_png`);
         // drop the old theme's screenshots so inline cards + the panel request
         // fresh ones. Live WebView2 artifacts update in place.
@@ -2220,6 +2226,7 @@ impl Root {
         theme.mono_font_family = "Consolas".into();
         theme.font_size = px(14.);
         theme.mono_font_size = px(12.5);
+        crate::ui::settings::appearance::paint_kit(theme, &self.palette);
         cx.notify();
     }
 
