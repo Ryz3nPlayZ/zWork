@@ -528,7 +528,7 @@ impl Root {
         // scroll clip cannot cut it off; anchored to the pressed ellipsis.
         let chat_menu = sidebar::chat_menu_entity(window, cx);
         if let Some(menu) = chat_menu.read(cx).clone() {
-            layer = layer.child(sidebar::render_chat_menu_overlay(&menu, chat_menu.clone(), &p, window, cx));
+            layer = layer.child(self.render_chat_menu_overlay(&menu, chat_menu.clone(), &p, window, cx));
         }
 
         if self.palette_open {

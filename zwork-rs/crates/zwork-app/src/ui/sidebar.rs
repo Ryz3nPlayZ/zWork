@@ -41,6 +41,8 @@ pub(crate) struct ChatMenuState {
     pub anchor: (f32, f32),
     /// "Delete chat" was clicked once; the next click deletes.
     pub confirm_delete: bool,
+    /// "Move to project…" was clicked: the menu lists the projects instead.
+    pub picking: bool,
 }
 
 /// Window-scoped keyed state holding the open chat row menu (same mechanism as
@@ -51,156 +53,256 @@ pub(crate) fn chat_menu_entity(window: &mut Window, cx: &mut App) -> Entity<Opti
 }
 
 const CHAT_MENU_ITEM_H: f32 = 34.0;
-/// Three items plus the panel's 4px padding and 1px border on both sides.
-const CHAT_MENU_H: f32 = 3.0 * CHAT_MENU_ITEM_H + 10.0;
+/// The panel's 4px padding and 1px border, top and bottom.
+const CHAT_MENU_EDGE: f32 = 10.0;
+/// The hairline between moving and the rest: 4px above and below it.
+const CHAT_MENU_RULE: f32 = 9.0;
+/// "Move to", above the projects.
+const CHAT_MENU_TITLE_H: f32 = 28.0;
+/// The list of projects scrolls past this (`max-h-[220px]`).
+const CHAT_MENU_LIST_MAX: f32 = 220.0;
+
+/// Move, two exports and delete, plus "Remove from …" when the chat is in a project.
+fn chat_menu_h(in_project: bool) -> f32 {
+    let items = if in_project { 5.0 } else { 4.0 };
+    items * CHAT_MENU_ITEM_H + CHAT_MENU_RULE + CHAT_MENU_EDGE
+}
+
+/// The menu while it lists the projects to move to; with none, one line says so.
+fn project_picker_h(projects: usize) -> f32 {
+    (CHAT_MENU_TITLE_H + projects.max(1) as f32 * CHAT_MENU_ITEM_H).min(CHAT_MENU_LIST_MAX) + CHAT_MENU_EDGE
+}
 
 /// Below the pressed ellipsis, or above it when the menu would leave the window.
-fn chat_menu_top(anchor_y: f32, window_h: f32) -> f32 {
+fn chat_menu_top(anchor_y: f32, window_h: f32, menu_h: f32) -> f32 {
     let below = anchor_y + 16.0;
-    if below + CHAT_MENU_H + 8.0 > window_h {
-        (anchor_y - CHAT_MENU_H - 16.0).max(8.0)
+    if below + menu_h + 8.0 > window_h {
+        (anchor_y - menu_h - 16.0).max(8.0)
     } else {
         below
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ChatMenuAction {
+    PickProject,
+    /// Into this project; empty takes the chat out of its project.
+    Move(String),
     Export(ExportFormat),
     Delete,
 }
 
-/// Window-level popover for the chat row menu: a click-away backdrop plus a
-/// 200px `rounded-xl border-line bg-paper-raised p-1 shadow-pop` panel with
-/// the two exports and "Delete chat" (Trash 14, text-error). Anchored to the pressed ellipsis
-/// (`right-0 top-full mt-1`, clamped to stay on screen).
-pub(crate) fn render_chat_menu_overlay(
-    menu: &ChatMenuState,
-    entity: Entity<Option<ChatMenuState>>,
-    p: &Palette,
-    window: &mut Window,
-    cx: &mut Context<Root>,
-) -> AnyElement {
-    const MENU_W: f32 = 200.0;
-    let viewport = window.viewport_size();
-    let vw = viewport.width.as_f32();
-    let vh = viewport.height.as_f32();
-    let (ax, ay) = menu.anchor;
-    // The ellipsis is 28px wide; `right-1 top-full mt-1` puts the panel's right
-    // edge at the row's right inset and its top just under the button.
-    let right = (ax + 16.0).min(vw - 8.0);
-    let left = (right - MENU_W).max(8.0);
-    let top = chat_menu_top(ay, vh);
+impl Root {
+    /// Window-level popover for the chat row menu (`RowMenu` in Sidebar.tsx):
+    /// a click-away backdrop plus a 200px panel to move the chat to a project,
+    /// export it or delete it. Anchored to the pressed ellipsis (`right-0
+    /// top-full mt-1`, clamped to stay on screen).
+    pub(crate) fn render_chat_menu_overlay(
+        &self,
+        menu: &ChatMenuState,
+        entity: Entity<Option<ChatMenuState>>,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) -> AnyElement {
+        const MENU_W: f32 = 200.0;
+        let viewport = window.viewport_size();
+        let vw = viewport.width.as_f32();
+        let vh = viewport.height.as_f32();
+        let (ax, ay) = menu.anchor;
 
-    // Click-away backdrop.
-    let close_entity = entity.clone();
-    let backdrop = div()
-        .id("shell_chat_menu_backdrop")
-        .absolute()
-        .top(px(0.))
-        .left(px(0.))
-        .size_full()
-        .occlude()
-        .on_mouse_down(
-            MouseButton::Left,
-            move |_ev: &MouseDownEvent, _w: &mut Window, cx: &mut App| {
-                close_entity.update(cx, |v, cx| {
-                    if v.is_some() {
-                        *v = None;
-                        cx.notify();
-                    }
-                });
-            },
-        );
+        // The project the chat is in, and the ones it can move to.
+        let in_id = self.chat_summaries.iter().find(|c| c.id == menu.chat_id).map(|c| c.project_id.clone()).unwrap_or_default();
+        let all = self.projects.get("projects").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let (inside, others): (Vec<_>, Vec<_>) =
+            recent_projects(all, &self.chat_summaries).into_iter().partition(|(id, _)| *id == in_id);
+        let in_name = inside.into_iter().next().map(|(_, name)| name);
 
-    let items = [
-        ("shell_chat_menu_word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word)),
-        ("shell_chat_menu_pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)),
-        ("shell_chat_menu_delete", if menu.confirm_delete { "Yes, delete" } else { "Delete chat" }, IconName::Trash, p.error, ChatMenuAction::Delete),
-    ]
-    .map(|(id, label, icon, color, action)| {
-        let feel = Feel::new(motion::key("shell.chat_menu", id), window, cx);
-        let fx = feel.sample(window, cx);
-        let bg = motion::mix(
-            motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover),
-            p.overlay_selected,
-            fx.press,
-        );
-        let item_entity = entity.clone();
-        let chat_id = menu.chat_id.clone();
-        let ask_first = matches!(action, ChatMenuAction::Delete) && !menu.confirm_delete;
-        div()
-            .id(id)
+        // The ellipsis is 28px wide; `right-1 top-full mt-1` puts the panel's right
+        // edge at the row's right inset and its top just under the button.
+        let right = (ax + 16.0).min(vw - 8.0);
+        let left = (right - MENU_W).max(8.0);
+        let menu_h = if menu.picking { project_picker_h(others.len()) } else { chat_menu_h(in_name.is_some()) };
+        let top = chat_menu_top(ay, vh, menu_h);
+
+        // Click-away backdrop.
+        let close_entity = entity.clone();
+        let backdrop = div()
+            .id("shell_chat_menu_backdrop")
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                move |_ev: &MouseDownEvent, _w: &mut Window, cx: &mut App| {
+                    close_entity.update(cx, |v, cx| {
+                        if v.is_some() {
+                            *v = None;
+                            cx.notify();
+                        }
+                    });
+                },
+            );
+
+        let mut item = |id: String, label: String, icon: IconName, color: Rgba, action: ChatMenuAction| {
+            chat_menu_item(menu, &entity, id, label, icon, color, action, p, window, cx)
+        };
+        let panel = div()
+            .id("shell_chat_menu")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(MENU_W))
+            .h(px(menu_h))
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .h(px(CHAT_MENU_ITEM_H))
-            .px(px(10.))
-            .rounded(px(8.))
-            .bg(bg)
-            .opacity(fx.press_opacity())
-            .text_size(px(12.5))
-            .line_height(px(18.))
-            .text_color(color)
-            .cursor_pointer()
-            .on_hover(feel.on_hover())
-            .on_mouse_down(MouseButton::Left, feel.on_down())
-            .on_mouse_up(MouseButton::Left, feel.on_up())
-            .on_mouse_up_out(MouseButton::Left, feel.on_up())
-            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                item_entity.update(cx, |v, cx| {
-                    if let Some(menu) = v.as_mut().filter(|_| ask_first) {
-                        menu.confirm_delete = true;
-                    } else {
-                        *v = None;
-                    }
-                    cx.notify();
-                });
-                if ask_first {
-                    return;
-                }
-                match action {
-                    ChatMenuAction::Export(format) => this.export_chat(&chat_id, format, cx),
-                    ChatMenuAction::Delete => this.delete_chat(&chat_id, cx),
-                }
-            }))
-            .child(widgets::icon(icon, color, 14.))
-            .child(label)
-    });
-
-    let panel = div()
-        .id("shell_chat_menu")
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(MENU_W))
-        .flex()
-        .flex_col()
-        .p(px(4.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(p.line)
-        .bg(p.paper_raised)
-        .shadow_lg()
-        .occlude()
-        .children(items)
+            .flex_col()
+            .p(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.paper_raised)
+            .shadow_lg()
+            .occlude();
+        let panel = if menu.picking {
+            let title = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(CHAT_MENU_TITLE_H))
+                .px(px(10.))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.ink_muted)
+                .child("Move to");
+            let empty = others.is_empty();
+            let rows: Vec<_> = others
+                .into_iter()
+                .map(|(id, name)| item(format!("shell_chat_menu_to_{id}"), name, IconName::Folder, p.ink, ChatMenuAction::Move(id)))
+                .collect();
+            panel.child(
+                div()
+                    .id("shell_chat_menu_projects")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(title)
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(CHAT_MENU_ITEM_H))
+                                .px(px(10.))
+                                .text_size(px(12.))
+                                .text_color(p.ink_muted)
+                                .child("No other projects yet."),
+                        )
+                    })
+                    .children(rows),
+            )
+        } else {
+            let mut item = |id: &str, label: &str, icon, color, action| item(format!("shell_chat_menu_{id}"), label.to_string(), icon, color, action);
+            panel
+                .child(item("move", "Move to project…", IconName::FolderInput, p.ink, ChatMenuAction::PickProject))
+                .children(in_name.map(|name| {
+                    item("remove", &format!("Remove from {name}"), IconName::FolderMinus, p.ink, ChatMenuAction::Move(String::new()))
+                }))
+                .child(div().flex_none().h(px(1.)).bg(p.line).my(px(4.)))
+                .child(item("word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word)))
+                .child(item("pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)))
+                .child(item(
+                    "delete",
+                    if menu.confirm_delete { "Yes, delete" } else { "Delete chat" },
+                    IconName::Trash,
+                    p.error,
+                    ChatMenuAction::Delete,
+                ))
+        };
         // Upstream row menu uses `animate-fade-in` (180ms ease-out, opacity +
         // 2px rise), unlike the account menu's 260ms `menu-in`.
-        .with_animation(
+        let panel = panel.with_animation(
             motion::key("shell.chat_menu_in", menu.chat_id.clone()),
             Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth),
             move |el, d| el.opacity(d).top(px(top + 2.0 * (1.0 - d))),
         );
 
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
+    }
+}
+
+/// One row of the chat menu. Asking to delete, or for the projects, keeps the menu open.
+#[allow(clippy::too_many_arguments)]
+fn chat_menu_item(
+    menu: &ChatMenuState,
+    entity: &Entity<Option<ChatMenuState>>,
+    id: String,
+    label: String,
+    icon: IconName,
+    color: Rgba,
+    action: ChatMenuAction,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let feel = Feel::new(motion::key("shell.chat_menu", id.clone()), window, cx);
+    let fx = feel.sample(window, cx);
+    let bg = motion::mix(
+        motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover),
+        p.overlay_selected,
+        fx.press,
+    );
+    let entity = entity.clone();
+    let chat_id = menu.chat_id.clone();
+    let ask_first = matches!(action, ChatMenuAction::Delete) && !menu.confirm_delete;
+    let pick = matches!(action, ChatMenuAction::PickProject);
     div()
-        .absolute()
-        .top(px(0.))
-        .left(px(0.))
-        .size_full()
-        .child(backdrop)
-        .child(panel)
+        .id(SharedString::from(id))
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .h(px(CHAT_MENU_ITEM_H))
+        .px(px(10.))
+        .rounded(px(8.))
+        .bg(bg)
+        .opacity(fx.press_opacity())
+        .text_size(px(12.5))
+        .line_height(px(18.))
+        .text_color(color)
+        .cursor_pointer()
+        .on_hover(feel.on_hover())
+        .on_mouse_down(MouseButton::Left, feel.on_down())
+        .on_mouse_up(MouseButton::Left, feel.on_up())
+        .on_mouse_up_out(MouseButton::Left, feel.on_up())
+        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+            entity.update(cx, |v, cx| {
+                match v.as_mut() {
+                    Some(menu) if ask_first => menu.confirm_delete = true,
+                    Some(menu) if pick => menu.picking = true,
+                    _ => *v = None,
+                }
+                cx.notify();
+            });
+            match &action {
+                ChatMenuAction::Export(format) => this.export_chat(&chat_id, *format, cx),
+                ChatMenuAction::Move(project) => this.move_chat(&chat_id, project.clone(), cx),
+                ChatMenuAction::Delete if !ask_first => this.delete_chat(&chat_id, cx),
+                ChatMenuAction::Delete | ChatMenuAction::PickProject => cx.notify(),
+            }
+        }))
+        .child(widgets::icon(icon, if color == p.ink { p.ink_muted } else { color }, 14.))
+        .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().text_ellipsis().child(label))
+        .when(pick, |d| d.child(widgets::icon(IconName::ChevronRight, p.ink_faint, 14.)))
         .into_any_element()
 }
 
@@ -1259,19 +1361,19 @@ impl Root {
             p.overlay_selected,
             fx.press,
         );
+        let more_btn = self.chat_more_btn(&c.id, &feel, fx.hovered, 0., p, window, cx);
         div()
             .id(SharedString::from(format!("proj_chat_{}", c.id)))
+            .relative()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
             .h(px(28.))
             .rounded(px(6.))
-            .pl(px(38.))
-            .pr(px(8.))
+            .pr(px(28.))
             .bg(bg)
             .opacity(fx.press_opacity())
-            .cursor_pointer()
             .occlude()
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
                 this.forward_sidebar_scroll(ev, window, cx);
@@ -1280,12 +1382,16 @@ impl Root {
             .on_mouse_down(MouseButton::Left, feel.on_down())
             .on_mouse_up(MouseButton::Left, feel.on_up())
             .on_mouse_up_out(MouseButton::Left, feel.on_up())
-            .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                this.open_chat(&chat_id, window, cx);
-            }))
             .child(
                 div()
+                    .id(SharedString::from(format!("proj_chat_open_{}", c.id)))
                     .flex_1()
+                    .pl(px(38.))
+                    .py(px(5.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+                        this.open_chat(&chat_id, window, cx);
+                    }))
                     .min_w(px(0.))
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1307,6 +1413,7 @@ impl Root {
                         .bg(p.accent.opacity(0.6)),
                 )
             })
+            .child(more_btn)
             .into_any_element()
     }
 
@@ -1395,6 +1502,69 @@ impl Root {
         row.into_any_element()
     }
 
+    /// The ellipsis that opens a chat's row menu, at the right end of its row.
+    #[allow(clippy::too_many_arguments)]
+    fn chat_more_btn(
+        &self,
+        chat_id: &str,
+        feel: &Feel,
+        hovered: bool,
+        top: f32,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let menu_entity = chat_menu_entity(window, cx);
+        let menu_open = menu_entity.read(cx).as_ref().map(|m| m.chat_id == chat_id).unwrap_or(false);
+        // Row action: fades in on row hover (CSS `group-hover/item:opacity-100`)
+        // and stays visible while its menu is open.
+        let actions = feel.tween(
+            "actions",
+            if hovered || menu_open { 1.0 } else { 0.0 },
+            motion::DUR_HOVER,
+            window,
+            cx,
+        );
+
+        // Hover-revealed MoreHorizontal (IconButton sm ghost, 28×28, right 4px).
+        let more_feel = Feel::new(motion::key("sidebar.chat_more", chat_id.to_string()), window, cx);
+        let more_fx = more_feel.sample(window, cx);
+        let more_bg = more_fx.mix(motion::clear(p.overlay_hover), p.overlay_hover);
+        let more_fg: Rgba = motion::mix_rgb(p.ink_faint, p.ink, more_fx.hover);
+        let open_entity = menu_entity.clone();
+        let open_chat_id = chat_id.to_string();
+        div()
+            .id(SharedString::from(format!("chat_more_{chat_id}")))
+            .absolute()
+            .right(px(4.))
+            .top(px(top))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(6.))
+            .bg(more_bg)
+            .opacity(actions * more_fx.press_opacity())
+            .cursor_pointer()
+            .on_hover(more_feel.on_hover())
+            .on_mouse_down(MouseButton::Left, more_feel.on_down())
+            .on_mouse_down(
+                MouseButton::Left,
+                move |ev: &MouseDownEvent, _w: &mut Window, cx: &mut App| {
+                    let anchor = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    let chat_id = open_chat_id.clone();
+                    open_entity.update(cx, |v, cx| {
+                        *v = Some(ChatMenuState { chat_id, anchor, confirm_delete: false, picking: false });
+                        cx.notify();
+                    });
+                },
+            )
+            .on_mouse_up(MouseButton::Left, more_feel.on_up())
+            .on_mouse_up_out(MouseButton::Left, more_feel.on_up())
+            .child(widgets::icon(IconName::Ellipsis, more_fg, 14.))
+            .into_any_element()
+    }
+
     /// Chat row: outer `relative flex items-center rounded-md pr-7` (fixed 30px
     /// tall so the group Glide lines up); open button `flex-1 min-w-0 py-1.5
     /// pl-2 gap-1 12.5px ink-muted hover:text-ink`, active semibold ink with
@@ -1414,7 +1584,6 @@ impl Root {
         let title = if c.title.trim().is_empty() { "New chat".to_string() } else { c.title.clone() };
         let row_id: SharedString = format!("chat_row_{}", c.id).into();
         let open_id: SharedString = format!("chat_open_{}", c.id).into();
-        let more_id: SharedString = format!("chat_more_{}", c.id).into();
         let chat_id = c.id.clone();
 
         let feel = Feel::new(motion::key("sidebar.chat", c.id.clone()), window, cx);
@@ -1426,18 +1595,6 @@ impl Root {
             }
             None => Box::new(feel.on_hover()),
         };
-
-        let menu_entity = chat_menu_entity(window, cx);
-        let menu_open = menu_entity.read(cx).as_ref().map(|m| m.chat_id == c.id).unwrap_or(false);
-        // Row action: fades in on row hover (CSS `group-hover/item:opacity-100`)
-        // and stays visible while its menu is open.
-        let actions = feel.tween(
-            "actions",
-            if fx.hovered || menu_open { 1.0 } else { 0.0 },
-            motion::DUR_HOVER,
-            window,
-            cx,
-        );
 
         let fg: Rgba = motion::mix_rgb(if active { p.ink } else { p.ink_muted }, p.ink, fx.hover);
         let bg = motion::mix(
@@ -1485,42 +1642,7 @@ impl Root {
                 .into_any_element()
         });
 
-        // Hover-revealed MoreHorizontal (IconButton sm ghost, 28×28, right 4px).
-        let more_feel = Feel::new(motion::key("sidebar.chat_more", c.id.clone()), window, cx);
-        let more_fx = more_feel.sample(window, cx);
-        let more_bg = more_fx.mix(motion::clear(p.overlay_hover), p.overlay_hover);
-        let more_fg: Rgba = motion::mix_rgb(p.ink_faint, p.ink, more_fx.hover);
-        let open_entity = menu_entity.clone();
-        let open_chat_id = c.id.clone();
-        let more_btn = div()
-            .id(more_id)
-            .absolute()
-            .right(px(4.))
-            .top(px(1.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded(px(6.))
-            .bg(more_bg)
-            .opacity(actions * more_fx.press_opacity())
-            .cursor_pointer()
-            .on_hover(more_feel.on_hover())
-            .on_mouse_down(MouseButton::Left, more_feel.on_down())
-            .on_mouse_down(
-                MouseButton::Left,
-                move |ev: &MouseDownEvent, _w: &mut Window, cx: &mut App| {
-                    let anchor = (ev.position.x.as_f32(), ev.position.y.as_f32());
-                    let chat_id = open_chat_id.clone();
-                    open_entity.update(cx, |v, cx| {
-                        *v = Some(ChatMenuState { chat_id, anchor, confirm_delete: false });
-                        cx.notify();
-                    });
-                },
-            )
-            .on_mouse_up(MouseButton::Left, more_feel.on_up())
-            .on_mouse_up_out(MouseButton::Left, more_feel.on_up())
-            .child(widgets::icon(IconName::Ellipsis, more_fg, 14.));
+        let more_btn = self.chat_more_btn(&c.id, &feel, fx.hovered, 1., p, window, cx);
 
         div()
             .id(row_id)
@@ -1772,11 +1894,21 @@ mod tests {
 
     #[test]
     fn chat_menu_stays_on_screen() {
-        assert_eq!(chat_menu_top(100.0, 560.0), 116.0);
-        // Every row position in the shortest window the app allows (560px).
-        for y in 0..=560 {
-            let top = chat_menu_top(y as f32, 560.0);
-            assert!(top >= 8.0 && top + CHAT_MENU_H <= 560.0, "row at {y}: menu top {top}");
+        assert_eq!(chat_menu_top(100.0, 560.0, chat_menu_h(true)), 116.0);
+        // Every menu, at every row position in the shortest window the app allows (560px).
+        for h in [chat_menu_h(false), chat_menu_h(true), project_picker_h(0), project_picker_h(3), project_picker_h(200)] {
+            for y in 0..=560 {
+                let top = chat_menu_top(y as f32, 560.0, h);
+                assert!(top >= 8.0 && top + h <= 560.0, "row at {y}: menu top {top}, height {h}");
+            }
         }
+    }
+
+    #[test]
+    fn chat_menu_grows_with_what_it_shows() {
+        // 4 or 5 rows of 34, the rule (9) and the panel's edge (10).
+        assert_eq!((chat_menu_h(false), chat_menu_h(true)), (155.0, 189.0));
+        // The line that says there are no projects takes one row; a long list stops at 220.
+        assert_eq!((project_picker_h(0), project_picker_h(2), project_picker_h(50)), (72.0, 106.0, 230.0));
     }
 }

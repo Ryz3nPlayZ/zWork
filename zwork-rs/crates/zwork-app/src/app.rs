@@ -100,6 +100,7 @@ pub enum AppEvent {
     ChatForked { seq: u64, result: Result<Value, String> },
     ChatsList(Vec<Value>),
     ChatDeleted { id: String },
+    ChatMoved { id: String, project_id: String },
     SettingsUpdated { settings: Result<Value, String>, providers: Result<Value, String>, note: Option<String> },
     CloudSyncFailed,
     Onboarded,
@@ -1660,6 +1661,16 @@ impl Root {
                 if self.active_chat_id.as_deref() == Some(id.as_str()) {
                     self.active_chat_id = None;
                 }
+            }
+            AppEvent::ChatMoved { id, project_id } => {
+                // The next message sends the chat's project along, so it must know the new one.
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.project_id = project_id.clone();
+                }
+                // Show where it went.
+                self.projects_expanded |= !project_id.is_empty();
+                self.spawn_refresh_organization();
+                cx.notify();
             }
             AppEvent::SettingsUpdated { settings, providers, note } => {
                 self.settings_busy = false;
@@ -5035,6 +5046,27 @@ impl Root {
             let _ = tx.send(AppEvent::ChatDeleted { id: id_owned }).await;
         });
         cx.notify();
+    }
+
+    /// Puts a chat in a project; an empty `project_id` takes it out of the one it is in.
+    pub fn move_chat(&mut self, id: &str, project_id: String, cx: &mut Context<Self>) {
+        let Some(id) = self.server_chat_id(&self.resolve_chat_key(id)) else {
+            self.toast("That chat is still starting. Try again in a moment.");
+            return cx.notify();
+        };
+        let (api, tx) = (self.api.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let r = match api.patch(&format!("/api/chats/{id}"), json!({ "project_id": project_id })).await {
+                Ok(v) => crate::ui::views::crew::answer_error(&v).map_or(Ok(()), Err),
+                Err(e) => Err(api_error_text(&e)),
+            };
+            let _ = tx
+                .send(match r {
+                    Ok(()) => AppEvent::ChatMoved { id, project_id },
+                    Err(e) => AppEvent::Toast(format!("Couldn't move that chat: {e}")),
+                })
+                .await;
+        });
     }
 
     pub fn rename_chat(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
