@@ -2,250 +2,121 @@
 
 use super::*;
 
-/// Floating settings rail behind the section nav.
-fn settings_rail_bg(p: &Palette) -> Rgba {
-    if p.is_dark {
-        lerp_color(p.paper, p.paper_raised, 0.55)
-    } else {
-        lerp_color(p.paper, rgba(0xffffffff), 0.62)
-    }
-}
+/// The pages of Settings, in groups that belong together.
+const GROUPS: [&[(SettingsTab, &str, IconName)]; 4] = [
+    &[
+        (SettingsTab::Profile, "Profile", IconName::UserRound),
+        (SettingsTab::Account, "Account", IconName::CircleUser),
+        (SettingsTab::Usage, "Usage & plan", IconName::ChartLine),
+    ],
+    &[
+        (SettingsTab::General, "General", IconName::SlidersHorizontal),
+        (SettingsTab::Appearance, "Appearance", IconName::Palette),
+        (SettingsTab::Keys, "Keyboard shortcuts", IconName::Keyboard),
+    ],
+    &[
+        (SettingsTab::Models, "Models", IconName::Cpu),
+        (SettingsTab::Memory, "Memory", IconName::Brain),
+        (SettingsTab::Connectors, "Connectors", IconName::Component),
+        (SettingsTab::Skills, "Skills", IconName::WandSparkles),
+        (SettingsTab::Computer, "Computer access", IconName::LayoutDashboard),
+    ],
+    &[
+        (SettingsTab::Privacy, "Privacy", IconName::ShieldCheck),
+        (SettingsTab::About, "Help & about", IconName::LifeBuoy),
+    ],
+];
 
 impl Root {
-    /// One row of the grouped settings sub-nav. The active row gets a lifted
-    /// pill with an eased background; inactive rows ease their hover fill.
-    fn settings_nav_item(&self, tab: SettingsTab, label: &'static str, icon: IconName, cx: &mut Context<Root>) -> AnyElement {
-        let p = self.palette;
-        let active = self.settings_tab == tab;
-        let rail = settings_rail_bg(&p);
-        let go = move |this: &mut Root, _w: &mut Window, cx: &mut Context<Root>| {
-            clear_hover_state();
-            this.settings_tab = tab;
-            this.settings_error = None;
-            extras::reset();
-            if tab == SettingsTab::Computer {
-                this.computer_open(cx);
-            }
-            if tab == SettingsTab::Connectors {
-                this.connectors_open(cx);
-            }
-            if tab == SettingsTab::Skills {
-                this.skills_open(cx);
-            }
-            if tab == SettingsTab::Memory {
-                this.memory_open(cx);
-            }
-            cx.notify();
-        };
-        if active {
-            let selected = if p.is_dark {
-                lerp_color(rail, rgba(0xffffffff), 0.07)
-            } else {
-                rgba(0xffffffff)
-            };
-            let border = if p.is_dark { p.line } else { p.line_soft };
-            let el = div()
-                .id(SharedString::from(format!("settings_nav_sel_{tab:?}")))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .w_full()
-                .h(px(32.))
-                .px(px(9.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(border)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| go(this, window, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .text_size(px(15.))
-                        .text_color(p.ink)
-                        .child(icon),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .child(label),
-                );
-            return el
-                .bg(selected)
-                .active(move |s| s.opacity(0.9))
-                .with_animation(
-                    format!("settings_nav_pill_{tab:?}"),
-                    Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
-                    move |el, d| el.bg(lerp_color(rail, selected, d)),
-                )
-                .into_any_element();
+    pub(crate) fn open_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        clear_hover_state();
+        self.settings_tab = tab;
+        self.settings_error = None;
+        extras::reset();
+        match tab {
+            SettingsTab::Computer => self.computer_open(cx),
+            SettingsTab::Connectors => self.connectors_open(cx),
+            SettingsTab::Skills => self.skills_open(cx),
+            SettingsTab::Memory => self.memory_open(cx),
+            _ => {}
         }
-        let hover = rail.blend(p.overlay_hover);
-        hover_bg(format!("settings_nav_{tab:?}"), rail, hover, cx, move |el, cx| {
-            el.flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .w_full()
-                .h(px(32.))
-                .px(px(9.))
-                .rounded(px(9.))
-                .cursor_pointer()
-                .active(move |s| s.bg(rail.blend(p.overlay_selected)))
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| go(this, window, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .text_size(px(15.))
-                        .text_color(p.ink_muted)
-                        .hover(move |s| s.text_color(p.ink))
-                        .child(icon),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(p.ink_muted)
-                        .hover(move |s| s.text_color(p.ink))
-                        .child(label),
-                )
-        })
+        cx.notify();
+    }
+
+    /// Back to the page Settings was opened from.
+    pub(crate) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_hover_state();
+        match self.settings_from.clone() {
+            (View::Projects, Some(project)) => self.open_project(&project, window, cx),
+            (view, _) => self.open_view(view, window, cx),
+        }
+    }
+
+    /// The list of settings pages. It takes the place of the sidebar while Settings is open.
+    pub(crate) fn render_settings_rail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let row = |id: String, label: &'static str, icon: IconName, active: bool, window: &mut Window, cx: &mut Context<Root>, f: page::Act| {
+            let feel = motion::Feel::new(motion::key("settings.rail", id.clone()), window, cx);
+            let fx = feel.sample(window, cx);
+            let rest = if active { p.overlay_selected } else { motion::clear(p.overlay_hover) };
+            let fg = motion::mix_rgb(if active { p.ink } else { p.ink_muted }, p.ink, fx.hover);
+            page::done(
+                page::clickable(SharedString::from(id), label, &p, cx, move |this, w, cx| f(this, w, cx))
+                    .aria_selected(active)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .w_full()
+                    .h(px(32.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .bg(motion::mix(rest, if active { p.overlay_selected } else { p.overlay_hover }, fx.hover))
+                    .opacity(fx.press_opacity())
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .text_color(fg)
+                    .on_hover(feel.on_hover())
+                    .on_mouse_down(MouseButton::Left, feel.on_down())
+                    .on_mouse_up(MouseButton::Left, feel.on_up())
+                    .on_mouse_up_out(MouseButton::Left, feel.on_up())
+                    .child(div().flex().flex_none().justify_center().w(px(20.)).child(widgets::icon(icon, fg, 16.)))
+                    .child(label),
+            )
+        };
+        let mut nav = div().flex().flex_col().w_full().px(px(8.)).pb(px(8.));
+        for (i, group) in GROUPS.iter().enumerate() {
+            let mut part = div().flex().flex_col().when(i > 0, |d| d.mt(px(12.)));
+            for (tab, label, icon) in group.iter() {
+                let tab = *tab;
+                let id = format!("settings_nav_{tab:?}");
+                part = part.child(row(id, label, *icon, self.settings_tab == tab, window, cx, page::act(move |this, _, cx| this.open_settings_tab(tab, cx))));
+            }
+            nav = nav.child(part);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            // The search button floats at the right of this strip.
+            .child(div().flex_none().h(px(52.)))
+            .child(div().occlude().flex_none().px(px(8.)).pb(px(12.)).child(row(
+                "settings_back".into(),
+                "Settings",
+                IconName::ArrowLeft,
+                false,
+                window,
+                cx,
+                page::act(|this, window, cx| this.leave_settings(window, cx)),
+            )))
+            // Scrolls by itself, so a very short window still reaches the last pages.
+            .child(div().id("settings_rail").occlude().flex_1().min_h(px(0.)).overflow_y_scroll().child(nav))
+            .into_any_element()
     }
 
     pub(crate) fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let rail_bg = settings_rail_bg(&p);
-        let groups: [(&str, &[(SettingsTab, &str, IconName)]); 6] = [
-            (
-                "YOU",
-                &[
-                    (SettingsTab::Profile, "Profile", IconName::UserRound),
-                    (SettingsTab::Account, "Account", IconName::CircleUser),
-                    (SettingsTab::Usage, "Usage & plan", IconName::ChartLine),
-                ],
-            ),
-            (
-                "APP",
-                &[
-                    (SettingsTab::General, "General", IconName::SlidersHorizontal),
-                    (SettingsTab::Appearance, "Appearance", IconName::Palette),
-                    (SettingsTab::Keys, "Keyboard shortcuts", IconName::Keyboard),
-                ],
-            ),
-            ("AI", &[(SettingsTab::Models, "Models", IconName::Cpu), (SettingsTab::Memory, "Memory", IconName::Brain)]),
-            (
-                "WHAT ZWORK CAN USE",
-                &[
-                    (SettingsTab::Connectors, "Connectors", IconName::Component),
-                    (SettingsTab::Skills, "Skills", IconName::WandSparkles),
-                    (SettingsTab::Computer, "Computer access", IconName::LayoutDashboard),
-                ],
-            ),
-            ("DATA", &[(SettingsTab::Privacy, "Privacy", IconName::ShieldCheck)]),
-            ("HELP", &[(SettingsTab::About, "Help & about", IconName::LifeBuoy)]),
-        ];
-
-        // Rail header: who you are, with your picture (or initials).
-        let (display, sub, initials_text) = self.account_identity();
-        let profile_block = div()
-            .id("settings_rail_profile")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .w_full()
-            .p(px(7.))
-            .rounded(px(11.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rail_bg.blend(p.overlay_hover)))
-            .active(move |s| s.opacity(0.9))
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                clear_hover_state();
-                this.settings_tab = SettingsTab::Profile;
-                this.settings_error = None;
-                cx.notify();
-            }))
-            .child(widgets::avatar(
-                self.avatar_file().as_deref(),
-                &initials_text,
-                36.0,
-                &p,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(13.))
-                            .line_height(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(display),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_size(px(11.))
-                            .line_height(px(15.))
-                            .text_color(p.ink_muted)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(sub),
-                    ),
-            );
-
-        let rail_border = if p.is_dark { p.line } else { p.line_soft };
-        let mut nav = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w_full()
-            .child(profile_block)
-            .child(div().flex_none().h(px(1.)).bg(p.line_soft).mx(px(4.)).my(px(10.)));
-        for (gi, (group_name, items)) in groups.iter().enumerate() {
-            if gi > 0 {
-                nav = nav.child(div().flex_none().h(px(10.)));
-            }
-            nav = nav.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_row()
-                    .items_center()
-                    .h(px(22.))
-                    .px(px(9.))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink_faint)
-                            .child(group_name.to_string()),
-                    ),
-            );
-            for (tab, label, icon) in items.iter() {
-                nav = nav.child(self.settings_nav_item(*tab, label, *icon, cx));
-            }
-        }
-
         let body = match self.settings_tab {
             SettingsTab::Profile => self.settings_profile(window, cx),
             SettingsTab::Account => self.settings_account(cx),
@@ -262,7 +133,7 @@ impl Root {
             SettingsTab::About => self.settings_about(window, cx),
         };
 
-        let mut pane = div().flex().flex_col().gap(px(26.)).w_full().max_w(px(700.)).pb(px(48.));
+        let mut pane = div().flex().flex_col().gap(px(24.)).w_full().max_w(px(page::SETTINGS_W + 48.)).px(px(24.)).pt(px(4.)).pb(px(64.));
         if let Some(err) = self.settings_error.clone() {
             pane = pane.child(
                 div()
@@ -290,123 +161,26 @@ impl Root {
             6.0,
         ));
 
-        // Header row: back button + title; the remaining width drags the window.
-        let header = div()
-            .id("settings_header")
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .h(px(52.))
-            .px(px(24.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(hover_bg(
-                        "settings_back".into(),
-                        alpha(p.paper, 0.0),
-                        p.paper.blend(p.overlay_hover),
-                        cx,
-                        move |el, cx| {
-                            el.flex()
-                                .flex_row()
-                                .flex_none()
-                                .items_center()
-                                .gap(px(5.))
-                                .h(px(30.))
-                                .px(px(9.))
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .active(move |s| s.bg(p.overlay_selected))
-                                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
-                                    clear_hover_state();
-                                    this.open_view(View::Chat, window, cx);
-                                }))
-                                .child(widgets::icon(IconName::ArrowLeft, p.ink_muted, 14.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.ink_soft)
-                                        .child("Back to chat"),
-                                )
-                        },
-                    ))
-                    .child(div().flex_none().w(px(1.)).h(px(18.)).bg(p.line_soft))
-                    .child(
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child("Settings"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("settings_header_drag")
-                    .flex()
-                    .flex_1()
-                    .h_full()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_this, _ev: &MouseDownEvent, window, _cx| {
-                            window.start_window_move();
-                        }),
-                    ),
-            );
-
         div()
+            .id("settings_scroll")
             .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex_row()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .w_full()
-                            .max_w(px(1060.))
-                            .h_full()
-                            .px(px(24.))
-                            .py(px(20.))
-                            .gap(px(28.))
-                            .child(
-                                // Scrolls by itself, so a short window still reaches the last tabs.
-                                div()
-                                    .flex_none()
-                                    .w(px(236.))
-                                    .h_full()
-                                    .p(px(10.))
-                                    .rounded(px(16.))
-                                    .border_1()
-                                    .border_color(rail_border)
-                                    .bg(rail_bg)
-                                    .child(div().id("settings_rail_scroll").size_full().overflow_y_scroll().child(nav)),
-                            )
-                            .child(
-                                div()
-                                    .id("settings_scroll")
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .h_full()
-                                    .overflow_y_scroll()
-                                    .child(pane),
-                            ),
-                    ),
-            )
+            .overflow_y_scroll()
+            .child(div().w_full().flex().justify_center().child(pane))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn every_settings_page_fits_the_shortest_window() {
+        let rows: usize = GROUPS.iter().map(|g| g.len()).sum();
+        assert_eq!(rows, 13);
+        let top = 52. + 32. + 12.;
+        let height = top + rows as f32 * 32. + (GROUPS.len() - 1) as f32 * 12. + 8.;
+        assert!(height <= 560., "{height}");
     }
 }

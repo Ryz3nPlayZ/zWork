@@ -21,6 +21,7 @@ use crate::model::s;
 use crate::runtime::runtime;
 use crate::schedule;
 use crate::theme::Palette;
+use crate::ui::page;
 use crate::ui::sidebar::rel_time;
 use crate::ui::widgets::{self, BtnKind};
 
@@ -232,34 +233,21 @@ pub(crate) fn icon_tile(p: &Palette, icon: IconName, tone: Tone, large: bool) ->
         .into_any_element()
 }
 
-/// Status pill: tinted background and hairline, words stay ink, small dot carries the tone.
-pub(crate) fn badge(p: &Palette, label: &str, tone: Tone) -> AnyElement {
-    let (bg, border, dot) = match tone {
-        Tone::Neutral => (p.paper, p.line, None),
-        Tone::Success => (alpha(p.success, 0.10), alpha(p.success, 0.30), Some(p.success)),
-        Tone::Warning => (alpha(p.warning, 0.10), alpha(p.warning, 0.35), Some(p.warning)),
-        Tone::Error => (alpha(p.error, 0.10), alpha(p.error, 0.30), Some(p.error)),
-        Tone::Info => (alpha(p.info, 0.10), alpha(p.info, 0.30), Some(p.info)),
-    };
-    let mut el = div()
+/// A small label for a state. The words carry it, so the tone changes nothing here.
+pub(crate) fn badge(p: &Palette, label: &str, _tone: Tone) -> AnyElement {
+    div()
         .flex()
         .flex_none()
-        .flex_row()
         .items_center()
-        .gap(px(4.))
-        .h(px(18.))
-        .px(px(8.))
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_size(px(10.5))
+        .h(px(20.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .bg(p.overlay_selected)
+        .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.ink);
-    if let Some(c) = dot {
-        el = el.child(div().flex_none().size(px(6.)).rounded_full().bg(c));
-    }
-    el.child(label.to_string()).into_any_element()
+        .text_color(p.ink)
+        .child(label.to_string())
+        .into_any_element()
 }
 
 /// Section heading: 13px semibold ink + count in ink-faint, optional one-line description.
@@ -831,33 +819,15 @@ impl Root {
     }
 
     /// The keyboard shortcuts window (`KeybindingsModal` in React).
-    pub(crate) fn render_shortcuts_modal(&self, pane_left: f32, seam: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_shortcuts_modal(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let header = div()
-            .px(px(20.))
-            .pt(px(18.))
-            .pb(px(12.))
-            .text_size(px(15.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.ink)
-            .child("Keyboard shortcuts");
-        let body = div().px(px(20.)).child(crate::ui::settings::shortcut_list(&p));
-        let footer = div().flex().justify_end().px(px(20.)).pt(px(14.)).pb(px(18.)).child(vbtn(
-            "shortcuts_close",
-            None,
-            "Close",
-            VBtn::Secondary,
-            false,
-            &p,
-            cx,
-            |this, _w, cx| {
-                this.shortcuts_open = false;
-                cx.notify();
-            },
-        ));
-        dialog_overlay("shortcuts_modal", 540., pane_left, seam, header, body, footer, &p, cx, |this, cx| {
+        let close = page::act(|this, _, cx| {
             this.shortcuts_open = false;
             cx.notify();
+        });
+        let d = page::Dialog { id: "shortcuts", title: "Keyboard shortcuts".into(), width: 480., scrim_closes: true, close: close.clone() };
+        self.dialog(d, crate::ui::settings::shortcut_list(&p), window, cx, |first, window, cx| {
+            vec![page::button("shortcuts_close", "Close", page::Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx))]
         })
     }
 }
