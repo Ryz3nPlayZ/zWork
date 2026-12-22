@@ -3,10 +3,9 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use gpui_kit::*;
 use serde_json::{json, Value};
 
-use super::{hover_reset, inbox_delete_controls};
+use super::*;
 use crate::app::{AppEvent, Root};
 use crate::model::s;
 use crate::ui::widgets::{self, BtnKind};
@@ -193,6 +192,550 @@ impl Root {
             row.push(inbox_delete_controls(&id, p, cx));
         }
         (!row.is_empty()).then(|| div().mt(px(12.)).flex().flex_row().flex_wrap().items_center().gap(px(8.)).children(row).into_any_element())
+    }
+}
+
+fn inbox_delete_controls(id: &str, p: &Palette, cx: &mut Context<Root>) -> AnyElement {
+    let del_id = id.to_string();
+    let controls = confirm_delete_button(
+        format!("inbox_del_{del_id}"),
+        format!("inbox_del_confirm_{del_id}"),
+        "Delete",
+        p,
+        cx,
+        move |this, _w, _cx| {
+            hover_reset(&format!("inbox_row_{del_id}"));
+            this.inbox_action("/api/inbox/delete".into(), json!({ "ids": [del_id.clone()] }));
+        },
+    );
+    div().flex().flex_row().items_center().gap(px(6.)).children(controls).into_any_element()
+}
+
+impl Root {
+    #[allow(dead_code)]
+    fn refresh_inbox(&self) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::InboxLoaded(r)).await;
+        });
+    }
+
+    fn inbox_action(&self, path: String, body: Value) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            // An approved step can still fail; the answer says so.
+            let failed = match api.post(&path, body).await {
+                Ok(v) => crew::answer_error(&v),
+                Err(e) => Some(api_error_text(&e)),
+            };
+            if let Some(why) = failed {
+                let _ = tx.send(AppEvent::Toast(why)).await;
+            }
+            let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::InboxLoaded(r)).await;
+        });
+    }
+
+    fn inbox_mark_read(&self, id: String) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let _ = api.patch(&format!("/api/inbox/{id}"), json!({ "read": true })).await;
+            let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::InboxLoaded(r)).await;
+        });
+    }
+
+    fn inbox_row(&self, item: &Value, last: bool, cx: &mut Context<Root>) -> AnyElement {
+        let p = self.palette;
+        let id = s(item, "id");
+        let asks_ok = inbox::asks_ok(item);
+        let (title, body) = if asks_ok {
+            let (title, detail) = inbox::step_plain(item);
+            let note = inbox::ok_note(item);
+            (title, detail.map(|d| crate::plain::keep_paths_whole(&d)).into_iter().chain((!note.is_empty()).then_some(note)).collect::<Vec<_>>().join("\n"))
+        } else {
+            (pick_str(item, &["title"]).unwrap_or_else(|| "Untitled".into()), pick_str(item, &["body"]).unwrap_or_default())
+        };
+        let kind = pick_str(item, &["kind"]).unwrap_or_default();
+        let read = item.get("read").and_then(Value::as_bool).unwrap_or(false);
+        let created = item.get("created_at").and_then(Value::as_i64).unwrap_or(0);
+        let done = item.get("done_at").map(|v| !v.is_null()).unwrap_or(false);
+        let task_id = s(item, "task_id");
+        let chat_id = s(item, "chat_id");
+        let source = self
+            .schedules
+            .get("tasks")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find(|t| !task_id.is_empty() && s(t, "id") == task_id))
+            .map(|t| s(t, "title"))
+            .filter(|t| !t.is_empty());
+        let base_source = source.unwrap_or_else(|| {
+            if !chat_id.is_empty() {
+                "From a conversation".into()
+            } else {
+                "From zWork".into()
+            }
+        });
+        let exp_key = format!("inbox_{id}");
+        let expanded = ui_expanded(&exp_key);
+        let unread = !read && !done;
+        let asks = asks_ok && !done;
+        let strong = unread || asks;
+        let buttons = self.inbox_buttons(item, expanded, cx);
+        let is_error = kind == "error";
+        let (icon, icon_color) = match kind.as_str() {
+            "error" => (IconName::TriangleAlert, p.error),
+            "question" => (IconName::MessageCircleQuestionMark, p.info),
+            _ => (IconName::Sparkles, p.ink),
+        };
+        let exp_click = exp_key.clone();
+        let list_card_bg = p.paper_raised;
+        let row_hover = p.paper_raised.blend(p.overlay_hover);
+
+        hover_bg(format!("inbox_row_{id}"), list_card_bg, row_hover, cx, move |el, cx| {
+            // Left gutter: unread accent dot (upstream `bg-accent` 6px dot).
+            let dot = div()
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(px(6.))
+                .pt(px(12.))
+                .when(unread, |d| d.child(div().size(px(6.)).rounded_full().bg(p.accent)));
+
+            // 30px round icon: sunken circle with hairline; glyph carries the tone.
+            let badge_icon = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(30.))
+                .mt(px(1.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.line)
+                .bg(p.paper_sunken)
+                .child(widgets::icon(icon, icon_color, 16.));
+
+            // Message body: title, source line, clamped text; click toggles expansion.
+            let mut clickable = div()
+                .id(SharedString::from(format!("inbox_head_{id}")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(2.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                    ui_toggle(&exp_click);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_weight(if strong { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if strong { p.ink } else { p.ink_soft })
+                        .whitespace_normal()
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .w_full()
+                        .when(is_error, |d| {
+                            d.child(widgets::icon(IconName::TriangleAlert, p.error, 14.))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(p.ink_muted)
+                                        .child("Didn't finish,"),
+                                )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(p.ink_muted)
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(base_source.clone()),
+                        ),
+                );
+            if !body.is_empty() {
+                if expanded {
+                    clickable = clickable.child(
+                        div().mt(px(8.)).max_w(px(620.)).child(fade_in(
+                            div()
+                                .text_size(px(13.))
+                                .line_height(px(21.))
+                                .text_color(p.ink_soft)
+                                .whitespace_normal()
+                                .child(body.clone()),
+                            format!("inbox_body_{id}"),
+                            180,
+                            4.0,
+                        )),
+                    );
+                } else {
+                    clickable = clickable.child(
+                        div()
+                            .mt(px(8.))
+                            .max_w(px(620.))
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(p.ink_soft)
+                            .line_clamp(2)
+                            .child(body.clone()),
+                    );
+                }
+            }
+
+            // Right cluster: quiet row actions + time + chevron.
+            let mut right = div().flex().flex_none().flex_row().items_center().gap(px(2.));
+            if !asks {
+                if done {
+                    let k = id.clone();
+                    right = right.child(row_icon_btn(
+                        format!("inbox_quick_undo_{id}"),
+                        IconName::Undo2,
+                        &p,
+                        cx,
+                        move |this, _w, _cx| {
+                            hover_reset(&format!("inbox_row_{k}"));
+                            this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": false }));
+                        },
+                    ));
+                } else {
+                    let k = id.clone();
+                    right = right.child(row_icon_btn(
+                        format!("inbox_quick_done_{id}"),
+                        IconName::Check,
+                        &p,
+                        cx,
+                        move |this, _w, _cx| {
+                            hover_reset(&format!("inbox_row_{k}"));
+                            this.inbox_action("/api/inbox/done".into(), json!({ "ids": [k.clone()], "done": true }));
+                        },
+                    ));
+                }
+            }
+            right = right.child(
+                div()
+                    .ml(px(6.))
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(p.ink_muted)
+                    .whitespace_nowrap()
+                    .child(rel_time(created)),
+            );
+            right = right.child(widgets::icon(
+                if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
+                p.ink_faint,
+                14.,
+            ));
+
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .child(div().flex().flex_row().items_start().gap(px(8.)).w_full().child(clickable).child(right));
+
+            col = col.children(buttons);
+
+            el.flex()
+                .flex_row()
+                .items_start()
+                .gap(px(12.))
+                .w_full()
+                .px(px(20.))
+                .py(px(16.))
+                .when(!last, |d| d.border_b_1().border_color(p.line_soft))
+                .child(dot)
+                .child(badge_icon)
+                .child(col)
+        })
+    }
+
+    pub(crate) fn render_inbox(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let items = self.inbox.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let unread = self.inbox.get("unread_count").and_then(Value::as_u64).unwrap_or(0);
+        let tab = ui_inbox_tab();
+
+        let open_items: Vec<&Value> = items
+            .iter()
+            .filter(|i| i.get("done_at").map(|v| v.is_null()).unwrap_or(true))
+            .collect();
+        let done_items: Vec<&Value> = items
+            .iter()
+            .filter(|i| i.get("done_at").map(|v| !v.is_null()).unwrap_or(false))
+            .collect();
+        let needs_ok: Vec<&Value> = open_items
+            .iter()
+            .copied()
+            .filter(|i| inbox::asks_ok(i))
+            .collect();
+        let waiting_count = needs_ok.len();
+        let unread_open = open_items
+            .iter()
+            .filter(|i| !i.get("read").and_then(Value::as_bool).unwrap_or(false))
+            .count();
+
+        let subtitle = if tab == 1 {
+            "What you've handled. Move a message back if it needs another look.".to_string()
+        } else if waiting_count > 0 {
+            if waiting_count == 1 {
+                "One step is waiting for your OK.".to_string()
+            } else {
+                format!("{waiting_count} steps are waiting for your OK.")
+            }
+        } else if unread_open > 0 || unread > 0 {
+            let n = unread_open.max(unread as usize);
+            format!("{n} new {} from zWork.", if n == 1 { "message" } else { "messages" })
+        } else {
+            "What zWork has to tell you: results from scheduled tasks and steps that need your OK.".to_string()
+        };
+
+        // Header actions: Mark all read (when unread) + Clear inbox / Clear done
+        // (two-step confirm, upstream `useConfirm` stand-in).
+        let clear_targets: Vec<String> = if tab == 1 {
+            done_items.iter().map(|i| s(i, "id")).filter(|x| !x.is_empty()).collect()
+        } else {
+            open_items.iter().map(|i| s(i, "id")).filter(|x| !x.is_empty()).collect()
+        };
+        let show_mark_all = tab == 0 && (unread > 0 || unread_open > 0) && !open_items.is_empty();
+        let clear_label = if tab == 1 { "Clear done" } else { "Clear inbox" };
+        let actions: Option<AnyElement> = if show_mark_all || !clear_targets.is_empty() {
+            let mut row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.));
+            if show_mark_all {
+                row = row.child(vbtn(
+                    "inbox_all_read",
+                    Some(IconName::CheckCheck),
+                    "Mark all read",
+                    VBtn::Secondary,
+                    false,
+                    &p,
+                    cx,
+                    |this, _w, _cx| {
+                        clear_hover_state();
+                        this.inbox_action("/api/inbox/all-read".into(), json!({}));
+                    },
+                ));
+            }
+            if !clear_targets.is_empty() {
+                if ui_expanded("inbox_clear_confirm") {
+                    row = row.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(p.ink_muted)
+                            .child(format!("Clear {} messages?", clear_targets.len())),
+                    );
+                    let ids = clear_targets.clone();
+                    row = row.child(vbtn(
+                        "inbox_clear_yes",
+                        None,
+                        clear_label,
+                        VBtn::Danger,
+                        false,
+                        &p,
+                        cx,
+                        move |this, _w, cx| {
+                            ui_set_expanded("inbox_clear_confirm", false);
+                            clear_hover_state();
+                            this.inbox_action("/api/inbox/delete".into(), json!({ "ids": ids.clone() }));
+                            cx.notify();
+                        },
+                    ));
+                    row = row.child(vbtn(
+                        "inbox_clear_cancel",
+                        None,
+                        "Cancel",
+                        VBtn::Ghost,
+                        false,
+                        &p,
+                        cx,
+                        |_this, _w, cx| {
+                            ui_set_expanded("inbox_clear_confirm", false);
+                            cx.notify();
+                        },
+                    ));
+                } else {
+                    row = row.child(vbtn(
+                        "inbox_clear",
+                        Some(IconName::Trash),
+                        clear_label,
+                        VBtn::Danger,
+                        false,
+                        &p,
+                        cx,
+                        |_this, _w, cx| {
+                            ui_set_expanded("inbox_clear_confirm", true);
+                            cx.notify();
+                        },
+                    ));
+                }
+            }
+            Some(row.into_any_element())
+        } else {
+            None
+        };
+
+        let toolbar = if !items.is_empty() {
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(segmented(
+                        "inbox_tab",
+                        &[
+                            (0u8, "Inbox", Some(open_items.len())),
+                            (1u8, "Done", Some(done_items.len())),
+                        ],
+                        &tab,
+                        &p,
+                        cx,
+                        |_this, v, _w, cx| {
+                            ui_set_inbox_tab(v);
+                            cx.notify();
+                        },
+                    ))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let mut content = div().flex().flex_col().w_full().gap(px(24.));
+
+        if items.is_empty() {
+            let empty = if self.inbox_loaded {
+                self.empty_state(
+                    IconName::Inbox,
+                    "Nothing new",
+                    "When a scheduled task finishes, or zWork needs a decision from you, it writes to you here.",
+                    Some(widgets::button(
+                        "inbox_empty_schedule",
+                        "Schedule a task",
+                        BtnKind::Secondary,
+                        &p,
+                        false,
+                        cx,
+                        |this, window, cx| {
+                            clear_hover_state();
+                            this.open_view(View::Scheduled, window, cx);
+                        },
+                    )),
+                )
+            } else {
+                self.empty_state(IconName::Inbox, "Loading inbox…", "Checking what zWork has for you.", None)
+            };
+            content = content.child(empty);
+        } else if tab == 1 {
+            if done_items.is_empty() {
+                content = content.child(self.empty_state(
+                    IconName::Check,
+                    "Nothing done yet",
+                    "A message moves here once you approve it, turn it down, open its conversation or mark it done.",
+                    None,
+                ));
+            } else {
+                let total = done_items.len();
+                let rows: Vec<AnyElement> = done_items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| self.inbox_row(it, i + 1 == total, cx))
+                    .collect();
+                content = content.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .w_full()
+                        .child(section_heading(&p, "Done", Some(total), None))
+                        .child(self.today_list_card(rows)),
+                );
+            }
+        } else {
+            let rest: Vec<&Value> = open_items
+                .iter()
+                .copied()
+                .filter(|i| !inbox::asks_ok(i))
+                .collect();
+            if open_items.is_empty() {
+                content = content.child(self.empty_state(
+                    IconName::CheckCheck,
+                    "All caught up",
+                    "Everything zWork sent you is handled. It stays under Done if you need it again.",
+                    None,
+                ));
+            } else {
+                if !needs_ok.is_empty() {
+                    let total = needs_ok.len();
+                    let rows: Vec<AnyElement> = needs_ok
+                        .iter()
+                        .enumerate()
+                        .map(|(i, it)| self.inbox_row(it, i + 1 == total, cx))
+                        .collect();
+                    content = content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .w_full()
+                            .child(section_heading(
+                                &p,
+                                "Needs your OK",
+                                None,
+                                Some("zWork stopped before these steps because nobody was there to say yes."),
+                            ))
+                            .child(self.today_list_card(rows)),
+                    );
+                }
+                let today: Vec<&Value> = rest.iter().copied().filter(|i| is_today_ms(i.get("created_at").and_then(Value::as_i64).unwrap_or(0))).collect();
+                let earlier: Vec<&Value> = rest.iter().copied().filter(|i| !is_today_ms(i.get("created_at").and_then(Value::as_i64).unwrap_or(0))).collect();
+                for (label, group) in [("Today", today), ("Earlier", earlier)] {
+                    if group.is_empty() {
+                        continue;
+                    }
+                    let total = group.len();
+                    let rows: Vec<AnyElement> = group
+                        .iter()
+                        .enumerate()
+                        .map(|(i, it)| self.inbox_row(it, i + 1 == total, cx))
+                        .collect();
+                    content = content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .w_full()
+                            .child(section_heading(&p, label, Some(total), None))
+                            .child(self.today_list_card(rows)),
+                    );
+                }
+            }
+        }
+
+        self.page_shell_full("inbox_scroll", "Inbox", &subtitle, actions, toolbar, content.into_any_element())
     }
 }
 
