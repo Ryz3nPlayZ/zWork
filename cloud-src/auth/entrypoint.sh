@@ -6,10 +6,10 @@ if [ -z "${SMTP_HOST:-}" ] || [ -z "${SMTP_USER:-}" ] || [ -z "${SMTP_PASS:-}" ]
 fi
 
 attempts=0
-until /app/node_modules/.bin/better-auth migrate --config ./config.ts --yes; do
+until /app/node_modules/.bin/auth migrate --config ./config.ts --yes; do
   attempts=$((attempts + 1))
   if [ "$attempts" -ge 20 ]; then
-    echo "better-auth migration failed after $attempts attempts" >&2
+    echo "auth migration failed after $attempts attempts" >&2
     exit 1
   fi
   sleep 2

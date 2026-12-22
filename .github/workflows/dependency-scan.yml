@@ -1,0 +1,33 @@
+name: Dependency scan
+
+# Fails on high and critical holes in our lockfiles when a fixed version exists.
+on:
+  pull_request:
+    branches: [main, gpui]
+  push:
+    branches: [main, gpui]
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trivy:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Scan lockfiles
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.69.3
+          scan-type: fs
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          # Video projects are never shipped or served.
+          skip-dirs: video
+          exit-code: '1'
