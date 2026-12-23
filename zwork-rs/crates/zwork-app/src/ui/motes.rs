@@ -101,102 +101,51 @@ fn ease_in_out_cubic(p: f32) -> f32 {
     }
 }
 
-/// Piecewise keyframe curve over one normalized cycle: every move eases in and
-/// out, and equal neighbouring values hold still (zero velocity at each boundary).
-fn keyframed(t: f32, keys: &[(f32, f32)]) -> f32 {
-    let t = t.rem_euclid(1.0);
-    for w in keys.windows(2) {
-        let (t0, v0) = w[0];
-        let (t1, v1) = w[1];
-        if t <= t1 {
-            let span = t1 - t0;
-            if span <= f32::EPSILON {
-                return v1;
-            }
-            let p = ((t - t0) / span).clamp(0.0, 1.0);
-            return v0 + (v1 - v0) * ease_in_out_cubic(p);
-        }
-    }
-    keys.last().map(|k| k.1).unwrap_or(0.0)
-}
-
-/// Curious: rest, glance left and hold, back to centre, glance right and hold.
-const GLANCE_X: &[(f32, f32)] = &[
-    (0.00, 0.0),
-    (0.18, 0.0),
-    (0.25, -1.0),
-    (0.43, -1.0),
-    (0.52, 0.0),
-    (0.62, 0.0),
-    (0.69, 1.0),
-    (0.87, 1.0),
-    (0.97, 0.0),
-    (1.00, 0.0),
-];
-const GLANCE_Y: &[(f32, f32)] = &[
-    (0.00, 0.0),
-    (0.18, 0.0),
-    (0.25, -0.5),
-    (0.43, -0.5),
-    (0.52, 0.0),
-    (0.62, 0.0),
-    (0.69, -0.5),
-    (0.87, -0.5),
-    (0.97, 0.0),
-    (1.00, 0.0),
-];
-
-/// Thinking: slower glances up-left, rest, then up-right, then back to rest.
-const THINK_X: &[(f32, f32)] = &[
-    (0.00, 0.25),
-    (0.14, 0.25),
-    (0.24, -0.8),
-    (0.42, -0.8),
-    (0.52, 0.1),
-    (0.64, 0.1),
-    (0.74, 0.9),
-    (0.90, 0.9),
-    (0.98, 0.25),
-    (1.00, 0.25),
-];
-const THINK_Y: &[(f32, f32)] = &[
-    (0.00, -0.3),
-    (0.14, -0.3),
-    (0.24, -1.0),
-    (0.42, -1.0),
-    (0.52, -0.3),
-    (0.64, -0.3),
-    (0.74, -1.0),
-    (0.90, -1.0),
-    (0.98, -0.3),
-    (1.00, -0.3),
-];
-
-/// Calm faces blink once per this many ticks of the app's 500 ms clock (4.5 s).
+/// Faces move on the app's 500 ms clock: a glance step every 3 ticks (1.5 s)
+/// and a blink every 9 (4.5 s). Each move is a short one-shot animation, so
+/// between moves nothing asks for frames and the window sits still.
+const GLANCE_EVERY_TICKS: u64 = 3;
 const BLINK_EVERY_TICKS: u64 = 9;
-static BLINK_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const _: () = assert!(BLINK_EVERY_TICKS % GLANCE_EVERY_TICKS == 0, "a blink lands on a glance step");
+static FACE_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Called on each app tick while the Motes page shows; true when calm faces
-/// should blink now. A blink is a short one-shot animation, so between blinks
-/// nothing asks for frames and the window sits still.
-pub(crate) fn blink_due() -> bool {
-    BLINK_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % BLINK_EVERY_TICKS == BLINK_EVERY_TICKS - 1
+/// Called on each app tick while the Motes page shows; true when faces move now.
+pub(crate) fn face_tick() -> bool {
+    FACE_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % GLANCE_EVERY_TICKS == GLANCE_EVERY_TICKS - 1
 }
 
 fn blink_seq() -> u64 {
-    BLINK_TICKS.load(std::sync::atomic::Ordering::Relaxed) / BLINK_EVERY_TICKS
+    FACE_TICKS.load(std::sync::atomic::Ordering::Relaxed) / BLINK_EVERY_TICKS
 }
 
-/// Eye height during a blink cycle (`t` in 0..1 over one cycle). The lid closes
-/// and reopens along a raised cosine so the blink eases in and out softly.
-fn blink_height(t: f32, base_h: f32) -> f32 {
-    let start = 0.84;
-    let span = 0.08;
-    if t < start || t >= start + span {
-        base_h
-    } else {
-        lid((t - start) / span, base_h)
-    }
+fn glance_seq() -> u64 {
+    FACE_TICKS.load(std::sync::atomic::Ordering::Relaxed) / GLANCE_EVERY_TICKS
+}
+
+/// Curious: rest, glance left, rest, glance right (x, y in units of the face's reach).
+const GLANCE_POSES: [(f32, f32); 4] = [(0.0, 0.0), (-1.0, -0.5), (0.0, 0.0), (1.0, -0.5)];
+/// Thinking: up-left, rest, up-right, rest, looking higher than Curious.
+const THINK_POSES: [(f32, f32); 4] = [(0.25, -0.3), (-0.8, -1.0), (0.1, -0.3), (0.9, -1.0)];
+
+/// One glance step: eases from the last pose to this one (the eyes hold between
+/// steps), with a blink on every third step.
+fn glance_step(base: Div, id: &str, poses: [(f32, f32); 4], amp: (f32, f32), eye_h: f32) -> AnyElement {
+    let g = glance_seq();
+    let (from, to) = (poses[((g + 3) % 4) as usize], poses[(g % 4) as usize]);
+    let blink = g % (BLINK_EVERY_TICKS / GLANCE_EVERY_TICKS) == 0;
+    base.with_animation(
+        SharedString::from(format!("{id}_{g}")),
+        Animation::new(Duration::from_millis(420)).with_easing(|t| t),
+        move |d: Div, t| {
+            let e = ease_in_out_cubic(t);
+            let h = if blink { lid(t, eye_h) } else { eye_h };
+            d.relative()
+                .left(px((from.0 + (to.0 - from.0) * e) * amp.0))
+                .top(px((from.1 + (to.1 - from.1) * e) * amp.1))
+                .h(px(h.max(1.5)))
+        },
+    )
+    .into_any_element()
 }
 
 /// Eye height at point `p` (0..1) of one blink: closes 90% along a raised cosine.
@@ -254,44 +203,8 @@ fn build_face(
                     },
                 )
                 .into_any_element(),
-            MoteMood::Curious => {
-                let amp_x = (size * 0.060).max(1.5);
-                let amp_y = (size * 0.030).max(0.8);
-                base.with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(5600))
-                        .repeat_synced()
-                        .with_easing(|t| t),
-                    move |d: Div, t| {
-                        let x = keyframed(t, GLANCE_X) * amp_x;
-                        let y = keyframed(t, GLANCE_Y) * amp_y;
-                        d.relative()
-                            .left(px(x))
-                            .top(px(y))
-                            .h(px(blink_height(t, eye_h).max(1.5)))
-                    },
-                )
-                .into_any_element()
-            }
-            MoteMood::Thinking => {
-                let amp_x = (size * 0.042).max(1.1);
-                let amp_y = (size * 0.034).max(0.9);
-                base.with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(6400))
-                        .repeat_synced()
-                        .with_easing(|t| t),
-                    move |d: Div, t| {
-                        let x = keyframed(t, THINK_X) * amp_x;
-                        let y = keyframed(t, THINK_Y) * amp_y;
-                        d.relative()
-                            .left(px(x))
-                            .top(px(y))
-                            .h(px(blink_height(t, eye_h).max(1.5)))
-                    },
-                )
-                .into_any_element()
-            }
+            MoteMood::Curious => glance_step(base, &id, GLANCE_POSES, ((size * 0.060).max(1.5), (size * 0.030).max(0.8)), eye_h),
+            MoteMood::Thinking => glance_step(base, &id, THINK_POSES, ((size * 0.042).max(1.1), (size * 0.034).max(0.9)), eye_h),
             // A new id per blink restarts the one-shot animation (the lid's 8% of the old 4.4 s loop).
             MoteMood::Calm => base
                 .with_animation(
