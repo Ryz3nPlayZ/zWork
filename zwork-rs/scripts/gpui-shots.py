@@ -349,7 +349,9 @@ class Stage:
         url = f"http://127.0.0.1:{model_port}/v1"
         (home / "settings.json").write_text(json.dumps({
             "default_model": "test", "telemetry_enabled": False, "use_claude_code_config": False,
-            "custom_models": [{"id": "test", "name": "Test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
+            "custom_models": [{"id": "test", "name": "Test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url},
+                              # A team model (the cloud adds these for team accounts), for its notice.
+                              {"id": "zwork-team-kimi", "name": "Team test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
         (data / "prefs.json").write_text(json.dumps({
             "theme": "dark" if self.args.dark else "light", "local_mode": True, "onboarding_done": True,
             "model": "test", "show_finance": True, **json.loads(self.args.prefs)}))
@@ -515,6 +517,16 @@ def chat_menu(s):
     s.scroll(100, 440, -30)
 
 
+def models(s):
+    """The model menu, and the notice a team model asks for on its first pick."""
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-242, -48)
+    s.shot("models")
+    s.click(-345, -155)  # the team model, last in the list
+    s.shot("models-team-notice")
+    s.key("Escape")
+
+
 def finance(s):
     page("finance")(s)
     s.scroll(-200, 300, -30)
@@ -596,7 +608,7 @@ def keyboard(s):
 
 SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models}
 
 
 def main():

@@ -1144,8 +1144,15 @@ impl Root {
 
     /// Asks before something that can't be taken back.
     pub(crate) fn ask(&mut self, spec: Confirm, cx: &mut Context<Self>) {
+        self.confirm_notice = false;
         self.confirm = Some(spec);
         cx.notify();
+    }
+
+    /// Like [`Self::ask`] for a notice to accept, not something to destroy: the yes isn't red.
+    pub(crate) fn ask_notice(&mut self, spec: Confirm, cx: &mut Context<Self>) {
+        self.ask(spec, cx);
+        self.confirm_notice = true;
     }
 
     pub(super) fn render_confirm(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1161,7 +1168,7 @@ impl Root {
             let run = c.action.clone();
             vec![
                 button("confirm_keep", c.keep.clone(), Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx)),
-                button("confirm_yes", c.confirm.clone(), Kind::Danger).on(&p, window, cx, move |this, window, cx| {
+                button("confirm_yes", c.confirm.clone(), if self.confirm_notice { Kind::Primary } else { Kind::Danger }).on(&p, window, cx, move |this, window, cx| {
                     this.confirm = None;
                     run(this, window, cx);
                     cx.notify();
