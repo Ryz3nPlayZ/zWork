@@ -99,6 +99,9 @@ impl V {
 
 /// JS `String(n)`: 1450 → "1450", 1.5 → "1.5".
 pub fn js_num(n: f64) -> String {
+    if n.is_infinite() {
+        return if n > 0. { "Infinity" } else { "-Infinity" }.into();
+    }
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }
 }
 
@@ -370,7 +373,8 @@ pub fn resolve(stmts: &[(String, V)]) -> V {
         nodes: usize,
     }
     fn walk<'a>(v: &'a V, w: &mut Walk<'a>, depth: usize) -> V {
-        w.nodes += 1;
+        // Text counts too (a part per 64 bytes), so one long string used many times stays small.
+        w.nodes += 1 + if let V::Str(s) = v { s.len() / 64 } else { 0 };
         if depth > MAX_DEPTH || w.nodes > MAX_NODES {
             return V::Null;
         }
@@ -511,7 +515,16 @@ mod tests {
     }
 
     #[test]
+    fn long_text_used_many_times_stays_small() {
+        let refs = vec!["s"; 2_499].join(", ");
+        let root = resolve(&parse(&format!("s = \"{}\"\nroot = Stack([{refs}])", "x".repeat(195_000))));
+        let text: usize = root.prop("children").list().iter().map(|v| v.text().len()).sum();
+        assert!(text <= 64 * MAX_NODES + 195_000, "{text}");
+    }
+
+    #[test]
     fn huge_numbers_are_not_numbers() {
+        assert_eq!(js_num(f64::INFINITY), "Infinity");
         assert_eq!(V::Num(f64::INFINITY).num(), None);
         assert_eq!(resolve(&parse("root = Progress(\"x\", 1e999)")).prop("value").num(), None);
     }
