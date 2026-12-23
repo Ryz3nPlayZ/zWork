@@ -555,6 +555,8 @@ pub struct Root {
     pub project_instr_orig: Option<String>,
     pub project_instr_pending: Option<String>,
     pub note_editing: Option<String>,
+    /// The open note shows its text formatted; Edit switches to the text box.
+    pub note_preview: bool,
     pub note_editor: Entity<TextareaState>,
     pub note_title_input: Entity<InputState>,
     /// (title, content) waiting to be applied to the note editor in render.
@@ -740,7 +742,7 @@ impl Root {
         let chat_gate_input = cx.new(|cx| InputState::new(window, cx).placeholder("Tell zWork what to do instead…"));
         let note_editor = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write in Markdown…")
+                .placeholder("Decisions, follow-ups, who said what…")
                 .auto_grow(6, 40)
         });
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
@@ -1036,6 +1038,7 @@ impl Root {
             project_instr_orig: None,
             project_instr_pending: None,
             note_editing: None,
+            note_preview: false,
             note_editor,
             note_title_input,
             note_pending: None,
