@@ -2878,6 +2878,15 @@ impl Root {
         }
         list.retain(|c| c.kind != "automation");
         list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        // A chat that's open keeps the name the sidebar shows, such as the one
+        // zWork gives a new chat after its first reply.
+        for c in list.iter().filter(|c| !c.id.starts_with("tmp_")) {
+            let key = self.resolve_chat_key(&c.id);
+            // The list says "New chat" for a chat the server hasn't named yet; keep ours then.
+            if let Some(chat) = self.chats.get_mut(&key).filter(|_| !c.title.trim().is_empty() && c.title != "New chat") {
+                chat.title.clone_from(&c.title);
+            }
+        }
         self.chat_summaries = list;
     }
 
@@ -5325,6 +5334,11 @@ impl Root {
         runtime().spawn(async move {
             if api.rename_chat(&id_owned, &title_owned).await.is_ok() {
                 let _ = tx.send(AppEvent::Toast("Renamed".into())).await;
+                // A list fetched before the rename landed would put the old name back.
+                if let Ok(v) = api.list_chats().await {
+                    let list = v.get("chats").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let _ = tx.send(AppEvent::ChatsList(list)).await;
+                }
             }
         });
         if let Some(chat) = self.chats.get_mut(id) {
