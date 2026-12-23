@@ -122,7 +122,7 @@ impl Root {
                         .flex_1()
                         .text_size(px(12.))
                         .line_height(px(18.))
-                        .text_color(p.ink_faint)
+                        .text_color(p.ink_muted)
                         .child("No description yet"),
                 );
             }
@@ -148,7 +148,7 @@ impl Root {
                     .w_full()
                     .pt(px(2.))
                     .text_size(px(11.5))
-                    .text_color(p.ink_faint)
+                    .text_color(p.ink_muted)
                     .child(if chats == 0 {
                         "No chats yet".to_string()
                     } else {
@@ -213,7 +213,8 @@ impl Root {
         };
         let actions = new_project_btn("projects_new", cx);
 
-        let toolbar = if projects.is_empty() {
+        // Search only once there's enough to search (design.md: 5+ items), or while a search is typed.
+        let toolbar = if projects.is_empty() || (projects.len() < 5 && query.is_empty()) {
             None
         } else {
             Some(
