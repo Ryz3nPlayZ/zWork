@@ -3320,16 +3320,15 @@ impl Root {
             .justify_center()
             .size(px(34.))
             .rounded_full()
-            .bg(imsg_blue)
-            .opacity(if can_send { 1.0 } else { 0.55 })
-            .cursor_pointer()
+            // Grey until there's something to send, as in Messages (a faded blue left the arrow at 2:1).
+            .bg(if can_send { imsg_blue } else { p.line })
             .when(can_send, |d| {
-                d.hover(move |s| s.opacity(0.88)).active(move |s| s.opacity(0.78))
+                d.cursor_pointer().hover(move |s| s.opacity(0.88)).active(move |s| s.opacity(0.78))
             })
             .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
                 this.mote_send_message(window, cx);
             }))
-            .child(widgets::icon(IconName::ArrowUp, rgb(0xffffff), 17.));
+            .child(widgets::icon(IconName::ArrowUp, if can_send { rgb(0xffffff) } else { p.ink_muted }, 17.));
         // Discord-style @mention picker: typing @ in a party chat shows the
         // closest matching members above the composer (↑/↓, Enter/Tab, click).
         let mention_state = if is_party && !paused {
