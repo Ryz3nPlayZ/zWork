@@ -23,6 +23,7 @@ mod stream_run;
 mod slash;
 mod theme;
 mod ui;
+mod genui;
 mod ui_blocks;
 mod wallpaper;
 mod window_lock;

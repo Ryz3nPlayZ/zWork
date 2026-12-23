@@ -304,7 +304,13 @@ def seed(port, home):
             ("Reading list for the quarterly planning offsite with the whole regional team",
              'root = Stack([kpis, books])\nkpis = Stack([Metric("Pages read", "1,240", "+8%"), Metric("Books left", "3", "-1")], "row")\n'
              'books = List([Item("Thinking in Systems", "Donella Meadows", "Done"), Item("An unusually long book title that keeps going well past the edge of a small card", "Somebody with a long name too", "Next")])'),
-            ("Steps this month", 'root = Stack([chart])\nchart = BarChart(["Oct", "Nov", "Dec"], [Series("Steps", [380, 420, 440]), Series("Goal", [400, 400, 400])])')):
+            ("Steps this month", 'root = Stack([chart])\nchart = BarChart(["Oct", "Nov", "Dec"], [Series("Steps", [380, 420, 440]), Series("Goal", [400, 400, 400])])'),
+            ("Offsite budget", 'root = Stack([head, line, table, sep, bars, note, actions])\nhead = Header("Planned against spent", "Updated after this week\'s invoices")\n'
+             'line = LineChart(["Mon", "Tue", "Wed", "Thu", "Fri"], [Series("Spent", [200, 640, 1100, 1480, 2010]), Series("Planned", [400, 800, 1200, 1600, 2000])])\n'
+             'table = Table(["Item", "Planned", "Spent"], [["Venue", "$3,200", "$3,450"], ["Catering", "$1,900", "$1,480"], ["Travel", "$2,100", "$2,100"]])\nsep = Separator()\n'
+             'bars = Stack([Progress("Budget used", 7030, 7200), Progress("Tasks done"), Tag("On track")], "row")\nnote = Text("The venue added a cleaning fee.", "muted")\n'
+             'actions = Buttons([Button("Write to the venue", @ToAssistant("Write to the venue about the cleaning fee")), Button("Open the quote", @OpenUrl("https://example.com/quote"))])'),
+            ("Nothing here yet", 'root = Mystery(1)')):
         wid = uuid.uuid4().hex
         (home / "widgets" / f"{wid}.json").write_text(json.dumps(
             {"id": wid, "title": title, "html": "", "ui": ui, "state": None, "created_at": now, "updated_at": now}))
@@ -464,6 +470,15 @@ def page(name):
     return walk
 
 
+def home(s):
+    """Home in steps, so the widgets at the bottom are seen whole."""
+    nav(s, "home")
+    s.shot("home")
+    for i in range(1, 5):
+        s.scroll(-200, 300, 6)
+        s.shot(f"home-{i}")
+
+
 def week(s):
     nav(s, "scheduled")
     s.click(348, 174)
@@ -579,7 +594,7 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard}
 
