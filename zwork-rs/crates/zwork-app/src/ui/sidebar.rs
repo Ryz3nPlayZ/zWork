@@ -215,7 +215,7 @@ impl Root {
                     "delete",
                     if menu.confirm_delete { "Yes, delete" } else { "Delete chat" },
                     IconName::Trash,
-                    p.error,
+                    p.error_text(),
                     ChatMenuAction::Delete,
                 ))
         };

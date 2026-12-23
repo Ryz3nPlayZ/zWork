@@ -511,12 +511,12 @@ pub(crate) fn open_line(
     done(el)
 }
 
-/// "09:10" today, else "Dec 20".
+/// "9:10 AM" today, else "Dec 20".
 pub(crate) fn time_or_day(ms: i64) -> String {
     let now = chrono::Local::now().date_naive();
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|d| d.with_timezone(&chrono::Local))
-        .map(|d| d.format(if d.date_naive() == now { "%H:%M" } else { "%b %-d" }).to_string())
+        .map(|d| d.format(if d.date_naive() == now { "%-I:%M %p" } else { "%b %-d" }).to_string())
         .unwrap_or_default()
 }
 

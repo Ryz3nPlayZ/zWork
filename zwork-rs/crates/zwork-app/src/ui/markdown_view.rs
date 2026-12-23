@@ -380,7 +380,6 @@ fn render_block(
                     .flex_row()
                     .w_full()
                     .when(!headers.is_empty() || ri > 0, |d| d.border_t_1())
-                    .when(ri + 1 < row_count, |d| d.border_b_1())
                     .border_color(p.line);
                 for ci in 0..cols {
                     let mut cell = cell_layout(ci);

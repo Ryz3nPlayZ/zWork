@@ -75,7 +75,14 @@ pub(super) fn hex_color(hex: &str) -> Option<Rgba> {
 pub(super) fn initials(name: &str) -> String {
     // "Ada (Lee's crew)" is Ada.
     let name = name.split(" (").next().unwrap_or(name);
-    name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
+    // First and last word, like the sidebar: "Chief of Staff" is CS.
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let pick = match words.as_slice() {
+        [] => vec![],
+        [one] => vec![*one],
+        [first, .., last] => vec![*first, *last],
+    };
+    pick.iter().filter_map(|w| w.chars().next()).collect::<String>().to_uppercase()
 }
 
 // ---------------------------------------------------------------------------
@@ -886,6 +893,8 @@ mod tests {
         assert!(!starts_run(Some("a"), Some("a")));
         assert!(starts_run(Some("a"), Some("b")));
         assert!(!starts_run(Some("a"), None));
-        assert_eq!(initials("ana maria lopez"), "AM");
+        assert_eq!(initials("ana maria lopez"), "AL");
+        assert_eq!(initials("Chief of Staff"), "CS");
+        assert_eq!(initials("Ada (Lee's crew)"), "A");
     }
 }

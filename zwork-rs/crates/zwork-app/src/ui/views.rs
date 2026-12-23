@@ -611,15 +611,15 @@ fn time_of_ms(ms: i64) -> String {
     }
     let ms = if ms > 10_000_000_000 { ms } else { ms * 1000 };
     chrono::DateTime::from_timestamp_millis(ms)
-        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .map(|d| d.with_timezone(&chrono::Local).format("%-I:%M %p").to_string())
         .unwrap_or_default()
 }
 
-/// "Sat, Dec 20, 14:30" for a meeting reference's start (empty if unparseable).
+/// "Sat, Dec 20, 2:30 PM" for a meeting reference's start (empty if unparseable).
 fn meeting_label(m: &Value) -> String {
     let start = s(m, "start");
     parse_meeting_dt(&start)
-        .map(|d| d.format("%a, %b %-d, %H:%M").to_string())
+        .map(|d| d.format("%a, %b %-d, %-I:%M %p").to_string())
         .unwrap_or_default()
 }
 
