@@ -666,6 +666,7 @@ impl Root {
             Backend::start()
         };
         let api = Api::new(backend.base_url(), backend.token());
+        crate::crash::set_target(&backend.base_url(), &backend.token());
         let cloud = CloudApi::new();
         let (tx, rx) = async_channel::unbounded();
         #[cfg(target_os = "windows")]
