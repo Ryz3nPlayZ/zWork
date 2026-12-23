@@ -80,16 +80,18 @@ impl Note {
 fn excerpt(body: &str) -> String {
     body.lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("**Date:**"))
+        // Headings, the Date line, rules ("---", "* * *") and code fences say nothing in a preview.
+        .filter(|l| !l.starts_with('#') && !l.starts_with("**Date:**") && !l.starts_with("```") && !l.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')))
         .map(|l| {
-            let l = l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("- [x] ")).unwrap_or(l);
-            let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l);
-            // "1. Item" → "Item"
+            // Quote and list marks, then a checkbox, then "1. ".
+            let l = if l.starts_with("**") { l } else { l.trim_start_matches(['>', '-', '*', '+', ' ']) };
+            let l = ["[ ]", "[x]", "[X]"].iter().find_map(|b| l.strip_prefix(b)).map_or(l, str::trim_start);
             match l.split_once(". ") {
                 Some((n, rest)) if !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()) => rest,
                 _ => l,
             }
         })
+        .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
         .replace("**", "") // bold marks: the list shows plain text
@@ -479,6 +481,8 @@ mod tests {
         assert_eq!(excerpt("**Date:** Wednesday, December 23 · 2 minutes\n\nWe agreed on Friday."), "We agreed on Friday.");
         assert_eq!(excerpt("1. Book the room\n2. Send invites\n- [ ] Pay\n10.5 is a number"), "Book the room · Send invites · Pay · 10.5 is a number");
         assert_eq!(excerpt(&"é".repeat(500)).chars().count(), 160);
+        assert_eq!(excerpt("**Date:** x\n"), "");
+        assert_eq!(excerpt("> Quote\n+ plus\n* [X] done\n- [ ]\n-\n---\n* * *\n```rust\nlet a = 1;\n```"), "Quote · plus · done · let a = 1;");
     }
 
     #[test]
