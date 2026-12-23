@@ -55,7 +55,7 @@ pub(crate) fn chat_menu_entity(window: &mut Window, cx: &mut App) -> Entity<Opti
 const CHAT_MENU_ITEM_H: f32 = 34.0;
 /// The panel's 4px padding and 1px border, top and bottom.
 const CHAT_MENU_EDGE: f32 = 10.0;
-/// The hairline between moving and the rest: 4px above and below it.
+/// A hairline between groups (moving, exporting, deleting): 4px above and below it.
 const CHAT_MENU_RULE: f32 = 9.0;
 /// "Move to", above the projects.
 const CHAT_MENU_TITLE_H: f32 = 28.0;
@@ -65,7 +65,7 @@ const CHAT_MENU_LIST_MAX: f32 = 220.0;
 /// Move, two exports and delete, plus "Remove from …" when the chat is in a project.
 fn chat_menu_h(in_project: bool) -> f32 {
     let items = if in_project { 5.0 } else { 4.0 };
-    items * CHAT_MENU_ITEM_H + CHAT_MENU_RULE + CHAT_MENU_EDGE
+    items * CHAT_MENU_ITEM_H + 2.0 * CHAT_MENU_RULE + CHAT_MENU_EDGE
 }
 
 /// The menu while it lists the projects to move to; with none, one line says so.
@@ -1908,8 +1908,8 @@ mod tests {
 
     #[test]
     fn chat_menu_grows_with_what_it_shows() {
-        // 4 or 5 rows of 34, the rule (9) and the panel's edge (10).
-        assert_eq!((chat_menu_h(false), chat_menu_h(true)), (155.0, 189.0));
+        // 4 or 5 rows of 34, two rules (9 each) and the panel's edge (10).
+        assert_eq!((chat_menu_h(false), chat_menu_h(true)), (164.0, 198.0));
         // The line that says there are no projects takes one row; a long list stops at 220.
         assert_eq!((project_picker_h(0), project_picker_h(2), project_picker_h(50)), (72.0, 106.0, 230.0));
     }
