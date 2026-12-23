@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 static TARGET: OnceLock<(String, String)> = OnceLock::new();
+static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The local backend to report to: its base URL and this run's token.
 pub fn set_target(base: &str, token: &str) {
@@ -18,7 +19,10 @@ pub fn set_target(base: &str, token: &str) {
 pub fn install() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Some((base, token)) = TARGET.get() {
+        // One report a second at most: each waits up to a second on a stuck backend.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let quiet = now.saturating_sub(LAST.swap(now, std::sync::atomic::Ordering::Relaxed)) < 1000;
+        if let (Some((base, token)), false) = (TARGET.get(), quiet) {
             let msg = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -35,8 +39,10 @@ pub fn install() {
 /// `{message, component}` as `RenderCrash` reads it: the file name only, never a full path.
 fn report_body(msg: &str, file: &str, line: u32) -> String {
     let name = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or("app");
-    let component: String = format!("native_{name}").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();
-    serde_json::json!({ "message": format!("{msg} ({name}:{line})"), "component": component }).to_string()
+    // The backend cuts a message at its first quote or backtick (as in "called `Option::unwrap()`"),
+    // so the place goes first and in the component too.
+    let component: String = format!("native_{name}_{line}").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();
+    serde_json::json!({ "message": format!("{name}:{line}: {msg}"), "component": component }).to_string()
 }
 
 /// A blocking request with short timeouts: the process may be about to end.
@@ -61,8 +67,8 @@ mod tests {
     fn a_crash_is_posted_with_the_file_name_only() {
         let body = report_body("index out of bounds", "/home/someone/zwork/src/ui/views/genui_view.rs", 52);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["component"], "native_genui_view");
-        assert_eq!(v["message"], "index out of bounds (genui_view:52)");
+        assert_eq!(v["component"], "native_genui_view_52");
+        assert_eq!(v["message"], "genui_view:52: index out of bounds");
         assert!(!body.contains("/home/"));
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
