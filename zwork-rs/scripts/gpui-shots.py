@@ -527,6 +527,13 @@ def models(s):
     s.key("Escape")
 
 
+def motes_mic(s):
+    """The Motes mic. This box has no microphone, so it shows what a person without one sees."""
+    page("motes")(s)
+    s.click(-89, -48, 2.0)
+    s.shot("motes-mic")
+
+
 def finance(s):
     page("finance")(s)
     s.scroll(-200, 300, -30)
@@ -608,7 +615,7 @@ def keyboard(s):
 
 SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 
 
 def main():
