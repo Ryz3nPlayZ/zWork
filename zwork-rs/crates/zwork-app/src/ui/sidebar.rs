@@ -211,6 +211,8 @@ impl Root {
                 .child(div().flex_none().h(px(1.)).bg(p.line).my(px(4.)))
                 .child(item("word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word)))
                 .child(item("pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)))
+                // Set apart, so the one destructive entry isn't one more export.
+                .child(div().flex_none().h(px(1.)).bg(p.line).my(px(4.)))
                 .child(item(
                     "delete",
                     if menu.confirm_delete { "Yes, delete" } else { "Delete chat" },

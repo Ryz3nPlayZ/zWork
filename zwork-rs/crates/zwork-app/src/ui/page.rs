@@ -1139,7 +1139,7 @@ impl Root {
                     // A line over the buttons when the body scrolls under them, as the forms have
                     // (always 1px, so showing it can't change whether the body overflows).
                     .border_t_1()
-                    .border_color(if overflows { p.line_soft } else { gpui::transparent_black().into() })
+                    .border_color(if !overflows { gpui::transparent_black().into() } else if p.is_dark { p.line } else { p.line_soft })
                     .children(buttons),
             )
             .focus_trap(d.id, &trap)
