@@ -19,8 +19,8 @@ use crate::ui::chat_export::ExportFormat;
 use crate::ui::motion::{self, Feel};
 use crate::ui::widgets;
 
-/// Nav / project row height (py-1.5 + 20px icon slot = 32).
-const ROW_H: f32 = 32.0;
+/// Compact sidebar row height (28px).
+const ROW_H: f32 = 28.0;
 /// Gap between nav rows (gap-0.5).
 const NAV_GAP: f32 = 2.0;
 /// Chat row height (py-1.5 + 18px line = 30).
@@ -516,11 +516,11 @@ impl Root {
                     ),
             );
 
-        // Main navigation: New chat, Home, Motes, Inbox, Notes, Scheduled. One
-        // Glide highlight slides between rows (container `px-2 pt-4 pb-2 gap-0.5`).
-        let nav_glide = Glide::new("sidebar.nav.glide", window, cx);
-        type NavItem = (&'static str, &'static str, IconName, Option<String>, bool, Option<u64>);
-        let mut nav_items: Vec<NavItem> = vec![
+        // Main navigation: New chat, Home, Motes (with Crew nested under it),
+        // Inbox; then a collapsible Workspace group for Notes, Meetings and
+        // Tasks (plus Mail / Finance when they are enabled).
+        type NavItem = (&'static str, &'static str, IconName, Option<String>, bool, Option<u64>, bool, NavClick);
+        let primary_items: Vec<NavItem> = vec![
             (
                 "nav_new_chat",
                 "New chat",
@@ -528,9 +528,12 @@ impl Root {
                 Some(shortcuts::hint(shortcuts::NEW_CHAT)),
                 self.view == View::Chat && self.active_chat_id.is_none(),
                 None,
+                false,
+                NavClick::NewChat,
             ),
-            ("nav_home", "Home", IconName::House, None, self.view == View::Today, None),
-            ("nav_motes", "Motes", IconName::Orbit, None, self.view == View::Motes, None),
+            ("nav_home", "Home", IconName::House, None, self.view == View::Today, None, false, NavClick::View(View::Today)),
+            ("nav_motes", "Motes", IconName::Orbit, None, self.view == View::Motes, None, false, NavClick::View(View::Motes)),
+            ("nav_crew", "Crew", IconName::Bot, None, self.view == View::Crew, None, true, NavClick::View(View::Crew)),
             (
                 "nav_inbox",
                 "Inbox",
@@ -538,46 +541,103 @@ impl Root {
                 None,
                 self.view == View::Inbox,
                 Some(unread_count(self)),
+                false,
+                NavClick::View(View::Inbox),
             ),
-            ("nav_notes", "Notes", IconName::NotebookPen, None, self.view == View::Notes, None),
-            ("nav_meetings", "Meetings", IconName::AudioLines, None, self.view == View::Meetings, None),
-            ("nav_scheduled", "Scheduled", IconName::Clock, None, self.view == View::Scheduled, None),
-            ("nav_crew", "Crew", IconName::Bot, None, self.view == View::Crew, None),
+        ];
+        let mut workspace_items: Vec<NavItem> = vec![
+            ("nav_notes", "Notes", IconName::NotebookPen, None, self.view == View::Notes, None, true, NavClick::View(View::Notes)),
+            ("nav_meetings", "Meetings", IconName::AudioLines, None, self.view == View::Meetings, None, true, NavClick::View(View::Meetings)),
+            ("nav_scheduled", "Tasks", IconName::ListChecks, None, self.view == View::Scheduled, None, true, NavClick::View(View::Scheduled)),
         ];
         if crate::ui::views::MAIL_VISIBLE {
-            nav_items.insert(4, ("nav_mail", "Mail", IconName::Mail, None, self.view == View::Mail, None));
+            workspace_items.push(("nav_mail", "Mail", IconName::Mail, None, self.view == View::Mail, None, true, NavClick::View(View::Mail)));
         }
         if crate::ui::views::finance_visible(self) {
-            nav_items.push(("nav_finance", "Finance", IconName::ChartLine, None, self.view == View::Finance, None));
+            workspace_items.push(("nav_finance", "Finance", IconName::ChartLine, None, self.view == View::Finance, None, true, NavClick::View(View::Finance)));
         }
-        let nav_active = nav_items.iter().position(|r| r.4);
-        let nav_hl = nav_glide.highlight(
+
+        let primary_glide = Glide::new("sidebar.nav.glide", window, cx);
+        let primary_active = primary_items.iter().position(|r| r.4);
+        let primary_hl = primary_glide.highlight(
             |i| i as f32 * (ROW_H + NAV_GAP),
-            nav_active,
+            primary_active,
             ROW_H,
             &p,
             window,
             cx,
         );
-        let mut nav_list = div().relative().flex().flex_col().gap(px(NAV_GAP)).child(nav_hl);
-        for (idx, (id, label, icon, shortcut, active, badge)) in nav_items.into_iter().enumerate() {
-            let click: NavClick = match id {
-                "nav_new_chat" => NavClick::NewChat,
-                "nav_home" => NavClick::View(View::Today),
-                "nav_motes" => NavClick::View(View::Motes),
-                "nav_inbox" => NavClick::View(View::Inbox),
-                "nav_notes" => NavClick::View(View::Notes),
-                "nav_meetings" => NavClick::View(View::Meetings),
-                "nav_mail" => NavClick::View(View::Mail),
-                "nav_finance" => NavClick::View(View::Finance),
-                "nav_crew" => NavClick::View(View::Crew),
-                _ => NavClick::View(View::Scheduled),
-            };
-            nav_list = nav_list.child(self.nav_row(
-                id, label, icon, shortcut, active, badge, &nav_glide, idx, click, &p, window, cx,
+        let mut primary_list = div().relative().flex().flex_col().gap(px(NAV_GAP)).child(primary_hl);
+        for (idx, (id, label, icon, shortcut, active, badge, nested, click)) in primary_items.into_iter().enumerate() {
+            primary_list = primary_list.child(self.nav_row(
+                id, label, icon, shortcut, active, badge, &primary_glide, idx, nested, click, &p, window, cx,
             ));
         }
-        let nav = div().flex().flex_none().flex_col().px(px(8.)).pt(px(16.)).pb(px(8.)).child(nav_list);
+
+        // Workspace header folds the group; the choice is remembered.
+        let workspace_open = self.workspace_open;
+        let ws_feel = Feel::new(motion::key("sidebar.workspace", "toggle"), window, cx);
+        let ws_fx = ws_feel.sample(window, cx);
+        let ws_fg: Rgba = motion::mix_rgb(p.ink_muted, p.ink, ws_fx.hover);
+        let workspace_header = div()
+            .id("nav_workspace_toggle")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .w_full()
+            .h(px(ROW_H))
+            .px(px(8.))
+            .rounded(px(6.))
+            .bg(motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, ws_fx.hover))
+            .opacity(ws_fx.press_opacity())
+            .cursor_pointer()
+            .occlude()
+            .on_hover(ws_feel.on_hover())
+            .on_mouse_down(MouseButton::Left, ws_feel.on_down())
+            .on_mouse_up(MouseButton::Left, ws_feel.on_up())
+            .on_mouse_up_out(MouseButton::Left, ws_feel.on_up())
+            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                this.set_workspace_open(!this.workspace_open, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ws_fg)
+                    .whitespace_nowrap()
+                    .child("Workspace"),
+            )
+            .child(widgets::icon(
+                if workspace_open { IconName::ChevronDown } else { IconName::ChevronRight },
+                p.ink_faint,
+                14.,
+            ));
+
+        let mut nav_col = div().flex().flex_col().w_full().gap(px(NAV_GAP)).child(primary_list).child(workspace_header);
+        if workspace_open {
+            let ws_glide = Glide::new("sidebar.workspace.glide", window, cx);
+            let ws_active = workspace_items.iter().position(|r| r.4);
+            let ws_hl = ws_glide.highlight(
+                |i| i as f32 * (ROW_H + NAV_GAP),
+                ws_active,
+                ROW_H,
+                &p,
+                window,
+                cx,
+            );
+            let mut ws_list = div().relative().flex().flex_col().gap(px(NAV_GAP)).child(ws_hl);
+            for (idx, (id, label, icon, shortcut, active, badge, nested, click)) in workspace_items.into_iter().enumerate() {
+                ws_list = ws_list.child(self.nav_row(
+                    id, label, icon, shortcut, active, badge, &ws_glide, idx, nested, click, &p, window, cx,
+                ));
+            }
+            nav_col = nav_col.child(ws_list);
+        }
+        let nav = div().flex().flex_none().flex_col().px(px(8.)).pt(px(12.)).pb(px(8.)).child(nav_col);
 
         // ---- Scrollable area: Projects + chat buckets ----
 
@@ -645,8 +705,7 @@ impl Root {
             .on_mouse_up(MouseButton::Left, toggle_feel.on_up())
             .on_mouse_up_out(MouseButton::Left, toggle_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.projects_expanded = !this.projects_expanded;
-                cx.notify();
+                this.set_projects_expanded(!this.projects_expanded, cx);
             }))
             .child(
                 div()
@@ -1151,6 +1210,202 @@ impl Root {
         el.into_any_element()
     }
 
+    /// Collapsed sidebar: an icon-only rail with the same destinations as the
+    /// full sidebar. Active rows keep the subtle selected fill; badges and the
+    /// Motes face stay visible so state reads at a glance.
+    pub(crate) fn render_sidebar_rail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let logo_path = if p.is_dark { "brand/zwork-paper.svg" } else { "brand/zwork-ink.svg" };
+        let brand_feel = Feel::new(motion::key("sidebar.rail.brand", "row"), window, cx);
+        let brand_fx = brand_feel.sample(window, cx);
+        let brand_bg: Hsla = brand_fx.mix(motion::clear(p.overlay_hover), p.overlay_hover);
+        let logo = svg().path(logo_path).flex_shrink_0().size(px(24.)).text_color(p.ink);
+        let brand = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .pt(px(if super::TRAFFIC_LIGHTS { 56. } else { 8. }))
+            .pb(px(4.))
+            .child(
+                div()
+                    .id("sidebar_rail_brand")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.))
+                    .rounded(px(8.))
+                    .bg(brand_bg)
+                    .opacity(brand_fx.press_opacity())
+                    .cursor_pointer()
+                    .occlude()
+                    .on_hover(brand_feel.on_hover())
+                    .on_mouse_down(MouseButton::Left, brand_feel.on_down())
+                    .on_mouse_up(MouseButton::Left, brand_feel.on_up())
+                    .on_mouse_up_out(MouseButton::Left, brand_feel.on_up())
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                        this.new_chat(cx);
+                        this.focus_composer(window, cx);
+                    }))
+                    .child(logo),
+            );
+
+        let mut items: Vec<(&'static str, IconName, bool, NavClick)> = vec![
+            ("nav_new_chat", IconName::SquarePen, self.view == View::Chat && self.active_chat_id.is_none(), NavClick::NewChat),
+            ("nav_home", IconName::House, self.view == View::Today, NavClick::View(View::Today)),
+            ("nav_motes", IconName::Orbit, self.view == View::Motes, NavClick::View(View::Motes)),
+            ("nav_crew", IconName::Bot, self.view == View::Crew, NavClick::View(View::Crew)),
+            ("nav_inbox", IconName::Inbox, self.view == View::Inbox, NavClick::View(View::Inbox)),
+            ("nav_notes", IconName::NotebookPen, self.view == View::Notes, NavClick::View(View::Notes)),
+            ("nav_meetings", IconName::AudioLines, self.view == View::Meetings, NavClick::View(View::Meetings)),
+            ("nav_scheduled", IconName::ListChecks, self.view == View::Scheduled, NavClick::View(View::Scheduled)),
+        ];
+        if crate::ui::views::MAIL_VISIBLE {
+            items.push(("nav_mail", IconName::Mail, self.view == View::Mail, NavClick::View(View::Mail)));
+        }
+        if crate::ui::views::finance_visible(self) {
+            items.push(("nav_finance", IconName::ChartLine, self.view == View::Finance, NavClick::View(View::Finance)));
+        }
+        let mut list = div().flex().flex_col().items_center().gap(px(NAV_GAP)).w_full().pt(px(8.));
+        for (id, icon, active, click) in items {
+            // Extra breathing room before the Workspace icons, with no divider line.
+            if id == "nav_notes" {
+                list = list.child(div().flex_none().h(px(6.)));
+            }
+            let badge = if id == "nav_inbox" { unread_count(self) } else { 0 };
+            let dot = badge > 0
+                || (id == "nav_motes" && (self.mote_notice_pending() || self.any_mote_working()));
+            list = list.child(self.rail_row(id, icon, active, dot, click, &p, window, cx));
+        }
+
+        let (_, _, initials_text) = self.account_identity();
+        let acct_feel = Feel::new(motion::key("sidebar.rail.account", "row"), window, cx);
+        let acct_fx = acct_feel.sample(window, cx);
+        let acct_bg = motion::mix(
+            if self.account_menu_open { p.overlay_selected } else { motion::clear(p.overlay_hover) },
+            p.overlay_selected,
+            acct_fx.press,
+        );
+        let footer = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .py(px(8.))
+            .child(
+                div()
+                    .id("account_button_rail")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.))
+                    .rounded(px(8.))
+                    .bg(acct_bg)
+                    .opacity(acct_fx.press_opacity())
+                    .cursor_pointer()
+                    .occlude()
+                    .on_hover(acct_feel.on_hover())
+                    .on_mouse_down(MouseButton::Left, acct_feel.on_down())
+                    .on_mouse_up(MouseButton::Left, acct_feel.on_up())
+                    .on_mouse_up_out(MouseButton::Left, acct_feel.on_up())
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                        this.account_menu_open = !this.account_menu_open;
+                        cx.notify();
+                    }))
+                    .child(widgets::avatar(self.avatar_file().as_deref(), &initials_text, 24.0, &p)),
+            );
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w_full()
+            .h_full()
+            .child(self.chrome_drag_surface("sidebar_rail_drag", cx))
+            .child(brand)
+            .child(div().flex_1().min_h(px(0.)).w_full().overflow_hidden().child(list))
+            .child(footer)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rail_row(
+        &self,
+        id: &'static str,
+        icon_name: IconName,
+        active: bool,
+        dot: bool,
+        click: NavClick,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let feel = Feel::new(motion::key("sidebar.rail.nav", id), window, cx);
+        let fx = feel.sample(window, cx);
+        let fg: Rgba = motion::mix_rgb(if active { p.ink } else { p.ink_muted }, p.ink, fx.hover);
+        let icon_el: AnyElement = if id == "nav_motes" {
+            let m = self.current_mote();
+            let look = m
+                .as_ref()
+                .and_then(|m| m.get("look"))
+                .and_then(Value::as_str)
+                .unwrap_or("aurora")
+                .to_string();
+            let paused = m
+                .as_ref()
+                .and_then(|m| m.get("paused"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            crate::ui::motes::mote_face_glyph(&look, 16.0, paused)
+        } else {
+            widgets::icon(icon_name, fg, 14.)
+        };
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(36.))
+            .h(px(ROW_H))
+            .rounded(px(8.))
+            .bg(motion::mix(
+                if active { p.overlay_selected } else { motion::clear(p.overlay_hover) },
+                p.overlay_selected,
+                fx.press,
+            ))
+            .opacity(fx.press_opacity())
+            .cursor_pointer()
+            .occlude()
+            .on_hover(feel.on_hover())
+            .on_mouse_down(MouseButton::Left, feel.on_down())
+            .on_mouse_up(MouseButton::Left, feel.on_up())
+            .on_mouse_up_out(MouseButton::Left, feel.on_up())
+            .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| match click {
+                NavClick::NewChat => {
+                    this.new_chat(cx);
+                    this.focus_composer(window, cx);
+                }
+                NavClick::View(view) => this.open_view(view, window, cx),
+            }))
+            .child(icon_el)
+            .when(dot, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(5.))
+                        .right(px(8.))
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(p.accent),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Main navigation row: `press group flex w-full items-center gap-2.5
     /// rounded-md px-2 py-1.5 text-[13px] text-ink-muted hover:text-ink`; icon
     /// slot 20px with a 16px icon; active `bg-state-selected font-semibold
@@ -1166,6 +1421,7 @@ impl Root {
         badge: Option<u64>,
         glide: &Glide,
         idx: usize,
+        nested: bool,
         click: NavClick,
         p: &Palette,
         window: &mut Window,
@@ -1192,19 +1448,20 @@ impl Root {
                 .and_then(|m| m.get("paused"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            crate::ui::motes::mote_face_glyph(&look, 18.0, paused)
+            crate::ui::motes::mote_face_glyph(&look, 16.0, paused)
         } else {
-            widgets::icon(icon_name, icon_fg, 16.)
+            widgets::icon(icon_name, icon_fg, 14.)
         };
         div()
             .id(id)
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .w_full()
             .h(px(ROW_H))
             .rounded(px(6.))
-            .px(px(8.))
+            .pl(px(if nested { 20. } else { 8. }))
+            .pr(px(8.))
             .bg(motion::mix(
                 if active { p.overlay_selected } else { motion::clear(p.overlay_hover) },
                 p.overlay_selected,
@@ -1230,7 +1487,7 @@ impl Root {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(20.))
+                    .size(px(18.))
                     .child(icon_el),
             )
             .child(
@@ -1305,6 +1562,8 @@ impl Root {
                         .text_size(px(10.5))
                         .line_height(px(14.))
                         .text_color(p.ink_faint)
+                        // Revealed on hover only, so the resting sidebar stays quiet.
+                        .opacity(fx.hover)
                         .child(sc),
                 )
             })

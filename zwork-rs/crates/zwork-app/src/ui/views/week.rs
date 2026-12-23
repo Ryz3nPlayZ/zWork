@@ -328,7 +328,7 @@ impl Root {
 
     /// Room for a page's content: the window without the sidebar, the pane's edges and the page's padding.
     pub(super) fn page_width(&self, page_max: f32, window: &Window) -> f32 {
-        let sidebar = if self.sidebar_open { 248. } else { 0. };
+        let sidebar = if self.sidebar_open { 248. } else { crate::ui::SIDEBAR_RAIL_W };
         (window.viewport_size().width.as_f32() - sidebar - 10.).min(page_max) - 48.
     }
 

@@ -38,21 +38,30 @@ pub struct BashTool {
     /// Extra environment for the child.
     env: Vec<(String, String)>,
     description: String,
+    /// Timeout applied when the caller gives none. `None` keeps the old
+    /// behavior (wait until the command finishes or the user stops the turn).
+    default_timeout_secs: Option<u64>,
+    /// Accept `run_in_background: true` and hand the process to the
+    /// background shell registry instead of waiting for it.
+    allow_background: bool,
+    /// When set, foreground commands run in a persistent shell keyed by this
+    /// value (plus the working directory) instead of a fresh process each call.
+    persistent_key: Option<String>,
 }
 
 impl BashTool {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self {
+        let mut tool = Self {
             cwd: cwd.into(),
             command_prefix: None,
             env: Vec::new(),
-            description: format!(
-                "Execute {} in the current working directory. Returns stdout and stderr. Output is truncated to last {} lines or {}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
-                SHELL_NAME,
-                DEFAULT_MAX_LINES,
-                DEFAULT_MAX_BYTES / 1024
-            ),
-        }
+            description: String::new(),
+            default_timeout_secs: None,
+            allow_background: false,
+            persistent_key: None,
+        };
+        tool.description = tool.rendered_description();
+        tool
     }
 
     pub fn with_command_prefix(mut self, prefix: impl Into<String>) -> Self {
@@ -64,13 +73,63 @@ impl BashTool {
         self.env = env;
         self
     }
+
+    /// Default timeout for commands that don't pass `timeout` (`0` still
+    /// disables the timeout for one call).
+    pub fn with_default_timeout(mut self, secs: u64) -> Self {
+        if secs > 0 {
+            self.default_timeout_secs = Some(secs);
+        }
+        self.description = self.rendered_description();
+        self
+    }
+
+    /// Allow `run_in_background: true` (used by the own-model dev toolset).
+    pub fn with_background(mut self, allow: bool) -> Self {
+        self.allow_background = allow;
+        self.description = self.rendered_description();
+        self
+    }
+
+    /// Run foreground commands in a persistent shell session keyed by `key`
+    /// (the chat id), so state carries over and startup is paid only once.
+    pub fn with_persistent_shell(mut self, key: impl Into<String>) -> Self {
+        self.persistent_key = Some(key.into());
+        self.description = self.rendered_description();
+        self
+    }
+
+    fn rendered_description(&self) -> String {
+        let mut text = format!(
+            "Execute {} in the current working directory. Returns stdout and stderr. Output is truncated to last {} lines or {}KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+            SHELL_NAME,
+            DEFAULT_MAX_LINES,
+            DEFAULT_MAX_BYTES / 1024
+        );
+        if let Some(secs) = self.default_timeout_secs {
+            text.push_str(&format!(" Commands time out after {secs} seconds by default; pass timeout to change it (0 disables the timeout)."));
+        }
+        if self.allow_background {
+            text.push_str(" Set run_in_background to true to start a long-running process (dev server, watcher, build) and return a shell id immediately; read its output with bash_output and stop it with kill_shell.");
+        }
+        if self.persistent_key.is_some() {
+            text.push_str(" Commands run in a persistent shell session: the working directory, environment variables and shell state (like an activated virtualenv) carry over between bash calls; cd stays in effect. Background commands start in the working directory.");
+        }
+        text
+    }
 }
+
+/// Hard ceiling for a caller-supplied timeout: a stuck command never pins a
+/// turn for longer than this.
+pub const MAX_TIMEOUT_SECS: u64 = 3600;
 
 #[derive(serde::Deserialize)]
 struct BashArgs {
     command: String,
     #[serde(default)]
     timeout: Option<f64>,
+    #[serde(default, alias = "runInBackground", alias = "background")]
+    run_in_background: Option<bool>,
 }
 
 #[cfg(unix)]
@@ -84,7 +143,7 @@ pub fn kill_process_group(pid: u32) {
 }
 
 #[cfg(not(windows))]
-fn shell_command(command: &str) -> Command {
+pub(super) fn shell_command(command: &str) -> Command {
     let mut c = Command::new("bash");
     c.arg("-c").arg(command);
     c
@@ -95,7 +154,7 @@ fn shell_command(command: &str) -> Command {
 /// -EncodedCommand makes PowerShell write errors to stderr as CLIXML. Output is
 /// UTF-8 (the default OEM code page garbles non-ASCII) with no progress bars.
 #[cfg(windows)]
-fn shell_command(command: &str) -> Command {
+pub(super) fn shell_command(command: &str) -> Command {
     use base64::Engine;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let b64 = base64::engine::general_purpose::STANDARD.encode(command);
@@ -196,7 +255,7 @@ impl Updater {
     }
 }
 
-fn format_output(snapshot: &OutputSnapshot, last_line_bytes: usize, empty_text: &str) -> (String, Value) {
+pub(super) fn format_output(snapshot: &OutputSnapshot, last_line_bytes: usize, empty_text: &str) -> (String, Value) {
     let truncation = &snapshot.truncation;
     let mut text = if snapshot.content.is_empty() { empty_text.to_string() } else { snapshot.content.clone() };
     let mut details = Value::Null;
@@ -227,12 +286,32 @@ fn format_output(snapshot: &OutputSnapshot, last_line_bytes: usize, empty_text: 
     (text, details)
 }
 
-fn append_status(text: &str, status: &str) -> String {
+pub(super) fn append_status(text: &str, status: &str) -> String {
     if text.is_empty() {
         status.to_string()
     } else {
         format!("{text}\n\n{status}")
     }
+}
+
+/// Spawn a detached background process and hand it to the shell registry.
+/// The child is not tied to this future: it keeps running after the call
+/// returns and across turns, until it exits or `kill_shell` stops it.
+async fn start_background(cwd: &std::path::Path, env: &[(String, String)], command: &str) -> Result<AgentToolResult, String> {
+    let mut cmd = shell_command(command);
+    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let child = cmd.spawn().map_err(|e| format!("Failed to spawn background shell: {e}"))?;
+    let pid = child.id().unwrap_or(0);
+    let shell_id = super::background::start(command, child);
+    Ok(AgentToolResult::text(format!(
+        "Started background shell {shell_id} (pid {pid}). Read its output with bash_output(shell_id: \"{shell_id}\") and stop it with kill_shell(shell_id: \"{shell_id}\")."
+    ))
+    .with_details(json!({ "shell_id": shell_id, "pid": pid, "background": true })))
 }
 
 impl AgentTool for BashTool {
@@ -243,12 +322,25 @@ impl AgentTool for BashTool {
         &self.description
     }
     fn parameters(&self) -> Value {
+        let timeout_desc = match self.default_timeout_secs {
+            Some(secs) => format!("Timeout in seconds (optional, defaults to {secs}; 0 disables the timeout)"),
+            None => "Timeout in seconds (optional, no default timeout)".to_string(),
+        };
+        let mut props = serde_json::Map::new();
+        props.insert("command".into(), json!({ "type": "string", "description": "Shell command to execute" }));
+        props.insert("timeout".into(), json!({ "type": "number", "description": timeout_desc }));
+        if self.allow_background {
+            props.insert(
+                "run_in_background".into(),
+                json!({
+                    "type": "boolean",
+                    "description": "Start the command in the background and return immediately with a shell id (for dev servers, watchers and long builds). Read its output with bash_output and stop it with kill_shell."
+                }),
+            );
+        }
         json!({
             "type": "object",
-            "properties": {
-                "command": { "type": "string", "description": "Shell command to execute" },
-                "timeout": { "type": "number", "description": "Timeout in seconds (optional, no default timeout)" }
-            },
+            "properties": props,
             "required": ["command"]
         })
     }
@@ -262,7 +354,31 @@ impl AgentTool for BashTool {
                 Some(p) => format!("{p}\n{}", args.command),
                 None => args.command.clone(),
             };
-            let timeout_secs = args.timeout.filter(|t| *t > 0.0).map(|t| t.ceil() as u64);
+            // Omitted timeout → the tool's default (none unless set by the
+            // own-model dev toolset); explicit 0 → no timeout; positive values
+            // are capped so a stuck command can't pin the turn for hours.
+            let timeout_secs = match args.timeout {
+                Some(t) if t > 0.0 => Some((t.ceil() as u64).min(MAX_TIMEOUT_SECS)),
+                Some(_) => None,
+                None => self.default_timeout_secs.map(|s| s.min(MAX_TIMEOUT_SECS)),
+            };
+
+            if args.run_in_background.unwrap_or(false) && self.allow_background {
+                return start_background(&self.cwd, &self.env, &command).await;
+            }
+
+            if let Some(key) = &self.persistent_key {
+                return super::persistent::run(super::persistent::RunRequest {
+                    key,
+                    cwd: &self.cwd,
+                    env: &self.env,
+                    command: &command,
+                    timeout_secs,
+                    signal,
+                    on_update: &on_update,
+                })
+                .await;
+            }
 
             let output = Arc::new(Mutex::new(OutputAccumulator::new(OutputAccumulatorOptions {
                 temp_file_prefix: Some("zwork-bash".into()),

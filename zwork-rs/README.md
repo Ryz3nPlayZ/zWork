@@ -66,4 +66,23 @@ Settings → Models: paste an OpenAI / Anthropic / zWork Router key, or use “A
 OpenAI- or Anthropic-compatible endpoint (credential id + model id + optional base URL/key).
 Then pick the model in the chat header or composer picker.
 
+## Tools for added models
+
+Turns on zWork's hosted router keep the default tool menu. When the chosen model was added by
+the user (opencode / opencode-go, a custom OpenAI- or Anthropic-compatible endpoint, Claude Code,
+ChatGPT plan or a CLI model), zWork unlocks the extended dev/coding toolset on top of the usual
+`read`/`edit`/`write`/`grep`/`find`/`ls`/`web_fetch` tools:
+
+| Tool | What it does |
+| --- | --- |
+| `bash` | Persistent shell session per chat (working directory, env vars and virtualenvs carry over); 180 s default timeout; `run_in_background: true` starts dev servers, watchers and long builds |
+| `bash_output` / `kill_shell` | Read new output from a background shell and check whether it is still running / stop its whole process tree |
+| `apply_patch` | Apply a multi-file unified diff in one call, validated in memory before anything is written (preserves line endings and BOM; creates and deletes files) |
+| `symbols` | Fast code outline: functions, classes, types and constants across Rust, TS/JS, Python, Go, Java/Kotlin/C#/Swift, C/C++, Ruby, PHP and shell |
+| `git` | `status`, `diff`, `log`, `show`, `branch` (list / switch / create), `add`, `commit` (network and history-rewriting commands stay in `bash`) |
+
+Plan mode keeps only the read-only subset (`read`, `grep`, `find`, `ls`, `symbols`, `web_fetch`,
+`git` status/diff/log/show/branch listing, `bash_output`). Sub-agents on an added model get the
+dev tools too, without background shells.
+
 See [docs/PARITY.md](docs/PARITY.md) for the exact feature matrix.

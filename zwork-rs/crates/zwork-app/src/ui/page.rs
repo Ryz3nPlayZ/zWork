@@ -337,7 +337,7 @@ impl Page {
 impl Root {
     /// Decided by the room the content has, not by the window.
     pub(crate) fn is_narrow(&self, window: &Window) -> bool {
-        let sidebar = if self.sidebar_open || self.view == crate::app::View::Settings { super::SIDEBAR_W } else { 0. };
+        let sidebar = if self.sidebar_open || self.view == crate::app::View::Settings { super::SIDEBAR_W } else { super::SIDEBAR_RAIL_W };
         window.viewport_size().width.as_f32() - sidebar - 10. - 2. * SIDE_PAD < NARROW
     }
 }
@@ -1133,7 +1133,7 @@ impl Root {
                 div()
                     .absolute()
                     .inset_0()
-                    .pl(px(if self.sidebar_open || self.view == crate::app::View::Settings { super::SIDEBAR_W } else { 0. }))
+                    .pl(px(if self.sidebar_open || self.view == crate::app::View::Settings { super::SIDEBAR_W } else { super::SIDEBAR_RAIL_W }))
                     .flex()
                     .items_center()
                     .justify_center()

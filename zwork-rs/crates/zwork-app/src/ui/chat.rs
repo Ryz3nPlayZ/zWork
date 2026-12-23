@@ -9,10 +9,12 @@
 //!   fade-in 180ms ease-out · press scale 0.97 over 120ms · typing caret blink 1s step-end
 //!   shimmer 2.4s linear infinite · composer focus ring 180ms ease-out.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::base::slider::{SliderIndicator, SliderThumb, SliderTrack};
 use gpui_kit::prelude::*;
@@ -20,7 +22,10 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::app::{Root, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
-use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSubagent, UiTool};
+use crate::model::{
+    attachment_size_label, PendingGate, PendingQuestion, Role, UiAttachment, UiChat, UiMessage,
+    UiSubagent, UiTool,
+};
 use crate::slash::SlashKind;
 use crate::theme::Palette;
 use crate::ui::markdown_view::body_px;
@@ -634,16 +639,36 @@ impl Root {
     /// thinks, or builds an artifact) the app follows it at the bottom. If the
     /// user scrolls up, auto-follow pauses so earlier messages can be read;
     /// scrolling back to the bottom (or sending a message) resumes it.
-    pub(crate) fn on_messages_scroll(&mut self, ev: &ScrollEvent, window: &mut Window) {
+    pub(crate) fn on_messages_scroll(
+        &mut self,
+        ev: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let delta = ev.delta.pixel_delta(window.line_height());
         let max_y = self.scroll.max_offset().y.max(px(0.0));
         if max_y <= px(0.0) {
-            self.stream_follow = true;
+            if !self.stream_follow {
+                self.stream_follow = true;
+                cx.notify();
+            }
             return;
         }
         let cur = self.scroll.offset().y;
         let next = (cur + delta.y).clamp(-max_y, px(0.0));
-        self.stream_follow = next <= -(max_y - px(8.0));
+        let follow = next <= -(max_y - px(8.0));
+        if follow != self.stream_follow {
+            self.stream_follow = follow;
+            // Shows/hides the floating "Jump to latest" button.
+            cx.notify();
+        }
+    }
+
+    /// Scrolls to the newest message and resumes auto-follow while a reply streams.
+    pub(crate) fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     /// Answers a question card (option click or free-text row): clears the input, answers and refocuses.
@@ -1508,18 +1533,63 @@ impl Root {
 
         let scroll = div()
             .id("messages_scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _cx| {
-                this.on_messages_scroll(ev, window);
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                this.on_messages_scroll(ev, window, cx);
             }))
             .px(px(24.))
             .pt(px(56.))
             .pb(px(bottom_pad))
             .child(div().w_full().flex().justify_center().child(list));
+
+        // Thin always-visible scrollbar layered over the right edge of the thread.
+        let scrollbar = Scrollbar::vertical(&self.scroll)
+            .id("messages_scrollbar")
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout()
+            .styles(|styles| {
+                styles
+                    .track(|t| t.bg(with_alpha(p.ink, 0.0)).width(px(12.)))
+                    .track_hover(|t| t.bg(with_alpha(p.ink, 0.03)).width(px(12.)))
+                    .track_active(|t| t.bg(with_alpha(p.ink, 0.05)).width(px(12.)))
+                    .thumb(|t| {
+                        t.bg(with_alpha(p.ink, 0.20))
+                            .width(px(4.))
+                            .inset(px(4.))
+                            .radius(px(2.))
+                            .min_length(px(36.))
+                    })
+                    .thumb_hover(|t| {
+                        t.bg(with_alpha(p.ink, 0.32))
+                            .width(px(6.))
+                            .inset(px(3.))
+                            .radius(px(3.))
+                    })
+                    .thumb_active(|t| {
+                        t.bg(with_alpha(p.ink, 0.42))
+                            .width(px(6.))
+                            .inset(px(3.))
+                            .radius(px(3.))
+                    })
+            });
+
+        let scroll_area = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .child(scroll)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .w(px(12.))
+                    .child(scrollbar),
+            );
 
         // Floating gradient header over the message list.
         let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), cx);
@@ -1645,16 +1715,65 @@ impl Root {
             .bg(bottom_bg)
             .child(bottom_col);
 
-        let chat_area = div()
+        let mut chat_area = div()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .relative()
             .flex()
             .flex_col()
-            .child(scroll)
-            .child(header)
-            .child(bottom);
+            .bg(p.paper)
+            .child(scroll_area);
+
+        // Floating "Jump to latest" pill when the reader has scrolled up.
+        if !self.stream_follow {
+            let jump_btn = div()
+                .id("chat_jump_latest")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .h(px(32.))
+                .px(px(12.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.line)
+                .bg(p.paper_raised)
+                .text_color(p.ink)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .occlude()
+                .shadow(shadow_pop(&p))
+                .hover(move |s| s.bg(p.overlay_hover))
+                .on_mouse_down(MouseButton::Left, swallow_mouse_down)
+                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                    cx.stop_propagation();
+                    this.jump_to_latest(cx);
+                }))
+                .child(widgets::icon(IconName::ArrowDown, p.ink_muted, 14.))
+                .child("Jump to latest");
+            chat_area = chat_area.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(bottom_pad + 6.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .with_animation(
+                                "chat_jump_latest_in",
+                                Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()),
+                                |d: Div, t| d.opacity(t).relative().top(px(6.0 * (1.0 - t))),
+                            )
+                            .child(jump_btn),
+                    ),
+            );
+        }
+        chat_area = chat_area.child(header).child(bottom);
 
         let Some(open) = open_artifact else {
             return chat_area.into_any_element();
@@ -2533,44 +2652,61 @@ impl Root {
             Role::User => {
                 let time = format_time(msg.created_at);
                 let bubble_text = msg.text.trim().to_string();
-                // rounded-[20px] bg-state-selected px-4 py-2.5 text-[15px] leading-[1.6] (24px) ink,
-                // max-w-[75%] of the 748px column (≈ 560px), whitespace-pre-wrap.
-                let mut bubble = div()
-                    .max_w(px(560.))
-                    .min_w(px(0.))
-                    .rounded(px(20.))
-                    .bg(p.overlay_selected)
-                    .px(px(16.))
-                    .py(px(10.))
-                    .text_size(px(body_px()))
-                    .line_height(px(body_px() * 1.6))
-                    .text_color(p.ink)
-                    .whitespace_normal();
-                // whitespace-pre-wrap equivalent: one row per source line so hard breaks and blank
-                // lines survive even though GPUI's div text only wraps at spaces.
-                for (li, line) in bubble_text.split('\n').enumerate() {
-                    bubble = bubble.child(div().min_h(px(body_px() * 1.6)).child(SelectableRichText::new(
-                        ElementId::Name(format!("chat_sel_user_{prefix}_{li}").into()),
-                        line.to_string(),
-                    )));
-                }
-                let inner = div()
+                let mut inner = div()
                     .flex()
                     .flex_col()
                     .items_end()
                     .max_w(px(560.))
-                    .min_w(px(0.))
-                    .child(bubble)
-                    .when(!time.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .mt(px(4.))
-                                .text_size(px(11.))
-                                .text_color(p.ink_faint)
-                                .pr(px(4.))
-                                .child(time),
-                        )
-                    });
+                    .min_w(px(0.));
+                // Attached files sit above the bubble, right-aligned like the bubble.
+                if !msg.attachments.is_empty() {
+                    let mut att_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(8.))
+                        .mb(px(6.))
+                        .max_w(px(560.));
+                    for (ai, att) in msg.attachments.iter().enumerate() {
+                        att_row = att_row.child(self.render_attachment_chip(att, ai, false, true, &prefix, cx));
+                    }
+                    inner = inner.child(att_row);
+                }
+                // rounded-[20px] bg-state-selected px-4 py-2.5 text-[15px] leading-[1.6] (24px) ink,
+                // max-w-[75%] of the 748px column (≈ 560px), whitespace-pre-wrap.
+                if !bubble_text.is_empty() || msg.attachments.is_empty() {
+                    let mut bubble = div()
+                        .max_w(px(560.))
+                        .min_w(px(0.))
+                        .rounded(px(20.))
+                        .bg(p.overlay_selected)
+                        .px(px(16.))
+                        .py(px(10.))
+                        .text_size(px(body_px()))
+                        .line_height(px(body_px() * 1.6))
+                        .text_color(p.ink)
+                        .whitespace_normal();
+                    // whitespace-pre-wrap equivalent: one row per source line so hard breaks and blank
+                    // lines survive even though GPUI's div text only wraps at spaces.
+                    for (li, line) in bubble_text.split('\n').enumerate() {
+                        bubble = bubble.child(div().min_h(px(body_px() * 1.6)).child(SelectableRichText::new(
+                            ElementId::Name(format!("chat_sel_user_{prefix}_{li}").into()),
+                            line.to_string(),
+                        )));
+                    }
+                    inner = inner.child(bubble);
+                }
+                let inner = inner.when(!time.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .mt(px(4.))
+                            .text_size(px(11.))
+                            .text_color(p.ink_faint)
+                            .pr(px(4.))
+                            .child(time),
+                    )
+                });
                 // bubble-in 240ms cubic-bezier(0.22,1,0.36,1): fade + translateY 4px + scale .985.
                 let animated = inner.with_animation(
                     SharedString::from(format!("bubble_{prefix}")),
@@ -3341,6 +3477,142 @@ impl Root {
     }
 
     // --- Composer ---
+
+    /// One attachment chip: a picture thumbnail, or a file row with icon, name,
+    /// type and size. Used on sent user bubbles.
+    fn render_attachment_chip(
+        &self,
+        att: &UiAttachment,
+        idx: usize,
+        removable: bool,
+        large: bool,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let is_image = att.kind == "image"
+            && !att.path.is_empty()
+            && std::path::Path::new(&att.path).is_file();
+        let mut wrap = div().relative().flex_none();
+        if is_image {
+            let (w, h) = if large {
+                let width = image::image_dimensions(&att.path)
+                    .ok()
+                    .filter(|(_, ih)| *ih > 0)
+                    .map(|(iw, ih)| (112.0 * iw as f32 / ih as f32).clamp(56.0, 220.0))
+                    .unwrap_or(112.0);
+                (width, 112.0)
+            } else {
+                (56.0, 56.0)
+            };
+            wrap = wrap.child(
+                div()
+                    .flex_none()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_sunken)
+                    .overflow_hidden()
+                    .child(
+                        img(PathBuf::from(&att.path))
+                            .w(px(w))
+                            .h(px(h))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        } else {
+            let ext_raw = att.name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();
+            let ext = if ext_raw.len() <= 6 { ext_raw.to_ascii_uppercase() } else { String::new() };
+            let size_lbl = attachment_size_label(att.size);
+            let detail = [ext.clone(), size_lbl]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let icon = match ext_raw.to_ascii_lowercase().as_str() {
+                "csv" | "tsv" | "xlsx" | "xls" | "xlsm" | "ods" | "numbers" => IconName::FileSpreadsheet,
+                _ if att.kind == "image" => IconName::FileImage,
+                _ => IconName::FileText,
+            };
+            wrap = wrap.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(56.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_raised)
+                    .pl(px(8.))
+                    .pr(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(36.))
+                            .rounded(px(8.))
+                            .bg(p.paper_sunken)
+                            .child(widgets::icon(icon, p.ink_muted, 16.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.))
+                            .max_w(px(170.))
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(att.name.clone()),
+                            )
+                            .when(!detail.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(p.ink_faint)
+                                        .whitespace_nowrap()
+                                        .child(detail.clone()),
+                                )
+                            }),
+                    ),
+            );
+        }
+        if removable {
+            let remove_id = att.id.clone();
+            let btn = div()
+                .id(format!("{id_prefix}_remove_{idx}"))
+                .absolute()
+                .top(px(-6.))
+                .right(px(-6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.paper)
+                .bg(p.ink)
+                .text_color(p.paper)
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.85))
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    this.attachments.retain(|a| a.id != remove_id);
+                    cx.notify();
+                }))
+                .child(widgets::icon(IconName::X, p.paper, 11.));
+            wrap = wrap.child(btn);
+        }
+        wrap.into_any_element()
+    }
 
     pub(crate) fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>, landing: bool) -> AnyElement {
         let p = self.palette;

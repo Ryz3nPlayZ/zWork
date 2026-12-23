@@ -32,8 +32,11 @@ use crate::app::{
     ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
     ActionToggleSidebar, Root, Screen, View,
 };
+use crate::ui::chat::with_alpha;
 
 const SIDEBAR_W: f32 = 248.0;
+/// Collapsed sidebar: an icon-only rail.
+pub(crate) const SIDEBAR_RAIL_W: f32 = 56.0;
 
 /// macOS draws its own window buttons over the top-left corner (App.tsx
 /// `hasTrafficLights`), so there we draw none and leave room for them.
@@ -56,6 +59,10 @@ impl Render for Root {
         }
         if std::mem::take(&mut self.pending_composer_focus) {
             self.focus_composer(window, cx);
+        }
+        // Picture chosen in the background avatar picker: open the crop editor.
+        if let Some(path) = self.pending_avatar_pick.take() {
+            self.begin_avatar_crop(path, window, cx);
         }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
@@ -113,6 +120,21 @@ impl Render for Root {
 
         let p = self.palette;
         let screen = self.screen;
+
+        // Keep auto-follow in step when the scrollbar thumb is dragged (that path
+        // changes the offset without a wheel ScrollEvent).
+        if screen == Screen::Main && self.view == View::Chat {
+            let off_y = f32::from(self.scroll.offset().y);
+            if (off_y - self.last_scroll_y).abs() > 0.5 {
+                self.last_scroll_y = off_y;
+                let max_y = f32::from(self.scroll.max_offset().y).max(0.0);
+                if max_y > 0.0 {
+                    self.stream_follow = off_y <= -(max_y - 8.0);
+                }
+            }
+        }
+        let file_drop_active = screen == Screen::Main && self.view == View::Chat;
+
         // Login is a fixed-size window: no resizing past its opening bounds.
         crate::window_lock::sync_login_lock(window, screen == Screen::Login);
         let chat_menu = sidebar::chat_menu_entity(window, cx);
@@ -159,6 +181,30 @@ impl Render for Root {
             .on_action(cx.listener(|_this, _: &ActionQuit, _w, cx| {
                 cx.quit();
             }))
+            .when(file_drop_active, |d| {
+                d.can_drop(|dragged, _, _| dragged.is::<ExternalPaths>())
+                    .on_drag_move::<ExternalPaths>(cx.listener(
+                        |this, _ev: &DragMoveEvent<ExternalPaths>, _w, cx| {
+                            if !this.file_drag_over {
+                                this.file_drag_over = true;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_file_drop_exit(cx.listener(|this, _ev: &FileDropEvent, _w, cx| {
+                        if this.file_drag_over {
+                            this.file_drag_over = false;
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop::<ExternalPaths>(cx.listener(
+                        |this, paths: &ExternalPaths, _w, cx| {
+                            this.file_drag_over = false;
+                            this.attach_paths(paths.paths().to_vec(), cx);
+                            cx.notify();
+                        },
+                    ))
+            })
             .child(match screen {
                 Screen::Boot => self.render_boot(window, cx),
                 Screen::Login => self.render_login(window, cx),
@@ -166,6 +212,7 @@ impl Render for Root {
                 Screen::Main => self.render_main(window, cx),
             })
             .when(screen != Screen::Main && screen != Screen::Login, |d| d.child(self.caption_buttons(window, cx)))
+            .when(file_drop_active && self.file_drag_over, |d| d.child(self.render_file_drop_overlay()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseDownEvent, _w, cx| this.dismiss_composer_menus(cx)),
@@ -174,6 +221,76 @@ impl Render for Root {
 }
 
 impl Root {
+    /// Full-window drop layer shown while OS files are dragged over the app.
+    fn render_file_drop_overlay(&self) -> AnyElement {
+        let p = self.palette;
+        let card = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .px(px(44.))
+            .py(px(32.))
+            .rounded(px(18.))
+            .border_2()
+            .border_dashed()
+            .border_color(with_alpha(p.ink, 0.24))
+            .bg(p.paper)
+            .shadow(vec![BoxShadow::new(px(0.), px(18.), with_alpha(p.ink, 0.16))
+                .blur_radius(px(44.))
+                .spread_radius(px(-8.))])
+            .child(widgets::icon(IconName::Upload, p.ink_muted, 34.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink)
+                    .child("Drop files to attach"),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(p.ink_muted)
+                    .child("PDFs, spreadsheets, photos and more"),
+            );
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(with_alpha(p.ink, 0.10))
+            .child(card.with_animation(
+                "file_drop_overlay_in",
+                Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth),
+                |d: Div, t| d.opacity(t).relative().top(px(6.0 * (1.0 - t))),
+            ))
+            .into_any_element()
+    }
+
+    /// Fold/unfold the Projects group and remember the choice.
+    pub(crate) fn set_projects_expanded(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.projects_expanded = open;
+        if self.prefs.projects_expanded != open {
+            self.prefs.projects_expanded = open;
+            self.prefs.save(&self.prefs_path);
+        }
+        cx.notify();
+    }
+
+    /// Fold/unfold the Workspace nav group and remember the choice.
+    pub(crate) fn set_workspace_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.workspace_open = open;
+        if self.prefs.workspace_open != open {
+            self.prefs.workspace_open = open;
+            self.prefs.save(&self.prefs_path);
+        }
+        cx.notify();
+    }
+
     /// Toggle the sidebar and persist the preference. The width / pane / controls
     /// transitions pick the new target up on the next render.
     fn toggle_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -311,14 +428,22 @@ impl Root {
         // inset (253px ↔ 5px) and the window-level controls (182px ↔ 12px), so
         // the 5px seam stays constant through collapse/expand.
         let t = motion::sidebar_t(sidebar_open, window, cx);
-        let sidebar_w = SIDEBAR_W * t;
+        let sidebar_w = SIDEBAR_RAIL_W + (SIDEBAR_W - SIDEBAR_RAIL_W) * t;
+        let compact_sidebar = !in_settings && t < 0.5;
         // Floating pane in windowed mode; flush, square corners when the window
         // is maximized or fullscreen so the app fills the screen edge to edge.
         let maximized = window.is_maximized() || window.is_fullscreen() || window.is_simple_fullscreen();
         let seam = if maximized { 0.0 } else { 5.0 };
-        let pane_left = seam + SIDEBAR_W * t;
+        let pane_left = seam + sidebar_w;
         // macOS: just right of its window buttons and centered on them, sidebar open or not.
-        let (controls_left, controls_top) = if TRAFFIC_LIGHTS { (80.0, 18.0) } else { (12.0 + 170.0 * t, 14.0) };
+        let controls_left = if TRAFFIC_LIGHTS {
+            80.0
+        } else {
+            // Dock inside the sidebar's top-right when there is room (expanded);
+            // with the rail collapsed they sit just right of it, over the pane.
+            (sidebar_w - 66.0).max(SIDEBAR_RAIL_W + 8.0)
+        };
+        let controls_top = if TRAFFIC_LIGHTS { 18.0 } else { 14.0 };
         // In Settings the search button is alone there, so it takes the last place.
         let controls_left = if in_settings { controls_left + 32.0 } else { controls_left };
 
@@ -336,8 +461,8 @@ impl Root {
         // makes the window grabbable from its edges anywhere.
         layer = layer.child(self.chrome_drag_surface("shell_main_drag", cx));
 
-        // Base layer: sidebar column. Always mounted at a fixed 248px inner width
-        // and clipped by the animated outer width, so it slides instead of popping.
+        // Base layer: sidebar column (full sidebar, icon-only rail, or the
+        // Settings rail), animated between the compact rail and full width.
         layer = layer.child(
             div()
                 .absolute()
@@ -351,7 +476,8 @@ impl Root {
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .w(px(SIDEBAR_W))
+                        .when(in_settings || !compact_sidebar, |d| d.w(px(SIDEBAR_W)))
+                        .when(!in_settings && compact_sidebar, |d| d.w(px(sidebar_w)))
                         .h_full()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -359,7 +485,13 @@ impl Root {
                                 this.dismiss_composer_menus(cx)
                             }),
                         )
-                        .child(if in_settings { self.render_settings_rail(window, cx) } else { self.render_sidebar(window, cx) }),
+                        .child(if in_settings {
+                            self.render_settings_rail(window, cx)
+                        } else if compact_sidebar {
+                            self.render_sidebar_rail(window, cx)
+                        } else {
+                            self.render_sidebar(window, cx)
+                        }),
                 ),
         );
 

@@ -512,7 +512,7 @@ impl Root {
         let p = self.palette;
         let search = field("search", "Search a company or ticker", window, cx);
         let q = search.read(cx).value().trim().to_string();
-        let narrow = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 } < 850.0;
+        let narrow = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { crate::ui::SIDEBAR_RAIL_W + 10.0 } < 850.0;
         with(|s| s.narrow = narrow);
         if read(|s| s.search_q != q) {
             with(|s| s.search_q = q.clone());

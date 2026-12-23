@@ -493,9 +493,11 @@ async fn run() {
         }
     };
     if let Err(err) = axum::serve(listener, app).await {
+        harness::tools::kill_all_shells();
         tracing::error!("server exited with error: {err}");
         std::process::exit(1);
     }
+    harness::tools::kill_all_shells();
 }
 
 /// Logs when the backend stops ticking for a while, so "the app died" reports

@@ -62,6 +62,15 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
                 Risk::Safe
             }
         }
+        // apply_patch writes and can delete files; judge every target path the
+        // same way write/edit are judged.
+        "apply_patch" => {
+            let patch = params.get("patch").and_then(|v| v.as_str()).unwrap_or("");
+            match apply_patch_risk(patch) {
+                Some(reason) => Risk::Destructive { reason },
+                None => Risk::Safe,
+            }
+        }
         // Anything that leaves the computer asks first: this is the promise on
         // the box, and connector sends used to skip it entirely.
         "send_telegram_message" => Risk::Destructive { reason: "Send a Telegram message".to_string() },
@@ -75,6 +84,35 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
     }
 }
 
+/// Risk from an `apply_patch` unified diff: deleting a file through the patch,
+/// touching backend settings/secrets, or writing outside the agent's folders.
+fn apply_patch_risk(patch: &str) -> Option<String> {
+    let cwd = risk_cwd(None);
+    let clean = |raw: &str| -> String {
+        let s = raw.split('\t').next().unwrap_or(raw).trim().trim_matches('"');
+        s.strip_prefix("a/").or_else(|| s.strip_prefix("b/")).unwrap_or(s).to_string()
+    };
+    let mut lines = patch.lines();
+    while let Some(line) = lines.next() {
+        let Some(old) = line.trim_start().strip_prefix("--- ") else { continue };
+        let Some(new_line) = lines.next() else { break };
+        let Some(new) = new_line.trim_start().strip_prefix("+++ ") else { continue };
+        let old_path = clean(old);
+        let new_path = clean(new);
+        if new_path.eq_ignore_ascii_case("/dev/null") {
+            return Some(format!("Deleting a file through a patch: {}", old_path));
+        }
+        let target = new_path.as_str();
+        if target.contains("settings.json") || target.contains("secrets.json") {
+            return Some(format!("Changing sensitive backend configuration file through a patch: '{target}'"));
+        }
+        if let Some(path) = file_guard::user_file_written(target, &cwd) {
+            return Some(format!("Changing a file outside the zWork workspace: {}", path.display()));
+        }
+    }
+    None
+}
+
 /// The tools a run started by an email may use without the user: ones that
 /// only read, plus posting its own report to the inbox. The email was written
 /// by a stranger, so anything that writes, runs a command, remembers, plans a
@@ -83,6 +121,7 @@ pub fn email_run_may_use(name: &str) -> bool {
     const READ_ONLY: &[&str] = &[
         "read", "ls", "find", "grep", "search_mail", "read_mail", "search_notes", "read_note",
         "search_chats", "read_skill", "extract_document", "recall_memory", "web_search", "update_todos", "post_to_inbox",
+        "symbols", "bash_output",
         // Only switches tools on; the tools it finds stay gated.
         "find_tools",
     ];
@@ -356,7 +395,7 @@ fn url_text(cmd: &str) -> String {
 /// look, when that is outside the zWork workspace. Links are followed, so a
 /// link in the workspace can't point the read at `~/.ssh`.
 pub fn email_read_outside_workspace(name: &str, params: &Value, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
-    if !matches!(name, "read" | "ls" | "find" | "grep") {
+    if !matches!(name, "read" | "ls" | "find" | "grep" | "symbols") {
         return None;
     }
     let path = params.get("path").and_then(|v| v.as_str()).filter(|p| !p.trim().is_empty()).unwrap_or(".");
