@@ -373,7 +373,6 @@ fn render_block(
                 }
                 table = table.child(head);
             }
-            let row_count = rows.len();
             for (ri, row) in rows.into_iter().enumerate() {
                 let mut r = div()
                     .flex()

@@ -10,7 +10,7 @@ use crate::app::SettingsTab;
 
 /// A longer day folds away its earlier part.
 const SHOW_ALL: usize = 8;
-const TIME_W: f32 = 48.;
+const TIME_W: f32 = 64.;
 const RAIL_W: f32 = 24.;
 
 #[derive(Clone, Debug, PartialEq)]
