@@ -1105,6 +1105,9 @@ impl Root {
         let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let res = this.update(cx, |root, cx| {
+                if root.view == View::Motes && crate::ui::motes::blink_due() {
+                    cx.notify();
+                }
                 if let Some((_, at)) = &root.toast {
                     if at.elapsed() > Duration::from_secs(5) {
                         root.toast = None;

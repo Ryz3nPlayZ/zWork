@@ -172,6 +172,21 @@ const THINK_Y: &[(f32, f32)] = &[
     (1.00, -0.3),
 ];
 
+/// Calm faces blink once per this many ticks of the app's 500 ms clock (4.5 s).
+const BLINK_EVERY_TICKS: u64 = 9;
+static BLINK_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Called on each app tick while the Motes page shows; true when calm faces
+/// should blink now. A blink is a short one-shot animation, so between blinks
+/// nothing asks for frames and the window sits still.
+pub(crate) fn blink_due() -> bool {
+    BLINK_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % BLINK_EVERY_TICKS == BLINK_EVERY_TICKS - 1
+}
+
+fn blink_seq() -> u64 {
+    BLINK_TICKS.load(std::sync::atomic::Ordering::Relaxed) / BLINK_EVERY_TICKS
+}
+
 /// Eye height during a blink cycle (`t` in 0..1 over one cycle). The lid closes
 /// and reopens along a raised cosine so the blink eases in and out softly.
 fn blink_height(t: f32, base_h: f32) -> f32 {
@@ -180,9 +195,13 @@ fn blink_height(t: f32, base_h: f32) -> f32 {
     if t < start || t >= start + span {
         base_h
     } else {
-        let p = (t - start) / span;
-        base_h * (1.0 - 0.9 * smooth_pulse(p.clamp(0.0, 1.0)))
+        lid((t - start) / span, base_h)
     }
+}
+
+/// Eye height at point `p` (0..1) of one blink: closes 90% along a raised cosine.
+fn lid(p: f32, h: f32) -> f32 {
+    h * (1.0 - 0.9 * smooth_pulse(p.clamp(0.0, 1.0)))
 }
 
 fn build_face(
@@ -273,13 +292,12 @@ fn build_face(
                 )
                 .into_any_element()
             }
+            // A new id per blink restarts the one-shot animation (the lid's 8% of the old 4.4 s loop).
             MoteMood::Calm => base
                 .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(4400))
-                        .repeat_synced()
-                        .with_easing(|t| t),
-                    move |d: Div, t| d.h(px(blink_height(t, eye_h).max(1.5))),
+                    SharedString::from(format!("{id}_{}", blink_seq())),
+                    Animation::new(Duration::from_millis(352)).with_easing(|t| t),
+                    move |d: Div, t| d.h(px(lid(t, eye_h).max(1.5))),
                 )
                 .into_any_element(),
         }
