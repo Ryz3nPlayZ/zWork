@@ -573,11 +573,11 @@ impl Root {
             .when_some(editing.clone(), |d, id| {
                 // Asks in the shared confirm dialog, like deleting a note.
                 let name = self.project_name_input.read(cx).value().trim().to_string();
-                let del = page::button("project_modal_del", "Delete project…", page::Kind::Quiet).on(&p, window, cx, move |this, _w, cx| {
+                let del = page::button("project_modal_del", "Delete project…", page::Kind::Quiet).disabled(self.project_creating).on(&p, window, cx, move |this, _w, cx| {
                     let id = id.clone();
                     let question = page::Confirm {
                         title: format!("Delete {}?", page::quoted(if name.is_empty() { "this project" } else { &name })).into(),
-                        body: "Its chats move to your main list. Its folder and files stay where they are.".into(),
+                        body: "Its chats move to your main list, and its files stay on your computer.".into(),
                         keep: "Keep project".into(),
                         confirm: "Delete project".into(),
                         action: page::act(move |this, _, cx| this.delete_project(id.clone(), cx)),
