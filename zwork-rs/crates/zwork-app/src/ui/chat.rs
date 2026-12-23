@@ -5742,6 +5742,7 @@ impl Root {
             .max_h(px(list_max_h))
             .overflow_y_scroll()
             .flex_none();
+        let any_brand = rows.iter().any(|r| r.brand.is_some());
         for spec in rows {
             let feel = RowFeel::new(format!("model.row.{}", spec.key), window, cx);
             let fx = feel.sample(window, cx);
@@ -5801,6 +5802,8 @@ impl Root {
                         .gap(px(6.))
                         .min_w(px(0.))
                         .when_some(spec.brand, |d, b| d.child(widgets::provider_icon(b, &p, 14.)))
+                        // Rows without a brand keep its place, so every name starts in one line.
+                        .when(spec.brand.is_none() && any_brand, |d| d.child(div().flex_none().size(px(14.))))
                         .child(
                             div()
                                 .min_w(px(0.))
@@ -5835,7 +5838,7 @@ impl Root {
                         .text_size(px(11.))
                         .text_color(p.ink_soft)
                         // Line up under the name when a brand icon sits before it.
-                        .when(spec.brand.is_some(), |d| d.pl(px(20.)))
+                        .when(any_brand, |d| d.pl(px(20.)))
                         .child(spec.subtitle.clone());
                     if spec.wrap_subtitle {
                         sub.line_height(px(16.)).whitespace_normal()
