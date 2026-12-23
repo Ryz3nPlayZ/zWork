@@ -1077,6 +1077,8 @@ impl Root {
         let (trap, first) = dialog_focus(d.id, self.focus_handle.clone(), window, cx);
         let max_h = window.viewport_size().height.as_f32() - 58.;
         let buttons = footer(first, window, cx);
+        let scroll = window.use_keyed_state(SharedString::from(format!("{}_body_scroll", d.id)), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let overflows = scroll.max_offset().y > px(0.5);
         let card = div()
             .id(d.id)
             .role(Role::Dialog)
@@ -1102,8 +1104,39 @@ impl Root {
                     .text_color(p.ink)
                     .child(d.title.clone()),
             )
-            .child(div().id(SharedString::from(format!("{}_body", d.id))).min_h(px(0.)).px(px(20.)).pt(px(8.)).overflow_y_scroll().child(body))
-            .child(div().flex().flex_none().justify_end().gap(px(8.)).px(px(20.)).pt(px(16.)).pb(px(20.)).children(buttons))
+            .child({
+                // A scrollbar, so a list that runs under the buttons reads as more, not as cut off.
+                let area = div()
+                    .id(SharedString::from(format!("{}_body", d.id)))
+                    .size_full()
+                    .px(px(20.))
+                    .pt(px(8.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .child(body);
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h(px(0.))
+                    .child(Scrollbar::bind_scroll_parent(area, Rc::new(scroll.clone()), ScrollbarAxis::Vertical))
+                    .child(Scrollbar::vertical(&scroll))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap(px(8.))
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .pb(px(20.))
+                    // A line over the buttons when the body scrolls under them, as the forms have
+                    // (always 1px, so showing it can't change whether the body overflows).
+                    .border_t_1()
+                    .border_color(if overflows { p.line_soft } else { gpui::transparent_black().into() })
+                    .children(buttons),
+            )
             .focus_trap(d.id, &trap)
             .with_animation(SharedString::from(format!("{}_in", d.id)), Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |el, t| {
                 el.opacity(t)
