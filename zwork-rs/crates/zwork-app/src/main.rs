@@ -9,6 +9,7 @@ pub mod artifacts;
 mod assets;
 mod backend;
 mod cloud_auth;
+mod crash;
 mod files;
 mod markdown;
 mod model;
@@ -56,6 +57,7 @@ fn load_fonts(cx: &mut App) {
 }
 
 fn main() {
+    crash::install();
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
