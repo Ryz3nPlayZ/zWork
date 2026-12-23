@@ -696,7 +696,7 @@ impl Root {
 
         let start_with_dialog = projects.is_empty();
         if expanded {
-            let mut proj_list = div().flex().flex_col().gap(px(1.)).mt(px(4.)).px(px(4.));
+            let mut proj_list = div().flex().flex_col().gap(px(1.)).mt(px(4.));
             for (pid, name) in shown_projects.iter() {
                 proj_list = proj_list.child(self.project_row(pid, name, &p, window, cx));
                 let mut kids: Vec<&ChatSummaryUi> = self

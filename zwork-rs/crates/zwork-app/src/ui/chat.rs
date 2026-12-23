@@ -4718,7 +4718,7 @@ impl Root {
             .left(px(0.))
             .right(px(0.))
             .bottom(px(0.))
-            .bg(rgba(0x000000).opacity(0.42))
+            .bg(black().opacity(0.42))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,

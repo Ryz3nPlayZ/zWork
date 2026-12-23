@@ -25,23 +25,6 @@ fn project_folder_preview(name: &str) -> String {
     format!("Documents\\zWork\\{clean}")
 }
 
-fn friendly_path(path: &str) -> String {
-    let trimmed = path.trim();
-    for prefix in ["/Users/", "/home/"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            if let Some((_, tail)) = rest.split_once('/') {
-                return tail.to_string();
-            }
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix("C:\\Users\\").or_else(|| trimmed.strip_prefix("c:\\users\\")) {
-        if let Some((_, tail)) = rest.split_once('\\') {
-            return tail.replace('\\', "/");
-        }
-    }
-    trimmed.to_string()
-}
-
 impl Root {
     /// Project card (ProjectView `Card`): raised paper card, folder icon tile,
     /// 13.5px semibold name, instructions preview clamped to 2 lines, faint mono
@@ -140,19 +123,19 @@ impl Root {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(p.ink_faint)
-                        .child("No instructions yet"),
+                        .child("No description yet"),
                 );
             }
             if !folder.is_empty() {
                 el = el.child(
+                    // The folder's name, not its full path: where the files go, in plain words.
                     div()
                         .w_full()
-                        .text_size(px(10.5))
-                        .font_family("Consolas")
-                        .text_color(p.ink_faint)
+                        .text_size(px(12.))
+                        .text_color(p.ink_muted)
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .child(friendly_path(&folder)),
+                        .child(format!("Folder: {}", std::path::Path::new(&folder).file_name().and_then(|n| n.to_str()).unwrap_or(&folder))),
                 );
             }
             el = el.child(

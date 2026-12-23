@@ -71,7 +71,8 @@ impl Root {
                     let change = v.prop("change").text();
                     let up = change.starts_with('+');
                     let down = change.starts_with(['-', '−']);
-                    let tone = if up { p.success_text() } else if down { p.error_text() } else { p.ink_soft };
+                    // A widget can't say whether up is good ("Books left −1" is progress), so the arrow stays neutral.
+                    let tone = p.ink_soft;
                     div()
                         .min_w(px(0.))
                         .child(text(v.prop("label").text(), 12., p.ink_soft).truncate())
@@ -157,7 +158,7 @@ impl Root {
                                 .rounded_full()
                                 .overflow_hidden()
                                 .bg(p.ink.opacity(0.1))
-                                .child(div().h_full().rounded_full().bg(p.ink).w(relative(pct as f32 / 100.))),
+                                .child(div().h_full().rounded_full().bg(p.ink_soft).w(relative(pct as f32 / 100.))),
                         )
                         .into_any_element()
                 }

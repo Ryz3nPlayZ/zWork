@@ -829,7 +829,7 @@ fn dialog_overlay(
         .left(px(0.))
         .right(px(0.))
         .bottom(px(0.))
-        .bg(rgba(0x000000).opacity(0.42))
+        .bg(black().opacity(0.42))
         .occlude()
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| on_close(this, cx)));
     let card = div()
@@ -852,7 +852,8 @@ fn dialog_overlay(
         .child(div().flex_none().w_full().child(header))
         // The form can outgrow the dialog or a short window: it scrolls, header and buttons stay.
         .child(div().id(SharedString::from(format!("{id}_body"))).w_full().min_h(px(0.)).overflow_y_scroll().child(body))
-        .child(div().flex_none().w_full().child(footer))
+        // A line over the buttons, so a body that scrolls under them reads as scrolling, not cut off.
+        .child(div().flex_none().w_full().border_t_1().border_color(p.line_soft).child(footer))
         .with_animation(
             SharedString::from(format!("{id}_card_in")),
             Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
