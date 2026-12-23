@@ -589,3 +589,20 @@ fn edited_label(ts: i64) -> String {
         _ => format!("Edited {short}"),
     }
 }
+
+#[cfg(test)]
+mod edited_tests {
+    use super::edited_label;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn edit_times_read_as_words() {
+        let ago = |secs: i64| chrono::Utc::now().timestamp_millis() - secs * 1000;
+        assert_eq!(edited_label(ago(5)), "Edited just now");
+        assert_eq!(edited_label(ago(5 * 60)), "Edited 5 min ago");
+        assert_eq!(edited_label(ago(3600)), "Edited 1 hour ago");
+        assert_eq!(edited_label(ago(3 * 3600)), "Edited 3 hours ago");
+        assert_eq!(edited_label(ago(2 * 86_400)), "Edited 2 days ago");
+        assert!(edited_label(ago(30 * 86_400)).starts_with("Edited "));
+    }
+}

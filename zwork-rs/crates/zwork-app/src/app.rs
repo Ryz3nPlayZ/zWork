@@ -705,10 +705,8 @@ impl Root {
             TextareaState::new(window, cx)
                 .placeholder("What paperwork can I take off your plate?")
                 .auto_grow(1, 10)
-                // Enter sends and Shift+Enter breaks the line; Enter in an empty box adds nothing.
-                .submit_on_enter(true)
         });
-        let edit_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
+        let edit_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10));
         let edit_sub = cx.subscribe_in(&edit_input, window, Root::on_edit_event);
         let notes_query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
         let key_openai = cx.new(|cx| InputState::new(window, cx).placeholder("sk-…").masked(true));
@@ -4281,6 +4279,12 @@ impl Root {
                         this.slash_accept(window, cx);
                     } else {
                         this.send_message(window, cx);
+                        // The box puts the line break in before telling us; with nothing to
+                        // send it would stay as a blank line. (Not `submit_on_enter`: it hands
+                        // Enter on, and a platform may then type it anyway.)
+                        if this.composer_text(cx).trim().is_empty() {
+                            this.composer.update(cx, |state, cx| state.set_value("", window, cx));
+                        }
                     }
                 }
             }
