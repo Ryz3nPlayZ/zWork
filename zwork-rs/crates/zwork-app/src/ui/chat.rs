@@ -3860,18 +3860,22 @@ impl Root {
                 cx,
             ));
 
-        // Crew trigger: Bot + "Crew" (or the chosen member's name) + rotating chevron.
-        let crew_open = self.crew_menu_open;
+        // Crew trigger: only when there are crew members to pick from. At rest it
+        // is a quiet icon button; choosing a member turns it into a named pill.
+        let show_crew = !self.crew_members.is_empty();
+        let crew_open = self.crew_menu_open && show_crew;
         let crew_feel = RowFeel::new("composer.crew", window, cx);
         let crew_fx = crew_feel.sample(window, cx);
         let crew_bg = ghost_trigger_bg(&p, crew_fx, crew_open);
         let crew_fg = ghost_trigger_fg(&p, crew_fx, crew_open);
+        let crew_icon_fg: Rgba = mix(p.ink_muted, p.ink, crew_fx.hover).to_rgb();
         let crew_member = self.crew_selected_id.as_ref().and_then(|id| {
             self.crew_members
                 .iter()
                 .find(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()))
                 .cloned()
         });
+        let crew_selected = crew_member.is_some();
         let crew_label: String = crew_member
             .as_ref()
             .and_then(|m| m.get("name").and_then(Value::as_str))
@@ -3900,7 +3904,7 @@ impl Root {
                     .child(initial)
                     .into_any_element()
             }
-            None => widgets::icon(IconName::Bot, p.ink_muted, 16.),
+            None => widgets::icon(IconName::Bot, crew_icon_fg, 16.),
         };
         let crew_trigger = div()
             .id("composer_crew")
@@ -3908,9 +3912,9 @@ impl Root {
             .flex_row()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .when(crew_selected, |d| d.gap(px(6.)).px(px(8.)))
+            .when(!crew_selected, |d| d.w(px(32.)).justify_center())
             .h(px(32.))
-            .px(px(8.))
             .rounded(px(8.))
             .bg(crew_bg)
             .text_color(crew_fg)
@@ -3925,15 +3929,17 @@ impl Root {
             .on_mouse_up_out(MouseButton::Left, crew_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_toggle_menu("crew", cx)))
             .child(crew_icon)
-            .child(crew_label)
-            .child(rotating_chevron(
-                "composer_crew_chev".into(),
-                crew_open,
-                p.ink_muted,
-                14.,
-                window,
-                cx,
-            ));
+            .when(crew_selected, |d| d.child(crew_label))
+            .when(crew_selected, |d| {
+                d.child(rotating_chevron(
+                    "composer_crew_chev".into(),
+                    crew_open,
+                    p.ink_muted,
+                    14.,
+                    window,
+                    cx,
+                ))
+            });
 
         // --- Model trigger (right cluster) ---
         // MENU_TRIGGER min-w-0 shrink: model name + chevron; effort lives in its own button.
@@ -4280,7 +4286,7 @@ impl Root {
         } else {
             None
         };
-        let crew_menu_el: Option<AnyElement> = if crew_open {
+        let crew_menu_el: Option<AnyElement> = if show_crew && crew_open {
             Some(self.render_crew_menu(false, window, cx))
         } else {
             None
@@ -4311,6 +4317,18 @@ impl Root {
             .items_center()
             .on_mouse_down(MouseButton::Left, swallow_mouse_down)
             .child(crew_trigger)
+            .when(crew_fx.hovered && !crew_selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(38.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .flex()
+                        .justify_center()
+                        .child(tooltip_pill("chat_tooltip_crew", "Crew", &p)),
+                )
+            })
             .when_some(crew_menu_el, |d, m| d.child(m));
         let model_wrap = div()
             .relative()
@@ -4337,7 +4355,7 @@ impl Root {
             .min_w(px(0.))
             .child(attach_wrap)
             .child(preset_wrap)
-            .child(crew_wrap);
+            .when(show_crew, |d| d.child(crew_wrap));
         let right_cluster = div()
             .flex()
             .flex_row()

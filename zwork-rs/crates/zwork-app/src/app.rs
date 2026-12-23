@@ -2243,9 +2243,12 @@ impl Root {
                         .crew_members
                         .iter()
                         .any(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()));
-                    if !exists {
+                    if !exists || self.crew_members.is_empty() {
                         self.crew_selected_id = None;
                     }
+                }
+                if self.crew_members.is_empty() {
+                    self.crew_menu_open = false;
                 }
             }
         }
