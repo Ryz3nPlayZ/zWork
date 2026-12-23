@@ -41,7 +41,7 @@ pub(crate) struct ChatMenuState {
     pub anchor: (f32, f32),
     /// "Delete chat" was clicked once; the next click deletes.
     pub confirm_delete: bool,
-    /// "Move to project…" was clicked: the menu lists the projects instead.
+    /// "Move to project" was clicked: the menu lists the projects instead.
     pub picking: bool,
 }
 
@@ -204,7 +204,7 @@ impl Root {
         } else {
             let mut item = |id: &str, label: &str, icon, color, action| item(format!("shell_chat_menu_{id}"), label.to_string(), icon, color, action);
             panel
-                .child(item("move", "Move to project…", IconName::FolderInput, p.ink, ChatMenuAction::PickProject))
+                .child(item("move", "Move to project", IconName::FolderInput, p.ink, ChatMenuAction::PickProject))
                 .children(in_name.map(|name| {
                     item("remove", &format!("Remove from {name}"), IconName::FolderMinus, p.ink, ChatMenuAction::Move(String::new()))
                 }))

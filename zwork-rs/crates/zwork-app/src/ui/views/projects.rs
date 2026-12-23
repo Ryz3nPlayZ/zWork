@@ -58,7 +58,6 @@ impl Root {
                 .flex_col()
                 .flex_1()
                 .min_w(px(300.))
-                .max_w(px(530.))
                 .min_h(px(152.))
                 .gap(px(8.))
                 .p(px(16.))
@@ -172,6 +171,11 @@ impl Root {
                 }
             };
             grid = grid.child(self.project_card(&key, proj, cx));
+        }
+        // Empty cells the size of a card keep a lone last card as wide as its column
+        // (the page fits three at most) while one column still fills a small window.
+        for _ in 0..2 {
+            grid = grid.child(div().flex_1().min_w(px(300.)).h(px(0.)));
         }
         grid.into_any_element()
     }
