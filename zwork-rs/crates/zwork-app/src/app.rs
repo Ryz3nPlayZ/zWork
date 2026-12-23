@@ -4458,16 +4458,15 @@ impl Root {
         self.send_message_as(true, window, cx);
     }
 
-    /// Starts a new chat with `text`. What was typed or attached in the message box waits there.
+    /// Starts a new chat with `text`. A new chat typed but not sent yet waits under "New chat".
     pub(crate) fn ask_now(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.composer_text(cx);
-        let files = std::mem::take(&mut self.attachments);
         self.new_chat(cx);
         self.open_view(View::Chat, window, cx);
+        let waiting = (self.typed(cx), std::mem::take(&mut self.attachments));
         self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
         self.send_message(window, cx);
-        self.composer.update(cx, |state, cx| state.set_value(draft, window, cx));
-        self.attachments = files;
+        self.draft_for = self.draft_key();
+        self.drafts.insert(String::new(), waiting);
     }
 
     /// Home's day; quietly, because the page itself says when it fails.

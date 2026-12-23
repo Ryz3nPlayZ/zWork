@@ -713,6 +713,7 @@ fn read_one(link: &mut Link, m: &RoomMessage) -> Step {
             "joined" if link.gone.get(&author).is_some_and(|g| e > *g) => {
                 link.gone.remove(&author);
                 link.removed.remove(&author);
+                link.kick.remove(&author); // they may have tried the old link first
             }
             _ => {}
         }
@@ -1769,6 +1770,7 @@ mod tests {
         new.epoch = 1;
         let joined = said(&mut new, 3, event_sealed(&Event::new("joined", "")));
         assert!(matches!(read_one(&mut sam, &joined), Step::Show(_)), "a new link lets them in");
+        assert!(sam.kick.is_empty(), "nobody takes them out again");
         assert_eq!(body_of(read_one(&mut sam, &said(&mut new, 4, text("i'm back")))), "i'm back");
     }
 
