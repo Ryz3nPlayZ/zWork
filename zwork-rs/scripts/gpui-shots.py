@@ -92,14 +92,23 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        users = [m["content"] for m in req.get("messages", []) if m["role"] == "user"]
+        msgs = req.get("messages", [])
+        users = [m["content"] for m in msgs if m["role"] == "user"]
         last = users[-1] if users else ""
-        text = answer(last if isinstance(last, str) else " ".join(p.get("text", "") for p in last))
+        last = last if isinstance(last, str) else " ".join(p.get("text", "") for p in last)
         base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": req.get("model")}
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        for delta, end in (({"role": "assistant", "content": text}, None), ({}, "stop")):
+        if "packing list file" in last and msgs and msgs[-1]["role"] != "tool":
+            # A tool call, so the run shows a tool row and (when asked first) an approval.
+            call = {"index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": "write", "arguments": json.dumps({"path": "packing-list.md", "content": "- Badges\n- Adapters\n"})}}
+            steps = (({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls"))
+        else:
+            text = "Saved it as packing-list.md." if msgs and msgs[-1]["role"] == "tool" else answer(last)
+            steps = (({"role": "assistant", "content": text}, None), ({}, "stop"))
+        for delta, end in steps:
             chunk = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": end}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
@@ -176,6 +185,8 @@ def front(real_port):
                 self.end_headers()
                 return self.wfile.write(json.dumps(fake).encode())
             body = self.rfile.read(int(self.headers.get("content-length") or 0)) or None
+            if self.path == "/api/pilot/run" and b"send" in (body or b"").lower():
+                return self.fake_pilot(body)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
             req = urllib.request.Request(f"http://127.0.0.1:{real_port}{self.path}", body, headers, method=self.command)
             try:
@@ -193,6 +204,27 @@ def front(real_port):
                     self.wfile.flush()
             except OSError:
                 pass
+
+        def fake_pilot(self, body):
+            """A made-up quick-control run (this box has no desktop driver): a place to click, then a question."""
+            act = json.loads(body).get("mode") == "act"
+            send = {"x": 760, "y": 560, "w": 64, "h": 28}
+            events = [{"type": "read", "app": "Mail", "window": "New message"}]
+            if act:
+                events += [{"type": "step", "action": "Type the reply"}, {"type": "result", "ok": True, "action": "Type the reply"},
+                           {"type": "ask", "id": "demo", "action": "Press Send", "reason": "it sends the email", "frame": send}]
+            else:
+                events += [{"type": "point", "label": "Send", "frame": send}, {"type": "say", "text": "Send is at the top left of the message."},
+                           {"type": "done", "text": ""}, {"type": "end"}]
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for e in events:
+                self.wfile.write(f"data: {json.dumps(e)}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(0.3)
+            if act:
+                time.sleep(20)  # the question waits; Stop or the 1.5 s stop timer ends it in the app
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 

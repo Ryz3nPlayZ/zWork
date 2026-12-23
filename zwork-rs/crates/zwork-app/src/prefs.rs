@@ -54,6 +54,9 @@ pub struct Prefs {
     /// Path to the user's custom profile picture (copied into app data).
     #[serde(default)]
     pub avatar_path: String,
+    /// Quick control's last choice: "guide" (Show me) or "act" (Do it).
+    #[serde(default)]
+    pub pilot_mode: String,
     /// Show a desktop notification when a chat or Mote reply finishes in the
     /// background (the chat isn't the one on screen).
     #[serde(default = "default_true")]
@@ -103,6 +106,7 @@ impl Default for Prefs {
             dismissed_update: String::new(),
             microphone: String::new(),
             avatar_path: String::new(),
+            pilot_mode: String::new(),
             notifications: true,
             show_finance: None,
             unreadable: false,

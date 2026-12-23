@@ -81,7 +81,13 @@ pub fn groups() -> Vec<(&'static str, Vec<Row>)> {
                 ("Keyboard shortcuts", keys(SHORTCUTS)),
             ],
         ),
-        ("App", vec![("Quit zWork", keys(QUIT))]),
+        (
+            "App",
+            vec![
+                ("Quick control, from any app", plain(&[if MAC { "Cmd" } else { "Ctrl" }, "Shift", "Space"])),
+                ("Quit zWork", keys(QUIT)),
+            ],
+        ),
     ]
 }
 

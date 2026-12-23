@@ -118,6 +118,8 @@ pub enum AppEvent {
     SignedOut,
     /// The cloud's answer to the team-model notice: the account as it is now, then model `id` is picked.
     TeamNoticeSaved { id: String, user: Result<Value, String> },
+    /// One event of a quick-control run (`seq` names the run).
+    Pilot { seq: u64, ev: Value },
     Stream { key: String, event: Value },
     StreamClosed { key: String, error: Option<String> },
     ChatLoaded { key: String, chat: Value },
@@ -511,6 +513,11 @@ pub struct Root {
     pub(crate) confirm: Option<crate::ui::page::Confirm>,
     /// The open question is a notice to accept, so its yes isn't red.
     pub(crate) confirm_notice: bool,
+    /// Quick control's bar: its run, lines and windows (ui/pilot.rs).
+    pub(crate) pilot: crate::ui::pilot::Pilot,
+    pub(crate) pilot_input: Entity<InputState>,
+    /// Stop in the bar's question, which takes the keyboard when it appears.
+    pub(crate) pilot_stop_focus: FocusHandle,
     /// The one open "…" menu of the new page parts.
     pub(crate) open_menu: Option<crate::ui::page::Menu>,
     /// The page Settings was opened from, with the open project.
@@ -738,6 +745,23 @@ impl Root {
         });
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
         let home_ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask zWork anything"));
+        let pilot_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask where something is"));
+        let pilot_sub = cx.subscribe(&pilot_input, |this: &mut Root, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => this.pilot_start(cx),
+            _ => cx.notify(),
+        });
+        // Quick control from any app; its window closes with this one.
+        if let Some(keys) = crate::ui::pilot::register_shortcut(cx) {
+            cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+                while keys.recv().await.is_ok() {
+                    if this.update(cx, |r, cx| r.pilot_toggle(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let close_pilot = cx.on_release(|this, cx| this.pilot_shutdown(cx));
         let project_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026 tax return"));
         let project_desc_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -839,6 +863,8 @@ impl Root {
                 }),
                 quit_notes,
                 close_notes,
+                pilot_sub,
+                close_pilot,
                 focus_lost_sub,
                 composer_sub,
                 edit_sub,
@@ -977,6 +1003,9 @@ impl Root {
             shortcuts_open: false,
             confirm: None,
             confirm_notice: false,
+            pilot: Default::default(),
+            pilot_input,
+            pilot_stop_focus: cx.focus_handle(),
             open_menu: None,
             settings_from: (View::Chat, None),
             notes_failed: false,
@@ -1544,6 +1573,7 @@ impl Root {
                 self.local_mode = false;
                 self.spawn_bootstrap();
             }
+            AppEvent::Pilot { seq, ev } => self.pilot_event(seq, ev, cx),
             AppEvent::TeamNoticeSaved { id, user } => match user {
                 Err(e) => self.toast(e),
                 Ok(mut user) => {
