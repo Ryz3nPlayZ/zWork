@@ -98,6 +98,8 @@ pub(crate) enum Kind {
     Quiet,
     /// Only for the last step in [`confirm`].
     Danger,
+    /// A destructive entry point that asks first (Delete project…): quiet, in the error colour.
+    QuietDanger,
 }
 
 pub(crate) struct Btn {
@@ -147,6 +149,7 @@ impl Btn {
             Kind::Primary => (p.ink, p.ink_soft, p.paper, p.ink),
             Kind::Secondary => (p.paper, p.paper.blend(p.overlay_hover), p.ink, p.line_strong),
             Kind::Quiet => (clear, p.overlay_hover, p.ink_soft, clear),
+            Kind::QuietDanger => (clear, p.overlay_hover, p.error_text(), clear),
             Kind::Danger => (p.error_text(), motion::mix_rgb(p.error_text(), p.ink, 0.15), p.paper, p.error_text()),
         };
         let look = |d: Stateful<Div>| {
@@ -970,7 +973,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(p.line)
-            .bg(p.paper)
+            .bg(p.paper_raised) // as the sidebar's chat menu: stands off the page
             .shadow_lg()
             .occlude()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
