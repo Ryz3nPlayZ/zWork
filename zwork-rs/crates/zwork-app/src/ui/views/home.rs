@@ -360,7 +360,8 @@ impl Root {
             let time = if e.all_day { "All day".into() } else { time_of_ms(e.at) };
             let ink = if past { p.ink_soft } else { p.ink };
             let ring = dot(&p).border_1().border_color(p.ink_muted);
-            let marker = if past { dot(&p).bg(p.ink_muted) } else { ring };
+            // A done event's dot is faint, so it reads lighter than the ring of what is still ahead.
+            let marker = if past { dot(&p).bg(p.ink_faint) } else { ring };
             let (at, body) = match &e.what {
                 What::Meeting(m) => {
                     let has_past = m.get("past_notes").and_then(Value::as_array).is_some_and(|a| !a.is_empty());

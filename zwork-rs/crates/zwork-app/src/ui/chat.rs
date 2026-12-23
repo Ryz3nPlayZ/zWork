@@ -1352,14 +1352,13 @@ impl Root {
         };
 
         // Gradient backdrop: from-paper via-paper/95 to-transparent, no fixed height (py-2.5).
-        // A solid strip covers the top half so scrolled messages/cards never show
-        // through the title and buttons; the gradient fades out below it.
-        let paper_solid = with_alpha(p.paper, 0.97);
-        let paper_clear = with_alpha(p.paper, 0.0);
-        let header_bg = linear_gradient(
+        // A solid strip covers the title and buttons so scrolled messages never show
+        // through them; below it a 24px fade lets the text slip under softly
+        // instead of being sliced off at the strip's edge.
+        let header_fade = linear_gradient(
             180.0,
-            linear_color_stop(paper_solid, 0.0),
-            linear_color_stop(paper_clear, 1.0),
+            linear_color_stop(p.paper, 0.0),
+            linear_color_stop(with_alpha(p.paper, 0.0), 1.0),
         );
         // With the panel open, the caption buttons float over the panel rather
         // than the chat column, so the chat header reclaims that right gutter.
@@ -1377,7 +1376,6 @@ impl Root {
             .py(px(10.))
             .pl(px(gutter_left))
             .pr(px(gutter_right))
-            .bg(header_bg)
             .rounded_t(px(13.)) // the pane's corners: GPUI doesn't clip children to them
             // The whole header strip is a Windows title-bar drag area: grab
             // any empty spot (around the title, cost, gutters) to move the
@@ -1394,6 +1392,7 @@ impl Root {
                     .rounded_t(px(13.))
                     .bg(p.paper),
             )
+            .child(div().absolute().top(px(44.)).left(px(0.)).right(px(0.)).h(px(24.)).bg(header_fade))
             .child(
                 div()
                     .w_full()
