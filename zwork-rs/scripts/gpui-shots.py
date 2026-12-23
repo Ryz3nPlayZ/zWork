@@ -520,9 +520,10 @@ def chat_menu(s):
 def models(s):
     """The model menu, and the notice a team model asks for on its first pick."""
     find_chat(s, LONG_TITLE[:20])
-    s.click(-242, -48)
+    narrow = s.size[0] < 1000  # the message box is narrower, so its model button sits elsewhere
+    s.click(-242 if narrow else -385, -48 if narrow else -52)
     s.shot("models")
-    s.click(-345, -155)  # the team model, last in the list
+    s.click(-345 if narrow else -488, -155 if narrow else -159)  # the team model, last in the list
     s.shot("models-team-notice")
     s.key("Escape")
 

@@ -69,7 +69,8 @@ pub fn all() -> Vec<Widget> {
         .flatten()
         .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
         .collect();
-    out.sort_by_key(|w| w.created_at);
+    // Same-second widgets (several saved in one reply) keep one order between launches.
+    out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
     out
 }
 
