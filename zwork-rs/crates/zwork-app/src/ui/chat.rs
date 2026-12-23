@@ -3369,8 +3369,7 @@ impl Root {
         let streaming_here = !landing && key.as_deref().is_some_and(|k| self.is_chat_streaming(k));
         let has_text = !self.composer.read(cx).value().trim().is_empty() || !self.attachments.is_empty();
         let pressed = |k: &str| self.pressed_btn.as_deref() == Some(k);
-        let listening = self.voice_listening;
-        let writing = self.voice_writing;
+        let (listening, writing) = self.composer_voice();
         let voice_active = listening || writing;
         let compact = {
             let panel_open = !landing && self.artifact_open.as_ref().is_some_and(|o| Some(o.chat_key.as_str()) == key.as_deref());
@@ -4117,7 +4116,7 @@ impl Root {
 
         // Voice aura around the card's edge: the shader layer is mounted while
         // listening and kept for ~300ms after stop so it fades both ways.
-        if self.voice_glow {
+        if self.voice_glow && !self.voice_into_mote {
             let fading_out = !listening;
             card = card.child(voice_aura::layer(p.is_dark, fading_out));
         }
@@ -4137,7 +4136,7 @@ impl Root {
             )
             .into_any_element();
         outer = outer.child(card_el);
-        if let Some(note) = self.voice_note.clone().filter(|n| !n.is_empty()) {
+        if let Some(note) = self.voice_note.clone().filter(|n| !n.is_empty() && !self.voice_into_mote) {
             outer = outer.child(
                 div()
                     .w_full()

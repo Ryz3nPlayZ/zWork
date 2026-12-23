@@ -71,6 +71,16 @@ impl Render for Root {
             });
             self.placeholder_synced.clear();
         }
+        if let Some(text) = self.pending_mote_set.take() {
+            let end = gpui_kit::base::input::Position::new(text.matches('\n').count() as u32, u32::MAX);
+            let place = self.view == View::Motes;
+            self.mote_message_input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                if place {
+                    state.set_cursor_position(end, window, cx);
+                }
+            });
+        }
         if let Some(text) = self.project_instr_pending.take() {
             self.project_instr_input.update(cx, |state, cx| state.set_value(text, window, cx));
         }

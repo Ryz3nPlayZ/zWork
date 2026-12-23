@@ -447,6 +447,10 @@ pub struct Root {
     pub crew_selected_id: Option<String>,
     /// Dictation state: live mic capture, final whisper pass, and the aura fade.
     pub voice_listening: bool,
+    /// The recording writes into the Motes message box, not the main one.
+    pub voice_into_mote: bool,
+    /// Dictated text for the Motes box, applied with a Window (like `pending_composer_set`).
+    pub pending_mote_set: Option<String>,
     /// True while the voice glow is mounted (kept briefly after stop so it can fade out).
     pub voice_glow: bool,
     /// Recording stopped and the speech model is turning it into text.
@@ -936,6 +940,8 @@ impl Root {
             crew_members: Vec::new(),
             crew_selected_id: None,
             voice_listening: false,
+            voice_into_mote: false,
+            pending_mote_set: None,
             voice_glow: false,
             voice_writing: false,
             voice_note: None,
@@ -2174,7 +2180,7 @@ impl Root {
             }
             AppEvent::DictationPartial { seq, text } => {
                 if seq == self.voice_seq && self.voice_listening && !self.voice_writing {
-                    self.pending_composer_set = Some(format!("{}{}", self.voice_lead, text.trim()));
+                    self.set_voice_text(format!("{}{}", self.voice_lead, text.trim()));
                     cx.notify();
                 }
             }
@@ -2193,7 +2199,7 @@ impl Root {
                     self.placeholder_synced.clear();
                     match result {
                         Ok(text) if !text.trim().is_empty() => {
-                            self.pending_composer_set = Some(format!("{lead}{}", text.trim()));
+                            self.set_voice_text(format!("{lead}{}", text.trim()));
                         }
                         Ok(_) => {}
                         Err(e) => self.toast(e),
@@ -2648,6 +2654,23 @@ impl Root {
     /// Mic button: tap to start recording from the default microphone, tap Done
     /// to stop and transcribe locally. Ignored while the model is writing.
     pub fn composer_toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_voice(false, window, cx);
+    }
+
+    /// The Motes box's mic: the same dictation, written into that box.
+    pub fn mote_toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_voice(true, window, cx);
+    }
+
+    fn toggle_voice(&mut self, into_mote: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = self.voice_listening || self.voice_writing;
+        // The other box is recording: its own button stops it.
+        if busy && self.voice_into_mote != into_mote {
+            return;
+        }
+        if !busy {
+            self.voice_into_mote = into_mote;
+        }
         if self.voice_writing {
             return;
         }
@@ -2672,14 +2695,19 @@ impl Root {
         let seq = self.voice_seq;
         let tap = recorder.tap();
         self.voice_recorder = Some(recorder);
-        let typed = self.composer.read(cx).value().trim_end().to_string();
+        let typed = if self.voice_into_mote { self.mote_message_input.read(cx).value() } else { self.composer.read(cx).value() };
+        let typed = typed.trim_end().to_string();
         self.voice_lead = if typed.is_empty() { String::new() } else { format!("{typed} ") };
         self.voice_listening = true;
         self.voice_writing = false;
         self.voice_note = None;
         self.voice_glow = true;
         self.placeholder_synced.clear();
-        self.focus_composer(window, cx);
+        if self.voice_into_mote {
+            self.mote_message_input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.focus_composer(window, cx);
+        }
         // Warm the local speech model while the person talks (fetch/load once).
         let warm_api = self.api.clone();
         runtime().spawn(async move {
@@ -2762,6 +2790,19 @@ impl Root {
         cx.notify();
     }
 
+    fn set_voice_text(&mut self, text: String) {
+        if self.voice_into_mote {
+            self.pending_mote_set = Some(text);
+        } else {
+            self.pending_composer_set = Some(text);
+        }
+    }
+
+    /// The main box's listening look, only when the recording is for it.
+    pub(crate) fn composer_voice(&self) -> (bool, bool) {
+        (self.voice_listening && !self.voice_into_mote, self.voice_writing && !self.voice_into_mote)
+    }
+
     /// Drops an active recording/transcription without inserting text.
     pub fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
         if !self.voice_listening && !self.voice_writing && !self.voice_glow {
@@ -2774,8 +2815,17 @@ impl Root {
         self.voice_note = None;
         self.voice_recorder.take();
         self.composer_voice_task = None;
+        self.pending_mote_set = None;
         self.placeholder_synced.clear();
         cx.notify();
+    }
+
+    /// A recording for the Motes box ends when that box goes away or starts over:
+    /// nothing would show it, and its words would land in another conversation.
+    fn stop_mote_voice(&mut self, cx: &mut Context<Self>) {
+        if self.voice_into_mote && (self.voice_listening || self.voice_writing) {
+            self.cancel_dictation(cx);
+        }
     }
 
     /// Let the spinning globe settle into its resting frame on the newest
@@ -2871,7 +2921,7 @@ impl Root {
     /// Matches the original composer placeholder: landing vs an active conversation.
     pub(crate) fn composer_placeholder(&self) -> String {
         match self.open_project_name() {
-            Some(name) if !self.voice_listening && !self.voice_writing => format!("Ask anything about {name}"),
+            Some(name) if self.composer_voice() == (false, false) => format!("Ask anything about {name}"),
             _ => self.chat_placeholder().into(),
         }
     }
@@ -2884,10 +2934,11 @@ impl Root {
     }
 
     fn chat_placeholder(&self) -> &'static str {
-        if self.voice_listening {
+        let (listening, writing) = self.composer_voice();
+        if listening {
             return "Listening…";
         }
-        if self.voice_writing {
+        if writing {
             return "Writing it down…";
         }
         if self.landing_exiting {
@@ -3170,6 +3221,9 @@ impl Root {
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         if view == View::Settings && self.view != View::Settings {
             self.settings_from = (self.view, self.active_project.clone());
+        }
+        if view != View::Motes {
+            self.stop_mote_voice(cx);
         }
         self.view = view;
         self.open_menu = None;
@@ -3473,6 +3527,7 @@ impl Root {
 
     /// Switches the Motes page to a single mote.
     pub fn mote_choose_mote(&mut self, id: String, cx: &mut Context<Self>) {
+        self.stop_mote_voice(cx);
         self.party_selected = None;
         self.party_session = None;
         self.pending_party_id = None;
@@ -3489,6 +3544,7 @@ impl Root {
 
     /// Switches the Motes page to a party (group chat of motes).
     pub fn mote_choose_party(&mut self, id: String, cx: &mut Context<Self>) {
+        self.stop_mote_voice(cx);
         self.party_selected = Some(id);
         self.mote_session = None;
         self.pending_mote_id = None;
@@ -3939,6 +3995,9 @@ impl Root {
         if message.is_empty() {
             return;
         }
+        if self.voice_into_mote && (self.voice_listening || self.voice_writing) {
+            self.cancel_dictation(cx);
+        }
         // Party mode: the Motes page is showing a group chat of several motes.
         let party_mode = self.current_party();
         let (id, chat_id) = if let Some(party) = &party_mode {
@@ -4053,6 +4112,7 @@ impl Root {
     /// Starts a fresh conversation on the Motes page (the next message opens a
     /// new linked chat for the selected mote; the old chat stays in history).
     pub fn mote_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_mote_voice(cx);
         self.mote_menu_open = false;
         self.mote_profile_open = false;
         // An in-flight reply keeps streaming in the background; the fresh chat
@@ -4448,7 +4508,7 @@ impl Root {
             return;
         }
         // Sending while dictating ends listening/transcription first.
-        if self.voice_listening || self.voice_writing {
+        if self.composer_voice() != (false, false) {
             self.cancel_dictation(cx);
         }
         // A pending question morphs the composer into its free-text answer row.

@@ -3352,22 +3352,35 @@ impl Root {
                 cx.notify();
             }))
             .child(widgets::icon(IconName::Plus, p.ink_soft, 18.));
+        // Dictation, as in the main box: tap to talk, tap again to write it down.
+        let (listening, writing) = if self.voice_into_mote { (self.voice_listening, self.voice_writing) } else { (false, false) };
+        let mic_tip: &'static str = if listening { "Stop and write it down" } else if writing { "Writing it down…" } else { "Talk instead of typing" };
         let mic_btn = div()
             .id("mote_voice")
+            .role(gpui::Role::Button)
+            .aria_label(mic_tip)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(px(32.))
             .rounded_full()
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.overlay_hover))
-            .active(move |s| s.opacity(0.75))
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.toast("Voice for Motes is coming soon — use the main composer's mic for now.");
-                cx.notify();
-            }))
-            .child(widgets::icon(IconName::Mic, p.ink_muted, 17.));
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(mic_tip).build(window, cx))
+            .when(writing, |d| d.opacity(0.5))
+            .when(!writing, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(p.overlay_hover))
+                    .active(move |s| s.opacity(0.75))
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                        this.mote_toggle_voice(window, cx);
+                        cx.notify();
+                    }))
+            })
+            .child(if listening {
+                widgets::icon(IconName::Square, imsg_blue.into(), 14.)
+            } else {
+                widgets::icon(IconName::Mic, p.ink_muted, 17.)
+            });
         let send_btn = div()
             .id("mote_send")
             .flex()
