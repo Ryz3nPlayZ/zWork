@@ -292,25 +292,53 @@ fn credential_label(cred: &str) -> String {
 }
 
 fn tool_icon(tool: &UiTool) -> IconName {
-    let n = format!("{} {}", tool.name, tool.label).to_lowercase();
-    if n.contains("bash") || n.contains("shell") || n.contains("terminal") || n.contains("exec") || n.contains("command") {
+    // The tool's own name decides; the label is free text ("Wrote packing-list.md"
+    // matched "list" and drew a search icon), so it only helps an unknown tool.
+    tool_kind_icon(&tool.name.to_lowercase())
+        .or_else(|| tool_kind_icon(&tool.label.to_lowercase()))
+        .unwrap_or(IconName::Wrench)
+}
+
+fn tool_kind_icon(n: &str) -> Option<IconName> {
+    Some(if n.contains("todo") || n.contains("plan") {
+        // Before write/update: the to-do tool is update_todos (or todo_write).
+        IconName::ListTodo
+    } else if n.contains("bash") || n.contains("shell") || n.contains("terminal") || n.contains("exec") || n.contains("command") {
         IconName::Terminal
+    } else if n.contains("write") || n.contains("edit") || n.contains("create") || n.contains("patch") || n.contains("update") {
+        IconName::Pencil
+    } else if n.contains("delete") || n.contains("remove") {
+        IconName::Trash
     } else if n.contains("read") || n.contains("file") || n.contains("open") || n.contains("doc") {
         IconName::FileText
     } else if n.contains("search") || n.contains("find") || n.contains("grep") || n.contains("glob") || n.contains("list") {
         IconName::Search
-    } else if n.contains("write") || n.contains("edit") || n.contains("create") || n.contains("patch") || n.contains("update") {
-        IconName::Pencil
     } else if n.contains("browser") || n.contains("web") || n.contains("fetch") || n.contains("http") || n.contains("url") {
         IconName::Globe
-    } else if n.contains("delete") || n.contains("remove") {
-        IconName::Trash
     } else if n.contains("folder") || n.contains("dir") {
         IconName::Folder
-    } else if n.contains("todo") || n.contains("plan") {
-        IconName::ListTodo
     } else {
-        IconName::Wrench
+        return None;
+    })
+}
+
+#[cfg(test)]
+mod tool_icon_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn icon(name: &str, label: &str) -> IconName {
+        tool_icon(&UiTool { name: name.into(), label: label.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn the_tool_name_picks_the_icon() {
+        assert_eq!(icon("write", "Wrote packing-list.md"), IconName::Pencil);
+        assert_eq!(icon("read", "Read the guest list"), IconName::FileText);
+        assert_eq!(icon("web_search", "Searched for venues"), IconName::Search);
+        assert_eq!(icon("mystery", "Edited notes"), IconName::Pencil);
+        assert_eq!(icon("mystery", "Did a thing"), IconName::Wrench);
+        assert_eq!(icon("update_todos", "Updated the plan"), IconName::ListTodo);
     }
 }
 
