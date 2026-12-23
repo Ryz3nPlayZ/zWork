@@ -241,13 +241,13 @@ fn animated_effort_label(slot: &'static str, text: &'static str, color: impl Int
 /// Code's colour-coded effort slider and T3 Code's spectrum reasoning slider.
 fn effort_meta(effort: &str) -> (Rgba, &'static str) {
     match effort {
-        "low" => (rgba(0x3fb89bff), "Quick answers and simple, well-scoped edits."),
-        "medium" => (rgba(0x5b9cf0ff), "Balanced speed and depth for everyday work."),
-        "high" => (rgba(0x8f6bf2ff), "More careful reasoning for harder changes."),
-        "xhigh" => (rgba(0xe15f8aff), "Deep reasoning for complex bugs and design."),
+        "low" => (rgba(0x3fb89bff), "Quick answers to simple questions."),
+        "medium" => (rgba(0x5b9cf0ff), "Balanced speed and care for everyday work."),
+        "high" => (rgba(0x8f6bf2ff), "More time on harder tasks."),
+        "xhigh" => (rgba(0xe15f8aff), "Deep thinking for tricky, many-step work."),
         _ => (
             rgba(0xf08a3cff),
-            "Maximum effort. Uses your allowance faster and may overthink.",
+            "Ultra: the deepest thinking. Uses your allowance faster.",
         ),
     }
 }
@@ -5560,7 +5560,20 @@ impl Root {
                     )
                     .child(widgets::icon(IconName::ChevronRight, p.ink_faint, 14.)),
             )
-            .child(self.effort_slider_control(&p, 272.0, window, cx, ultra));
+            .child(self.effort_slider_control(&p, 272.0, window, cx, ultra))
+            // What the level means, in words: "Medium" alone says little.
+            .child(
+                div()
+                    .pt(px(10.))
+                    .w_full()
+                    // Room for two lines, so the menu doesn't change height while you drag.
+                    .min_h(px(44.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(p.ink_muted)
+                    .child(effort_meta(&self.prefs.effort).1),
+            );
         let wrap = div()
             .absolute()
             .right(px(0.))
