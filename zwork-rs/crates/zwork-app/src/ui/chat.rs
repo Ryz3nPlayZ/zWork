@@ -1351,10 +1351,10 @@ impl Root {
             right.child(versions_wrap).child(export_wrap)
         };
 
-        // Gradient backdrop: from-paper via-paper/95 to-transparent, no fixed height (py-2.5).
         // A solid strip covers the title and buttons so scrolled messages never show
-        // through them; below it a 24px fade lets the text slip under softly
-        // instead of being sliced off at the strip's edge.
+        // through them; below it a 12px fade lets the text slip under softly
+        // instead of being sliced off at the strip's edge. The fade ends at 56px,
+        // where the message list's top padding ends, so a chat at rest is untouched.
         let header_fade = linear_gradient(
             180.0,
             linear_color_stop(p.paper, 0.0),
@@ -1392,7 +1392,7 @@ impl Root {
                     .rounded_t(px(13.))
                     .bg(p.paper),
             )
-            .child(div().absolute().top(px(44.)).left(px(0.)).right(px(0.)).h(px(24.)).bg(header_fade))
+            .child(div().absolute().top(px(44.)).left(px(0.)).right(px(0.)).h(px(12.)).bg(header_fade))
             .child(
                 div()
                     .w_full()
