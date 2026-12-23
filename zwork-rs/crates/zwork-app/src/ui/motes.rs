@@ -604,6 +604,17 @@ fn mention_tokens(text: &str, names: &[String]) -> Vec<Vec<(String, bool)>> {
     lines
 }
 
+/// Motes' bubbles, message box and menus: a near-white in light (the Messages look)
+/// and the raised surface in dark, both taken from the colour scheme so Nord and the
+/// others don't get Parchment's greys.
+fn mote_surface(p: &Palette) -> (Rgba, Rgba) {
+    if p.is_dark {
+        (p.paper_raised, p.line_strong)
+    } else {
+        (crate::ui::motion::mix_rgb(p.paper, rgb(0xffffff), 0.7), p.line)
+    }
+}
+
 fn has_mention(text: &str, names: &[String]) -> bool {
     !names.is_empty() && mention_tokens(text, names).iter().any(|l| l.iter().any(|(_, m)| *m))
 }
@@ -1073,11 +1084,7 @@ impl Root {
         // Dropdown anchored straight under the right-side ellipsis trigger:
         // controls are 3 × 32px + 2 × 2px gaps, right inset 14px, so the
         // ellipsis button's right edge sits 82px in from the pane's right edge.
-        let (menu_bg, menu_border) = if p.is_dark {
-            (rgb(0x242428), rgb(0x3a3a40))
-        } else {
-            (rgb(0xffffff), p.line)
-        };
+        let (menu_bg, menu_border) = mote_surface(&p);
         let panel = div()
             .id("mote_menu_panel")
             .absolute()
@@ -2423,11 +2430,11 @@ impl Root {
         } else {
             MoteMood::Calm
         };
-        let imsg_blue = rgb(0x0a84ff);
+        // Messages' blue, a shade deeper so white text on it reads (4.97:1, AA).
+        let imsg_blue = rgb(0x0a6cdf);
         let is_dark = p.is_dark;
-        let assistant_bg = if is_dark { rgb(0x222225) } else { rgb(0xffffff) };
-        let pill_bg = if is_dark { rgb(0x2a2a2e) } else { rgb(0xffffff) };
-        let pill_border = if is_dark { rgb(0x35353a) } else { p.line };
+        let (assistant_bg, pill_border) = mote_surface(&p);
+        let pill_bg = assistant_bg;
 
         // --- Conversation: full-bleed centered thread, no header bar ---
         let mut inner = div().w_full().max_w(px(700.)).flex().flex_col().gap(px(2.));
@@ -2725,7 +2732,7 @@ impl Root {
                                 .border_color(p.line_soft)
                                 .bg(pill_bg)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(p.paper_raised))
+                                .hover(move |s| s.bg(pill_bg.blend(p.overlay_hover)))
                                 .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                                     this.mote_profile_open = true;
                                     cx.notify();
@@ -3339,11 +3346,7 @@ impl Root {
         let mut composer_box = div().relative().w_full().max_w(px(700.)).flex().flex_col();
         if let Some((_, matches)) = &mention_state {
             let sel = self.mote_mention_index.min(matches.len().saturating_sub(1));
-            let (pop_bg, pop_border) = if p.is_dark {
-                (rgb(0x242428), rgb(0x3a3a40))
-            } else {
-                (rgb(0xffffff), p.line)
-            };
+            let (pop_bg, pop_border) = mote_surface(&p);
             let mut popup = div()
                 .id("mote_mention_popup")
                 .absolute()
