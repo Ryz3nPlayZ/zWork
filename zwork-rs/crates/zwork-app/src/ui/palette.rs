@@ -134,7 +134,7 @@ impl Root {
                     .mx(px(6.))
                     .px(px(10.))
                     .py(px(7.))
-                    .rounded(px(8.))
+                    .rounded(px(10.)) // 16px card minus the 6px inset
                     .cursor_pointer()
                     .when(i == active, |d| d.bg(p.overlay_hover))
                     .hover(move |s| s.bg(p.overlay_hover))
@@ -151,7 +151,7 @@ impl Root {
                                 d.child(
                                     div()
                                         .text_size(px(11.5))
-                                        .text_color(p.ink_faint)
+                                        .text_color(p.ink_muted)
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -162,17 +162,19 @@ impl Root {
             );
         }
         if results.is_empty() {
-            list = list.child(div().px(px(16.)).py(px(14.)).text_size(px(12.5)).text_color(p.ink_faint).child("Nothing matches."));
+            list = list.child(div().px(px(16.)).py(px(14.)).text_size(px(12.5)).text_color(p.ink_muted).child("Nothing matches."));
         }
 
         let card = div()
-            .w(px(520.))
+            .w_full()
+            .max_w(px(520.))
             .flex()
             .flex_col()
             .rounded(px(16.))
             .border_1()
             .border_color(p.line)
             .bg(p.paper_raised)
+            .shadow_xl()
             .overflow_hidden()
             .occlude()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -209,6 +211,8 @@ impl Root {
             .left(px(0.))
             .right(px(0.))
             .bottom(px(0.))
+            // Dimmed behind, as the dialogs and the web app's search are.
+            .bg(black().opacity(super::page::SCRIM))
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _ev: &MouseDownEvent, w, cx| this.close_palette(w, cx)))
             .child(
@@ -220,8 +224,15 @@ impl Root {
                     .bottom(px(seam))
                     .flex()
                     .justify_center()
+                    // Top-aligned: as tall as its results, not stretched down the window.
+                    .items_start()
+                    .px(px(16.))
                     .pt(px(90.))
-                    .child(card),
+                    .child(card.with_animation(
+                        "palette_in",
+                        Animation::new(super::motion::DUR_FADE).with_easing(super::motion::ease_smooth),
+                        |el, t| el.opacity(t),
+                    )),
             )
             .into_any_element()
     }

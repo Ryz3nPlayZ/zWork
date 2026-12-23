@@ -408,7 +408,7 @@ impl Root {
             }
             parts.join(", ")
         } else if updated > 0 {
-            format!("Last edited {}", rel_time(updated))
+            edited_label(updated)
         } else {
             String::new()
         };
@@ -425,7 +425,8 @@ impl Root {
             .px(px(20.))
             .py(px(16.));
         // The text boxes have their own 10px inside; pull it back in line with the rest.
-        card = card.child(div().mx(px(-10.)).text_size(px(18.)).child(
+        // Tall enough for the descenders of 18px text (the default height cut off "p" and "g").
+        card = card.child(div().mx(px(-10.)).text_size(px(18.)).child(Styled::h(
             gpui_kit::component::input::Input::new(&self.note_title_input)
                 .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -434,7 +435,8 @@ impl Root {
                 .bordered(false)
                 .focus_bordered(false)
                 .cleanable(false),
-        ));
+            px(34.),
+        )));
         if !meta.is_empty() {
             card = card.child(
                 div()
@@ -444,7 +446,7 @@ impl Root {
                     .items_center()
                     .gap(px(6.))
                     .w_full()
-                    .child(widgets::icon(IconName::CalendarDays, p.ink_muted, 14.))
+                    .child(widgets::icon(if meeting.is_some() { IconName::CalendarDays } else { IconName::Clock }, p.ink_muted, 14.))
                     .child(
                         div()
                             .flex_1()
@@ -571,5 +573,19 @@ mod tests {
         s.typed("old", t("abc"));
         s.done(Some("new".into()));
         assert_eq!(s.next(), Some(("new".into(), t("abc"))));
+    }
+}
+
+/// "Edited 5 min ago" in words, from the sidebar's short "5m".
+fn edited_label(ts: i64) -> String {
+    let short = rel_time(ts);
+    let (n, unit) = short.split_at(short.len().saturating_sub(1));
+    let plural = |word: &str| if n == "1" { word.to_string() } else { format!("{word}s") };
+    match (n.parse::<u64>().is_ok(), unit) {
+        _ if short == "now" => "Edited just now".into(),
+        (true, "m") => format!("Edited {n} min ago"),
+        (true, "h") => format!("Edited {n} {} ago", plural("hour")),
+        (true, "d") => format!("Edited {n} {} ago", plural("day")),
+        _ => format!("Edited {short}"),
     }
 }

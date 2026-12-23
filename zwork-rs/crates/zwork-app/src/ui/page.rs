@@ -29,7 +29,7 @@ pub(super) const SIDE_PAD: f32 = 24.;
 const NARROW: f32 = 640.;
 const MENU_W: f32 = 208.;
 const MENU_ROW: f32 = 32.;
-const SCRIM: f32 = 0.42;
+pub(crate) const SCRIM: f32 = 0.42;
 
 pub(crate) type Act = Rc<dyn Fn(&mut Root, &mut Window, &mut Context<Root>)>;
 

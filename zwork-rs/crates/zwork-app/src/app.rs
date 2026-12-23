@@ -705,8 +705,10 @@ impl Root {
             TextareaState::new(window, cx)
                 .placeholder("What paperwork can I take off your plate?")
                 .auto_grow(1, 10)
+                // Enter sends and Shift+Enter breaks the line; Enter in an empty box adds nothing.
+                .submit_on_enter(true)
         });
-        let edit_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10));
+        let edit_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
         let edit_sub = cx.subscribe_in(&edit_input, window, Root::on_edit_event);
         let notes_query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
         let key_openai = cx.new(|cx| InputState::new(window, cx).placeholder("sk-…").masked(true));
