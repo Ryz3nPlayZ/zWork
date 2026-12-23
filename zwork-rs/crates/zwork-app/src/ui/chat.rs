@@ -19,7 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::app::{Root, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
+use crate::app::{Root, Screen, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
 use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSubagent, UiTool};
 use crate::slash::SlashKind;
 use crate::theme::Palette;
@@ -594,6 +594,9 @@ fn message_action_button(
     }
     wrap.into_any_element()
 }
+
+/// A hosted model row's click while signed out: open the sign-in page.
+const SIGN_IN_ROW: &str = "__sign_in__";
 
 fn format_time(ts: i64) -> String {
     if ts <= 0 {
@@ -1384,7 +1387,8 @@ impl Root {
         let streaming_here = self.is_chat_streaming(chat_key);
 
         // Message list: mx-auto max-w-[748px] flex-col gap-5 px-6 pt-14 pb-8.
-        let mut list = div().flex().flex_col().w_full().max_w(px(748.)).gap(px(20.));
+        // The web's 748px column has px-6 inside it: 700px of content, the composer's width.
+        let mut list = div().flex().flex_col().w_full().max_w(px(700.)).gap(px(20.));
         if chat.messages.is_empty() {
             list = list.child(
                 div()
@@ -2550,9 +2554,9 @@ impl Root {
                 let time = format_time(msg.created_at);
                 let bubble_text = msg.text.trim().to_string();
                 // rounded-[20px] bg-state-selected px-4 py-2.5 text-[15px] leading-[1.6] (24px) ink,
-                // max-w-[75%] of the 748px column (≈ 560px), whitespace-pre-wrap.
+                // max-w-[75%] of the 700px column, whitespace-pre-wrap.
                 let mut bubble = div()
-                    .max_w(px(560.))
+                    .max_w(px(525.))
                     .min_w(px(0.))
                     .rounded(px(20.))
                     .bg(p.overlay_selected)
@@ -3103,7 +3107,7 @@ impl Root {
                         actions = actions.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(p.ink_faint)
+                                .text_color(p.ink_muted)
                                 .whitespace_nowrap()
                                 .child(time),
                         );
@@ -5616,7 +5620,14 @@ impl Root {
                 .and_then(|m| m.get("configured").and_then(Value::as_bool))
                 .unwrap_or(false);
             let locked = plan_rank < plan;
-            let click = (configured || locked).then(|| (id.to_string(), locked));
+            let click = if configured || locked {
+                Some((id.to_string(), locked))
+            } else if self.prefs.cloud_token.is_empty() {
+                // "sign in to zWork to use": the row takes them there.
+                Some((SIGN_IN_ROW.to_string(), false))
+            } else {
+                None
+            };
             rows.push(PickRow {
                 key: id.to_string(),
                 name: name.to_string(),
@@ -5625,7 +5636,7 @@ impl Root {
                 selected: selected_id == id,
                 locked,
                 configured,
-                wrap_subtitle: id == "zwork-free",
+                wrap_subtitle: true,
                 brand: None,
                 click,
             });
@@ -5637,6 +5648,10 @@ impl Root {
             let credential = m.get("credential").and_then(Value::as_str).unwrap_or("");
             let brand = widgets::model_brand(&id_s, credential);
             let mut subtitle = m.get("subtitle").and_then(Value::as_str).unwrap_or("").to_string();
+            // "Ollama (local) · http://127.0.0.1:11434/v1": the address means nothing here (Settings keeps it).
+            if let Some(at) = subtitle.find(" · http") {
+                subtitle.truncate(at);
+            }
             let configured = m.get("configured").and_then(Value::as_bool).unwrap_or(true);
             if !configured && !subtitle.to_lowercase().contains("sign in") {
                 if !subtitle.is_empty() {
@@ -5683,8 +5698,8 @@ impl Root {
                 p.overlay_hover.into()
             };
             let bg = row_bg(base, hover, fx);
-            let dim_row = !spec.configured && !spec.locked && !spec.selected;
-            let row_opacity = (if dim_row { 0.5 } else { 1.0 }) * fx.press_opacity();
+            // The alert or lock icon marks a row that can't be used; dimming it too made it unreadable.
+            let row_opacity = fx.press_opacity();
             let mut row = div()
                 .id(SharedString::from(format!("pick_model_{}", spec.key)))
                 .flex()
@@ -5707,12 +5722,19 @@ impl Root {
                         this.show_model_picker = false;
                         this.toast("Apex is included with the Pro plan.");
                         cx.notify();
+                    } else if choose == SIGN_IN_ROW {
+                        // Only the sign-in page: local chats and settings stay as they are,
+                        // and its "Continue without an account" comes back here.
+                        this.show_model_picker = false;
+                        this.auth_error = None;
+                        this.screen = Screen::Login;
+                        cx.notify();
                     } else {
                         this.set_default_model(&choose, cx);
                     }
                 }));
             }
-            let mut content = div()
+            let content = div()
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -5755,6 +5777,8 @@ impl Root {
                     let sub = div()
                         .text_size(px(11.))
                         .text_color(p.ink_soft)
+                        // Line up under the name when a brand icon sits before it.
+                        .when(spec.brand.is_some(), |d| d.pl(px(20.)))
                         .child(spec.subtitle.clone());
                     if spec.wrap_subtitle {
                         sub.line_height(px(16.)).whitespace_normal()
@@ -5762,9 +5786,6 @@ impl Root {
                         sub.whitespace_nowrap().overflow_hidden().text_ellipsis()
                     }
                 });
-            if spec.locked {
-                content = content.opacity(0.55);
-            }
             row = row.child(content);
             if spec.locked {
                 row = row.child(widgets::icon(IconName::Lock, p.ink_faint, 14.));
