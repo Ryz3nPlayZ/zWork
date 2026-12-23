@@ -87,10 +87,16 @@ impl Default for Prefs {
 
 impl Prefs {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        let mut prefs: Self = std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Earlier builds saved a hidden "ultrathink" level past Max; that level
+        // is gone now, so those installs land on the normal Max ("Ultra") stop.
+        if prefs.effort == "ultrathink" {
+            prefs.effort = "max".into();
+        }
+        prefs
     }
 
     pub fn save(&self, path: &Path) {
@@ -105,4 +111,21 @@ impl Prefs {
 
 pub fn prefs_path(data_dir: &Path) -> PathBuf {
     data_dir.join("prefs.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_ultrathink_pref_lands_on_max() {
+        let dir = std::env::temp_dir().join(format!("zwork-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        std::fs::write(&path, r#"{"effort":"ultrathink"}"#).unwrap();
+        assert_eq!(Prefs::load(&path).effort, "max");
+        std::fs::write(&path, r#"{"effort":"high"}"#).unwrap();
+        assert_eq!(Prefs::load(&path).effort, "high");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

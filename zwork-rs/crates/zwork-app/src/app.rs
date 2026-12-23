@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::api::{Api, ApiError, CloudApi};
 use crate::backend::{Backend, BackendPaths, Health};
 use crate::cloud_auth::{cloud_error_text, google_desktop_auth};
-use crate::model::{s, ChatSummaryUi, UiChat};
+use crate::model::{attachment_size_label, mime_from_name, s, ChatSummaryUi, UiAttachment, UiChat};
 use crate::prefs::{prefs_path, Prefs};
 use crate::runtime::runtime;
 use crate::slash::{self, SlashItem};
@@ -128,7 +128,6 @@ pub enum AppEvent {
     AnalyticsLoaded(Result<Value, String>),
     CatalogLoaded(Result<Value, String>),
     ChatDetailForAction(Value),
-    CrewLoaded(Value),
     /// `/api/commands` (prompt files + skills) arrived; merge into the slash menu.
     CommandsLoaded(Result<Value, String>),
     /// Headless-browser screenshot for a web/SVG artifact preview finished.
@@ -310,6 +309,15 @@ pub struct Root {
 
     // Composer
     pub composer: Entity<TextareaState>,
+    /// Files attached to the next message (picked or dropped into the window).
+    pub pending_attachments: Vec<UiAttachment>,
+    /// True while the system attach dialog is open on its worker thread.
+    pub attachment_picking: bool,
+    /// True while the OS is dragging files over the window (shows the drop layer).
+    pub file_drag_over: bool,
+    /// Last observed message-list scroll offset, used to resync follow state
+    /// when the scrollbar thumb is dragged (which fires no wheel scroll event).
+    pub last_scroll_y: f32,
     /// All slash-menu entries: default templates, client built-ins, and the
     /// sidecar's prompt-file commands + skills.
     pub slash_commands: Vec<SlashItem>,
@@ -385,12 +393,9 @@ pub struct Root {
     pub artifact_seq: u64,
     /// Security preset dropdown above the composer.
     pub preset_menu_open: bool,
-    /// Crew picker dropdown above the composer (mutually exclusive with preset/model).
-    pub crew_menu_open: bool,
-    /// Crew members fetched from GET /api/crew (may be empty on a fresh profile).
-    pub crew_members: Vec<Value>,
-    /// Crew member chosen for new messages (None = "No crew member").
-    pub crew_selected_id: Option<String>,
+    /// Preset picked in the menu, waiting for the risk-confirmation popup
+    /// (`Some("full")` etc.). `None` when no confirmation is showing.
+    pub preset_confirm: Option<String>,
     /// Dictation state: live mic capture, final whisper pass, and the aura fade.
     pub voice_listening: bool,
     /// True while the voice glow is mounted (kept briefly after stop so it can fade out).
@@ -544,6 +549,8 @@ pub struct Root {
     pub settings_error: Option<String>,
     /// Full-screen profile picture crop editor state (set after choosing an image).
     pub avatar_crop: Option<AvatarCropState>,
+    /// Image chosen in the background avatar picker, applied on the next render.
+    pub pending_avatar_pick: Option<PathBuf>,
     pub avatar_zoom_slider: Entity<SliderState>,
 
     pub toast: Option<(String, Instant)>,
@@ -734,6 +741,10 @@ impl Root {
             active_chat_id: None,
             sidebar_open,
             composer,
+            pending_attachments: Vec::new(),
+            attachment_picking: false,
+            file_drag_over: false,
+            last_scroll_y: 0.0,
             slash_commands: slash::items(&[]),
             slash_open: false,
             slash_matches: Vec::new(),
@@ -772,9 +783,7 @@ impl Root {
             artifact_webviews,
             artifact_seq: 0,
             preset_menu_open: false,
-            crew_menu_open: false,
-            crew_members: Vec::new(),
-            crew_selected_id: None,
+            preset_confirm: None,
             voice_listening: false,
             voice_glow: false,
             voice_writing: false,
@@ -878,6 +887,7 @@ impl Root {
             settings_busy: false,
             settings_error: None,
             avatar_crop: None,
+            pending_avatar_pick: None,
             avatar_zoom_slider,
             toast: None,
         };
@@ -1020,9 +1030,6 @@ impl Root {
             }
             if let Ok(v) = api.list_motes().await {
                 let _ = tx.send(AppEvent::MotesLoaded(Ok(v))).await;
-            }
-            if let Ok(v) = api.get("/api/crew").await {
-                let _ = tx.send(AppEvent::CrewLoaded(v)).await;
             }
             if let Ok(v) = api.commands().await {
                 let _ = tx.send(AppEvent::CommandsLoaded(Ok(v))).await;
@@ -1479,6 +1486,16 @@ impl Root {
                 self.chats.insert(key.clone(), ui);
                 if self.view == View::Motes && self.active_chat_id.as_deref() == Some(key.as_str()) {
                     self.mote_thread_scroll.scroll_to_bottom();
+                } else if self.view == View::Chat
+                    && self
+                        .active_chat_id
+                        .as_deref()
+                        .map(|id| self.resolve_chat_key(id))
+                        .as_deref()
+                        == Some(key.as_str())
+                {
+                    self.stream_follow = true;
+                    self.scroll.scroll_to_bottom();
                 }
             }
             AppEvent::ChatLoadFailed { key, error } => {
@@ -1882,22 +1899,6 @@ impl Root {
                 }
             }
             AppEvent::ChatDetailForAction(_) => {}
-            AppEvent::CrewLoaded(v) => {
-                self.crew_members = v
-                    .as_array()
-                    .cloned()
-                    .or_else(|| v.get("crew").and_then(Value::as_array).cloned())
-                    .unwrap_or_default();
-                if let Some(id) = &self.crew_selected_id {
-                    let exists = self
-                        .crew_members
-                        .iter()
-                        .any(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()));
-                    if !exists {
-                        self.crew_selected_id = None;
-                    }
-                }
-            }
         }
         let _ = cx;
     }
@@ -2078,7 +2079,7 @@ impl Root {
     /// Close any open popover/menu (composer popovers, header dropdowns, account menu).
     pub fn dismiss_composer_menus(&mut self, cx: &mut Context<Self>) {
         if self.preset_menu_open
-            || self.crew_menu_open
+            || self.preset_confirm.is_some()
             || self.show_model_picker
             || self.effort_menu_open
             || self.mic_menu_open
@@ -2088,7 +2089,7 @@ impl Root {
             || self.slash_open
         {
             self.preset_menu_open = false;
-            self.crew_menu_open = false;
+            self.preset_confirm = None;
             self.show_model_picker = false;
             self.effort_menu_open = false;
             self.mic_menu_open = false;
@@ -2216,17 +2217,16 @@ impl Root {
         }
     }
 
-    /// Open one composer menu (preset / crew / model) and close the others.
+    /// Open one composer menu (preset / model / effort) and close the others.
     pub fn composer_toggle_menu(&mut self, menu: &str, cx: &mut Context<Self>) {
         let open = match menu {
-            "preset" => !self.preset_menu_open,
-            "crew" => !self.crew_menu_open,
+            "preset" => !(self.preset_menu_open || self.preset_confirm.is_some()),
             "model" => !self.show_model_picker,
             "effort" => !self.effort_menu_open,
             _ => false,
         };
         self.preset_menu_open = menu == "preset" && open;
-        self.crew_menu_open = menu == "crew" && open;
+        self.preset_confirm = None;
         self.show_model_picker = menu == "model" && open;
         self.effort_menu_open = menu == "effort" && open;
         self.mic_menu_open = false;
@@ -2243,7 +2243,6 @@ impl Root {
             self.mic_devices = crate::dictation::input_devices();
             self.mic_default_name = crate::dictation::default_input_name();
             self.preset_menu_open = false;
-            self.crew_menu_open = false;
             self.show_model_picker = false;
         }
         cx.notify();
@@ -2254,13 +2253,6 @@ impl Root {
         self.prefs.microphone = device.unwrap_or_default();
         self.prefs.save(&self.prefs_path);
         self.mic_menu_open = false;
-        cx.notify();
-    }
-
-    /// Pick (or clear) the crew member for upcoming messages.
-    pub fn composer_select_crew(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.crew_selected_id = id.filter(|s| !s.is_empty());
-        self.crew_menu_open = false;
         cx.notify();
     }
 
@@ -2456,7 +2448,6 @@ impl Root {
         self.view = View::Chat;
         self.show_model_picker = false;
         self.preset_menu_open = false;
-        self.crew_menu_open = false;
         self.chat_renaming = false;
         self.chat_export_open = false;
         self.chat_versions_open = false;
@@ -2592,21 +2583,50 @@ impl Root {
         self.prefs.auto_approve_destructive = next == "full";
         self.prefs.save(&self.prefs_path);
         self.preset_menu_open = false;
+        self.preset_confirm = None;
         cx.notify();
     }
 
+    /// From the permission menu: Full access asks first via a short risk popup;
+    /// every other preset applies right away. Picking the active one just closes
+    /// the menu.
+    pub fn ask_preset(&mut self, next: &str, cx: &mut Context<Self>) {
+        self.preset_menu_open = false;
+        if next == "full" && self.prefs.security_preset != "full" {
+            self.preset_confirm = Some(next.to_string());
+            cx.notify();
+        } else {
+            self.set_preset(next, cx);
+        }
+    }
+
+    /// Close the preset risk popup without switching presets.
+    pub fn cancel_preset_confirm(&mut self, cx: &mut Context<Self>) {
+        self.preset_confirm = None;
+        cx.notify();
+    }
+
+    /// The effort ids at the slider's five stops.
+    pub const EFFORT_STEPS: [&'static str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
     pub fn set_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.prefs.effort = effort.to_string();
-        self.prefs.save(&self.prefs_path);
-        let idx = ["low", "medium", "high", "xhigh", "max"]
-            .iter()
-            .position(|e| *e == effort)
-            .unwrap_or(2) as f32;
+        self.choose_effort(effort, window, cx);
+        self.effort_menu_open = false;
+        cx.notify();
+    }
+
+    /// Set the effort from outside the slider (the Settings segmented control):
+    /// saves and moves the slider to the matching stop.
+    pub fn choose_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prefs.effort != effort {
+            self.prefs.effort = effort.to_string();
+            self.prefs.save(&self.prefs_path);
+        }
+        let idx = Self::EFFORT_STEPS.iter().position(|e| *e == effort).unwrap_or(2) as f32;
         let current = self.effort_slider.read(cx).value().end();
         if (current - idx).abs() > 0.01 {
             self.effort_slider.update(cx, |state, cx| state.set_value(idx, window, cx));
         }
-        self.effort_menu_open = false;
         cx.notify();
     }
 
@@ -2620,7 +2640,7 @@ impl Root {
             SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
         };
         let idx = (value.round() as usize).min(4);
-        let id = ["low", "medium", "high", "xhigh", "max"][idx];
+        let id = Root::EFFORT_STEPS[idx];
         if this.prefs.effort != id {
             this.prefs.effort = id.to_string();
             this.prefs.save(&this.prefs_path);
@@ -2775,7 +2795,6 @@ impl Root {
         self.view = view;
         self.show_model_picker = false;
         self.preset_menu_open = false;
-        self.crew_menu_open = false;
         if view != View::Chat {
             self.landing_exiting = false;
             self.landing_task = None;
@@ -2850,7 +2869,6 @@ impl Root {
         self.view = View::Chat;
         self.show_model_picker = false;
         self.preset_menu_open = false;
-        self.crew_menu_open = false;
         self.chat_renaming = false;
         self.chat_export_open = false;
         self.chat_versions_open = false;
@@ -2867,6 +2885,7 @@ impl Root {
         self.todo_collapsed_chat = None;
         self.slash_close_state();
         self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
         let need_load = match self.chats.get(&id) {
             Some(c) => !c.loaded && !c.loading,
             None => true,
@@ -3870,11 +3889,95 @@ impl Root {
         self.composer.read(cx).value().to_string()
     }
 
-    pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer_text(cx).trim().to_string();
-        if text.is_empty() {
+    /// Opens the native file picker through GPUI's platform dialog (which owns
+    /// the modal window and runs it off the foreground thread) and queues the
+    /// chosen files once the picker closes.
+    pub fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.attachment_picking {
             return;
         }
+        self.attachment_picking = true;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |root, cx| {
+                root.attachment_picking = false;
+                if !picked.is_empty() {
+                    root.add_attachment_paths(picked, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Queues files (from the picker or a drag-and-drop) as pending attachments.
+    pub fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut added = 0usize;
+        for path in paths {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let path_str = path.to_string_lossy().to_string();
+            if self.pending_attachments.iter().any(|a| a.path == path_str) {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "file".to_string());
+            let mime = mime_from_name(&name).to_string();
+            let kind = if mime.starts_with("image/") { "image" } else { "file" }.to_string();
+            self.pending_attachments.push(UiAttachment {
+                id: format!("att_{}", uuid::Uuid::new_v4().simple()),
+                name,
+                mime,
+                kind,
+                size: meta.len(),
+                path: path_str,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            cx.notify();
+        }
+    }
+
+    pub fn remove_pending_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.pending_attachments.len();
+        self.pending_attachments.retain(|a| a.id != id);
+        if self.pending_attachments.len() != before {
+            cx.notify();
+        }
+    }
+
+    pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer_text(cx).trim().to_string();
+        let outgoing_attachments = self.pending_attachments.clone();
+        if text.is_empty() && outgoing_attachments.is_empty() {
+            return;
+        }
+        let title_source = if text.is_empty() {
+            outgoing_attachments
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_default()
+        } else {
+            text.clone()
+        };
         // Sending while dictating ends listening/transcription first.
         if self.voice_listening || self.voice_writing {
             self.cancel_dictation(cx);
@@ -3887,6 +3990,9 @@ impl Root {
             .and_then(|key| self.chats.get(&key))
             .is_some_and(|c| c.pending_question.is_some());
         if pending_question {
+            if text.is_empty() {
+                return;
+            }
             self.composer.update(cx, |state, cx| state.set_value("", window, cx));
             self.answer_question(&text, cx);
             return;
@@ -3901,6 +4007,12 @@ impl Root {
             .map(|k| self.resolve_chat_key(k))
             .filter(|k| self.streaming_keys.contains(k));
         if let Some(sk) = stream_key {
+            // Attachments can't ride a steer into the live run; wait until it finishes.
+            if !outgoing_attachments.is_empty() {
+                self.toast("You can attach files once this reply finishes.");
+                cx.notify();
+                return;
+            }
             let server_id = self
                 .chats
                 .get(&sk)
@@ -3948,8 +4060,9 @@ impl Root {
         }
         // First message from the landing: let it collapse before revealing the chat.
         let from_landing = self.view == View::Chat && self.shows_landing();
-        // Clear the composer.
+        // Clear the composer and the attached files (they ride this request).
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        self.pending_attachments.clear();
         self.slash_close_state();
 
         // Determine / create the target chat.
@@ -3968,9 +4081,9 @@ impl Root {
                         id
                     } else {
                         let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-                        let title = title_from_message(&text);
+                        let title = title_from_message(&title_source);
                         let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
-                        c.push_user_message(&text);
+                        c.push_user_message_with_attachments(&text, &outgoing_attachments);
                         c.push_assistant_placeholder();
                         c.messages.first_mut().map(|m| m.created_at);
                         self.chats.insert(new_key.clone(), c);
@@ -3982,9 +4095,9 @@ impl Root {
                 }
             } else {
                 let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-                let title = title_from_message(&text);
+                let title = title_from_message(&title_source);
                 let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
-                c.push_user_message(&text);
+                c.push_user_message_with_attachments(&text, &outgoing_attachments);
                 c.push_assistant_placeholder();
                 self.chats.insert(new_key.clone(), c);
                 self.active_chat_id = Some(new_key.clone());
@@ -4003,7 +4116,7 @@ impl Root {
                 .last()
                 .is_some_and(|m| m.role == crate::model::Role::Assistant && m.streaming && m.text.is_empty() && chat.streaming);
             if !already_added {
-                chat.push_user_message(&text);
+                chat.push_user_message_with_attachments(&text, &outgoing_attachments);
                 chat.push_assistant_placeholder();
             }
             chat.error = None;
@@ -4027,7 +4140,6 @@ impl Root {
         }));
         self.show_model_picker = false;
         self.preset_menu_open = false;
-        self.crew_menu_open = false;
         self.hover_msg = None;
         if let Some(c) = self.chats.get_mut(&chat_key) {
             c.streaming = true;
@@ -4065,7 +4177,7 @@ impl Root {
             body["chat_id"] = json!(id);
         }
         if is_new_chat {
-            body["new_chat_title"] = json!(title_from_message(&text));
+            body["new_chat_title"] = json!(title_from_message(&title_source));
         }
         // A party conversation carries its party id; the sidecar lets each
         // active member (or only those @mentioned) answer in turn. Otherwise a
@@ -4114,8 +4226,8 @@ impl Root {
         if !self.model.is_empty() {
             body["model"] = json!(self.model.clone());
         }
-        if let Some(crew) = self.crew_selected_id.as_ref().filter(|s| !s.is_empty()) {
-            body["crew_id"] = json!(crew);
+        if !outgoing_attachments.is_empty() {
+            body["attachments"] = json!(outgoing_attachments.iter().map(UiAttachment::to_wire).collect::<Vec<_>>());
         }
 
         let api = self.api.clone();
@@ -4474,15 +4586,28 @@ impl Root {
     }
 
     /// Opens a native image picker, then shows the full-screen crop editor.
-    pub fn choose_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picked) = rfd::FileDialog::new()
-            .set_title("Choose a profile picture")
-            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
-            .pick_file()
-        else {
-            return;
-        };
-        self.begin_avatar_crop(picked, window, cx);
+    pub fn choose_avatar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Use GPUI's platform picker (owned modal on its own thread) so a
+        // blocking Win32 dialog loop never re-enters GPUI on the UI thread.
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a profile picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            if let Some(path) = picked {
+                let _ = this.update(cx, |root, cx| {
+                    root.pending_avatar_pick = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Decodes the picked image and opens the full-screen crop editor.
@@ -4957,7 +5082,6 @@ impl Root {
     pub fn open_model_connect(&mut self, cx: &mut Context<Self>) {
         self.show_model_picker = false;
         self.preset_menu_open = false;
-        self.crew_menu_open = false;
         self.mic_menu_open = false;
         self.effort_menu_open = false;
         self.model_connect_open = true;
@@ -4974,7 +5098,6 @@ impl Root {
         self.prefs.model = id.to_string();
         self.prefs.save(&self.prefs_path);
         self.show_model_picker = false;
-        self.crew_menu_open = false;
         self.save_settings_only(json!({ "default_model": id }), "Default model updated", cx);
     }
 }

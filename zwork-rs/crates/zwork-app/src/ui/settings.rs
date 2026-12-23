@@ -1258,10 +1258,8 @@ impl Root {
             &effort,
             &p,
             cx,
-            |this, v, _w, cx| {
-                this.prefs.effort = v;
-                this.prefs.save(&this.prefs_path);
-                cx.notify();
+            |this, v, window, cx| {
+                this.choose_effort(&v, window, cx);
             },
         );
         let replies_card = settings_card(&p)

@@ -1199,6 +1199,7 @@ fn cached_prefix(
     mcp_block: &str,
     native_artifact_tool: bool,
     mote_chat: bool,
+    added_model: bool,
 ) -> (String, Vec<Value>) {
     let include_academic = chat_wants(chat, crate::tools::wants_specialist_tools);
     let include_finance =
@@ -1224,6 +1225,7 @@ fn cached_prefix(
         connected_apps_block,
         native_artifact_tool,
         mote_chat,
+        added_model,
     );
     let context_files = crate::harness::context_files::load(std::path::Path::new(cwd));
     let system_prompt = system_prompt
@@ -1394,6 +1396,23 @@ pub(crate) fn step_labels(name: &str, params: &Value) -> (String, String) {
         "read" => pair("Reading", "Read", file("path")),
         "write" => pair("Writing", "Wrote", file("path")),
         "edit" => pair("Editing", "Edited", file("path")),
+        "apply_patch" => pair("Applying a patch", "Applied a patch", String::new()),
+        "symbols" => pair("Looking up symbols for", "Looked up symbols for", quoted(arg("query"))),
+        "git" => {
+            let (doing, done) = match arg("action") {
+                "status" => ("Checking git status", "Checked git status"),
+                "diff" => ("Reviewing changes with git", "Reviewed changes with git"),
+                "log" => ("Reading git history", "Read git history"),
+                "show" => ("Reading a commit", "Read a commit"),
+                "add" => ("Staging files with git", "Staged files with git"),
+                "commit" => ("Committing changes", "Committed changes"),
+                "branch" => ("Managing git branches", "Managed git branches"),
+                _ => ("Running git", "Ran git"),
+            };
+            (doing.to_string(), done.to_string())
+        }
+        "bash_output" => pair("Checking a running command", "Checked a running command", String::new()),
+        "kill_shell" => pair("Stopping a running command", "Stopped a running command", String::new()),
         "bash" => pair("Running", "Ran", command_summary(arg("command"))),
         "grep" => pair("Searching files for", "Searched files for", quoted(arg("pattern"))),
         "find" => pair("Looking for files matching", "Looked for files matching", quoted(arg("pattern"))),
@@ -1606,7 +1625,7 @@ fn is_read_only_tool(name: &str) -> bool {
     const READS: &[&str] = &[
         "read", "ls", "find", "grep", "web_search", "web_fetch", "search_mail", "read_mail", "search_notes",
         "read_note", "search_chats", "read_skill", "extract_document", "read_widget", "search_papers",
-        "get_stock_data",
+        "get_stock_data", "symbols", "bash_output",
     ];
     READS.contains(&name)
         || (name.starts_with(crate::connectors::composio::TOOL_PREFIX)
@@ -1742,12 +1761,24 @@ fn turn_cwd(project_id: &str) -> String {
 }
 
 /// pi's coding tools, minus the ones that change files or run commands in plan mode.
-fn coding_tools(cwd: &str, supports_images: crate::harness::tools::SupportsImagesFn, plan_mode: bool) -> Vec<DynTool> {
-    let mut tools = crate::harness::tools::create_coding_tools(std::path::Path::new(cwd), Some(supports_images));
-    if plan_mode {
-        tools.retain(|t| !matches!(t.name(), "bash" | "write" | "edit"));
+/// `added_model` unlocks the extended dev toolset for models the user added
+/// themselves (apply_patch, symbols, git, background shells, default bash timeout).
+fn coding_tools(
+    cwd: &str,
+    supports_images: crate::harness::tools::SupportsImagesFn,
+    plan_mode: bool,
+    added_model: bool,
+    shell_key: Option<&str>,
+) -> Vec<DynTool> {
+    let mut extras = if added_model {
+        crate::harness::tools::CodingExtras::own_model(plan_mode)
+    } else {
+        crate::harness::tools::CodingExtras { plan_mode, ..Default::default() }
+    };
+    if added_model {
+        extras.persistent_shell_key = Some(shell_key.unwrap_or("default").to_string());
     }
-    tools
+    crate::harness::tools::create_coding_tools_with(std::path::Path::new(cwd), Some(supports_images), extras)
 }
 
 /// A yes/no the run saved at start (`turn.*`). Saved as a JSON bool; missing reads as no.
@@ -2513,6 +2544,16 @@ impl Resolved {
             _ => "openai",
         }
     }
+
+    /// True when this turn runs on a model the user added themselves
+    /// (opencode / opencode-go, a custom OpenAI- or Anthropic-compatible
+    /// endpoint, their ChatGPT plan, Claude Code or a CLI model) rather than
+    /// zWork's hosted router. Those turns get the extended dev/coding
+    /// toolset: apply_patch, symbols, git, background shells and a default
+    /// command timeout.
+    fn uses_added_model(&self) -> bool {
+        self.provider != "zwork_router"
+    }
 }
 
 fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
@@ -2841,6 +2882,30 @@ fn thinking_level_for(model: &Model, effort: Option<&str>) -> crate::harness::ty
 // History conversion
 // ---------------------------------------------------------------------------
 
+/// Persist the user row's visible text. When files were attached, store
+/// `[text?, attachment…]` blocks so the app can redraw the chips after a reload;
+/// `content_to_text` (history, search, dedupe) still reads the text block.
+fn user_row_content(text: &str, attachments: &[crate::server::Attachment]) -> Value {
+    if attachments.is_empty() {
+        return json!(text);
+    }
+    let mut blocks: Vec<Value> = Vec::new();
+    if !text.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    for a in attachments {
+        blocks.push(json!({
+            "type": "attachment",
+            "name": a.name,
+            "mime": a.mime,
+            "kind": a.kind,
+            "size": a.size,
+            "path": a.path,
+        }));
+    }
+    Value::Array(blocks)
+}
+
 /// Convert persisted chat rows into harness messages. Consecutive same-role
 /// rows are merged and empty assistant rows dropped so the transcript
 /// alternates cleanly (what `repair_history_alternation` did for the legacy
@@ -3034,7 +3099,7 @@ pub fn run_agent_turn(
                 .last()
                 .map_or(false, |m| m.role == "user" && chatstore::content_to_text(&m.content) == user_message);
         if !is_dup && (!user_message.is_empty() || !attachments.is_empty()) {
-            chatstore::append_message(&chat.id, "user", json!(user_message));
+            chatstore::append_message(&chat.id, "user", user_row_content(&user_message, &attachments));
             if let Some(refreshed) = chatstore::get(&chat.id) {
                 chat = refreshed;
             }
@@ -3058,11 +3123,16 @@ pub fn run_agent_turn(
 
         // ── Credentials / model ─────────────────────────────────────────
         let resolved = resolve_model(&model_id, &s);
+        // Models the user added themselves (opencode, custom endpoints, ...)
+        // get the extended dev/coding toolset; zWork's hosted router keeps
+        // the focused default menu.
+        let added_model = resolved.uses_added_model();
         log_agent_event(&chat_id, &run_id, "provider_resolved", json!({
             "provider": resolved.provider_display_name,
             "base_url": resolved.base_url,
             "shape": resolved.shape(),
             "real_model_id": resolved.real_model_id,
+            "added_model": added_model,
         }));
         let _ = tx
             .send(json!({
@@ -3171,6 +3241,7 @@ pub fn run_agent_turn(
             &mcp_prompt_block(&mcp),
             native_artifact_tool,
             mote_turn,
+            added_model,
         );
 
         // ── Per-turn extras → latest user message (system prompt stays
@@ -3325,7 +3396,7 @@ pub fn run_agent_turn(
             let sees = shared.sees_images.clone();
             Arc::new(move || sees.load(Ordering::SeqCst))
         };
-        for tool in coding_tools(&cwd, supports_images, plan_mode) {
+        for tool in coding_tools(&cwd, supports_images, plan_mode, added_model, Some(&chat_id)) {
             tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
         }
         // Connector tools (already cut to read-only ones in plan mode).
@@ -3889,7 +3960,13 @@ pub async fn spawn_subagent_at_depth(
     let model = build_model(&resolved, &resolved.real_model_id, Some(&tag));
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let mut tools: Vec<DynTool> = crate::harness::tools::create_coding_tools(&cwd, None)
+    // Sub-agents on a user-added model get the dev tools too (no background
+    // shells: helpers are short-lived and their processes must not outlive them).
+    let sub_extras = crate::harness::tools::CodingExtras {
+        dev_tools: resolved.uses_added_model(),
+        ..Default::default()
+    };
+    let mut tools: Vec<DynTool> = crate::harness::tools::create_coding_tools_with(&cwd, None, sub_extras)
         .into_iter()
         .map(|tool| {
             Arc::new(SubagentPiTool {
@@ -3931,11 +4008,16 @@ pub async fn spawn_subagent_at_depth(
     } else {
         "You cannot spawn further sub-agents."
     };
+    let dev_note = if resolved.uses_added_model() {
+        " You also have apply_patch (multi-file unified diff), symbols (code outline) and git (read-only actions: status, diff, log, show, branch listing)."
+    } else {
+        ""
+    };
     let system = format!(
         "You are a focused sub-agent working on this task: {task}\n\n\
          You have the coding tools (read/ls/grep/find/web_fetch, and bash/write/edit; destructive actions are denied, \
          so report what needs doing instead), plus web search, document extraction, academic paper lookup, notes, \
-         past chats, memory and read-only mail. {spawn_note} \
+         past chats, memory and read-only mail.{dev_note} {spawn_note} \
          Do the task, then stop. Be concise and concrete: your full text output is returned to the parent agent, \
          so include the findings, file paths and source URLs it needs."
     );
@@ -4249,7 +4331,7 @@ async fn resume_one_interrupted(
         let sees = shared.sees_images.clone();
         Arc::new(move || sees.load(Ordering::SeqCst))
     };
-    for tool in coding_tools(&cwd, supports_images, plan_mode) {
+    for tool in coding_tools(&cwd, supports_images, plan_mode, resolved.uses_added_model(), Some(&chat_id)) {
         tools.push(Arc::new(GatedTool::new(tool, &shared)) as DynTool);
     }
     // A resumed step may have planned find_tools, so it's here too.
@@ -4704,11 +4786,29 @@ mod tests {
         assert!(!saved_flag(&session, "turn.auto_approve"), "missing reads as no");
 
         let images: crate::harness::tools::SupportsImagesFn = Arc::new(|| false);
-        let names = |plan| coding_tools(".", images.clone(), plan).iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
-        let plan = names(true);
+        let names = |plan, added: bool| {
+            coding_tools(".", images.clone(), plan, added, None).iter().map(|t| t.name().to_string()).collect::<Vec<_>>()
+        };
+        let plan = names(true, false);
         assert!(plan.contains(&"read".to_string()));
         assert!(!plan.iter().any(|n| matches!(n.as_str(), "bash" | "write" | "edit")), "{plan:?}");
-        assert!(names(false).contains(&"bash".to_string()));
+        assert!(names(false, false).contains(&"bash".to_string()));
+        // zWork-hosted turns keep the base menu: no dev extras.
+        for extra in ["apply_patch", "symbols", "git", "bash_output", "kill_shell"] {
+            assert!(!names(false, false).contains(&extra.to_string()), "base menu had {extra}");
+        }
+        // User-added models get the dev toolset, cut to read-only in plan mode.
+        let added = names(false, true);
+        for extra in ["apply_patch", "symbols", "git", "bash_output", "kill_shell", "bash", "edit", "write"] {
+            assert!(added.contains(&extra.to_string()), "added-model menu missing {extra}: {added:?}");
+        }
+        let added_plan = names(true, true);
+        for keep in ["read", "grep", "find", "ls", "symbols", "git", "bash_output", "web_fetch"] {
+            assert!(added_plan.contains(&keep.to_string()), "plan menu missing {keep}: {added_plan:?}");
+        }
+        for gone in ["apply_patch", "bash", "edit", "write", "kill_shell"] {
+            assert!(!added_plan.contains(&gone.to_string()), "plan menu kept {gone}: {added_plan:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5331,6 +5431,28 @@ mod tests {
         assert!(ran.events.iter().any(|e| e["type"] == "error"), "{:?}", ran.events);
     }
 
+    /// User-added models (opencode, custom endpoints, ...) get the dev
+    /// toolset; zWork's hosted router keeps the focused default menu.
+    #[test]
+    fn added_models_are_the_ones_outside_the_zwork_router() {
+        let mut s = settings::Settings::default();
+        s.api_keys.insert("opencode-go".into(), "key".into());
+        s.api_keys.insert("zwork_router".into(), "key".into());
+        s.api_keys.insert("openai".into(), "key".into());
+        s.custom_models.push(settings::CustomModel {
+            id: "mine".into(),
+            name: "Mine".into(),
+            shape: "openai".into(),
+            credential: "openai".into(),
+            model_id: "gpt-4.1".into(),
+            base_url_override: String::new(),
+        });
+        assert!(resolve_model("opencode-go:deepseek-v4.1-flash", &s).uses_added_model());
+        assert!(resolve_model("mine", &s).uses_added_model());
+        assert!(!resolve_model("zwork-auto", &s).uses_added_model());
+        assert!(!resolve_model("zwork-apex", &s).uses_added_model());
+    }
+
     /// The note names the chosen model the way the app does, even when an
     /// older install saved the zWork model as "zwork-auto · zWork".
     #[tokio::test]
@@ -5501,7 +5623,7 @@ mod tests {
         let chat = chatstore::create("t", "m", "p1");
         let turn = |chat_id: &str| {
             let chat = chatstore::get(chat_id).unwrap();
-            let (prompt, schemas) = cached_prefix(&chat, "p1", "m", "p", "/w", false, false, "", "", false, false);
+            let (prompt, schemas) = cached_prefix(&chat, "p1", "m", "p", "/w", false, false, "", "", false, false, false);
             let note = project_folder_note("p1").unwrap() + &chrome_status_note(false);
             (format!("{prompt}{}", serde_json::Value::Array(schemas)), note)
         };
@@ -6043,4 +6165,34 @@ mod tests {
         assert_eq!(user_messages(Some(None)).await, vec!["also this".to_string()]);
     }
 
+    #[test]
+    fn user_row_content_keeps_text_and_attachment_blocks() {
+        let att = crate::server::Attachment {
+            client_id: Some("att_1".into()),
+            name: "report.pdf".into(),
+            path: "C:\\docs\\report.pdf".into(),
+            mime: "application/pdf".into(),
+            kind: "file".into(),
+            size: Some(4096),
+            data_url: None,
+        };
+        let row = user_row_content("summarize this", std::slice::from_ref(&att));
+        let blocks = row.as_array().expect("blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[0]["text"], "summarize this");
+        assert_eq!(blocks[1]["type"], "attachment");
+        assert_eq!(blocks[1]["name"], "report.pdf");
+        assert_eq!(blocks[1]["kind"], "file");
+        assert_eq!(blocks[1]["path"], "C:\\docs\\report.pdf");
+        assert_eq!(chatstore::content_to_text(&row), "summarize this");
+
+        // Attachment-only turn: no empty text block, text projection is empty.
+        let only = user_row_content("", std::slice::from_ref(&att));
+        assert_eq!(only.as_array().unwrap().len(), 1);
+        assert_eq!(chatstore::content_to_text(&only), "");
+
+        // Plain text turns keep the old string shape.
+        assert_eq!(user_row_content("hello", &[]), json!("hello"));
+    }
 }

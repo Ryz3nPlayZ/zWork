@@ -122,12 +122,116 @@ pub struct ArtifactBuildDraft {
     pub content: String,
 }
 
+/// One file attached to a chat message (or waiting in the composer).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiAttachment {
+    /// Composer-only client id; empty for attachments loaded from history.
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    /// "image" | "file"
+    pub kind: String,
+    pub size: u64,
+    /// Local path on disk (the original file the person picked or dropped).
+    pub path: String,
+}
+
+impl UiAttachment {
+    /// The shape `POST /api/chat/stream` expects in `attachments[]`.
+    pub fn to_wire(&self) -> Value {
+        serde_json::json!({
+            "client_id": self.id,
+            "name": self.name,
+            "path": self.path,
+            "mime": self.mime,
+            "kind": self.kind,
+            "size": self.size,
+        })
+    }
+
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let name = v.get("name").and_then(Value::as_str)?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let mime = v.get("mime").and_then(Value::as_str).unwrap_or("").to_string();
+        let kind = v
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| if mime.starts_with("image/") { "image".into() } else { "file".into() });
+        Some(UiAttachment {
+            id: v.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+            name: name.to_string(),
+            mime,
+            kind,
+            size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
+            path: v.get("path").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+    }
+}
+
+/// MIME type from a file name, covering the formats the picker offers.
+pub fn mime_from_name(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "json" => "application/json",
+        "yaml" | "yml" => "text/yaml",
+        "py" => "text/x-python",
+        "js" | "jsx" => "text/javascript",
+        "ts" | "tsx" => "text/typescript",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "xml" => "text/xml",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xls" => "application/vnd.ms-excel",
+        "xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "doc" => "application/msword",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Compact human size for a file chip ("12 KB", "1.4 MB").
+pub fn attachment_size_label(bytes: u64) -> String {
+    if bytes == 0 {
+        return String::new();
+    }
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", ((bytes as f64) / 1024.0).round() as u64)
+    } else {
+        format!("{:.1} MB", (bytes as f64) / (1024.0 * 1024.0))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct UiMessage {
     pub id: String,
     pub role: Role,
     pub speaker: Option<String>,
     pub text: String,
+    /// Files the person attached when sending this message.
+    pub attachments: Vec<UiAttachment>,
     pub thinking: String,
     pub tools: Vec<UiTool>,
     /// Sub-agents spawned during this reply (live; not persisted across reloads).
@@ -160,6 +264,7 @@ impl Default for UiMessage {
             role: Role::Assistant,
             speaker: None,
             text: String::new(),
+            attachments: Vec::new(),
             thinking: String::new(),
             tools: Vec::new(),
             subagents: Vec::new(),
@@ -329,12 +434,17 @@ impl UiChat {
     }
 
     pub fn push_user_message(&mut self, text: &str) {
+        self.push_user_message_with_attachments(text, &[]);
+    }
+
+    pub fn push_user_message_with_attachments(&mut self, text: &str, attachments: &[UiAttachment]) {
         let list = split_attachments(text);
         for (i, part) in list.into_iter().enumerate() {
             self.messages.push(UiMessage {
                 id: format!("local_user_{}_{i}", self.messages.len()),
                 role: Role::User,
                 text: part,
+                attachments: if i == 0 { attachments.to_vec() } else { Vec::new() },
                 created_at: chrono::Utc::now().timestamp_millis(),
                 ..Default::default()
             });
@@ -900,6 +1010,11 @@ pub fn parse_message(v: &Value) -> UiMessage {
                                 t.done = true;
                             }
                         }
+                        "attachment" => {
+                            if let Some(att) = UiAttachment::from_value(block) {
+                                msg.attachments.push(att);
+                            }
+                        }
                         "image" => {}
                         _ => {
                             if let Some(t) = block.get("text").and_then(Value::as_str) {
@@ -1092,5 +1207,90 @@ mod tests {
         assert!(!assistants[0].streaming);
         assert_eq!(assistants[1].speaker.as_deref(), Some("mote_b"));
         assert_eq!(assistants[1].text, "And Ember here");
+    }
+
+    #[test]
+    fn parses_attachments_from_history_and_keeps_text() {
+        let row = json!({
+            "id": "m1",
+            "role": "user",
+            "created_at": 1700000000000i64,
+            "content": [
+                {"type": "text", "text": "summarize this"},
+                {"type": "attachment", "name": "report.pdf", "mime": "application/pdf", "kind": "file", "size": 4096, "path": "C:\\docs\\report.pdf"},
+                {"type": "attachment", "name": "shot.png", "mime": "image/png", "kind": "image", "size": 2048, "path": "C:\\docs\\shot.png"}
+            ]
+        });
+        let msg = parse_message(&row);
+        assert_eq!(msg.text, "summarize this");
+        assert_eq!(msg.attachments.len(), 2);
+        assert_eq!(msg.attachments[0].name, "report.pdf");
+        assert_eq!(msg.attachments[0].kind, "file");
+        assert_eq!(msg.attachments[0].size, 4096);
+        assert_eq!(msg.attachments[0].path, "C:\\docs\\report.pdf");
+        assert_eq!(msg.attachments[1].kind, "image");
+        assert_eq!(msg.attachments[1].mime, "image/png");
+    }
+
+    #[test]
+    fn parses_attachment_only_history_row() {
+        let row = json!({
+            "id": "m2",
+            "role": "user",
+            "content": [
+                {"type": "attachment", "name": "photo.jpg", "mime": "image/jpeg", "kind": "image", "size": 10, "path": "/tmp/photo.jpg"}
+            ]
+        });
+        let msg = parse_message(&row);
+        assert!(msg.text.is_empty());
+        assert_eq!(msg.attachments.len(), 1);
+        assert_eq!(msg.attachments[0].name, "photo.jpg");
+    }
+
+    #[test]
+    fn attachment_wire_roundtrip_and_helpers() {
+        let att = UiAttachment {
+            id: "att_1".into(),
+            name: "Budget.xlsx".into(),
+            mime: mime_from_name("Budget.xlsx").into(),
+            kind: "file".into(),
+            size: 2048,
+            path: "C:\\tmp\\Budget.xlsx".into(),
+        };
+        let wire = att.to_wire();
+        assert_eq!(wire["client_id"], "att_1");
+        assert_eq!(wire["path"], "C:\\tmp\\Budget.xlsx");
+        assert_eq!(wire["mime"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        let back = UiAttachment::from_value(&wire).unwrap();
+        assert_eq!(back.name, "Budget.xlsx");
+        assert_eq!(back.kind, "file");
+        assert_eq!(back.size, 2048);
+        assert_eq!(mime_from_name("photo.JPG"), "image/jpeg");
+        assert_eq!(mime_from_name("notes.md"), "text/markdown");
+        assert_eq!(mime_from_name("mystery"), "application/octet-stream");
+        assert_eq!(attachment_size_label(512), "512 B");
+        assert_eq!(attachment_size_label(2048), "2 KB");
+        assert_eq!(attachment_size_label(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(attachment_size_label(0), "");
+    }
+
+    #[test]
+    fn push_user_message_with_attachments_sets_first_bubble() {
+        let mut chat = UiChat::new_temp("tmp_a".into(), "Files".into(), "m".into());
+        let att = UiAttachment {
+            id: "att_1".into(),
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            kind: "file".into(),
+            size: 3,
+            path: "C:\\a.txt".into(),
+        };
+        chat.push_user_message_with_attachments("", std::slice::from_ref(&att));
+        assert_eq!(chat.messages.len(), 1);
+        assert!(chat.messages[0].text.is_empty());
+        assert_eq!(chat.messages[0].attachments.len(), 1);
+        assert_eq!(chat.messages[0].attachments[0].name, "a.txt");
+        chat.push_user_message("plain");
+        assert!(chat.messages[1].attachments.is_empty());
     }
 }

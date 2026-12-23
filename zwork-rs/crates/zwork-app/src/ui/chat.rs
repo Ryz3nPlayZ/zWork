@@ -9,10 +9,12 @@
 //!   fade-in 180ms ease-out · press scale 0.97 over 120ms · typing caret blink 1s step-end
 //!   shimmer 2.4s linear infinite · composer focus ring 180ms ease-out.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::base::slider::{SliderIndicator, SliderThumb, SliderTrack};
 use gpui_kit::prelude::*;
@@ -20,7 +22,10 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::app::{Root, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
-use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSubagent, UiTool};
+use crate::model::{
+    attachment_size_label, PendingGate, PendingQuestion, Role, UiAttachment, UiChat, UiMessage,
+    UiSubagent, UiTool,
+};
 use crate::slash::SlashKind;
 use crate::theme::Palette;
 use crate::ui::artifact::{render_artifact_building, render_message_body, render_panel, InlineArtifactLayout};
@@ -230,10 +235,32 @@ fn animated_effort_label(slot: &'static str, text: &'static str, color: impl Int
         .child(text)
         .with_animation(
             ElementId::Name(format!("thinking_label:{}:{}", slot, text).into()),
-            Animation::new(Duration::from_millis(260)).with_easing(ease_smooth()),
-            |d, t| d.opacity(t).relative().top(px(4.0 * (1.0 - t))),
+            Animation::new(Duration::from_millis(320)).with_easing(ease_smooth()),
+            |d, t| d.opacity(t).relative().top(px(5.0 * (1.0 - t))),
         )
         .into_any_element()
+}
+
+/// Measured pixel width of an effort label in the Thinking button's type
+/// (Inter Medium 12.5px). Used to spring the button's width smoothly when the
+/// label text changes instead of letting the layout jump.
+fn effort_label_width(text: &str, window: &mut Window) -> f32 {
+    let mut style = window.text_style();
+    style.font_family = "Inter".into();
+    style.font_weight = FontWeight::MEDIUM;
+    let run = style.to_run(text.len());
+    let layout = window
+        .text_system()
+        .layout_line(text.to_string(), px(12.5), &[run], None);
+    f32::from(layout.width)
+}
+
+/// Name shown for an effort id ("Ultra" is the max stop).
+fn effort_title(effort: &str) -> &'static str {
+    match effort {
+        "max" => "Ultra",
+        other => effort_label(other),
+    }
 }
 
 /// Per-level accent colour and one-line description, in the spirit of Claude
@@ -249,6 +276,60 @@ fn effort_meta(effort: &str) -> (Rgba, &'static str) {
             "Maximum effort. Uses your allowance faster and may overthink.",
         ),
     }
+}
+
+/// Soft pastel rainbow for the Ultra slider fill; `h` wraps at 1.0.
+fn rainbow_fill_hsla(h: f32) -> Hsla {
+    hsla(h.rem_euclid(1.0), 0.62, 0.70, 1.0)
+}
+
+const TAU: f32 = std::f32::consts::TAU;
+
+/// Soft rainbow gradient for the Ultra slider fill. GPUI gradients take two
+/// stops, so this paints adjacent two-stop gradient slices that share hues at
+/// their seams (a smooth multi-stop gradient). The first slice carries the
+/// rounded left cap on its own background so the fill fits the pill shape
+/// exactly (GPUI does not round-clip overflowing children), and the gradient
+/// ends where the normal fill ends, under the thumb. Colors barely move: only
+/// a gentle sway so the fill stays calm.
+fn rainbow_fill_layer(id: &'static str, height: f32, right_inset: f32, opacity: f32) -> AnyElement {
+    const SLICES: usize = 10;
+    const SWAY: f32 = 0.035;
+    div()
+        .absolute()
+        .top(px(0.))
+        .bottom(px(0.))
+        .left(px(0.))
+        .right(relative(right_inset))
+        .flex()
+        .flex_row()
+        .opacity(opacity)
+        .with_animation(
+            ElementId::Name(id.into()),
+            Animation::new(Duration::from_millis(7000)).repeat_synced().with_easing(|t| t),
+            move |d: Div, t| {
+                let shift = SWAY * (t * TAU).sin();
+                let mut row = d;
+                for i in 0..SLICES {
+                    let h0 = i as f32 / SLICES as f32 + shift;
+                    let h1 = (i + 1) as f32 / SLICES as f32 + shift;
+                    let mut slice = div().flex_1().h(px(height)).bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(rainbow_fill_hsla(h0), 0.0),
+                        linear_color_stop(rainbow_fill_hsla(h1), 1.0),
+                    ));
+                    if i == 0 {
+                        slice = slice.rounded_l(px(height / 2.0));
+                    } else {
+                        // Overlap by half a pixel so no seam line shows between slices.
+                        slice = slice.ml(px(-0.5));
+                    }
+                    row = row.child(slice);
+                }
+                row
+            },
+        )
+        .into_any_element()
 }
 
 /// Accent for the "Ultra" state (maximum reasoning effort): a soft violet that
@@ -633,16 +714,36 @@ impl Root {
     /// thinks, or builds an artifact) the app follows it at the bottom. If the
     /// user scrolls up, auto-follow pauses so earlier messages can be read;
     /// scrolling back to the bottom (or sending a message) resumes it.
-    pub(crate) fn on_messages_scroll(&mut self, ev: &ScrollEvent, window: &mut Window) {
+    pub(crate) fn on_messages_scroll(
+        &mut self,
+        ev: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let delta = ev.delta.pixel_delta(window.line_height());
         let max_y = self.scroll.max_offset().y.max(px(0.0));
         if max_y <= px(0.0) {
-            self.stream_follow = true;
+            if !self.stream_follow {
+                self.stream_follow = true;
+                cx.notify();
+            }
             return;
         }
         let cur = self.scroll.offset().y;
         let next = (cur + delta.y).clamp(-max_y, px(0.0));
-        self.stream_follow = next <= -(max_y - px(8.0));
+        let follow = next <= -(max_y - px(8.0));
+        if follow != self.stream_follow {
+            self.stream_follow = follow;
+            // Shows/hides the floating "Jump to latest" button.
+            cx.notify();
+        }
+    }
+
+    /// Scrolls to the newest message and resumes auto-follow while a reply streams.
+    pub(crate) fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     /// Answers a question card (option click or free-text row): clears the input, answers and refocuses.
@@ -1325,7 +1426,6 @@ impl Root {
             // open, so those overlays are never covered by an embedded page.
             let overlay_open = self.slash_open
                 || self.preset_menu_open
-                || self.crew_menu_open
                 || self.show_model_picker
                 || self.effort_menu_open
                 || self.mic_menu_open
@@ -1397,18 +1497,63 @@ impl Root {
 
         let scroll = div()
             .id("messages_scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, _cx| {
-                this.on_messages_scroll(ev, window);
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                this.on_messages_scroll(ev, window, cx);
             }))
             .px(px(24.))
             .pt(px(56.))
             .pb(px(bottom_pad))
             .child(div().w_full().flex().justify_center().child(list));
+
+        // Thin always-visible scrollbar layered over the right edge of the thread.
+        let scrollbar = Scrollbar::vertical(&self.scroll)
+            .id("messages_scrollbar")
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout()
+            .styles(|styles| {
+                styles
+                    .track(|t| t.bg(with_alpha(p.ink, 0.0)).width(px(12.)))
+                    .track_hover(|t| t.bg(with_alpha(p.ink, 0.03)).width(px(12.)))
+                    .track_active(|t| t.bg(with_alpha(p.ink, 0.05)).width(px(12.)))
+                    .thumb(|t| {
+                        t.bg(with_alpha(p.ink, 0.20))
+                            .width(px(4.))
+                            .inset(px(4.))
+                            .radius(px(2.))
+                            .min_length(px(36.))
+                    })
+                    .thumb_hover(|t| {
+                        t.bg(with_alpha(p.ink, 0.32))
+                            .width(px(6.))
+                            .inset(px(3.))
+                            .radius(px(3.))
+                    })
+                    .thumb_active(|t| {
+                        t.bg(with_alpha(p.ink, 0.42))
+                            .width(px(6.))
+                            .inset(px(3.))
+                            .radius(px(3.))
+                    })
+            });
+
+        let scroll_area = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .child(scroll)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .w(px(12.))
+                    .child(scrollbar),
+            );
 
         // Floating gradient header over the message list.
         let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), cx);
@@ -1533,7 +1678,7 @@ impl Root {
             .bg(bottom_bg)
             .child(bottom_col);
 
-        let chat_area = div()
+        let mut chat_area = div()
             .flex_1()
             .min_w(px(0.))
             .h_full()
@@ -1541,9 +1686,57 @@ impl Root {
             .flex()
             .flex_col()
             .bg(p.paper)
-            .child(scroll)
-            .child(header)
-            .child(bottom);
+            .child(scroll_area);
+
+        // Floating "Jump to latest" pill when the reader has scrolled up.
+        if !self.stream_follow {
+            let jump_btn = div()
+                .id("chat_jump_latest")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .h(px(32.))
+                .px(px(12.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.line)
+                .bg(p.paper_raised)
+                .text_color(p.ink)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .occlude()
+                .shadow(shadow_pop(&p))
+                .hover(move |s| s.bg(p.overlay_hover))
+                .on_mouse_down(MouseButton::Left, swallow_mouse_down)
+                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                    cx.stop_propagation();
+                    this.jump_to_latest(cx);
+                }))
+                .child(widgets::icon(IconName::ArrowDown, p.ink_muted, 14.))
+                .child("Jump to latest");
+            chat_area = chat_area.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(bottom_pad + 6.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .with_animation(
+                                "chat_jump_latest_in",
+                                Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()),
+                                |d: Div, t| d.opacity(t).relative().top(px(6.0 * (1.0 - t))),
+                            )
+                            .child(jump_btn),
+                    ),
+            );
+        }
+        chat_area = chat_area.child(header).child(bottom);
 
         let Some(open) = open_artifact else {
             return chat_area.into_any_element();
@@ -2431,44 +2624,61 @@ impl Root {
             Role::User => {
                 let time = format_time(msg.created_at);
                 let bubble_text = msg.text.trim().to_string();
-                // rounded-[20px] bg-state-selected px-4 py-2.5 text-[15px] leading-[1.6] (24px) ink,
-                // max-w-[75%] of the 748px column (≈ 560px), whitespace-pre-wrap.
-                let mut bubble = div()
-                    .max_w(px(560.))
-                    .min_w(px(0.))
-                    .rounded(px(20.))
-                    .bg(p.overlay_selected)
-                    .px(px(16.))
-                    .py(px(10.))
-                    .text_size(px(15.))
-                    .line_height(px(24.))
-                    .text_color(p.ink)
-                    .whitespace_normal();
-                // whitespace-pre-wrap equivalent: one row per source line so hard breaks and blank
-                // lines survive even though GPUI's div text only wraps at spaces.
-                for (li, line) in bubble_text.split('\n').enumerate() {
-                    bubble = bubble.child(div().min_h(px(24.)).child(SelectableRichText::new(
-                        ElementId::Name(format!("chat_sel_user_{prefix}_{li}").into()),
-                        line.to_string(),
-                    )));
-                }
-                let inner = div()
+                let mut inner = div()
                     .flex()
                     .flex_col()
                     .items_end()
                     .max_w(px(560.))
-                    .min_w(px(0.))
-                    .child(bubble)
-                    .when(!time.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .mt(px(4.))
-                                .text_size(px(11.))
-                                .text_color(p.ink_faint)
-                                .pr(px(4.))
-                                .child(time),
-                        )
-                    });
+                    .min_w(px(0.));
+                // Attached files sit above the bubble, right-aligned like the bubble.
+                if !msg.attachments.is_empty() {
+                    let mut att_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(8.))
+                        .mb(px(6.))
+                        .max_w(px(560.));
+                    for (ai, att) in msg.attachments.iter().enumerate() {
+                        att_row = att_row.child(self.render_attachment_chip(att, ai, false, true, &prefix, cx));
+                    }
+                    inner = inner.child(att_row);
+                }
+                // rounded-[20px] bg-state-selected px-4 py-2.5 text-[15px] leading-[1.6] (24px) ink,
+                // max-w-[75%] of the 748px column (≈ 560px), whitespace-pre-wrap.
+                if !bubble_text.is_empty() || msg.attachments.is_empty() {
+                    let mut bubble = div()
+                        .max_w(px(560.))
+                        .min_w(px(0.))
+                        .rounded(px(20.))
+                        .bg(p.overlay_selected)
+                        .px(px(16.))
+                        .py(px(10.))
+                        .text_size(px(15.))
+                        .line_height(px(24.))
+                        .text_color(p.ink)
+                        .whitespace_normal();
+                    // whitespace-pre-wrap equivalent: one row per source line so hard breaks and blank
+                    // lines survive even though GPUI's div text only wraps at spaces.
+                    for (li, line) in bubble_text.split('\n').enumerate() {
+                        bubble = bubble.child(div().min_h(px(24.)).child(SelectableRichText::new(
+                            ElementId::Name(format!("chat_sel_user_{prefix}_{li}").into()),
+                            line.to_string(),
+                        )));
+                    }
+                    inner = inner.child(bubble);
+                }
+                let inner = inner.when(!time.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .mt(px(4.))
+                            .text_size(px(11.))
+                            .text_color(p.ink_faint)
+                            .pr(px(4.))
+                            .child(time),
+                    )
+                });
                 // bubble-in 240ms cubic-bezier(0.22,1,0.36,1): fade + translateY 4px + scale .985.
                 let animated = inner.with_animation(
                     SharedString::from(format!("bubble_{prefix}")),
@@ -3163,6 +3373,141 @@ impl Root {
 
     // --- Composer ---
 
+    /// One attachment chip: a picture thumbnail, or a file row with icon, name,
+    /// type and size. Pending chips in the composer get a remove button.
+    fn render_attachment_chip(
+        &self,
+        att: &UiAttachment,
+        idx: usize,
+        removable: bool,
+        large: bool,
+        id_prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let is_image = att.kind == "image"
+            && !att.path.is_empty()
+            && std::path::Path::new(&att.path).is_file();
+        let mut wrap = div().relative().flex_none();
+        if is_image {
+            let (w, h) = if large {
+                let width = image::image_dimensions(&att.path)
+                    .ok()
+                    .filter(|(_, ih)| *ih > 0)
+                    .map(|(iw, ih)| (112.0 * iw as f32 / ih as f32).clamp(56.0, 220.0))
+                    .unwrap_or(112.0);
+                (width, 112.0)
+            } else {
+                (56.0, 56.0)
+            };
+            wrap = wrap.child(
+                div()
+                    .flex_none()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_sunken)
+                    .overflow_hidden()
+                    .child(
+                        img(PathBuf::from(&att.path))
+                            .w(px(w))
+                            .h(px(h))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        } else {
+            let ext_raw = att.name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();
+            let ext = if ext_raw.len() <= 6 { ext_raw.to_ascii_uppercase() } else { String::new() };
+            let size_lbl = attachment_size_label(att.size);
+            let detail = [ext.clone(), size_lbl]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let icon = match ext_raw.to_ascii_lowercase().as_str() {
+                "csv" | "tsv" | "xlsx" | "xls" | "xlsm" | "ods" | "numbers" => IconName::FileSpreadsheet,
+                _ if att.kind == "image" => IconName::FileImage,
+                _ => IconName::FileText,
+            };
+            wrap = wrap.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(56.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_raised)
+                    .pl(px(8.))
+                    .pr(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(36.))
+                            .rounded(px(8.))
+                            .bg(p.paper_sunken)
+                            .child(widgets::icon(icon, p.ink_muted, 16.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.))
+                            .max_w(px(170.))
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(att.name.clone()),
+                            )
+                            .when(!detail.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(p.ink_faint)
+                                        .whitespace_nowrap()
+                                        .child(detail.clone()),
+                                )
+                            }),
+                    ),
+            );
+        }
+        if removable {
+            let remove_id = att.id.clone();
+            let btn = div()
+                .id(format!("{id_prefix}_remove_{idx}"))
+                .absolute()
+                .top(px(-6.))
+                .right(px(-6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.paper)
+                .bg(p.ink)
+                .text_color(p.paper)
+                .cursor_pointer()
+                .hover(move |s| s.opacity(0.85))
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    this.remove_pending_attachment(&remove_id, cx);
+                }))
+                .child(widgets::icon(IconName::X, p.paper, 11.));
+            wrap = wrap.child(btn);
+        }
+        wrap.into_any_element()
+    }
+
     pub(crate) fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>, landing: bool) -> AnyElement {
         let p = self.palette;
         let focused = {
@@ -3173,6 +3518,7 @@ impl Root {
         let chat = if landing { None } else { key.as_ref().and_then(|k| self.chats.get(k)) };
         let streaming_here = !landing && key.as_deref().is_some_and(|k| self.is_chat_streaming(k));
         let has_text = !self.composer.read(cx).value().trim().is_empty();
+        let can_send = has_text || !self.pending_attachments.is_empty();
         let pressed = |k: &str| self.pressed_btn.as_deref() == Some(k);
         let listening = self.voice_listening;
         let writing = self.voice_writing;
@@ -3234,6 +3580,22 @@ impl Root {
             }
         }
 
+        // Files attached to this draft, shown as removable chips above the textarea.
+        if !self.pending_attachments.is_empty() {
+            let mut att_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .px(px(16.))
+                .pt(px(12.));
+            for (i, att) in self.pending_attachments.iter().enumerate() {
+                att_row = att_row.child(self.render_attachment_chip(att, i, true, false, "pending_att", cx));
+            }
+            card = card.child(att_row);
+        }
+
         // Textarea: text 15px / leading 25px, placeholder ink-faint, px-5 pt-4 pb-2.
         // The wrapper captures Up/Down/Enter/Tab/Esc while the slash menu is
         // open (before the textarea handles them) and anchors the menu above.
@@ -3262,7 +3624,7 @@ impl Root {
         }
         card = card.child(textarea_box);
 
-        // --- Bottom-left cluster: attach (+ tooltip), security preset, crew ---
+        // --- Bottom-left cluster: attach (+ tooltip), security preset ---
 
         // Attach: IconButton md ghost — 32×32 rounded-lg (8px), Plus 16, ink-muted → ink.
         let attach_feel = RowFeel::new("composer.attach", window, cx);
@@ -3286,8 +3648,7 @@ impl Root {
             .on_mouse_up(MouseButton::Left, attach_feel.on_up())
             .on_mouse_up_out(MouseButton::Left, attach_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.toast("Attachments aren't ported yet.");
-                cx.notify();
+                this.pick_attachments(cx);
             }))
             .child(widgets::icon(IconName::Plus, attach_fg, 16.));
         let mut attach_wrap = div().relative().flex().flex_none().items_center().child(attach_btn);
@@ -3308,7 +3669,7 @@ impl Root {
         // open → bg-ink/5 text-ink; chevron rotates 180° while open.
         let preset_icon = self.preset_icon();
         let preset_label = self.preset_label();
-        let preset_open = self.preset_menu_open;
+        let preset_open = self.preset_menu_open || self.preset_confirm.is_some();
         let preset_feel = RowFeel::new("composer.preset", window, cx);
         let preset_fx = preset_feel.sample(window, cx);
         let preset_bg = ghost_trigger_bg(&p, preset_fx, preset_open);
@@ -3340,81 +3701,6 @@ impl Root {
             .child(rotating_chevron(
                 "composer_preset_chev".into(),
                 preset_open,
-                p.ink_muted,
-                14.,
-                window,
-                cx,
-            ));
-
-        // Crew trigger: Bot + "Crew" (or the chosen member's name) + rotating chevron.
-        let crew_open = self.crew_menu_open;
-        let crew_feel = RowFeel::new("composer.crew", window, cx);
-        let crew_fx = crew_feel.sample(window, cx);
-        let crew_bg = ghost_trigger_bg(&p, crew_fx, crew_open);
-        let crew_fg = ghost_trigger_fg(&p, crew_fx, crew_open);
-        let crew_member = self.crew_selected_id.as_ref().and_then(|id| {
-            self.crew_members
-                .iter()
-                .find(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                .cloned()
-        });
-        let crew_label: String = crew_member
-            .as_ref()
-            .and_then(|m| m.get("name").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .unwrap_or("Crew")
-            .to_string();
-        let crew_icon: AnyElement = match &crew_member {
-            Some(_) => {
-                let initial = crew_label
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().to_string())
-                    .unwrap_or_else(|| "C".into());
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(p.line_strong)
-                    .text_size(px(9.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.ink)
-                    .child(initial)
-                    .into_any_element()
-            }
-            None => widgets::icon(IconName::Bot, p.ink_muted, 16.),
-        };
-        let crew_trigger = div()
-            .id("composer_crew")
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(32.))
-            .px(px(8.))
-            .rounded(px(8.))
-            .bg(crew_bg)
-            .text_color(crew_fg)
-            .opacity(crew_fx.press_opacity())
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_hover(crew_feel.on_hover())
-            .on_mouse_down(MouseButton::Left, crew_feel.on_down())
-            .on_mouse_up(MouseButton::Left, crew_feel.on_up())
-            .on_mouse_up_out(MouseButton::Left, crew_feel.on_up())
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_toggle_menu("crew", cx)))
-            .child(crew_icon)
-            .child(crew_label)
-            .child(rotating_chevron(
-                "composer_crew_chev".into(),
-                crew_open,
                 p.ink_muted,
                 14.,
                 window,
@@ -3489,9 +3775,29 @@ impl Root {
         let effort_tint = ultra_purple(&p);
         let effort_feel = RowFeel::new("composer.effort", window, cx);
         let effort_fx = effort_feel.sample(window, cx);
+        // Ease the open ring and glow in/out instead of snapping when toggled.
+        let effort_open_mix: f32 = gpui_kit::base::transition(
+            "composer.effort.open",
+            if effort_open { 1.0f32 } else { 0.0f32 },
+            gpui_kit::base::Transition::new(Duration::from_millis(200)).ease(ease_smooth()),
+            window,
+            cx,
+        );
+        let effort_open_mix = effort_open_mix.clamp(0.0, 1.0);
         let effort_bg = ghost_trigger_bg(&p, effort_fx, effort_open);
         let effort_fg = ghost_trigger_fg(&p, effort_fx, effort_open);
-        let effort_name = if effort_ultra { "Ultra" } else { effort_label(&self.prefs.effort) };
+        let effort_name = effort_title(&self.prefs.effort);
+        // Spring the label box toward the new label's measured width so the
+        // Thinking button (chevron + neighbours included) resizes smoothly.
+        let effort_label_target_w = effort_label_width(effort_name, window);
+        let effort_label_w = gpui_kit::base::motion::spring(
+            "composer.effort.label_w",
+            effort_label_target_w,
+            gpui_kit::base::motion::Spring::new(Duration::from_millis(260)).with_damping(0.94),
+            window,
+            cx,
+        )
+        .max(0.0);
         let effort_icon_color = if effort_ultra { effort_tint } else { p.ink_muted };
         let effort_text_color: Hsla = if effort_ultra { effort_tint.into() } else { effort_fg };
         let effort_trigger = div()
@@ -3505,17 +3811,15 @@ impl Root {
             .px(px(8.))
             .rounded(px(8.))
             .border_1()
-            .border_color(if effort_open {
-                with_alpha(p.ink, 0.16)
-            } else {
-                with_alpha(p.ink, 0.0)
-            })
+            .border_color(mix_hsla(
+                with_alpha(p.ink, 0.0),
+                with_alpha(p.ink, 0.16),
+                effort_open_mix,
+            ))
             .bg(effort_bg)
-            .when(effort_open, |d| {
-                d.shadow(vec![BoxShadow::new(px(0.), px(0.), with_alpha(p.accent, 0.16))
-                    .blur_radius(px(0.5))
-                    .spread_radius(px(1.5))])
-            })
+            .shadow(vec![BoxShadow::new(px(0.), px(0.), with_alpha(p.accent, 0.16 * effort_open_mix))
+                .blur_radius(px(0.5))
+                .spread_radius(px(1.5))])
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
@@ -3527,7 +3831,18 @@ impl Root {
             .on_mouse_up_out(MouseButton::Left, effort_feel.on_up())
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_toggle_menu("effort", cx)))
             .child(widgets::icon(IconName::Brain, effort_icon_color, 14.))
-            .child(animated_effort_label("composer", effort_name, effort_text_color))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .h(px(22.))
+                    .w(px(effort_label_w))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(animated_effort_label("composer", effort_name, effort_text_color)),
+            )
             .child(rotating_chevron(
                 "composer_effort_chev".into(),
                 effort_open,
@@ -3688,9 +4003,9 @@ impl Root {
                 .child(widgets::icon(IconName::Square, p.ink, 12.));
             fixed_box(32.0, pressable_circle("composer_stop_press", pressed("stop"), 32.0, stop_visual)).into_any_element()
         } else {
-            let bg: Hsla = if has_text { p.ink.into() } else { with_alpha(p.ink, 0.07) };
-            let fg: Rgba = if has_text { p.paper } else { p.ink_faint };
-            let send_btn: AnyElement = if has_text {
+            let bg: Hsla = if can_send { p.ink.into() } else { with_alpha(p.ink, 0.07) };
+            let fg: Rgba = if can_send { p.paper } else { p.ink_faint };
+            let send_btn: AnyElement = if can_send {
                 let v = div()
                     .id("composer_send")
                     .flex()
@@ -3728,13 +4043,10 @@ impl Root {
         };
 
         // Menus are anchored absolute to their triggers (no layout push when opened).
-        let preset_menu_el: Option<AnyElement> = if preset_open {
+        let preset_menu_el: Option<AnyElement> = if self.preset_confirm.is_some() {
+            Some(self.render_preset_full_confirm(false, window, cx))
+        } else if preset_open {
             Some(self.render_preset_menu(false, window, cx))
-        } else {
-            None
-        };
-        let crew_menu_el: Option<AnyElement> = if crew_open {
-            Some(self.render_crew_menu(false, window, cx))
         } else {
             None
         };
@@ -3757,14 +4069,6 @@ impl Root {
             .on_mouse_down(MouseButton::Left, swallow_mouse_down)
             .child(preset_trigger)
             .when_some(preset_menu_el, |d, m| d.child(m));
-        let crew_wrap = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .on_mouse_down(MouseButton::Left, swallow_mouse_down)
-            .child(crew_trigger)
-            .when_some(crew_menu_el, |d, m| d.child(m));
         let model_wrap = div()
             .relative()
             .flex()
@@ -3789,8 +4093,7 @@ impl Root {
             .gap(px(2.))
             .min_w(px(0.))
             .child(attach_wrap)
-            .child(preset_wrap)
-            .child(crew_wrap);
+            .child(preset_wrap);
         let right_cluster = div()
             .flex()
             .flex_row()
@@ -4029,23 +4332,26 @@ impl Root {
             ("full", IconName::ShieldAlert, "Full access", "Fewest check-ins. Use with care."),
         ];
         let current = self.prefs.security_preset.clone();
+        // Clean one-line rows: icon, title, and a check on the active preset.
+        // The active preset's explanation lives in a footer under a hairline,
+        // so nothing wraps and the menu stays short.
         let mut panel = div()
             .flex()
             .flex_col()
-            .w(px(256.))
-            .p(px(4.))
-            .rounded(px(12.))
+            .w(px(232.))
+            .p(px(6.))
+            .rounded(px(14.))
             .border_1()
             .border_color(p.line)
             .bg(p.paper_raised)
             .shadow(shadow_pop(&p));
-        for (key, icon, label, desc) in items {
+        for (key, icon, label, _desc) in items {
             let active = key == current;
             let choose = key.to_string();
             let feel = RowFeel::new(format!("preset.row.{key}"), window, cx);
             let fx = feel.sample(window, cx);
-            let base: Hsla = if active { with_alpha(p.ink, 0.05) } else { with_alpha(p.ink, 0.0) };
-            let hover: Hsla = if active { with_alpha(p.ink, 0.06) } else { p.overlay_hover.into() };
+            let base: Hsla = if active { with_alpha(p.ink, 0.06) } else { with_alpha(p.ink, 0.0) };
+            let hover: Hsla = if active { with_alpha(p.ink, 0.085) } else { p.overlay_hover.into() };
             let bg = row_bg(base, hover, fx);
             let fg: Hsla = if active {
                 p.ink.into()
@@ -4057,12 +4363,12 @@ impl Root {
                     .id(SharedString::from(format!("preset_opt_{key}")))
                     .flex()
                     .flex_row()
-                    .items_start()
-                    .gap(px(10.))
+                    .items_center()
+                    .gap(px(9.))
                     .w_full()
-                    .rounded(px(8.))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .rounded(px(9.))
+                    .px(px(9.))
+                    .py(px(9.))
                     .bg(bg)
                     .text_color(fg)
                     .opacity(fx.press_opacity())
@@ -4071,213 +4377,162 @@ impl Root {
                     .on_mouse_down(MouseButton::Left, feel.on_down())
                     .on_mouse_up(MouseButton::Left, feel.on_up())
                     .on_mouse_up_out(MouseButton::Left, feel.on_up())
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| this.set_preset(&choose, cx)))
+                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| this.ask_preset(&choose, cx)))
                     .child(
                         div()
-                            .mt(px(2.))
                             .flex_none()
                             .child(widgets::icon(icon, if active { p.ink } else { p.ink_muted }, 16.)),
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
                             .flex_1()
                             .min_w(px(0.))
-                            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(label))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .text_color(p.ink_muted)
-                                    .whitespace_normal()
-                                    .child(desc),
-                            ),
-                    ),
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .when(active, |d| {
+                        d.child(div().flex_none().child(widgets::icon(IconName::Check, p.ink, 14.)))
+                    }),
             );
         }
         let wrap = div()
             .absolute()
             .left(px(0.))
-            .w(px(256.))
+            .w(px(232.))
             .occlude()
             .on_mouse_down(MouseButton::Left, swallow_mouse_down);
         let wrap = if below { wrap.top(relative(1.0)).pt(px(8.)) } else { wrap.bottom(relative(1.0)).pb(px(8.)) };
-        let dy = if below { -4.0 } else { 4.0 };
+        let dy = if below { -6.0 } else { 6.0 };
         wrap.child(panel.with_animation(
             "preset_menu_in",
-            Animation::new(Duration::from_millis(260)).with_easing(ease_snap()),
-            move |d: Div, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
+            Animation::new(Duration::from_millis(280)).with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
+            move |d: Div, t| d.opacity(t.min(1.0).powf(0.8)).relative().top(px(dy * (1.0 - t))),
         ))
         .into_any_element()
     }
 
-    fn render_crew_menu(&self, below: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Short confirmation when choosing Full access: one tight warning and
+    /// Cancel / Turn on. No other preset asks first.
+    fn render_preset_full_confirm(&self, below: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let selected_id = self.crew_selected_id.clone().filter(|s| !s.is_empty());
-        let members = self.crew_members.clone();
-        let mut panel = div()
+        let choose = "full".to_string();
+        let cancel_feel = RowFeel::new("preset.confirm.cancel", window, cx);
+        let cancel_fx = cancel_feel.sample(window, cx);
+        let cancel_bg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), cancel_fx);
+        let cancel_btn = div()
+            .id("preset_confirm_cancel")
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .h(px(36.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(p.line)
+            .bg(cancel_bg)
+            .text_color(mix_hsla(p.ink_soft.into(), p.ink.into(), cancel_fx.hover))
+            .text_size(px(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .opacity(cancel_fx.press_opacity())
+            .cursor_pointer()
+            .on_hover(cancel_feel.on_hover())
+            .on_mouse_down(MouseButton::Left, cancel_feel.on_down())
+            .on_mouse_up(MouseButton::Left, cancel_feel.on_up())
+            .on_mouse_up_out(MouseButton::Left, cancel_feel.on_up())
+            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.cancel_preset_confirm(cx)))
+            .child("Cancel");
+        let ok_feel = RowFeel::new("preset.confirm.ok", window, cx);
+        let ok_fx = ok_feel.sample(window, cx);
+        let ok_bg = row_bg(with_alpha(p.error, 1.0), with_alpha(p.error, 0.86), ok_fx);
+        let ok_btn = div()
+            .id("preset_confirm_ok")
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .h(px(36.))
+            .rounded(px(9.))
+            .bg(ok_bg)
+            .text_color(p.paper)
+            .text_size(px(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .opacity(ok_fx.press_opacity())
+            .cursor_pointer()
+            .on_hover(ok_feel.on_hover())
+            .on_mouse_down(MouseButton::Left, ok_feel.on_down())
+            .on_mouse_up(MouseButton::Left, ok_feel.on_up())
+            .on_mouse_up_out(MouseButton::Left, ok_feel.on_up())
+            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| this.set_preset(&choose, cx)))
+            .child("Turn on");
+        let risk_text_color: Hsla = mix_hsla(p.error.into(), p.ink.into(), if p.is_dark { 0.35 } else { 0.45 });
+        let panel = div()
             .flex()
             .flex_col()
-            .w(px(256.))
-            .p(px(4.))
-            .rounded(px(12.))
+            .w(px(272.))
+            .p(px(14.))
+            .rounded(px(14.))
             .border_1()
             .border_color(p.line)
             .bg(p.paper_raised)
-            .shadow(shadow_pop(&p));
-
-        // "No crew member" (checked when no member is chosen).
-        let none_selected = selected_id.is_none();
-        let feel = RowFeel::new("crew.row.none", window, cx);
-        let fx = feel.sample(window, cx);
-        let bg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), fx);
-        let mut none_row = div()
-            .id("crew_opt_none")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .min_h(px(40.))
-            .rounded(px(8.))
-            .px(px(8.))
-            .py(px(6.))
-            .bg(bg)
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.ink)
-            .opacity(fx.press_opacity())
-            .cursor_pointer()
-            .on_hover(feel.on_hover())
-            .on_mouse_down(MouseButton::Left, feel.on_down())
-            .on_mouse_up(MouseButton::Left, feel.on_up())
-            .on_mouse_up_out(MouseButton::Left, feel.on_up())
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.composer_select_crew(None, cx)))
-            .child(widgets::icon(IconName::Bot, p.ink_muted, 16.))
-            .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().text_ellipsis().child("No crew member"));
-        if none_selected {
-            none_row = none_row.child(widgets::icon(IconName::Check, p.ink, 16.));
-        }
-        panel = panel.child(none_row);
-
-        for (i, m) in members.iter().enumerate() {
-            let id_s = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let name = m.get("name").and_then(Value::as_str).unwrap_or(&id_s).to_string();
-            let is_sel = selected_id.as_deref() == Some(id_s.as_str());
-            let feel = RowFeel::new(format!("crew.row.{i}"), window, cx);
-            let fx = feel.sample(window, cx);
-            let bg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), fx);
-            let initial = name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().to_string())
-                .unwrap_or_else(|| "C".into());
-            let choose = id_s.clone();
-            let mut row = div()
-                .id(SharedString::from(format!("crew_opt_{i}")))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .w_full()
-                .min_h(px(40.))
-                .rounded(px(8.))
-                .px(px(8.))
-                .py(px(6.))
-                .bg(bg)
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.ink)
-                .opacity(fx.press_opacity())
-                .cursor_pointer()
-                .on_hover(feel.on_hover())
-                .on_mouse_down(MouseButton::Left, feel.on_down())
-                .on_mouse_up(MouseButton::Left, feel.on_up())
-                .on_mouse_up_out(MouseButton::Left, feel.on_up())
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                    this.composer_select_crew(Some(choose.clone()), cx)
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(24.))
-                        .rounded_full()
-                        .bg(p.paper_sunken)
-                        .border_1()
-                        .border_color(p.line)
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .child(initial),
-                )
-                .child(div().min_w(px(0.)).flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name));
-            if is_sel {
-                row = row.child(widgets::icon(IconName::Check, p.ink, 16.));
-            }
-            panel = panel.child(row);
-        }
-        if members.is_empty() {
-            panel = panel.child(
+            .shadow(shadow_pop(&p))
+            .on_mouse_down(MouseButton::Left, |_ev: &MouseDownEvent, _w: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+            })
+            .child(
                 div()
-                    .px(px(8.))
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(p.ink_muted)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(widgets::icon(IconName::ShieldAlert, p.error, 18.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(14.5))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.ink)
+                            .child("Turn on Full access?"),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .font_family("Inter")
+                    .text_size(px(13.5))
+                    .line_height(px(20.))
+                    .text_color(risk_text_color)
                     .whitespace_normal()
-                    .child("Add a member to give this chat a reusable job and app limits."),
+                    .child("Edits files and runs commands without asking."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .mt(px(11.))
+                    .w_full()
+                    .child(cancel_btn)
+                    .child(ok_btn),
             );
-        }
-        panel = panel.child(div().flex_none().my(px(4.)).h(px(1.)).bg(p.line));
-
-        let mfeel = RowFeel::new("crew.row.manage", window, cx);
-        let mfx = mfeel.sample(window, cx);
-        let mbg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), mfx);
-        panel = panel.child(
-            div()
-                .id("crew_manage")
-                .flex()
-                .flex_row()
-                .items_center()
-                .w_full()
-                .min_h(px(40.))
-                .rounded(px(8.))
-                .px(px(8.))
-                .py(px(6.))
-                .bg(mbg)
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.ink)
-                .opacity(mfx.press_opacity())
-                .cursor_pointer()
-                .on_hover(mfeel.on_hover())
-                .on_mouse_down(MouseButton::Left, mfeel.on_down())
-                .on_mouse_up(MouseButton::Left, mfeel.on_up())
-                .on_mouse_up_out(MouseButton::Left, mfeel.on_up())
-                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                    this.crew_menu_open = false;
-                    this.toast("Crew management isn't ported yet.");
-                    cx.notify();
-                }))
-                .child("Manage crew"),
-        );
-
         let wrap = div()
             .absolute()
             .left(px(0.))
-            .w(px(256.))
+            .w(px(272.))
             .occlude()
             .on_mouse_down(MouseButton::Left, swallow_mouse_down);
         let wrap = if below { wrap.top(relative(1.0)).pt(px(8.)) } else { wrap.bottom(relative(1.0)).pb(px(8.)) };
-        let dy = if below { -4.0 } else { 4.0 };
+        let dy = if below { -6.0 } else { 6.0 };
         wrap.child(panel.with_animation(
-            "crew_menu_in",
-            Animation::new(Duration::from_millis(260)).with_easing(ease_snap()),
-            move |d: Div, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
+            "preset_confirm_in",
+            Animation::new(Duration::from_millis(280)).with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
+            move |d: Div, t| d.opacity(t.min(1.0).powf(0.8)).relative().top(px(dy * (1.0 - t))),
         ))
         .into_any_element()
     }
@@ -4788,6 +5043,18 @@ impl Root {
         let effort_is_ultra = self.prefs.effort == "max";
         let effort_ultra_tint = ultra_purple(&p);
         let (_, effort_desc) = effort_meta(&self.prefs.effort);
+        let effort_name = effort_title(&self.prefs.effort);
+        let effort_icon_color = if effort_is_ultra { effort_ultra_tint } else { p.ink_muted };
+        let effort_label_color: Hsla = if effort_is_ultra {
+            effort_ultra_tint.into()
+        } else {
+            p.ink_muted.into()
+        };
+        let effort_desc_color: Hsla = if effort_is_ultra {
+            effort_ultra_tint.into()
+        } else {
+            p.ink_faint.into()
+        };
         let web_on = self.prefs.web_search;
         let wfeel = RowFeel::new("connect.web_search", window, cx);
         let wfx = wfeel.sample(window, cx);
@@ -4867,11 +5134,7 @@ impl Root {
                             .flex_row()
                             .items_center()
                             .gap(px(7.))
-                            .child(widgets::icon(
-                                IconName::Brain,
-                                if effort_is_ultra { effort_ultra_tint } else { p.ink_muted },
-                                14.,
-                            ))
+                            .child(widgets::icon(IconName::Brain, effort_icon_color, 14.))
                             .child(
                                 div()
                                     .text_size(px(12.5))
@@ -4885,24 +5148,20 @@ impl Root {
                         div()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if effort_is_ultra { effort_ultra_tint } else { p.ink_muted })
+                            .text_color(effort_label_color)
                             .child(animated_effort_label(
                                 "modal",
-                                if effort_is_ultra { "Ultra" } else { effort_label(&self.prefs.effort) },
+                                effort_name,
                                 if effort_is_ultra { effort_ultra_tint } else { p.ink_muted },
                             )),
                     ),
             )
-            .child(self.effort_slider_control(&p, 518.0, window, cx, effort_is_ultra))
+            .child(self.effort_slider_control(&p, 518.0, window, cx))
             .child(
                 div()
                     .text_size(px(11.))
                     .line_height(px(16.))
-                    .text_color(if effort_is_ultra {
-                        effort_ultra_tint
-                    } else {
-                        p.ink_faint
-                    })
+                    .text_color(effort_desc_color)
                     .whitespace_normal()
                     .child(effort_desc),
             );
@@ -5054,41 +5313,42 @@ impl Root {
             .into_any_element()
     }
 
-    /// Simple thinking slider: pill track with blue fill, stop dots and a white
-    /// thumb, stepped directly across the 5 effort levels. In `ultra` mode (max
-    /// effort) only the fill colour changes — a blue→violet gradient; the
-    /// layout, stop dots and thumb stay identical.
-    fn effort_slider_control(
-        &self,
-        p: &Palette,
-        width: f32,
-        window: &mut Window,
-        cx: &mut Context<Root>,
-        ultra: bool,
-    ) -> AnyElement {
+    /// Thinking slider: pill track with blue fill, stop dots and a white thumb,
+    /// stepped across the 5 effort levels. Max ("Ultra") recolors the fill as a
+    /// soft, barely drifting rainbow gradient in the same pill shape.
+    fn effort_slider_control(&self, p: &Palette, width: f32, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
         const PAD: f32 = 16.0;
         const TRACK_H: f32 = 30.0;
         const THUMB: f32 = 28.0;
         const DOT: f32 = 4.5;
         const HIT_H: f32 = 48.0;
+        let ultra = self.prefs.effort == "max";
         let raw_target = self.effort_slider.read(cx).value().end().clamp(0.0, 4.0);
-        // Short eased tween for the visual fill/thumb; the slider state and
-        // effort logic stay stepped.
-        let raw = window.with_id(ElementId::Name("effort.slider.tween".into()), |window| {
-            gpui_kit::base::transition(
-                "value",
-                raw_target,
-                gpui_kit::base::Transition::new(Duration::from_millis(140)).ease(ease_smooth()),
-                window,
-                cx,
-            )
-        });
+        // Spring-driven fill/thumb: each step glides to its stop with a tiny
+        // settle instead of a linear tween, and direct drags still track closely.
+        let raw = gpui_kit::base::motion::spring(
+            "effort.slider.value",
+            raw_target,
+            gpui_kit::base::motion::Spring::new(Duration::from_millis(230)).with_damping(0.86),
+            window,
+            cx,
+        );
         let raw = raw.clamp(0.0, 4.0);
         let pct = raw / 4.0;
         let inner_w = (width - 2.0 * PAD).max(40.0);
         let center_x = PAD + pct * inner_w;
         let fill_frac = (center_x / width).clamp(0.0, 1.0);
         let blue = rgba(0x6f8df8ff);
+        // Ultra crossfade: the rainbow layer fades in over the blue fill on the
+        // way to Max and back out when leaving, rather than snapping.
+        let ultra_mix = gpui_kit::base::motion::spring(
+            "effort.slider.ultra_mix",
+            if ultra { 1.0f32 } else { 0.0f32 },
+            gpui_kit::base::motion::Spring::new(Duration::from_millis(320)),
+            window,
+            cx,
+        );
+        let ultra_mix = ultra_mix.clamp(0.0, 1.0);
 
         // Visual track: rounded pill, fill from the left edge, 5 stop dots.
         let mut track_visual = div()
@@ -5100,29 +5360,37 @@ impl Root {
             .rounded_full()
             .bg(with_alpha(p.ink, 0.14))
             .overflow_hidden();
-        let mut fill = div()
+
+        // Blue fill always sits underneath; the Ultra rainbow fades in on top.
+        let fill = div()
             .absolute()
             .top(px(0.))
             .bottom(px(0.))
             .left(px(0.))
             .right(relative(1.0 - fill_frac))
-            .rounded_l(px(TRACK_H / 2.0));
-        fill = if ultra {
-            // Start of the gradient takes the active model/company's brand
-            // colour and blends into the Ultra violet at the far end.
-            let brand_start = widgets::brand_color(self.composer_model_brand(), p);
-            fill.bg(linear_gradient(
-                90.0,
-                linear_color_stop(brand_start, 0.0),
-                linear_color_stop(rgba(0xb096fbff), 1.0),
-            ))
-        } else {
-            fill.bg(blue)
-        };
+            .rounded_l(px(TRACK_H / 2.0))
+            .bg(blue);
         track_visual = track_visual.child(fill);
+        if ultra_mix > 0.001 {
+            track_visual = track_visual
+                .child(rainbow_fill_layer("effort.ultra.fill", TRACK_H, 1.0 - fill_frac, ultra_mix));
+        }
         for i in 0..EFFORTS.len() {
             let x = PAD + (i as f32 / (EFFORTS.len() - 1) as f32) * inner_w;
-            let passed = i as f32 <= raw + 0.01;
+            // Each stop dot eases between passed and upcoming instead of flipping.
+            let passed = gpui_kit::base::transition(
+                SharedString::from(format!("effort.dot.{i}")),
+                if i as f32 <= raw + 0.01 { 1.0f32 } else { 0.0f32 },
+                gpui_kit::base::Transition::new(Duration::from_millis(200)).ease(ease_smooth()),
+                window,
+                cx,
+            );
+            let passed = passed.clamp(0.0, 1.0);
+            let dot_color = mix_hsla(
+                with_alpha(rgba(0xffffffff), 0.45),
+                with_alpha(p.ink, 0.35),
+                passed,
+            );
             track_visual = track_visual.child(
                 div()
                     .absolute()
@@ -5130,11 +5398,7 @@ impl Root {
                     .left(px(x - DOT / 2.0))
                     .size(px(DOT))
                     .rounded_full()
-                    .bg(if passed {
-                        with_alpha(rgba(0xffffffff), 0.45)
-                    } else {
-                        with_alpha(p.ink, 0.35)
-                    }),
+                    .bg(dot_color),
             );
         }
 
@@ -5182,13 +5446,12 @@ impl Root {
 
     fn render_effort_menu(&self, below: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let _ = window;
         let ultra = self.prefs.effort == "max";
         let model_name = self.composer_model_display_name();
-        let effort = if ultra { "Ultra" } else { effort_label(&self.prefs.effort) };
+        let effort = effort_title(&self.prefs.effort);
         let effort_color = if ultra { ultra_purple(&p) } else { p.ink_muted };
-        // Same card as always — only the effort label and slider colours change
-        // when the model is at its maximum ("Ultra") level.
+        // Same card as always — only the effort label and the slider fill
+        // change at Max ("Ultra").
         let panel = div()
             .flex()
             .flex_col()
@@ -5235,7 +5498,7 @@ impl Root {
                     )
                     .child(widgets::icon(IconName::ChevronRight, p.ink_faint, 14.)),
             )
-            .child(self.effort_slider_control(&p, 272.0, window, cx, ultra));
+            .child(self.effort_slider_control(&p, 272.0, window, cx));
         let wrap = div()
             .absolute()
             .right(px(0.))
@@ -5247,11 +5510,11 @@ impl Root {
         } else {
             wrap.bottom(relative(1.0)).pb(px(8.))
         };
-        let dy = if below { -4.0 } else { 4.0 };
+        let dy = if below { -7.0 } else { 7.0 };
         wrap.child(panel.with_animation(
             "effort_menu_in",
-            Animation::new(Duration::from_millis(260)).with_easing(ease_snap()),
-            move |d: Div, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
+            Animation::new(Duration::from_millis(320)).with_easing(cubic_bezier(0.16, 1.0, 0.3, 1.0)),
+            move |d: Div, t| d.opacity(t.min(1.0).powf(0.8)).relative().top(px(dy * (1.0 - t))),
         ))
         .into_any_element()
     }
@@ -5813,5 +6076,28 @@ fn format_usage_fields(u: &Value) -> String {
                 format!("· {}", parts.join(" · "))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::{effort_meta, effort_title, rainbow_fill_hsla};
+
+    #[test]
+    fn effort_titles_keep_ultra() {
+        assert_eq!(effort_title("low"), "Low");
+        assert_eq!(effort_title("max"), "Ultra");
+        assert_eq!(effort_title("unknown"), "Medium");
+        let (_, desc) = effort_meta("max");
+        assert_eq!(desc, "Maximum effort. Uses your allowance faster and may overthink.");
+    }
+
+    #[test]
+    fn rainbow_fill_hue_wraps_and_stays_soft() {
+        let a = rainbow_fill_hsla(0.2);
+        let b = rainbow_fill_hsla(1.2);
+        assert!((a.h - b.h).abs() < 1e-5, "hue wraps: {} vs {}", a.h, b.h);
+        assert!(rainbow_fill_hsla(-0.3).h >= 0.0 && rainbow_fill_hsla(-0.3).h < 1.0);
+        assert!(a.s < 0.7 && a.l > 0.6, "pastel: s={} l={}", a.s, a.l);
     }
 }
