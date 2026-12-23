@@ -2511,6 +2511,19 @@ impl Root {
             self.close_schedule_form(cx);
         } else if self.project_modal_open {
             self.close_new_project(cx);
+        } else if self.mote_menu_open {
+            // Before, Esc left Motes' menu and sheets up and the next click only dismissed them.
+            self.mote_menu_open = false;
+            cx.notify();
+        } else if self.mote_profile_open || self.party_editor_open {
+            // In a field Esc only leaves it, as in Settings, so unsaved edits stay.
+            if window.context_stack().iter().any(|c| c.contains("Input")) {
+                window.focus(&self.focus_handle, cx);
+            } else {
+                self.mote_profile_open = false;
+                self.party_editor_open = false;
+                cx.notify();
+            }
         } else if self.view == View::Settings
             && !(self.account_menu_open || self.model_connect_open || self.avatar_crop.is_some() || self.palette_open)
         {

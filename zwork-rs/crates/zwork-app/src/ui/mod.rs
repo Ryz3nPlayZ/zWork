@@ -88,7 +88,15 @@ impl Render for Root {
         // Deferred note text import (set_value needs a window).
         if let Some((title, content)) = self.note_pending.take() {
             self.note_title_input.update(cx, |state, cx| state.set_value(title, window, cx));
-            self.note_editor.update(cx, |state, cx| state.set_value(content, window, cx));
+            // Only while Notes shows: the note may arrive after they've moved on.
+            let empty = content.trim().is_empty() && self.view == View::Notes;
+            self.note_editor.update(cx, |state, cx| {
+                state.set_value(content, window, cx);
+                // An empty note is ready to type into, as on the web.
+                if empty {
+                    state.focus(window, cx);
+                }
+            });
         }
         // Deferred mote form sync (name + focus loaded from the sidecar).
         if let Some((name, focus)) = self.mote_form_pending.take() {
