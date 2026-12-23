@@ -241,13 +241,13 @@ fn animated_effort_label(slot: &'static str, text: &'static str, color: impl Int
 /// Code's colour-coded effort slider and T3 Code's spectrum reasoning slider.
 fn effort_meta(effort: &str) -> (Rgba, &'static str) {
     match effort {
-        "low" => (rgba(0x3fb89bff), "Quick answers for simple asks."),
+        "low" => (rgba(0x3fb89bff), "Quick answers to simple questions."),
         "medium" => (rgba(0x5b9cf0ff), "Balanced speed and care for everyday work."),
-        "high" => (rgba(0x8f6bf2ff), "Thinks longer before answering harder tasks."),
-        "xhigh" => (rgba(0xe15f8aff), "Thinks deeply about tricky, many-step work."),
+        "high" => (rgba(0x8f6bf2ff), "More time on harder tasks."),
+        "xhigh" => (rgba(0xe15f8aff), "Deep thinking for tricky, many-step work."),
         _ => (
             rgba(0xf08a3cff),
-            "Maximum effort. Uses your allowance faster and may overthink.",
+            "Ultra: the deepest thinking. Uses your allowance faster.",
         ),
     }
 }
@@ -5566,6 +5566,8 @@ impl Root {
                 div()
                     .pt(px(10.))
                     .w_full()
+                    // Room for two lines, so the menu doesn't change height while you drag.
+                    .min_h(px(44.))
                     .text_center()
                     .text_size(px(12.))
                     .line_height(px(17.))
