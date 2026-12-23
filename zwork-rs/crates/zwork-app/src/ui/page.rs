@@ -648,6 +648,8 @@ pub(crate) fn ask_box(
     send: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> AnyElement {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    // Like the chat's box: the send button only looks ready when there's something to send.
+    let filled = !state.read(cx).value().trim().is_empty();
     let feel = Feel::new(motion::key("page.send", id), window, cx);
     let fx = feel.sample(window, cx);
     let go = feel_on(clickable(format!("{id}_send"), "Send", p, cx, send), &feel)
@@ -657,9 +659,9 @@ pub(crate) fn ask_box(
         .justify_center()
         .size(px(34.))
         .rounded(px(8.))
-        .bg(fx.mix(p.ink, p.ink_soft))
-        .opacity(fx.press_opacity())
-        .child(widgets::icon(IconName::ArrowUp, p.paper, 16.));
+        .when(filled, |d| d.bg(fx.mix(p.ink, p.ink_soft)).opacity(fx.press_opacity()))
+        .when(!filled, |d| d.bg(p.ink.opacity(0.07)).cursor_default())
+        .child(widgets::icon(IconName::ArrowUp, if filled { p.paper } else { p.ink_faint }, 16.));
     // It has the focus when Home opens, so it says so quietly.
     field_box(false, p)
         .when(focused, |d| d.border_color(p.ink))
