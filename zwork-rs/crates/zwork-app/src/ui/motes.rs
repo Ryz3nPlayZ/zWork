@@ -625,27 +625,9 @@ fn has_mention(text: &str, names: &[String]) -> bool {
 fn mention_pill_text(text: &str, names: &[String], dark_bubble: bool, p: &Palette) -> AnyElement {
     let lines = mention_tokens(text, names);
     let text_color = if dark_bubble { rgb(0xffffff) } else { p.ink };
-    let pill_fg = if dark_bubble {
-        rgb(0xffffff)
-    } else if p.is_dark {
-        rgb(0x8ab4ff)
-    } else {
-        rgb(0x2563eb)
-    };
-    let mut pill_bg: Hsla = if dark_bubble {
-        rgb(0xffffff).into()
-    } else if p.is_dark {
-        rgb(0x5865f2).into()
-    } else {
-        rgb(0x3b82f6).into()
-    };
-    pill_bg.a = if dark_bubble {
-        0.24
-    } else if p.is_dark {
-        0.32
-    } else {
-        0.16
-    };
+    let pill_fg = if dark_bubble { rgb(0xffffff) } else { p.info_text() };
+    let mut pill_bg: Hsla = if dark_bubble { rgb(0xffffff).into() } else { p.info.into() };
+    pill_bg.a = if dark_bubble { 0.24 } else { p.mention_tint() };
     let mut col = div().flex().flex_col().w_full().gap(px(3.));
     for tokens in lines {
         if tokens.is_empty() {

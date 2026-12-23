@@ -718,12 +718,9 @@ fn inline_runs(inline: &Inline, p: &Palette, color: Hsla, weight: FontWeight, ba
     let mut runs: Vec<TextRun> = Vec::new();
     let mut pos = 0usize;
     // @mention highlight colours (Discord-style tinted pill behind @Name).
-    let mention_fg: Hsla = if p.is_dark { rgb(0x8ab4ff) } else { rgb(0x2563eb) }.into();
-    let mention_bg: Hsla = {
-        let mut h: Hsla = if p.is_dark { rgb(0x5865f2) } else { rgb(0x3b82f6) }.into();
-        h.a = if p.is_dark { 0.30 } else { 0.16 };
-        h
-    };
+    // From the scheme's info blue, so every colour scheme gets its own.
+    let mention_fg: Hsla = p.info_text().into();
+    let mention_bg: Hsla = p.info.opacity(p.mention_tint()).into();
     let make_run = |len: usize, st: Option<&crate::markdown::InlineStyle>, mention: bool| -> TextRun {
         let bold = st.is_some_and(|s| s.bold);
         let italic = st.is_some_and(|s| s.italic) || base_italic;
