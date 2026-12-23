@@ -300,7 +300,10 @@ fn tool_icon(tool: &UiTool) -> IconName {
 }
 
 fn tool_kind_icon(n: &str) -> Option<IconName> {
-    Some(if n.contains("bash") || n.contains("shell") || n.contains("terminal") || n.contains("exec") || n.contains("command") {
+    Some(if n.contains("todo") || n.contains("plan") {
+        // Before write/update: the to-do tool is update_todos (or todo_write).
+        IconName::ListTodo
+    } else if n.contains("bash") || n.contains("shell") || n.contains("terminal") || n.contains("exec") || n.contains("command") {
         IconName::Terminal
     } else if n.contains("write") || n.contains("edit") || n.contains("create") || n.contains("patch") || n.contains("update") {
         IconName::Pencil
@@ -314,8 +317,6 @@ fn tool_kind_icon(n: &str) -> Option<IconName> {
         IconName::Globe
     } else if n.contains("folder") || n.contains("dir") {
         IconName::Folder
-    } else if n.contains("todo") || n.contains("plan") {
-        IconName::ListTodo
     } else {
         return None;
     })
@@ -337,6 +338,7 @@ mod tool_icon_tests {
         assert_eq!(icon("web_search", "Searched for venues"), IconName::Search);
         assert_eq!(icon("mystery", "Edited notes"), IconName::Pencil);
         assert_eq!(icon("mystery", "Did a thing"), IconName::Wrench);
+        assert_eq!(icon("update_todos", "Updated the plan"), IconName::ListTodo);
     }
 }
 
