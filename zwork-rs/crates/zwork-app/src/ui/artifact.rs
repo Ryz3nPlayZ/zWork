@@ -1865,7 +1865,7 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || (c as u32) >= 0x80
 }
 
-fn highlight_line(line: &str, raw_lang: &str, p: &Palette) -> Vec<TextRun> {
+pub(crate) fn highlight_line(line: &str, raw_lang: &str, p: &Palette) -> Vec<TextRun> {
     let lang = artifacts::normalize_lang(raw_lang);
     let bytes = line.as_bytes();
     let len = bytes.len();
