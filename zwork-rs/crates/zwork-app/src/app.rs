@@ -4279,6 +4279,12 @@ impl Root {
                         this.slash_accept(window, cx);
                     } else {
                         this.send_message(window, cx);
+                        // The box puts the line break in before telling us; with nothing to
+                        // send it would stay as a blank line. (Not `submit_on_enter`: it hands
+                        // Enter on, and a platform may then type it anyway.)
+                        if this.composer_text(cx).trim().is_empty() {
+                            this.composer.update(cx, |state, cx| state.set_value("", window, cx));
+                        }
                     }
                 }
             }

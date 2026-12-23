@@ -3112,7 +3112,7 @@ impl Root {
                                 .child(time),
                         );
                     }
-                    let usage_text = format_usage(msg.usage.as_ref(), msg.tok_per_sec);
+                    let usage_text = msg.usage.as_ref().map(format_usage_fields).unwrap_or_default();
                     if !usage_text.is_empty() {
                         actions = actions.child(
                             div()
@@ -6070,20 +6070,6 @@ fn format_tokens(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1000.0)
     } else {
         n.to_string()
-    }
-}
-
-fn format_usage(usage: Option<&Value>, tok_per_sec: Option<f64>) -> String {
-    let base = usage.map(format_usage_fields).unwrap_or_default();
-    match tok_per_sec.filter(|r| r.is_finite() && *r > 0.0) {
-        Some(rate) => {
-            if base.is_empty() {
-                format!("{rate:.1} tok/s")
-            } else {
-                format!("{base} · {rate:.1} tok/s")
-            }
-        }
-        None => base,
     }
 }
 
