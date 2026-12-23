@@ -156,6 +156,14 @@ fn render_blocks(
     col
 }
 
+/// A table drawn exactly like one in a reply, from plain cell text.
+pub(crate) fn render_table(headers: Vec<String>, rows: Vec<Vec<String>>, p: &Palette, path: &str, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
+    let cell = |t: String| vec![Inline { text: t, spans: Vec::new() }];
+    let headers = headers.into_iter().map(cell).collect();
+    let rows = rows.into_iter().map(|r| r.into_iter().map(cell).collect()).collect();
+    render_block(MdBlock::Table { headers, rows }, p, path, 0, true, None, window, cx)
+}
+
 fn render_block(
     block: MdBlock,
     p: &Palette,

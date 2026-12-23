@@ -5,8 +5,12 @@
 //! page through with `read`, instead of being thrown away.
 
 use crate::http_body::CappedBody;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use html5ever::tendril::TendrilSink;
+use markup5ever_rcdom::{Node, NodeData, RcDom};
 use serde_json::{json, Value};
 
 use crate::harness::agent_types::{AgentTool, AgentToolResult, AgentToolUpdateCallback, ReplayPolicy, ToolFuture};
@@ -272,9 +276,76 @@ async fn extract_document(bytes: &[u8], ext: &str) -> Result<String, String> {
 
 /// HTML → CommonMark, dropping scripts, styles and site chrome.
 pub fn html_to_markdown(html: &str) -> String {
-    let converter = htmd::HtmlToMarkdown::builder().skip_tags(SKIP_TAGS.to_vec()).build();
-    let md = converter.convert(html).unwrap_or_default();
-    collapse_blank_lines(&md)
+    collapse_blank_lines(&convert_html(html, SKIP_TAGS))
+}
+
+/// HTML from outside, as Markdown. The converter is recursive, so very deeply
+/// nested pages and emails get their plain text instead.
+pub fn convert_html(html: &str, skip: &[&str]) -> String {
+    match parse_shallow(html) {
+        Some(tree) => htmd::HtmlToMarkdown::builder().skip_tags(skip.to_vec()).build().tree_to_markdown(&tree),
+        None => strip_tags(html),
+    }
+}
+
+/// Far past any real page, and well within what the converter can take.
+const MAX_TREE_DEPTH: usize = 256;
+
+/// The parsed page, or None when it nests past the limit. Parses in pieces, as
+/// the parser itself slows down with every element left open.
+fn parse_shallow(html: &str) -> Option<Rc<Node>> {
+    let mut parser = html5ever::parse_document(RcDom::default(), Default::default());
+    let mut rest = html;
+    while !rest.is_empty() {
+        let (piece, tail) = rest.split_at(rest.floor_char_boundary(16 * 1024));
+        parser.process(piece.into());
+        let open = OpenElements::default();
+        parser.tokenizer.sink.trace_handles(&open);
+        if open.0.get() > 4 * MAX_TREE_DEPTH {
+            return None;
+        }
+        rest = tail;
+    }
+    let tree = parser.finish().document;
+    (!too_deep(&tree)).then_some(tree)
+}
+
+/// Counts what the parser still holds open.
+#[derive(Default)]
+struct OpenElements(Cell<usize>);
+
+impl html5ever::tree_builder::Tracer for OpenElements {
+    type Handle = Rc<Node>;
+    fn trace_handle(&self, _: &Rc<Node>) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+fn too_deep(tree: &Rc<Node>) -> bool {
+    let mut open = vec![(tree.clone(), 0)];
+    while let Some((node, depth)) = open.pop() {
+        if depth > MAX_TREE_DEPTH {
+            return true;
+        }
+        open.extend(node.children.borrow().iter().map(|child| (child.clone(), depth + 1)));
+        if let NodeData::Element { template_contents, .. } = &node.data {
+            open.extend(template_contents.borrow().iter().map(|inner| (inner.clone(), depth + 1)));
+        }
+    }
+    false
+}
+
+/// The text between the tags, without comments, scripts and styles. One left
+/// open runs to the end of the page, as it does in a browser.
+fn strip_tags(html: &str) -> String {
+    static TAG: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let tag = TAG.get_or_init(|| {
+        regex::Regex::new(
+            r"(?is)<script[\s/>].*?(?:</script(?:>|[\s/][^<>]*>?)|\z)|<style[\s/>].*?(?:</style(?:>|[\s/][^<>]*>?)|\z)|<!--.*?(?:-->|\z)|</?[a-z!?][^<>]*>?",
+        )
+        .expect("valid tag pattern")
+    });
+    tag.replace_all(html, " ").into_owned()
 }
 
 /// The page's own content region when it marks one — a single `<main>`, else
@@ -360,13 +431,51 @@ fn page_title(html: &str) -> Option<String> {
     let start = lower.find("<title")?;
     let open_end = start + lower[start..].find('>')? + 1;
     let end = open_end + lower[open_end..].find("</title>")?;
-    let title = htmd::convert(&html[open_end..end]).ok()?.trim().to_string();
+    let title = convert_html(&html[open_end..end], &["script"]).trim().to_string();
     (!title.is_empty()).then_some(title)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs on a thread with half the stack a backend worker has.
+    #[test]
+    fn a_page_nested_very_deep_is_read_as_text() {
+        std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+            let cases = [
+                ("", "<div>"), ("", "<b>"), ("", "<blockquote>"), ("", "<table>"), ("", "<ul><li>"), ("", "<table><tr><td>"),
+                ("", "<div></foo>"), ("", "<path>"), ("<svg>", "<td>"), ("<svg>", "<tr>"), ("<svg>", "<option>"),
+                ("<svg>", "<link>"), ("<table>", "<b>"), ("<template>", "<div>"), ("", "<template>"),
+            ];
+            for (start, tag) in cases {
+                // Past the limit, and a multi-megabyte page.
+                for times in [MAX_TREE_DEPTH, 3_000_000 / tag.len()] {
+                    let began = std::time::Instant::now();
+                    // As emails do: svg is read too.
+                    let md = convert_html(&format!("{start}{}hello", tag.repeat(times)), &["script"]);
+                    assert!(md.contains("hello"), "{start}{tag}");
+                    assert!(began.elapsed().as_secs() < 60, "{start}{tag} x{times} took {:?}", began.elapsed());
+                }
+                // Just under it, the converter copes.
+                convert_html(&format!("{start}{}hello", tag.repeat((MAX_TREE_DEPTH - 10) / tag.matches('<').count())), &["script"]);
+            }
+        }).unwrap().join().unwrap();
+        // A long page of unclosed paragraphs isn't deep.
+        assert!(html_to_markdown(&format!("<h1>Title</h1>{}", "<p>one<br><li>two".repeat(20_000))).starts_with("# Title\n"));
+    }
+
+    #[test]
+    fn plain_text_leaves_out_scripts_and_styles() {
+        let page = "<STYLE>a{}</STYLE><script src=x>if (a<b) c()</script >one<!-- two > --><b\nid=x>1 < 2</b><style/>p{}";
+        assert_eq!(strip_tags(page).split_whitespace().collect::<Vec<_>>(), ["one", "1", "<", "2"]);
+        // Nothing here ever closes, so each start could mean a scan to the end.
+        for open in ["<", "<a ", "<script", "<script ", "<!--", "</script", "<style><!--"] {
+            let began = std::time::Instant::now();
+            strip_tags(&open.repeat(3_000_000 / open.len()));
+            assert!(began.elapsed().as_secs() < 60, "{open} took {:?}", began.elapsed());
+        }
+    }
 
     #[test]
     fn converts_html_and_drops_chrome() {

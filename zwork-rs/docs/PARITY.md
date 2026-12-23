@@ -86,7 +86,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Settings → Usage & plan (plan card, Upgrade / Manage plan) | 🟡 | Upgrade opens `app.tryzwork.app/plan` in the browser; React shows its in-app Plan page |
 | Settings → Computer access (macOS desktop-control steps, Chrome extension pairing, skip-risky-check switch) | ✅ | `/api/desktop/status`, `/permissions/grant`, `/api/browser-bridge/status`, `/api/extension/*`. Windows/Linux show browser + safety only, as React does. "Asked" memory lasts until the app closes (React keeps it on disk) |
 | Provider catalog browser + Ollama pull + runtime installer | ⬜ | Catalog fetched, not rendered |
-| Today (greeting, stat tiles, meetings/overnight/waiting, empty state) | 🟡 | `/api/today`; no Bento drag/resize, GenUI or widgets/iframe |
+| Today (greeting, stat tiles, meetings/overnight/waiting, empty state) | 🟡 | `/api/today`. Widgets written as OpenUI Lang specs are drawn on Home natively (`genui.rs`, `ui/views/genui_view.rs`: all 15 library parts, tables and charts full width); page widgets open in the browser. No Bento drag/resize or embedded widget pages |
 | Inbox (list, unread badge, mark read/all read, done, delete, approve) | ✅ | `/api/inbox*` |
 | Notes (list/search, create, load, edit title+Markdown body, save, delete) | ✅ | `/api/notes*` (`body` field) |
 | Scheduled (list, enable toggle, run now, delete, create + edit form) | ✅ | New/Edit dialog: name, what to do, every day / weekdays / some days / every few hours, time or interval, only-when-changed, pause. Not done: crew member, email-trigger creation, week view; time is typed as 24-hour HH:MM |
