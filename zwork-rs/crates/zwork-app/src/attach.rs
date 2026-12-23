@@ -147,9 +147,20 @@ pub fn pasted_files(item: &gpui_kit::ClipboardItem) -> Vec<std::path::PathBuf> {
         ImageFormat::Ico => "ico",
         ImageFormat::Pnm => "pnm",
     };
+    // Pictures the model can't read as images (a Windows screenshot is often BMP) go as PNG.
+    let mut bytes = std::borrow::Cow::Borrowed(&img.bytes);
+    let mut ext = ext;
+    if !matches!(img.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp | ImageFormat::Svg) {
+        let mut out = std::io::Cursor::new(Vec::new());
+        if image::load_from_memory(&img.bytes).is_ok_and(|i| i.write_to(&mut out, image::ImageFormat::Png).is_ok()) {
+            bytes = std::borrow::Cow::Owned(out.into_inner());
+            ext = "png";
+        }
+    }
+    // shortcut: the temp folder isn't cleaned up; the OS clears it, upgrade if pastes pile up.
     let dir = std::env::temp_dir().join(format!("zwork-paste-{}", uuid::Uuid::new_v4().simple()));
     let path = dir.join(format!("Pasted image {}.{ext}", chrono::Local::now().format("%-I.%M.%S %p")));
-    match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &img.bytes)) {
+    match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &*bytes)) {
         Ok(()) => vec![path],
         Err(_) => Vec::new(),
     }
@@ -223,6 +234,13 @@ mod tests {
         both.entries.push(gpui_kit::ClipboardEntry::Image(png));
         assert!(pasted_files(&both).is_empty());
         assert!(pasted_files(&gpui_kit::ClipboardItem::new_string("Hi".into())).is_empty());
+        // A BMP is sent as PNG, so the model sees a picture.
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+        let got = pasted_files(&gpui_kit::ClipboardItem::new_image(&gpui_kit::Image { format: gpui_kit::ImageFormat::Bmp, bytes: bmp.into_inner(), id: 2 }));
+        assert!(got[0].extension().is_some_and(|e| e == "png"));
+        assert!(image::load_from_memory_with_format(&std::fs::read(&got[0]).unwrap(), image::ImageFormat::Png).is_ok());
+        let _ = std::fs::remove_dir_all(got[0].parent().unwrap());
         let files = gpui_kit::ClipboardItem { entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(gpui_kit::ExternalPaths(vec!["/tmp/a.pdf".into()].into()))] };
         assert_eq!(pasted_files(&files), vec![std::path::PathBuf::from("/tmp/a.pdf")]);
     }
