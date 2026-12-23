@@ -59,7 +59,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Permission gate card (Allow / Deny) | ✅ | `/gate/:gate_id/approve|reject` |
 | Ask-question card (options + free-text via composer) | ✅ | `/answer-question` |
 | Todo panel above composer | ✅ | |
-| Attachments: file picker, paste, drag-drop (`/api/uploads`) | 🟡 | + opens the native picker, drop onto the composer works, chips are removable, files go in the send body. Not done: paste, editing a sent message's files, files while a reply streams |
+| Attachments: file picker, paste, drag-drop (`/api/uploads`) | 🟡 | + opens the native picker, drop onto the composer works, pasting a copied picture or copied files attaches them (text that comes with a picture still pastes as text; on Linux the clipboard gives only a picture or text, and copied files paste as their names), chips are removable, files go in the send body. Not done: editing a sent message's files, files while a reply streams |
 | Edit a sent message | 🟡 | Pencil on hover, inline editor, Save re-sends (`POST .../rewind` with `user_index` + `text`, like the React app). Not done: changing the files on it |
 | Fork from a reply | ✅ | `POST /api/chats/:id/fork` |
 | Rewind to here / branch history (`/branches`) | ⬜ | The React app has no separate Rewind button: edit is the rewind. Restoring parked branches isn't built |
