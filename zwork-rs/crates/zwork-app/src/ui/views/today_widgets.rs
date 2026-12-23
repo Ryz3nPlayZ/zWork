@@ -144,10 +144,8 @@ impl Root {
                     )
                     .child(div().pr(px(8.)).min_w(px(0.)).child(self.render_spec_widget(&id, &root, window, cx)))
                     .into_any_element();
+                // A wide card doesn't break up a half-width one waiting for its partner.
                 if wide || narrow {
-                    if !pair.is_empty() {
-                        blocks.push(page::card_grid(std::mem::take(&mut pair), narrow));
-                    }
                     blocks.push(card);
                 } else {
                     pair.push(card);
@@ -178,8 +176,9 @@ impl Root {
             }));
             rows.push(row.trailing(menu));
         }
+        // A last half-width card on its own takes the whole row instead of leaving a hole.
         if !pair.is_empty() {
-            blocks.push(page::card_grid(pair, false));
+            blocks.push(page::card_grid(pair, true));
         }
         let count = list.len();
         let mut body = div().flex().flex_col().gap(px(12.)).w_full().children(blocks);

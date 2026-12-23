@@ -135,7 +135,7 @@ impl Root {
                     let pct = if top > 0. { (value / top * 100.).clamp(0., 100.) } else { 0. };
                     let side = match max {
                         None => format!("{}%", pct.round()),
-                        Some(m) => format!("{} of {}", genui::js_num(value), genui::js_num(m)),
+                        Some(m) => format!("{} of {}", crate::ui_blocks::format_value(value, None), crate::ui_blocks::format_value(m, None)),
                     };
                     div()
                         .w_full()

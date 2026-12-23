@@ -1036,7 +1036,6 @@ impl Root {
                 .child(
                     div()
                         .min_w(px(0.))
-                        .max_w(px(360.))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
