@@ -3491,6 +3491,14 @@ impl Root {
             .pb(px(8.))
             .child(
                 Textarea::new(&self.composer)
+                    .on_paste({
+                        // A copied picture or copied files become attachments, like dropping them.
+                        let root = cx.entity().downgrade();
+                        move |item, _window, cx| {
+                            let files = crate::attach::pasted_files(item);
+                            !files.is_empty() && root.update(cx, |this, cx| this.attach_paths(files, cx)).is_ok()
+                        }
+                    })
                     .bordered(false)
                     .appearance(false)
                     .text_size(px(15.))
