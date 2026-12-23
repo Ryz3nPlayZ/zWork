@@ -1306,7 +1306,7 @@ impl Root {
             .top(px(0.))
             .left(px(0.))
             .size_full()
-            .bg(rgba(0x000000).opacity(0.46))
+            .bg(black().opacity(0.46))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1696,7 +1696,7 @@ impl Root {
             .top(px(0.))
             .left(px(0.))
             .size_full()
-            .bg(rgba(0x000000).opacity(0.46))
+            .bg(black().opacity(0.46))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
