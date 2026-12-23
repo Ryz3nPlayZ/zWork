@@ -897,12 +897,16 @@ impl Root {
     // --- Conversation ---
 
     /// Compact header control: h-26 rounded-md border-line bg-paper px-2 py-1 text-[11px] font-medium gap-1.
-    fn chat_header_btn<F>(&self, id: &'static str, p: &Palette, open: bool, on_click: F, content: AnyElement) -> Stateful<Div>
+    fn chat_header_btn<F>(&self, id: &'static str, label: &'static str, p: &Palette, open: bool, on_click: F, content: AnyElement) -> Stateful<Div>
     where
         F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     {
         div()
             .id(id)
+            // The name stays when the label is hidden in a narrow window.
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .aria_expanded(open)
             .flex()
             .flex_row()
             .flex_none()
@@ -932,7 +936,15 @@ impl Root {
 
     /// Floating gradient header over the message list: title (inline rename), drag spacer,
     /// cost caption, Versions and Export dropdowns. Right side keeps 150px caption clearance.
-    fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Too narrow for every label: header and composer buttons go icon-only, like the desktop app, so nothing overlaps.
+    fn chat_compact(&self, window: &Window, panel_open: bool) -> bool {
+        let pane = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 };
+        // The side panel takes up to 560px (render_chat), and covers the chat instead below 760px.
+        let chat_w = if panel_open && pane >= 760.0 { pane - (pane * 0.46).clamp(400.0, 560.0) } else { pane };
+        chat_w < 660.0
+    }
+
+    fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let title = chat.display_title();
         let mut left = div().flex().flex_row().items_center().min_w(px(0.));
         if self.chat_renaming {
@@ -1073,6 +1085,7 @@ impl Root {
         let versions_open = self.chat_versions_open;
         let versions_btn = self.chat_header_btn(
             "chat_versions_btn",
+            "Versions",
             p,
             versions_open,
             cx.listener(|this, _ev: &ClickEvent, _w, cx| {
@@ -1089,9 +1102,10 @@ impl Root {
                 .items_center()
                 .gap(px(4.))
                 .child(widgets::icon(IconName::ClockArrowUp, p.ink, 12.))
-                .child("Versions")
+                .when(!compact, |d| d.child("Versions"))
                 .into_any_element(),
-        );
+        )
+        .when(compact, |d| d.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Versions").build(window, cx)));
         let mut versions_wrap = div().relative().flex().flex_none().child(versions_btn);
         if versions_open {
             let note = |text: String| {
@@ -1202,6 +1216,7 @@ impl Root {
         let export_open = self.chat_export_open;
         let export_btn = self.chat_header_btn(
             "chat_export_btn",
+            "Export",
             p,
             export_open,
             cx.listener(|this, _ev: &ClickEvent, _w, cx| {
@@ -1215,10 +1230,11 @@ impl Root {
                 .items_center()
                 .gap(px(4.))
                 .child(widgets::icon(IconName::Download, p.ink, 12.))
-                .child("Export")
+                .when(!compact, |d| d.child("Export"))
                 .child(widgets::icon(IconName::ChevronDown, p.ink_muted, 12.))
                 .into_any_element(),
-        );
+        )
+        .when(compact, |d| d.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Export").build(window, cx)));
         let mut export_wrap = div().relative().flex().flex_none().child(export_btn);
         if export_open {
             let export_md = chat_to_markdown(chat);
@@ -1521,7 +1537,8 @@ impl Root {
             .child(div().w_full().flex().justify_center().child(list));
 
         // Floating gradient header over the message list.
-        let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), cx);
+        let compact = self.chat_compact(window, open_artifact.is_some());
+        let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), compact, cx);
 
         // Bottom floating stack: todo panel, notice, error, inline cards, composer.
         let mut bottom_col = div().w_full().max_w(px(700.)).flex().flex_col().gap(px(8.));
@@ -3355,13 +3372,9 @@ impl Root {
         let listening = self.voice_listening;
         let writing = self.voice_writing;
         let voice_active = listening || writing;
-        // Too narrow for every label: two buttons go icon-only, like the desktop app, so nothing overlaps.
         let compact = {
-            let pane = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 };
             let panel_open = !landing && self.artifact_open.as_ref().is_some_and(|o| Some(o.chat_key.as_str()) == key.as_deref());
-            // The side panel takes up to 560px (render_chat), and covers the chat instead below 760px.
-            let chat_w = if panel_open && pane >= 760.0 { pane - (pane * 0.46).clamp(400.0, 560.0) } else { pane };
-            chat_w < 660.0
+            self.chat_compact(window, panel_open)
         };
 
         let mut outer = div().flex().flex_col().w_full();
