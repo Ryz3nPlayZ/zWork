@@ -7,6 +7,7 @@
     python3 scripts/gpui-shots.py OUT_DIR                 # walk every screen
     python3 scripts/gpui-shots.py OUT_DIR --size 860x560  # the smallest window
     python3 scripts/gpui-shots.py OUT_DIR --dark --only home,chat
+    python3 scripts/gpui-shots.py OUT_DIR --empty --only home,notes  # what a new person sees
     python3 scripts/gpui-shots.py OUT_DIR --serve         # start it, then drive it
                                                           # yourself with xdotool
 
@@ -397,7 +398,8 @@ class Stage:
 
         seeding = self.spawn([str(self.backend)], {**env, "ZWORK_PORT": str(real)}, "seed.log")
         wait_healthy(real)
-        seed(real, home)
+        if not self.args.empty:
+            seed(real, home)
         seeding.terminate()
         seeding.wait()
 
@@ -656,6 +658,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--size", default="1180x760", help="window size; the app allows 860x560 and up")
     ap.add_argument("--dark", action="store_true")
+    ap.add_argument("--empty", action="store_true", help="skip the made-up chats, projects and notes: what a new person sees")
     ap.add_argument("--prefs", default="{}", help='more prefs.json fields as JSON, such as \'{"scheme": "nord"}\' for a palette')
     ap.add_argument("--only", default="", help="comma-separated: " + ", ".join(SCREENS))
     ap.add_argument("--bin", help="folder with zwork and rwork-backend (default target/debug)")
