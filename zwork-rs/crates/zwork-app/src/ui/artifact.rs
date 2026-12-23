@@ -1763,6 +1763,12 @@ enum Tok {
     Attr,
 }
 
+/// Whether a block in `raw_lang` has code to colour: prose-like blocks (text, logs, diffs, csv…) would only get wrong colours.
+pub(crate) fn highlights(raw_lang: &str) -> bool {
+    let lang = artifacts::normalize_lang(raw_lang);
+    !keyword_list(&lang).is_empty() || matches!(lang.as_str(), "html" | "xml" | "svg" | "css" | "scss" | "less" | "json")
+}
+
 fn keyword_list(lang: &str) -> &'static [&'static str] {
     match lang {
         "javascript" | "typescript" | "jsx" | "tsx" => &[
@@ -2062,12 +2068,14 @@ pub(crate) fn highlight_line(line: &str, raw_lang: &str, p: &Palette) -> Vec<Tex
             Tok::Plain => (p.ink_soft, false, false),
             Tok::Keyword => (p.chart_5, true, false),
             Tok::String => (p.chart_3, false, false),
-            Tok::Comment => (p.ink_faint, false, true),
+            Tok::Comment => (p.ink_muted, false, true),
             Tok::Number => (p.chart_2, false, false),
             Tok::Func => (p.chart_1, false, false),
             Tok::Tag => (p.chart_1, true, false),
             Tok::Attr => (p.chart_4, false, false),
         };
+        // Chart colours are tuned for marks, not text: keep each token readable (4.5:1) on the code background.
+        let color = crate::appearance::readable(p.paper_sunken, color, crate::appearance::TEXT);
         let mut f = font("Consolas");
         f.weight = if bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
         f.style = if italic { FontStyle::Italic } else { FontStyle::Normal };

@@ -691,7 +691,7 @@ fn render_code_block(
 /// Colours for a code block, line by line with the artifact panel's highlighter.
 /// shortcut: blocks over 20 KB stay plain, since this runs on every frame; cache the runs if long code needs colour.
 fn code_runs(code: &str, lang: &str, p: &Palette) -> Option<Vec<TextRun>> {
-    if lang.trim().is_empty() || code.len() > 20_000 {
+    if code.len() > 20_000 || !crate::ui::artifact::highlights(lang) {
         return None;
     }
     let mut runs = Vec::new();
@@ -868,6 +868,19 @@ mod tests {
             assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), code.len(), "{code:?}");
         }
         assert!(code_runs("plain", "", &p).is_none());
+        assert!(code_runs("don't https://x", "text", &p).is_none());
         assert!(code_runs(&"x".repeat(20_001), "rust", &p).is_none());
+    }
+
+    #[test]
+    fn code_colours_are_readable_in_light_and_dark() {
+        let code = "fn f() { let s = \"a\"; 42 } // c\n<div class=\"x\">";
+        for p in [Palette::light(), Palette::dark()] {
+            for run in code_runs(code, "rust", &p).unwrap().into_iter().chain(code_runs(code, "html", &p).unwrap()) {
+                let c: Rgba = run.color.into();
+                let ratio = crate::appearance::contrast(p.paper_sunken, c);
+                assert!(ratio >= 4.49, "{c:?} on paper_sunken is {ratio:.2}");
+            }
+        }
     }
 }
