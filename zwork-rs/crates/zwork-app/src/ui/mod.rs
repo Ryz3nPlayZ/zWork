@@ -21,6 +21,7 @@ pub mod views;
 pub mod voice_aura;
 pub mod webview;
 pub mod widgets;
+pub mod pilot;
 
 use std::sync::Arc;
 

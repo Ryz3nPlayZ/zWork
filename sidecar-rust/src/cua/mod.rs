@@ -805,7 +805,8 @@ pub async fn list_on_screen_windows() -> Result<Vec<Value>, String> {
                 .or_else(|| w.get("owner"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            !app.eq_ignore_ascii_case("zwork") && !app.eq_ignore_ascii_case("zWork")
+            // zWork's own windows, whatever the build calls itself ("zWork", "zWork Test", "zwork").
+            !app.to_ascii_lowercase().starts_with("zwork")
         })
         .collect();
     Ok(filtered)

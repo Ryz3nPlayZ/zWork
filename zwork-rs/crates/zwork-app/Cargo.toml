@@ -25,6 +25,7 @@ uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 chrono = "0.4"
 async-channel = "2"
+global-hotkey = "0.7"  # quick control's shortcut from any app (the crate the Tauri app's plugin uses)
 pulldown-cmark = "0.13"
 cpal = "0.18.2"  # microphone (dictation, meetings) on Windows, macOS and Linux (ALSA)
 thiserror = "2"

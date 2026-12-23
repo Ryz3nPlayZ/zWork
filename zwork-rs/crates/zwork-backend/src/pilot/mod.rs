@@ -293,7 +293,7 @@ pub async fn post_run(Json(req): Json<RunRequest>) -> impl IntoResponse {
         tokio::spawn(async move {
             let _guard = RunGuard;
             if let Err(message) = run(req, &tx, generation).await {
-                let _ = tx.send(json!({ "type": "error", "message": message })).await;
+                let _ = tx.send(json!({ "type": "error", "message": plain_error(message) })).await;
             }
             let _ = tx.send(json!({ "type": "end" })).await;
         });
@@ -513,6 +513,15 @@ async fn act(cmd: &Command, app: &mut String) -> Result<(), String> {
     }
 }
 
+/// The driver's own start failure, in the words the Computer settings page uses.
+fn plain_error(message: String) -> String {
+    if message.starts_with("Failed to start") {
+        "Quick control needs desktop control, which isn't included in this copy of zWork. Reinstalling zWork adds it back.".into()
+    } else {
+        message
+    }
+}
+
 /// The app of the frontmost window that isn't zWork.
 /// shortcut: assumes the driver lists on-screen windows front to back; pass
 /// `app` explicitly if a stacked window ever wins.
@@ -529,6 +538,12 @@ async fn front_app() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_driver_reads_as_plain_words() {
+        assert!(plain_error("Failed to start cua-driver: No such file or directory (os error 2)".into()).starts_with("Quick control needs desktop control"));
+        assert_eq!(plain_error("No app window is open.".into()), "No app window is open.");
+    }
 
     #[test]
     fn tells_the_model_what_changed() {
