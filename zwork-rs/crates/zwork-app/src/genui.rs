@@ -373,8 +373,12 @@ pub fn resolve(stmts: &[(String, V)]) -> V {
         nodes: usize,
     }
     fn walk<'a>(v: &'a V, w: &mut Walk<'a>, depth: usize) -> V {
-        // Text counts too (a part per 64 bytes), so one long string used many times stays small.
-        w.nodes += 1 + if let V::Str(s) = v { s.len() / 64 } else { 0 };
+        // Text counts too (a part per 64 bytes of strings, names and keys), so one long piece used many times stays small.
+        w.nodes += 1 + match v {
+            V::Str(s) | V::Call { name: s, .. } => s.len() / 64,
+            V::Obj(o) => o.iter().map(|(k, _)| k.len()).sum::<usize>() / 64,
+            _ => 0,
+        };
         if depth > MAX_DEPTH || w.nodes > MAX_NODES {
             return V::Null;
         }
@@ -520,6 +524,12 @@ mod tests {
         let root = resolve(&parse(&format!("s = \"{}\"\nroot = Stack([{refs}])", "x".repeat(195_000))));
         let text: usize = root.prop("children").list().iter().map(|v| v.text().len()).sum();
         assert!(text <= 64 * MAX_NODES + 195_000, "{text}");
+        // Long names and keys count the same way.
+        let name = format!("X{}", "x".repeat(195_000));
+        let root = resolve(&parse(&format!("c = {name}()\nroot = Stack([{}])", vec!["c"; 2_499].join(", "))));
+        assert!(root.prop("children").list().iter().filter(|v| v.call_name().is_some()).count() < 10);
+        let root = resolve(&parse(&format!("o = {{\"{}\": 1}}\nroot = Stack([{}])", "k".repeat(195_000), vec!["o"; 1_666].join(", "))));
+        assert!(root.prop("children").list().iter().filter(|v| matches!(v, V::Obj(_))).count() < 10);
     }
 
     #[test]
