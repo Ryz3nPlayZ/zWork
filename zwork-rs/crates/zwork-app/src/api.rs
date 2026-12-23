@@ -654,6 +654,11 @@ impl CloudApi {
         self.call(reqwest::Method::POST, "/api/billing/portal", Some(token), Some(json!({ "return_url": format!("{WEB_APP_BASE}/billing/portal-return?from=desktop") }))).await
     }
 
+    /// Records that the account read the notice about the team models (cloud.ts acceptTeamNotice).
+    pub async fn team_accept(&self, token: &str) -> ApiResult<Value> {
+        self.call(reqwest::Method::POST, "/api/team/accept", Some(token), None).await
+    }
+
     pub async fn redeem(&self, code: &str, token: Option<&str>) -> ApiResult<Value> {
         let path = if code.starts_with("team-") { "/api/team/redeem" } else { "/api/dev/redeem-coupon" };
         self.call(reqwest::Method::POST, path, token, Some(json!({ "code": code }))).await
