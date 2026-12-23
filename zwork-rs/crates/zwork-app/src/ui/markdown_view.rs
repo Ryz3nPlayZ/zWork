@@ -676,13 +676,39 @@ fn render_code_block(
                     .font_family("Consolas")
                     .text_color(p.ink_soft)
                     .whitespace_nowrap()
-                    .child(SelectableRichText::new(
-                        ElementId::Name(format!("chat_sel_code_{safe_prefix}_{idx}").into()),
-                        code,
-                    )),
+                    .child({
+                        let text = SelectableRichText::new(ElementId::Name(format!("chat_sel_code_{safe_prefix}_{idx}").into()), code.clone());
+                        match code_runs(&code, &lang, p) {
+                            Some(runs) => text.with_runs(runs),
+                            None => text,
+                        }
+                    }),
             ),
         )
         .into_any_element()
+}
+
+/// Colours for a code block, line by line with the artifact panel's highlighter.
+/// shortcut: blocks over 20 KB stay plain, since this runs on every frame; cache the runs if long code needs colour.
+fn code_runs(code: &str, lang: &str, p: &Palette) -> Option<Vec<TextRun>> {
+    if code.len() > 20_000 || !crate::ui::artifact::highlights(lang) {
+        return None;
+    }
+    let mut runs = Vec::new();
+    let mut lines = code.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        runs.extend(crate::ui::artifact::highlight_line(line, lang, p));
+        if lines.peek().is_some() {
+            let mut nl = runs.last().cloned().unwrap_or_else(|| TextRun { len: 0, font: font("Consolas"), color: p.ink_soft.into(), background_color: None, underline: None, strikethrough: None });
+            nl.len = 1;
+            nl.background_color = None;
+            nl.underline = None;
+            nl.strikethrough = None;
+            runs.push(nl);
+        }
+    }
+    // The runs must cover the text exactly, or the text draws without them.
+    (runs.iter().map(|r| r.len).sum::<usize>() == code.len()).then_some(runs)
 }
 
 /// Builds rich text runs covering the whole inline text so each span can carry its
@@ -827,4 +853,34 @@ fn inline_element(
         );
     }
     el.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn code_colours_cover_every_byte() {
+        let p = Palette::light();
+        for code in ["fn main() {\n    let s = \"héllo — ok\"; // note\n}\n", "\n\n", "x", "<div class=\"a\">ü</div>\r\nnext"] {
+            let runs = code_runs(code, "rust", &p).or_else(|| code_runs(code, "html", &p)).expect("runs");
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), code.len(), "{code:?}");
+        }
+        assert!(code_runs("plain", "", &p).is_none());
+        assert!(code_runs("don't https://x", "text", &p).is_none());
+        assert!(code_runs(&"x".repeat(20_001), "rust", &p).is_none());
+    }
+
+    #[test]
+    fn code_colours_are_readable_in_light_and_dark() {
+        let code = "fn f() { let s = \"a\"; 42 } // c\n<div class=\"x\">";
+        for p in [Palette::light(), Palette::dark()] {
+            for run in code_runs(code, "rust", &p).unwrap().into_iter().chain(code_runs(code, "html", &p).unwrap()) {
+                let c: Rgba = run.color.into();
+                let ratio = crate::appearance::contrast(p.paper_sunken, c);
+                assert!(ratio >= 4.49, "{c:?} on paper_sunken is {ratio:.2}");
+            }
+        }
+    }
 }

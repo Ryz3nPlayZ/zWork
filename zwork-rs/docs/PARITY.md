@@ -50,7 +50,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Message rendering: roles, bubbles, copy | ✅ | |
 | Markdown: headings, paragraphs, bold/italic/strike/inline code/links, lists, quotes, rules, GFM tables, fenced code w/ copy | ✅ | `pulldown-cmark` + `StyledText` highlights |
 | Artifacts: `[[DOCUMENT]]` blocks and substantial fenced pages/charts/diagrams/sheets/code become cards with a Claude-style side panel (Preview/Table/Chart/Diagram/Source, rendered HTML/SVG preview, syntax-highlighted source, copy, download, open in browser) | yes | `artifacts.rs` (parser + tests), `ui/artifact.rs`; HTML/SVG previews render through headless Edge/Chrome. Native `create_artifact` tool call (real function calling + tool prompt) is enabled for OpenCode and Claude-family models; other models keep the prompt-block fallback. |
-| Syntax highlighting in code blocks | ⬜ | Monospace + language label + copy |
+| Syntax highlighting in code blocks | ✅ | Same highlighter as the artifact panel (`artifact::highlight_line`); blocks with no language or over 20 KB stay plain |
 | KaTeX math / ```ui blocks | no | Rendered as code; ```chart / ```mermaid / ```html blocks open as artifacts |
 | Thinking section (collapsible) | ✅ | |
 | Tool cards (status, risk, expandable input/result, action card) | ✅ | `tool_use`, `tool_start`, `tool_progress`, `tool_result`, `tool_complete`, `activity` |
