@@ -3384,6 +3384,10 @@ impl Root {
     /// Removes the project; its chats move to the main list and the folder is never touched.
     pub fn delete_project(&mut self, id: String, cx: &mut Context<Self>) {
         self.project_creating = true;
+        // Leave the deleted project's page now, so nothing reloads it afterwards.
+        if self.active_project.as_deref() == Some(id.as_str()) {
+            self.active_project = None;
+        }
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
