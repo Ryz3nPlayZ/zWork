@@ -5669,15 +5669,16 @@ impl Root {
             } else {
                 None
             };
-            // The backend's line says "sign in" only when you aren't; these fixed ones
-            // said it even after you were.
+            // "sign in" only while signed out (the same test the click uses); these fixed
+            // lines said it even after you'd signed in.
+            const SIGN_IN: &str = " · sign in to zWork to use";
             let mut subtitle = backend
                 .and_then(|m| m.get("subtitle").and_then(Value::as_str))
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    let signed_in = !self.prefs.cloud_token.is_empty();
-                    if signed_in { subtitle.replace(" · sign in to zWork to use", "") } else { subtitle.to_string() }
-                });
+                .unwrap_or(subtitle)
+                .replace(SIGN_IN, "");
+            if self.prefs.cloud_token.is_empty() {
+                subtitle.push_str(SIGN_IN);
+            }
             if locked {
                 subtitle.push_str(" · Pro plan");
             }
@@ -5812,7 +5813,7 @@ impl Root {
                                 .child(spec.name.clone()),
                         )
                         .when_some(spec.chip.clone(), |d, chip| {
-                            let tip = format!("Uses your allowance {chip} faster");
+                            let tip = format!("Uses about {chip} more of your allowance than zWork");
                             d.child(
                                 div()
                                     .id(SharedString::from(format!("pick_chip_{}", spec.key)))
