@@ -2795,6 +2795,7 @@ impl Root {
     // --- UI actions ---
 
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.stop_party_stream_on_exit(View::Chat, cx);
         self.active_chat_id = None;
         self.artifact_open = None;
         self.artifact_webviews.close_all();
@@ -3132,6 +3133,7 @@ impl Root {
     }
 
     pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_party_stream_on_exit(view, cx);
         if view == View::Settings && self.view != View::Settings {
             self.settings_from = (self.view, self.active_project.clone());
         }
@@ -3174,7 +3176,14 @@ impl Root {
         cx.notify();
     }
 
+    pub(crate) fn stop_party_stream_on_exit(&mut self, next: View, cx: &mut Context<Self>) {
+        if should_stop_party_stream(self.view, next, self.party_session.is_some(), self.active_chat_streaming()) {
+            self.stop_stream(cx);
+        }
+    }
+
     pub fn open_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_party_stream_on_exit(View::Chat, cx);
         let id = self.resolve_chat_key(id);
         // Opening a chat clears its "reply finished" dot.
         self.finished_notices.remove(&id);
@@ -5924,6 +5933,10 @@ pub fn api_error_text(e: &ApiError) -> String {
     }
 }
 
+fn should_stop_party_stream(current: View, next: View, in_party: bool, streaming: bool) -> bool {
+    current == View::Motes && next != View::Motes && in_party && streaming
+}
+
 // GPUI asks the system itself. Never start a program for this: on Windows, `reg`
 // took 5 seconds, twice in every start, with the window frozen.
 fn system_prefers_dark(cx: &App) -> bool {
@@ -5948,5 +5961,21 @@ mod tests {
         }
         assert!(matches!(SavedSession::from_answer(Err(ApiError::Other("timed out".into()))), SavedSession::Unknown));
         assert!(matches!(SavedSession::from_answer(Ok(json!({"user":{"id":"u"}}))), SavedSession::Valid(u) if u["id"] == "u"));
+    }
+
+    #[test]
+    fn leaving_a_streaming_party_stops_it() {
+        for next in [View::Chat, View::Today, View::Notes] {
+            assert!(should_stop_party_stream(View::Motes, next, true, true), "leaving for {next:?}");
+        }
+    }
+
+    #[test]
+    fn navigation_does_not_stop_an_inactive_or_non_party_stream() {
+        assert!(!should_stop_party_stream(View::Motes, View::Motes, true, true));
+        assert!(!should_stop_party_stream(View::Motes, View::Today, false, true));
+        assert!(!should_stop_party_stream(View::Motes, View::Today, true, false));
+        assert!(!should_stop_party_stream(View::Today, View::Motes, true, true));
+        assert!(!should_stop_party_stream(View::Chat, View::Notes, true, true));
     }
 }
