@@ -5653,7 +5653,7 @@ impl Root {
                 "Doesn't use your allowance · may train on your data · sign in to zWork to use",
                 0,
             ),
-            ("zwork-apex", "Apex", "30×", "Smartest · sign in to zWork to use · Pro plan", 1),
+            ("zwork-apex", "Apex", "30×", "Smartest · sign in to zWork to use", 1),
         ];
         for (id, name, chip, subtitle, plan) in hosted {
             let backend = all.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id));
@@ -5669,11 +5669,23 @@ impl Root {
             } else {
                 None
             };
+            // The backend's line says "sign in" only when you aren't; these fixed ones
+            // said it even after you were.
+            let mut subtitle = backend
+                .and_then(|m| m.get("subtitle").and_then(Value::as_str))
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let signed_in = !self.prefs.cloud_token.is_empty();
+                    if signed_in { subtitle.replace(" · sign in to zWork to use", "") } else { subtitle.to_string() }
+                });
+            if locked {
+                subtitle.push_str(" · Pro plan");
+            }
             rows.push(PickRow {
                 key: id.to_string(),
                 name: name.to_string(),
                 chip: (!chip.is_empty()).then(|| chip.to_string()),
-                subtitle: subtitle.to_string(),
+                subtitle,
                 selected: selected_id == id,
                 locked,
                 configured,
@@ -5800,8 +5812,11 @@ impl Root {
                                 .child(spec.name.clone()),
                         )
                         .when_some(spec.chip.clone(), |d, chip| {
+                            let tip = format!("Uses your allowance {chip} faster");
                             d.child(
                                 div()
+                                    .id(SharedString::from(format!("pick_chip_{}", spec.key)))
+                                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                                     .flex_none()
                                     .rounded_full()
                                     .bg(p.paper_sunken)
