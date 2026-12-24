@@ -88,6 +88,8 @@ def answer(text):
 
 
 class Model(BaseHTTPRequestHandler):
+    calls = []  # the last user message of every request about the quiet service
+
     def log_message(self, *_):
         pass
 
@@ -101,6 +103,16 @@ class Model(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
+        if any("go quiet" in str(u) for u in users) and "stream" in req and req["stream"]:
+            Model.calls.append(last)
+            if len(Model.calls) == 1:
+                # Half a reply, then nothing, with the connection still open.
+                half = "Good, this is a well-documented story with real numbers. Let me pull one of the deal trackers for a solid set of figures before drawing"
+                chunk = {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": half}, "finish_reason": None}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(600)
+                return
         if "packing list file" in last and msgs and msgs[-1]["role"] != "tool":
             # A tool call, so the run shows a tool row and (when asked first) an approval.
             call = {"index": 0, "id": "call_1", "type": "function",
@@ -524,9 +536,9 @@ def week(s):
 
 
 def crew_forms(s):
-    for name, x in ("join", 474), ("member", 751):
+    for name, x in ("join", -367), ("member", -86):
         nav(s, "crew")
-        s.click(x, 166)
+        s.click(x, 61)
         s.shot("crew-" + name)
         s.scroll(-200, 300, 30)
         s.shot(f"crew-{name}-end")
@@ -535,6 +547,24 @@ def crew_forms(s):
 def chat(s):
     find_chat(s, LONG_TITLE[:20])
     s.shot("chat")
+
+
+def quiet(s):
+    """An AI service that stops halfway: the chat says so, then goes on by itself, also with a message waiting.
+    Start with ZWORK_TEST_STALL_MINUTE_MS=5200, or it takes minutes."""
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "Please go quiet")
+    s.key("Return")
+    time.sleep(8)
+    s.shot("quiet-1-still-working")
+    s.x("type", "--delay", 15, "Use short words")
+    s.key("Return")
+    time.sleep(38)
+    s.shot("quiet-2-waiting")
+    time.sleep(16)
+    s.shot("quiet-3-went-on")
+    print("answered:", [c.split()[-1] for c in Model.calls])
 
 
 def chat_menu(s):
@@ -573,7 +603,7 @@ def finance(s):
     page("finance")(s)
     s.scroll(-200, 300, -30)
     for name, x in ("screener", 380), ("calendar", 452), ("portfolio", 523):
-        s.click(x, 170, 1.5)
+        s.click(x, 144, 1.5)
         s.shot("finance-" + name)
 
 
@@ -648,7 +678,7 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 
@@ -673,7 +703,7 @@ def main():
         if args.serve:
             print(f"DISPLAY={stage.env['DISPLAY']} window={stage.win} files={stage.tmp}", flush=True)
             threading.Event().wait()
-        for name in filter(None, args.only.split(",")) if args.only else SCREENS:
+        for name in filter(None, args.only.split(",")) if args.only else [n for n in SCREENS if n != "quiet"]:
             SCREENS[name](stage)
     except KeyboardInterrupt:
         pass

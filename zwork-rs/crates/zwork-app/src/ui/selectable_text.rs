@@ -22,6 +22,7 @@ pub struct SelectableRichText {
     text: SharedString,
     styled_text: StyledText,
     selection_color: Option<Hsla>,
+    caret: Option<Hsla>,
 }
 
 impl SelectableRichText {
@@ -32,6 +33,7 @@ impl SelectableRichText {
             styled_text: StyledText::new(text.clone()),
             text,
             selection_color: None,
+            caret: None,
         }
     }
 
@@ -42,6 +44,12 @@ impl SelectableRichText {
 
     pub fn selection_color(mut self, color: Hsla) -> Self {
         self.selection_color = Some(color);
+        self
+    }
+
+    /// A typing caret right after the last letter, also when the text wraps.
+    pub fn caret(mut self, color: Hsla) -> Self {
+        self.caret = Some(color);
         self
     }
 
@@ -183,5 +191,10 @@ impl Element for SelectableRichText {
         }
         self.styled_text
             .paint(global_id, inspector_id, bounds, &mut (), &mut (), window, cx);
+        if let Some((color, end)) = self.caret.zip(layout.position_for_index(self.text.len())) {
+            let size = size(px(2.), px(17.));
+            let origin = point(end.x + px(3.), end.y + (layout.line_height() - size.height) / 2.);
+            window.paint_quad(fill(Bounds { origin, size }, color));
+        }
     }
 }

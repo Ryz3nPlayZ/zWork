@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
@@ -110,6 +110,9 @@ struct TurnShared {
     /// Display text streamed so far (saved at most every `DELTA_PERSIST_EVERY`
     /// mid-reply, and always when the reply ends, stops or is read).
     accumulated_text: Mutex<String>,
+    /// How much of its end (in bytes) came from the model call running now. A
+    /// call that breaks off is made again, and its half answer must go first.
+    attempt_text: AtomicUsize,
     /// Activity blocks (`{id,label,done}`) persisted alongside the text.
     activities: Mutex<Vec<Value>>,
     /// Serializes chatstore writes from concurrently running tools.
@@ -327,6 +330,7 @@ impl TurnShared {
                 {
                     let mut shown = self.accumulated_text.lock_unpoisoned();
                     *shown = String::new();
+                    self.attempt_text.store(0, Ordering::SeqCst);
                     self.mark_applied(seq);
                 }
                 *self.activities.lock_unpoisoned() = Vec::new();
@@ -1653,6 +1657,7 @@ async fn map_harness_events(
         match event {
             HarnessEvent::TurnStart { .. } => {
                 let turn = shared.turn.fetch_add(1, Ordering::SeqCst) + 1;
+                shared.attempt_text.store(0, Ordering::SeqCst);
                 shared.send_seq(seq, json!({ "type": "status", "text": "Thinking" })).await;
                 // Legacy semantics: stop after completing `max_turns` turns
                 // (0 = unbounded). Here the cap aborts the durable operation
@@ -1691,6 +1696,7 @@ async fn map_harness_events(
             HarnessEvent::ToolEnd { tool_call_id, tool_name, result, is_error, .. } => {
                 push_tool_trace(&shared, &tool_call_id, &tool_name, &result, is_error);
             }
+            HarnessEvent::RetryStart { .. } => drop_half_answer(&shared, seq).await,
             HarnessEvent::QueueUpdate { queues, .. } => {
                 shared
                     .send_seq(seq, json!({
@@ -2331,6 +2337,7 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
             {
                 let mut text = shared.accumulated_text.lock_unpoisoned();
                 text.push_str(&delta);
+                shared.attempt_text.fetch_add(delta.len(), Ordering::SeqCst);
                 shared.mark_applied(seq);
             }
             let due = {
@@ -2376,6 +2383,7 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                 shared.send(ev).await;
             }
             shared.shown.store(true, Ordering::SeqCst);
+            shared.attempt_text.store(0, Ordering::SeqCst);
             // A tool_use part implicitly closes the preceding thinking
             // segment in the frontend timeline.
             close_thinking(shared).await;
@@ -2426,6 +2434,22 @@ async fn handle_stream_event(shared: &TurnShared, event: AssistantMessageEvent, 
                 .await;
         }
         _ => {}
+    }
+}
+
+/// The model call broke off and is made again: take back what it had written,
+/// in the saved reply and on screen, or the two answers run into each other.
+async fn drop_half_answer(shared: &TurnShared, seq: u64) {
+    let half = {
+        let mut text = shared.accumulated_text.lock_unpoisoned();
+        let start = text.len().saturating_sub(shared.attempt_text.swap(0, Ordering::SeqCst));
+        let half = if text.is_char_boundary(start) { text.split_off(start) } else { String::new() };
+        shared.mark_applied(seq);
+        half
+    };
+    if !half.is_empty() {
+        shared.persist().await;
+        shared.send_seq(seq, json!({ "type": "retry", "text": half })).await;
     }
 }
 
@@ -3288,6 +3312,7 @@ pub fn run_agent_turn(
             effort,
             max_turns,
             accumulated_text: Mutex::new(String::new()),
+            attempt_text: AtomicUsize::new(0),
             activities: Mutex::new(Vec::new()),
             db_lock: Arc::new(tokio::sync::Mutex::new(())),
             turn: AtomicU32::new(0),
@@ -3716,6 +3741,7 @@ async fn spawn_subagent_durable(
         let accumulated = Arc::new(Mutex::new(String::new()));
         let mut turns: u32 = 0;
         let mut step_shown = false;
+        let mut attempt_start = 0;
         let clear_step = || async {
             let _ = mapper_tx
                 .send(json!({ "type": "subagent_activity", "task_id": mapper_task_id, "label": "" }))
@@ -3723,7 +3749,9 @@ async fn spawn_subagent_durable(
         };
         while let Some((_seq, event)) = events.recv().await {
             match event {
+                HarnessEvent::RetryStart { .. } => accumulated.lock_unpoisoned().truncate(attempt_start),
                 HarnessEvent::TurnStart { .. } => {
+                    attempt_start = accumulated.lock_unpoisoned().len();
                     turns += 1;
                     if step_shown {
                         step_shown = false;
@@ -4217,6 +4245,7 @@ async fn resume_one_interrupted(
         effort: read_str("turn.effort").filter(|e| !e.is_empty()),
         max_turns: max_turns(),
         accumulated_text: Mutex::new(seed_text),
+        attempt_text: AtomicUsize::new(0),
         activities: Mutex::new(seed_activities),
         db_lock: Arc::new(tokio::sync::Mutex::new(())),
         turn: AtomicU32::new(0),
@@ -4741,6 +4770,7 @@ mod tests {
             effort: None,
             max_turns: 5,
             accumulated_text: Mutex::new(String::new()),
+            attempt_text: AtomicUsize::new(0),
             activities: Mutex::new(Vec::new()),
             db_lock: Arc::new(tokio::sync::Mutex::new(())),
             turn: AtomicU32::new(0),
@@ -5058,6 +5088,7 @@ mod tests {
             effort: None,
             max_turns: 5,
             accumulated_text: Mutex::new(String::new()),
+            attempt_text: AtomicUsize::new(0),
             activities: Mutex::new(Vec::new()),
             db_lock: Arc::new(tokio::sync::Mutex::new(())),
             turn: AtomicU32::new(0),
@@ -5997,6 +6028,20 @@ mod tests {
         // A cursor past everything replays nothing; no cursor at all, every piece.
         assert_eq!(run.replayed_text(Some(Some(10_000))), "");
         assert_eq!(run.replayed_text(Some(None)), all);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_call_made_again_replaces_its_half_answer() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _home = TempHome::new();
+        let run = real_run(true).await;
+        run.stream(1..=3).await;
+        run.tx.as_ref().unwrap().send(crate::harness::runtime::events::HarnessEvent::RetryStart { lane: "main".into(), run_id: "r".into(), step: "s".into(), attempt: 2, recovery: None }).unwrap();
+        run.stream(7..=9).await;
+        assert_eq!(*run.shared.accumulated_text.lock_unpoisoned(), "[7][8][9]");
+        let saved = save_live_reply(&run.shared.chat_id).await.unwrap().chat.unwrap();
+        assert_eq!(saved.messages.iter().find(|m| m.id == run.shared.assistant_row()).unwrap().content, "[7][8][9]");
     }
 
     #[tokio::test]

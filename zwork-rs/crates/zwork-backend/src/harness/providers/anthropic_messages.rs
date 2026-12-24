@@ -11,7 +11,6 @@ use crate::http_body::CappedBody;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
@@ -31,6 +30,7 @@ use crate::harness::types::{
 };
 
 use super::openai_completions::USER_AGENT;
+use super::transport::{send, Patience, TextStream};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const INTERLEAVED_THINKING_BETA: &str = "interleaved-thinking-2025-05-14";
@@ -826,6 +826,7 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
             .map_err(|e| ProviderError::new(None, format!("http client: {e}")))?;
 
         let signal = options.signal.clone();
+        let patience = Patience::for_endpoint(&endpoint);
         let response = retry_provider_request(
             || {
                 let client = client.clone();
@@ -838,15 +839,7 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
                     for (k, v) in &headers {
                         req = req.header(k.as_str(), v.as_str());
                     }
-                    let send = req.json(&body).send();
-                    let resp = match signal {
-                        Some(sig) => tokio::select! {
-                            r = send => r,
-                            _ = sig.cancelled() => return Err(ProviderError::new(None, "Request aborted")),
-                        },
-                        None => send.await,
-                    }
-                    .map_err(|e| ProviderError::new(None, format!("request failed: {e}")))?;
+                    let resp = send(req.json(&body), patience, signal).await?;
                     let status = resp.status();
                     if !status.is_success() {
                         let hdrs: Vec<(String, String)> = resp
@@ -874,24 +867,14 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
         push(&tx, AssistantMessageEvent::Start { partial: st.output.clone() }).await;
 
         let mut decoder = SseDecoder::new();
-        let mut bytes = response.bytes_stream();
-        loop {
-            let next = match &options.signal {
-                Some(sig) => tokio::select! {
-                    n = bytes.next() => n,
-                    _ = sig.cancelled() => return Err(ProviderError::new(None, "Request was aborted")),
-                },
-                None => bytes.next().await,
-            };
-            let chunk = match next {
-                Some(Ok(c)) => c,
-                Some(Err(e)) => return Err(ProviderError::new(None, format!("stream read error: {e}"))),
-                None => break,
-            };
-            let text = String::from_utf8_lossy(&chunk);
+        let mut stream = TextStream::new(response, patience, options.signal.clone());
+        while let Some(text) = stream.next().await? {
             for frame in decoder.push(&text) {
                 let ev = parse_json_with_repair(&frame)
                     .map_err(|e| ProviderError::new(None, format!("Could not parse Anthropic SSE event: {e}; data={}", truncate(&frame, 300))))?;
+                if ev["type"] != "ping" {
+                    stream.progress();
+                }
                 process_event(&mut st, &tx, &ev, &model).await?;
             }
         }
