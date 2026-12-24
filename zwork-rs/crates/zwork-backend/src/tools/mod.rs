@@ -62,6 +62,15 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
                 Risk::Safe
             }
         }
+        // apply_patch writes and can delete files; judge every target path the
+        // same way write/edit are judged.
+        "apply_patch" => {
+            let patch = params.get("patch").and_then(|v| v.as_str()).unwrap_or("");
+            match apply_patch_risk(patch) {
+                Some(reason) => Risk::Destructive { reason },
+                None => Risk::Safe,
+            }
+        }
         // Anything that leaves the computer asks first: this is the promise on
         // the box, and connector sends used to skip it entirely.
         "send_telegram_message" => Risk::Destructive { reason: "Send a Telegram message".to_string() },
@@ -75,6 +84,22 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
     }
 }
 
+/// Risk from an `apply_patch` unified diff: deleting a file through the patch,
+/// touching backend settings/secrets, or writing outside the agent's folders.
+fn apply_patch_risk(patch: &str) -> Option<String> {
+    let cwd = risk_cwd(None);
+    crate::harness::tools::apply_patch::targets(patch).into_iter().find_map(|(target, deletes)| {
+        if deletes {
+            return Some(format!("Deleting a file: {target}"));
+        }
+        if target.contains("settings.json") || target.contains("secrets.json") {
+            return Some(format!("Writing to sensitive backend configuration file: '{target}'"));
+        }
+        file_guard::user_file_written(&target, &cwd)
+            .map(|path| format!("Changing a file outside the zWork workspace: {}", path.display()))
+    })
+}
+
 /// The tools a run started by an email may use without the user: ones that
 /// only read, plus posting its own report to the inbox. The email was written
 /// by a stranger, so anything that writes, runs a command, remembers, plans a
@@ -83,6 +108,7 @@ pub fn email_run_may_use(name: &str) -> bool {
     const READ_ONLY: &[&str] = &[
         "read", "ls", "find", "grep", "search_mail", "read_mail", "search_notes", "read_note",
         "search_chats", "read_skill", "extract_document", "recall_memory", "web_search", "update_todos", "post_to_inbox",
+        "symbols",
         // Only switches tools on; the tools it finds stay gated.
         "find_tools",
     ];
@@ -356,7 +382,7 @@ fn url_text(cmd: &str) -> String {
 /// look, when that is outside the zWork workspace. Links are followed, so a
 /// link in the workspace can't point the read at `~/.ssh`.
 pub fn email_read_outside_workspace(name: &str, params: &Value, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
-    if !matches!(name, "read" | "ls" | "find" | "grep") {
+    if !matches!(name, "read" | "ls" | "find" | "grep" | "symbols") {
         return None;
     }
     let path = params.get("path").and_then(|v| v.as_str()).filter(|p| !p.trim().is_empty()).unwrap_or(".");
@@ -2498,6 +2524,9 @@ mod tests {
     #[test]
     fn email_runs_may_search_tools_but_not_run_them_unasked() {
         assert!(email_run_may_use("find_tools"));
+        for tool in ["bash_output", "kill_shell", "apply_patch", "git"] {
+            assert!(!email_run_may_use(tool), "{tool}");
+        }
         let mcp = crate::connectors::mcp::McpTool::from_listing("calendar", &json!({ "name": "createEvent" })).unwrap();
         assert!(!email_run_may_use(crate::harness::agent_types::AgentTool::name(&mcp)));
     }
@@ -2645,5 +2674,28 @@ mod specialist_word_tests {
         assert!(!super::wants_specialist_tools("How did NVDA earnings land?"));
         assert!(super::tool_in_turn("get_market_news", false, true));
         assert!(!super::tool_in_turn("search_papers", false, true));
+    }
+}
+
+#[cfg(test)]
+mod patch_risk_tests {
+    use super::*;
+
+    fn reason(patch: &str) -> String {
+        match evaluate_tool_risk("apply_patch", &serde_json::json!({ "patch": patch })) {
+            Risk::Destructive { reason } => reason,
+            Risk::Safe => String::new(),
+        }
+    }
+
+    #[test]
+    fn a_patch_is_judged_by_the_files_it_really_changes() {
+        let inside = crate::paths::workspace_root().join("notes.md").display().to_string();
+        assert_eq!(reason(&format!("--- {inside}\n+++ {inside}\n@@ -1 +1 @@\n-a\n+b\n")), "");
+        assert!(reason("--- a/settings.json\n+++ b/settings.json\n@@ -1 +1 @@\n-a\n+b\n").contains("sensitive"));
+        assert_eq!(reason("--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"), "Deleting a file: x");
+        // Lines the parser skips must not hide a header from the check.
+        assert_eq!(reason("--- decoy\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"), "Deleting a file: x");
+        assert_eq!(reason("--- a/x\n`\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"), "Deleting a file: x");
     }
 }

@@ -88,6 +88,7 @@ def answer(text):
 
 
 class Model(BaseHTTPRequestHandler):
+    asked = []  # every message list, to see what the model was told
     calls = []  # the last user message of every request about the quiet service
 
     def log_message(self, *_):
@@ -96,6 +97,7 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
         msgs = req.get("messages", [])
+        Model.asked.append(json.dumps(msgs, ensure_ascii=False))
         users = [m["content"] for m in msgs if m["role"] == "user"]
         last = users[-1] if users else ""
         last = last if isinstance(last, str) else " ".join(p.get("text", "") for p in last)
@@ -292,8 +294,10 @@ def seed(port, home):
         ("Bartholomew Featherstonehaugh", "#6b7fb8", "Checks numbers twice. Explains what changed since last week, and says so when something in a report doesn't add up."))]
     crew = [c.get("member", c)["id"] for c in crew]
 
+    files = [{"name": n, "path": f"/tmp/{n}", "mime": "text/plain", "kind": "file", "size": z} for n, z in (
+        ("Restaurants near the office with prices and opening hours, final version (2).csv", 48213), ("Menu.pdf", 912), ("Guests", 3400000))]
     for title, text, extra in (
-            ("Birthday ideas for Sam", "Ideas for a birthday dinner?", {}),
+            ("Birthday ideas for Sam", "Ideas for a birthday dinner?", {"attachments": files}),
             ("Weekly numbers", "Summarise the weekly numbers", {}),
             ("Lisbon flights in May", "Find a morning flight to Lisbon", {}),
             ("Rewrite the welcome email", "Make this email warmer", {}),
@@ -567,6 +571,30 @@ def quiet(s):
     print("answered:", [c.split()[-1] for c in Model.calls])
 
 
+def attach(s):
+    """Files on a message: a picture waiting in the box, sent, asked about again; the way back down; and other files."""
+    picture = Path(__file__).resolve().parents[2] / "app/src-tauri/icons/icon.png"
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-560, -110)
+    subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png", str(picture)], env=s.env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    s.key("ctrl+v")
+    time.sleep(2)
+    s.shot("attach-1-waiting")
+    s.x("type", "--delay", 15, "What is in this?")
+    s.key("Return")
+    time.sleep(3)
+    s.shot("attach-2-sent")
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "And who made it?")
+    s.key("Return")
+    time.sleep(3)
+    print("the model still knows the file:", any("And who made it" in m and "Attached:" in m for m in Model.asked))
+    s.scroll(-400, 300, -12)
+    s.shot("attach-3-scrolled-up")
+    find_chat(s, "Birthday ideas")
+    s.shot("attach-4-files")
+
+
 def chat_menu(s):
     nav(s, "home")
     small = s.size[1] < 700
@@ -678,7 +706,7 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 

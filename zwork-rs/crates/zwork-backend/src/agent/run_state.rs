@@ -297,7 +297,14 @@ pub fn chat_gates(chat_id: &str) -> Vec<Value> {
 /// What a prompt shows of a step: all of its input, but only the path of a
 /// file being written, whose text can be very long.
 pub fn gate_input(tool: &str, params: &Value) -> Value {
-    if matches!(tool, "write" | "edit") { json!({ "path": params["path"] }) } else { params.clone() }
+    match tool {
+        "write" | "edit" => json!({ "path": params["path"] }),
+        "apply_patch" => {
+            let files = crate::harness::tools::apply_patch::targets(params["patch"].as_str().unwrap_or(""));
+            json!({ "path": files.into_iter().map(|(f, _)| f).collect::<Vec<_>>().join(", ") })
+        }
+        _ => params.clone(),
+    }
 }
 
 /// A re-attached stream plus the permission prompts it would miss: they are not

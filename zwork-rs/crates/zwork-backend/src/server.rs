@@ -1047,6 +1047,7 @@ pub async fn patch_message(
 pub async fn save_live_replies() -> impl IntoResponse {
     crate::agent::harness_turn::save_all_live_replies().await;
     crate::direct::stop_all().await;
+    crate::harness::tools::background::kill_all();
     Json(json!({ "success": true }))
 }
 
@@ -1186,8 +1187,13 @@ fn group_ctx(req: &ChatStreamRequest) -> crate::crewgroup::SendCtx {
         auto_approve: req.auto_approve_destructive,
         artifact_mode: req.artifact_mode,
         web_search: req.web_search_enabled,
-        effort: req.effort.clone().filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
+        effort: req.effort.clone().filter(|e| valid_effort(e)),
     }
+}
+
+/// Effort ids the prompt bar can send.
+fn valid_effort(effort: &str) -> bool {
+    matches!(effort, "low" | "medium" | "high" | "xhigh" | "max")
 }
 
 /// What is wrong with a group message, in plain words.
@@ -1795,7 +1801,7 @@ pub async fn chat_stream_route(
         req.web_search_enabled,
         context,
         mote_jobs,
-        req.effort.filter(|e| matches!(e.as_str(), "low" | "medium" | "high" | "xhigh" | "max")),
+        req.effort.filter(|e| valid_effort(e)),
         None,
     );
 
