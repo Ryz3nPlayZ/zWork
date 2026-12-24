@@ -517,7 +517,7 @@ mod imp {
                                     // Theme bridge + content-fit measuring script + message bridge.
                                     let script = MEASURE_JS
                                         .replace("__ZWORK_THEME__", if initial_dark { "dark" } else { "light" })
-                                        .replace("__ZWORK_THEME_CSS__", crate::ui::artifact::ARTIFACT_THEME_CSS);
+                                        .replace("__ZWORK_THEME_CSS__", &crate::ui::artifact::page_theme_css());
                                     let _ = unsafe {
                                         webview.AddScriptToExecuteOnDocumentCreated(
                                             &HSTRING::from(script),

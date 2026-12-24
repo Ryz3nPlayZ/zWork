@@ -27,6 +27,7 @@ chrono = "0.4"
 async-channel = "2"
 global-hotkey = "0.7"  # quick control's shortcut from any app (the crate the Tauri app's plugin uses)
 pulldown-cmark = "0.13"
+merman = "0.13.1"  # draws Mermaid diagrams (Zed uses it too)
 cpal = "0.18.2"  # microphone (dictation, meetings) on Windows, macOS and Linux (ALSA)
 thiserror = "2"
 rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "tokio"] }  # Linux needs a dialog backend; Windows and macOS ignore these

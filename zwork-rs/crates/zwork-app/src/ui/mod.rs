@@ -13,6 +13,7 @@ pub(crate) mod page;
 pub mod palette;
 pub mod selectable_text;
 pub mod settings;
+pub mod diagram;
 pub mod sidebar;
 pub mod thinking_logo;
 pub mod ui_blocks_view;

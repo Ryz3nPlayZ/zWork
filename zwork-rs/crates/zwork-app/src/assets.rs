@@ -9,6 +9,9 @@ pub struct AppAssets;
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
+            // The one font the SVG renderer asks us for: with Inter in its place, text in
+            // diagrams matches the app on every computer.
+            "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice()))),
             "brand/zwork-ink.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/zwork-ink.svg").as_slice()))),
             "brand/zwork-paper.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/zwork-paper.svg").as_slice()))),
             "zwork.svg" | "brand/zwork.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/zwork.svg").as_slice()))),
