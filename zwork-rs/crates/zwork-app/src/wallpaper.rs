@@ -472,7 +472,7 @@ mod tests {
         let (big, notes, out) = (dir.join("big.png"), dir.join("notes.txt"), dir.join("wallpaper.jpg"));
         RgbaImage::from_pixel(3000, 30, Px([200, 40, 40, 255])).save(&big).unwrap();
         std::fs::write(&notes, "just some text").unwrap();
-        assert_eq!(keep_picture(&notes, &out).unwrap_err(), "That file isn't a picture.");
+        assert_eq!(keep_picture(&notes, &out).unwrap_err(), "That file isn't a picture. Choose a JPEG or PNG.");
         let fake = dir.join("fake.png");
         std::fs::write(&fake, "just some text").unwrap();
         assert_eq!(keep_picture(&fake, &out).unwrap_err(), "zWork couldn't open that picture. Try a JPEG or PNG.");
