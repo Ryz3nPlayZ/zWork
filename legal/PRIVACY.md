@@ -1,65 +1,104 @@
 # zWork Privacy Policy
 
-**Last updated: August 10, 2026**
+**Last updated: December 24, 2026**
 
-This Privacy Policy describes how zWork ("we", "us", or "the App") collects, uses, and protects your information when you use the zWork desktop application (the "App"). We are committed to minimizing data collection and maximizing your control.
+This policy covers the zWork desktop app, the zWork web app (app.tryzwork.app) and zWork accounts. It says what information leaves your computer, who gets it, how long it is kept and how to have it deleted. "We" and "us" mean zWork.
 
-## 1. What we collect
+## The short version
 
-### 1.1 Information you provide
-- **Account information:** When you sign in to zWork Cloud, we store your email address, display name, and subscription tier. This is transmitted over HTTPS and authenticated via a session token.
-- **Bring-your-own-key (BYOK) credentials:** When you add your own API keys (OpenAI, Anthropic, DeepSeek, etc.), zWork stores them to make API requests on your behalf. They are stored in a local file (`secrets.json` in the app's data directory) restricted to your user account (mode 0600). They are never transmitted to zWork's servers — they are used only for direct, local-to-provider API calls.
-- **Integration tokens:** When you connect third-party services (Gmail, Google Calendar, Notion, Linear, GitHub, etc.) via Composio, the OAuth tokens are managed by Composio and referenced by zWork to execute your instructions.
+- Your files, chat history and API keys are stored on your computer.
+- To answer you, zWork sends your message, and whatever it needs to read for the job, to an AI model.
+- If you use your own AI key, that goes straight to the AI company you picked. We don't receive it.
+- If you use zWork's own AI models, it passes through our server, and we keep a copy of the text.
+- We don't sell your information or show ads.
 
-### 1.2 Information collected automatically
-- **Usage telemetry:** zWork uses PostHog to collect anonymized usage analytics, including: app launches, feature usage events, session heartbeats, and error events. Telemetry is **on by default** but can be disabled at any time in Settings → Privacy & Telemetry Dashboard. A random per-install ID (`telemetry_install_id`) is generated to correlate events across sessions; no cookies are used.
-- **Crash data:** If the App crashes, a structured record (panic message, thread name, stack trace, App version) is written to a local log file (`~/.zwork/logs/crashes.jsonl` on the backend, `host-crashes.jsonl` in the App data directory). This is **local-only** and is never transmitted unless you explicitly share it.
-- **Local logs:** The App writes diagnostic logs to your local filesystem (e.g. `backend.log`, `agent.jsonl`). These contain information about your conversations and tool executions and never leave your device unless you choose to share them for support.
+## What stays on your computer
 
-### 1.3 Information we do NOT collect
-- **Conversation content:** Your chat messages, agent tool calls, and task results are processed locally and are never transmitted to zWork's servers. They are sent only to the LLM provider you configure (OpenAI, Anthropic, etc.) and only for the purpose of generating responses.
-- **File contents:** When zWork reads or writes files on your behalf (via the agent), those file contents stay on your machine.
-- **Browsing history:** The Chrome browser bridge operates locally; zWork does not log or transmit your browsing activity.
+- **Chats, projects, notes and settings** made in the desktop app.
+- **Your files.** zWork reads and changes them on your computer. Parts it needs for a job are sent to the AI model, as described below.
+- **Your own API keys.** They are saved in a file on your computer and sent only to the AI company they belong to.
+- **Meeting recordings and dictation.** Audio is turned into text on your computer. If you ask zWork to work with that text, the text is sent to the AI model.
+- **Log files**, unless you choose to send them to us.
 
-## 2. How we use your information
-- To provide and maintain the App (authentication, subscription management, auto-updates).
-- To understand aggregate usage patterns and improve the product (via anonymized telemetry).
-- To diagnose and fix crashes (when you choose to share local crash logs).
-- To send you service notifications (e.g. security alerts) if necessary.
+## What we receive
 
-## 3. How we share your information
-- **LLM providers:** When you use the App, your conversation turns are sent to the LLM provider whose API key you have configured (or to zWork Cloud's managed router if you are a Cloud subscriber). These providers have their own privacy policies governing how they handle your data.
-- **Composio:** When you use integrations, your requests are routed through Composio's backend to the target service (Gmail, Calendar, etc.). Composio processes these requests on your behalf.
-- **Service providers:** We use PostHog (analytics) and GitHub (release distribution and auto-updates). These providers receive only the telemetry and update-check data described above.
-- **Legal compliance:** We may disclose information if required by law, court order, or to protect our legal rights.
+### Your account
 
-## 4. Data retention and deletion
-- **Telemetry:** PostHog retains event data for up to 12 months, after which it is automatically deleted.
-- **Account data:** Retained for the life of your account. You can request deletion at any time by contacting us.
-- **Local data:** You control all local data (conversations, logs, caches) and can delete it at any time via the "Clear Offline Chat Cache" option in Settings or by deleting the `~/.zwork` directory.
-- **API keys:** Remove them at any time in Settings → Models; they are deleted from the local secrets file.
+If you sign in, we store your email address, name, profile picture if you use Google sign-in, and your plan. If you sign up with a password, we store a scrambled (hashed) version of it, never the password itself. You can use the desktop app without an account if you bring your own AI key.
 
-## 5. Data security
-- BYOK credentials are stored in the macOS Keychain (encrypted at rest, OS-gated) where available; otherwise in a 0600-permission local file.
-- All network traffic to zWork Cloud, LLM providers, and Composio uses HTTPS/TLS.
-- The local sidecar is token-gated and binds to loopback (127.0.0.1) so it is not reachable from other machines.
-- The App is code-signed and notarized (macOS) or Authenticode-signed (Windows) to prevent tampering — verify the signature before trusting any download.
+### Chats that use zWork's own AI models
 
-## 6. Your rights
-- **Access & portability:** You can export your conversation history and local data at any time.
-- **Deletion:** You can delete your account and all associated data by contacting us.
-- **Opt-out:** Disable telemetry at any time in Settings. BYOK keys and integrations can be removed at any time.
-- **California / EU residents:** You have additional rights under CCPA and GDPR respectively. Contact us to exercise them.
+When you pick one of zWork's hosted models, each request passes through our server on its way to the AI model. We save the text of the request and, in some cases, the reply. A request can include your messages, earlier messages in the chat, and text from files, emails or web pages zWork read for the job. Images are removed from the saved copy. We also save the time, the model, the number of tokens used, the app version and your operating system.
 
-## 7. Children's privacy
-The App is not directed to children under 13 (or 16 in the EU). We do not knowingly collect personal information from children. If you believe we have, contact us and we will delete it.
+We use this to run the service, apply plan limits, find and fix problems, and prevent abuse.
 
-## 8. Changes to this policy
-We may update this Privacy Policy from time to time. Material changes will be notified via the App or by email. Continued use after changes constitutes acceptance.
+Chats in the web app are also stored on our server so you can open them again.
 
-## 9. Contact
-For privacy questions or requests, contact: **privacy@tryzwork.app**
+### Group chats with other people
 
----
+Messages are encrypted on your computer before they are sent. Our server stores and passes on the encrypted messages and can't read them. We can see who is in a group chat and when messages are sent. If a crew member in the group uses one of zWork's hosted models, the request it sends to the model is handled as described above.
 
-*This document is provided as a template. Have legal counsel review and adapt it to your specific jurisdiction and business model before relying on it for compliance.*
+### Usage information
+
+By default, zWork sends us information about how the app is used: when it is opened, which screens and buttons are used, the app version and your operating system. This can include the label of an item you click. If you are signed in, it is linked to your account, including your email address and name. Turn it off in Settings → Privacy.
+
+### Error reports
+
+By default, when something breaks, zWork sends us the kind of error, the AI company involved, the app version, your operating system, a random ID for your installation and the error text. Keys, email addresses, folder paths and file names are removed first. Turn it off in Settings → Privacy.
+
+### Logs you choose to send
+
+If you press "Send logs" in Settings, zWork sends us its log files with keys and chat text removed.
+
+### Payments
+
+Stripe handles payments. We store your Stripe customer number and the state of your subscription. We never receive your full card number.
+
+## Who else receives information
+
+- **AI companies.** With your own key, the company you picked receives your requests. With zWork's hosted models, requests go through OpenRouter to the company that runs the model. These companies handle requests under their own policies, and some, including providers of free models, may keep them or use them to improve their models.
+- **Apps you connect.** When you connect an app such as Gmail, Google Calendar or Notion, zWork uses it to do what you ask. Many of these connections run through Composio, which holds the sign-in for them.
+- **PostHog** receives the usage information described above.
+- **Stripe** handles payments.
+- **Google** is involved if you sign in with Google.
+- **GitHub** is contacted by the desktop app to check for and download updates.
+- **Hosting and email companies** run our server and website and deliver account emails for us.
+- **Websites and data services** zWork visits for a job see a normal request from your computer.
+
+We may also share information if the law requires it, or to protect people's safety or our legal rights. We don't sell personal information.
+
+## How long we keep it
+
+- **Account information:** until you ask us to delete your account.
+- **Saved text of requests to zWork's hosted models:** until you ask us to delete it.
+- **Web app chats:** until you delete them or ask us to.
+- **Group chats with other people:** until everyone has left the group.
+- **Logs you send us:** 30 days.
+- **Error reports:** grouped by type and deleted 30 days after that error was last seen.
+- **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached.
+
+## Your choices
+
+- **Use your own AI key**, or a model that runs on your computer, so your chats don't pass through our server.
+- **Turn off** usage information and error reports in Settings → Privacy.
+- **Hide keys and card numbers.** zWork replaces API keys, card numbers and social security numbers it recognizes with stand-ins before a message leaves your computer. This is on by default. It can miss some, so check before sharing anything sensitive.
+- **Delete what's on your computer** by deleting your chats in the app.
+- **See, correct, export or delete** the information we hold about you by emailing [privacy@tryzwork.app](mailto:privacy@tryzwork.app) from the address on your account.
+
+Depending on where you live, for example the EU, the UK or California, the law may give you more rights over your information, including the right to complain to your local data protection authority. Email us to use them.
+
+## Security
+
+Connections to our server, AI companies and connected apps are encrypted. Your own API keys are saved in a file on your computer that is meant for your user account only. No system is perfectly secure, so we can't promise that information will never be accessed without permission.
+
+## Children
+
+zWork is not for children under 13, or under 16 in the EU. We don't knowingly collect their information. If you think a child has given us information, email us and we will delete it.
+
+## Changes to this policy
+
+When we change this policy, we update the date at the top. If a change is important, we will also tell you in the app or by email.
+
+## Contact
+
+Questions or requests: [privacy@tryzwork.app](mailto:privacy@tryzwork.app)
