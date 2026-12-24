@@ -136,14 +136,19 @@ impl Prefs {
     }
 
     /// The two switches in Settings. Only one can be on; off goes back to the
-    /// composer's choice, or to asking when that was the same thing.
+    /// composer's choice, or to asking when that was the same thing. "Run risky
+    /// steps without asking" ends with the app; planning first is saved, so a
+    /// restart never goes back to a looser choice.
     pub fn switch_mode(&mut self, mode: &str, on: bool) {
         if !on {
             let back = if self.security_preset == mode { "ask".to_string() } else { self.security_preset.clone() };
             return self.set_preset(&back);
         }
-        self.plan_mode = mode == "plan";
-        self.auto_approve_destructive = mode == "full";
+        if mode == "plan" {
+            return self.set_preset(mode);
+        }
+        self.plan_mode = false;
+        self.auto_approve_destructive = true;
     }
 
     pub fn load(path: &Path) -> Self {
@@ -259,6 +264,14 @@ mod tests {
         p.set_preset("full");
         p.save(&path);
         assert_eq!(Prefs::load(&path).mode(), "full");
+        // Either switch that asks again also survives.
+        p.switch_mode("plan", true);
+        p.save(&path);
+        assert_eq!(Prefs::load(&path).mode(), "plan");
+        p.set_preset("full");
+        p.switch_mode("full", false);
+        p.save(&path);
+        assert_eq!(Prefs::load(&path).mode(), "ask");
         let _ = std::fs::remove_file(&path);
     }
 

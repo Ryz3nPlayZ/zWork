@@ -439,6 +439,22 @@ async fn run() {
     let addr = format!("{}:{}", host, port);
     info!("rWork Rust Backend -> http://{} (pid={})", addr, std::process::id());
 
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            tracing::error!("failed to bind {addr}: {err}");
+            std::process::exit(1);
+        }
+    };
+    // Before any background work, which writes to the same files.
+    let _folder = match paths::lock_data_folder() {
+        Ok(lock) => lock,
+        Err(err) => {
+            tracing::error!("{err}");
+            std::process::exit(1);
+        }
+    };
+
     // Idle backstop for the cua-driver daemon. The primary lifecycle is the
     // agent calling desktop_start/end_session explicitly; this safety net tears
     // the daemon down only if a desktop session is left idle past
@@ -485,13 +501,6 @@ async fn run() {
     // drive them to settlement (recovery output persists to chatstore).
     tokio::spawn(agent::harness_turn::resume_interrupted_runs());
 
-    let listener = match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            tracing::error!("failed to bind {addr}: {err}");
-            std::process::exit(1);
-        }
-    };
     if let Err(err) = axum::serve(listener, app).await {
         tracing::error!("server exited with error: {err}");
         std::process::exit(1);

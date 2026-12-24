@@ -20,6 +20,7 @@ mod prefs;
 mod runtime;
 mod schedule;
 mod shortcuts;
+mod single;
 mod stream_run;
 mod slash;
 mod theme;
@@ -58,6 +59,12 @@ fn load_fonts(cx: &mut App) {
 
 fn main() {
     crash::install();
+    std::sync::LazyLock::force(&backend::STARTED);
+    let single = match single::claim(&backend::BackendPaths::resolve().data_dir, single::WAIT) {
+        Ok(single) => single,
+        Err(single::Open::Shown) => return,
+        Err(single::Open::Stuck) => return single::say_stuck(),
+    };
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -85,9 +92,23 @@ fn main() {
             // Without a window there is nothing to close, so the app would sit
             // in the background unseen. Say why and stop.
             cx.spawn(async move |cx| {
-                if let Err(e) = window.await {
-                    eprintln!("zWork could not open its window: {e:#}");
-                    cx.update(|cx| cx.quit());
+                let (window, _) = match window.await {
+                    Ok(window) => window,
+                    Err(e) => {
+                        eprintln!("zWork could not open its window: {e:#}");
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+                };
+                // Opened again: bring this window forward.
+                while let Ok(call) = single.calls.recv().await {
+                    let front = window.update(cx, |_, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                    });
+                    if front.is_ok() {
+                        single::shown(call);
+                    }
                 }
             })
             .detach();

@@ -1245,6 +1245,7 @@ impl Root {
         // shows the artifact is visible. Synthetic keys from job updates
         // aren't real chats, so they stay in place.
         if self.view != crate::app::View::Chat && self.chats.contains_key(chat_key) {
+            self.stop_party_stream_on_exit(crate::app::View::Chat, cx);
             self.view = crate::app::View::Chat;
             self.active_chat_id = Some(chat_key.to_string());
             self.mote_profile_open = false;
