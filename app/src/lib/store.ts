@@ -433,6 +433,18 @@ export function appendTextPart(parts: MessagePart[], text: string): MessagePart[
   return [...parts, { kind: "text", text }];
 }
 
+/** Takes a broken-off answer back out, for the new one that replaces it. */
+export function dropHalfAnswer(parts: MessagePart[], half: string): MessagePart[] {
+  const last = parts[parts.length - 1];
+  if (!half || last?.kind !== "text") return parts;
+  if (last.text.endsWith(half)) {
+    const text = last.text.slice(0, -half.length);
+    return text ? [...parts.slice(0, -1), { kind: "text", text }] : parts.slice(0, -1);
+  }
+  // Thinking came in between: this part holds only the end of it.
+  return half.endsWith(last.text) ? parts.slice(0, -1) : parts;
+}
+
 export function appendThinkingPart(parts: MessagePart[], text: string): MessagePart[] {
   if (!text) return parts;
   const last = parts[parts.length - 1];
@@ -2777,7 +2789,9 @@ export const useApp = create<AppState>((set, get) => ({
     // re-arm this timer on every received event. It only fires if the stream
     // goes truly silent (dead connection / stuck spinner) for this long.
     // Cleared in the finally block below.
-    const SILENCE_MS = 5 * 60 * 1000;
+    // Longer than the engine waits for a silent AI service (Patience in
+    // transport.rs, at most 20 minutes): it asks again by itself first.
+    const SILENCE_MS = 21 * 60 * 1000;
     let safetyTimer: ReturnType<typeof setTimeout> | undefined;
     const armWatchdog = () => {
       clearTimeout(safetyTimer);
@@ -2891,6 +2905,13 @@ export const useApp = create<AppState>((set, get) => ({
                   [localId]: { ...c, status: evt.text, working: true },
                 },
               };
+            });
+          } else if (evt.type === "retry") {
+            set((s) => {
+              const c = s.chats[localId];
+              if (!c) return s;
+              const messages = c.messages.map((m) => (m.id === activeAsstId ? withParts(m, dropHalfAnswer(m.parts, evt.text)) : m));
+              return { chats: { ...s.chats, [localId]: { ...c, messages } } };
             });
           } else if (evt.type === "delta") {
             set((s) => {

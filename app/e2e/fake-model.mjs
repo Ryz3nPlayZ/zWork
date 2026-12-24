@@ -25,6 +25,8 @@
 //                and two choices; [e2e:ui-slow] streams it slowly
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
+//   [e2e:stall]  the first time: half an answer, then silence with the line still
+//                open; asked again, it answers in full
 //   [e2e:pause]  waits 2.5 s before its first word, then a one-line answer
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
@@ -386,6 +388,9 @@ function plan(req) {
   if (text.includes("[e2e:visuals-slow]")) return { text: VISUALS, everyMs: 25 };
   if (text.includes("[e2e:visuals]")) return { text: VISUALS };
   if (text.includes("[e2e:slow]")) return { text: SLOW, everyMs: 200 };
+  // Asked again, the newest message is the engine's "carry on", so look at all of them. Naming the chat (no tools) never stalls.
+  if (messages.some((m) => JSON.stringify(m.content ?? "").includes("[e2e:stall]")))
+    return !req.tools?.length || stalled++ ? { text: "All of it this time." } : { text: "Only half of", stall: true };
   if (text.includes("[e2e:pause]")) return { text: "Thought it over: yes.", firstMs: 2500 };
   return { text: REPLIES.hello };
 }
@@ -394,6 +399,8 @@ function chunk(delta, finish = null) {
   return { id: "e2e", object: "chat.completion.chunk", created: 0, model: "e2e-model",
     choices: [{ index: 0, delta, finish_reason: finish }] };
 }
+
+let stalled = 0;
 
 async function stream(res, p) {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "close" });
@@ -410,6 +417,7 @@ async function stream(res, p) {
     }
     send(chunk({ content: words.slice(i, i + step).join("") }));
   }
+  if (p.stall) return; // the line stays open
   if (p.tool) {
     const args = JSON.stringify(p.tool.args);
     send(chunk({ tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: "function",

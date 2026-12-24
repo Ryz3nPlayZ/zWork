@@ -12,7 +12,6 @@ use crate::http_body::CappedBody;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
@@ -24,6 +23,7 @@ use crate::harness::transcript::{
     resolve_transcript_tools,
 };
 use crate::harness::transform_messages::transform_messages;
+use super::transport::{send, Patience, TextStream};
 use crate::harness::types::{
     AssistantContent, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, CacheControlFormat,
     MaxTokensField, Model, StopReason, StreamOptions, TextContent, ThinkingContent, ThinkingFormat, ThinkingLevel,
@@ -1249,6 +1249,7 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
             .map_err(|e| ProviderError::new(None, format!("http client: {e}")))?;
 
         let signal = options.signal.clone();
+        let patience = Patience::for_endpoint(&endpoint);
         let response = retry_provider_request(
             || {
                 let client = client.clone();
@@ -1261,15 +1262,7 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
                     for (k, v) in &headers {
                         req = req.header(k.as_str(), v.as_str());
                     }
-                    let send = req.json(&body).send();
-                    let resp = match signal {
-                        Some(sig) => tokio::select! {
-                            r = send => r,
-                            _ = sig.cancelled() => return Err(ProviderError::new(None, "Request aborted")),
-                        },
-                        None => send.await,
-                    }
-                    .map_err(|e| ProviderError::new(None, format!("request failed: {e}")))?;
+                    let resp = send(req.json(&body), patience, signal).await?;
                     let status = resp.status();
                     if !status.is_success() {
                         let hdrs: Vec<(String, String)> = resp
@@ -1303,22 +1296,10 @@ async fn run_stream(model: Model, context: TranscriptContext, options: StreamOpt
         .await;
 
         let mut decoder = SseDecoder::new();
-        let mut bytes = response.bytes_stream();
-        loop {
-            let next = match &options.signal {
-                Some(sig) => tokio::select! {
-                    n = bytes.next() => n,
-                    _ = sig.cancelled() => return Err(ProviderError::new(None, "Request was aborted")),
-                },
-                None => bytes.next().await,
-            };
-            let chunk = match next {
-                Some(Ok(c)) => c,
-                Some(Err(e)) => return Err(ProviderError::new(None, format!("stream read error: {e}"))),
-                None => break,
-            };
-            let text = String::from_utf8_lossy(&chunk);
+        let mut stream = TextStream::new(response, patience, options.signal.clone());
+        while let Some(text) = stream.next().await? {
             for frame in decoder.push(&text) {
+                stream.progress();
                 match serde_json::from_str::<Value>(&frame) {
                     Ok(v) => {
                         if let Some(msg) = stream_error_message(&v) {

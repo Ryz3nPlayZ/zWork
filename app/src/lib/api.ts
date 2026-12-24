@@ -2136,6 +2136,8 @@ export type StreamEvent =
   | { type: "chat"; id: string; title: string }
   | { type: "status"; text: string }
   | { type: "delta"; text: string }
+  /** The AI service broke off and is asked again: `text`, the half answer, goes away. */
+  | { type: "retry"; text: string }
   | { type: "thinking_delta"; text: string }
   | { type: "thinking_end" }
   | { type: "meta"; provider: string; resolved_model: string; upstream_provider?: string }
