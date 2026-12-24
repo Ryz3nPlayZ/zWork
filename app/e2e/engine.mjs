@@ -70,6 +70,8 @@ const backend = spawn(bin, [], {
   stdio: ["ignore", "inherit", "inherit"],
   env: {
     ...process.env,
+    // An AI service that goes quiet is given up on after seconds, not minutes (debug builds only).
+    ZWORK_TEST_STALL_MINUTE_MS: "300",
     ZWORK_HOME: home,
     ZWORK_PORT: String(port),
     ZWORK_HOST: "127.0.0.1",

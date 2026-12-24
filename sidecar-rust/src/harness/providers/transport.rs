@@ -9,7 +9,7 @@
 use crate::http_body::CappedBody;
 use std::collections::{BTreeMap, VecDeque};
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
@@ -49,13 +49,119 @@ pub fn merge_headers(base: BTreeMap<String, String>, model: &Model, options: &St
     h
 }
 
+/// How long an AI service may stay quiet before the reply counts as broken.
+/// The error reads as a timeout, so the usual retry picks the reply up again.
+#[derive(Clone, Copy)]
+pub struct Patience {
+    /// From sending the request to the first word of the answer.
+    pub first: Duration,
+    /// Between two pieces of the answer. Some services send a long tool call in
+    /// one piece, so this is minutes, not seconds.
+    pub quiet: Duration,
+    /// The same, for a service that only sends "still here" signals.
+    pub only_pings: Duration,
+}
+
+impl Patience {
+    /// Models on this computer may load and read a long chat before they answer.
+    pub fn for_endpoint(endpoint: &str) -> Self {
+        let host = reqwest::Url::parse(endpoint).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0");
+        // Test builds can make a "minute" shorter to see a stall end.
+        let minute = std::env::var("ZWORK_TEST_STALL_MINUTE_MS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse().ok());
+        let minute = Duration::from_millis(minute.unwrap_or(60_000));
+        let m = |mins: u32| minute * mins;
+        if local {
+            Self { first: m(20), quiet: m(10), only_pings: m(20) }
+        } else {
+            Self { first: m(5), quiet: m(3), only_pings: m(10) }
+        }
+    }
+}
+
+fn went_quiet() -> ProviderError {
+    ProviderError::new(None, "stream read error: timed out, the AI service went quiet")
+}
+
+/// Send the request, but give up when no answer starts.
+pub async fn send(req: reqwest::RequestBuilder, patience: Patience, signal: Option<AbortSignal>) -> Result<reqwest::Response, ProviderError> {
+    let send = tokio::time::timeout(patience.first, req.send());
+    let sent = match signal {
+        Some(sig) => tokio::select! {
+            r = send => r,
+            _ = sig.cancelled() => return Err(ProviderError::new(None, "Request aborted")),
+        },
+        None => send.await,
+    };
+    sent.map_err(|_| went_quiet())?.map_err(|e| ProviderError::new(None, format!("request failed: {e}")))
+}
+
+/// The text of a response as it arrives. Fails when the service goes quiet, and
+/// keeps a letter whole when it is split over two pieces.
+pub struct TextStream {
+    bytes: ByteStream,
+    signal: Option<AbortSignal>,
+    patience: Patience,
+    started: bool,
+    last_progress: Instant,
+    split: Vec<u8>,
+}
+
+impl TextStream {
+    pub fn new(response: reqwest::Response, patience: Patience, signal: Option<AbortSignal>) -> Self {
+        Self { bytes: Box::pin(response.bytes_stream()), signal, patience, started: false, last_progress: Instant::now(), split: Vec::new() }
+    }
+
+    /// A real piece of the answer arrived, not a ping.
+    pub fn progress(&mut self) {
+        self.started = true;
+        self.last_progress = Instant::now();
+    }
+
+    /// `Ok(None)` at the end of the stream.
+    pub async fn next(&mut self) -> Result<Option<String>, ProviderError> {
+        let left = self.patience.only_pings.saturating_sub(self.last_progress.elapsed());
+        let wait = left.min(if self.started { self.patience.quiet } else { self.patience.first });
+        let next = tokio::time::timeout(wait, self.bytes.next());
+        let next = match &self.signal {
+            Some(sig) => tokio::select! {
+                n = next => n,
+                _ = sig.cancelled() => return Err(ProviderError::new(None, "Request was aborted")),
+            },
+            None => next.await,
+        };
+        match next.map_err(|_| went_quiet())? {
+            Some(Ok(chunk)) => {
+                self.split.extend_from_slice(&chunk);
+                Ok(Some(take_text(&mut self.split)))
+            }
+            Some(Err(e)) => Err(ProviderError::new(None, format!("stream read error: {e}"))),
+            None if self.split.is_empty() => Ok(None),
+            None => Ok(Some(String::from_utf8_lossy(&std::mem::take(&mut self.split)).into_owned())),
+        }
+    }
+}
+
+/// Takes the text out of `bytes`, but leaves a letter that isn't complete yet.
+fn take_text(bytes: &mut Vec<u8>) -> String {
+    let keep = match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() => bytes.len() - e.valid_up_to(),
+        // Damaged text earlier on: only the last letter can still be incomplete.
+        Err(_) => (1..=3.min(bytes.len()))
+            .find(|n| matches!(std::str::from_utf8(&bytes[bytes.len() - n..]), Err(e) if e.valid_up_to() == 0 && e.error_len().is_none()))
+            .unwrap_or(0),
+        Ok(_) => 0,
+    };
+    let rest = bytes.split_off(bytes.len() - keep);
+    String::from_utf8_lossy(&std::mem::replace(bytes, rest)).into_owned()
+}
+
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<bytes::Bytes>> + Send>>;
 
 /// A live SSE response: yields complete `data:` payloads in order.
 pub struct SseStream {
     decoder: SseDecoder,
-    bytes: ByteStream,
-    signal: Option<AbortSignal>,
+    text: TextStream,
     ready: VecDeque<String>,
     eof: bool,
 }
@@ -70,16 +176,13 @@ impl SseStream {
             if self.eof {
                 return Ok(None);
             }
-            let next = match &self.signal {
-                Some(sig) => tokio::select! {
-                    n = self.bytes.next() => n,
-                    _ = sig.cancelled() => return Err(ProviderError::new(None, "Request was aborted")),
-                },
-                None => self.bytes.next().await,
-            };
-            match next {
-                Some(Ok(chunk)) => self.ready.extend(self.decoder.push(&String::from_utf8_lossy(&chunk))),
-                Some(Err(e)) => return Err(ProviderError::new(None, format!("stream read error: {e}"))),
+            match self.text.next().await? {
+                Some(text) => {
+                    self.ready.extend(self.decoder.push(&text));
+                    if !self.ready.is_empty() {
+                        self.text.progress();
+                    }
+                }
                 None => {
                     self.eof = true;
                     self.ready.extend(self.decoder.finish());
@@ -114,6 +217,7 @@ pub async fn open_sse(
         .build()
         .map_err(|e| ProviderError::new(None, format!("http client: {e}")))?;
     let signal = options.signal.clone();
+    let patience = Patience::for_endpoint(endpoint);
     let response = retry_provider_request(
         || {
             let client = client.clone();
@@ -123,15 +227,7 @@ pub async fn open_sse(
                 for (k, v) in headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
-                let send = req.json(body).send();
-                let resp = match signal {
-                    Some(sig) => tokio::select! {
-                        r = send => r,
-                        _ = sig.cancelled() => return Err(ProviderError::new(None, "Request aborted")),
-                    },
-                    None => send.await,
-                }
-                .map_err(|e| ProviderError::new(None, format!("request failed: {e}")))?;
+                let resp = send(req.json(body), patience, signal).await?;
                 let status = resp.status();
                 if !status.is_success() {
                     let hdrs = resp
@@ -157,8 +253,7 @@ pub async fn open_sse(
     .await?;
     Ok(SseStream {
         decoder: SseDecoder::new(),
-        bytes: Box::pin(response.bytes_stream()),
-        signal: options.signal.clone(),
+        text: TextStream::new(response, patience, options.signal.clone()),
         ready: VecDeque::new(),
         eof: false,
     })
@@ -213,4 +308,84 @@ pub fn short_hash(s: &str) -> String {
 pub fn sanitize_surrogates(s: &str) -> String {
     // Rust strings cannot hold lone surrogates; kept for parity with pi's call sites.
     s.to_string()
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const SHORT: Patience = Patience { first: Duration::from_millis(300), quiet: Duration::from_millis(300), only_pings: Duration::from_millis(700) };
+
+    /// A service that sends `pieces`, then stays connected; `ping` repeats every 50 ms.
+    async fn service(headers: bool, pieces: Vec<&'static [u8]>, ping: Option<&'static [u8]>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0u8; 4096]).await;
+            if headers {
+                sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n").await.unwrap();
+            }
+            for piece in pieces {
+                sock.write_all(piece).await.unwrap();
+                sock.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if let Some(ping) = ping {
+                    if sock.write_all(ping).await.is_err() { return; }
+                }
+            }
+        });
+        url
+    }
+
+    async fn read(url: &str) -> (Vec<String>, ProviderError) {
+        let response = match send(reqwest::Client::new().post(url), SHORT, None).await {
+            Ok(r) => r,
+            Err(e) => return (Vec::new(), e),
+        };
+        let mut sse = SseStream { decoder: SseDecoder::new(), text: TextStream::new(response, SHORT, None), ready: VecDeque::new(), eof: false };
+        let mut got = Vec::new();
+        let end = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match sse.next().await {
+                    Ok(Some(frame)) => got.push(frame),
+                    Ok(None) => panic!("the service never closes"),
+                    Err(e) => return e,
+                }
+            }
+        })
+        .await
+        .expect("a silent service must not keep the reply waiting");
+        (got, end)
+    }
+
+    #[tokio::test]
+    async fn a_service_that_goes_quiet_is_retried_not_waited_for() {
+        for (headers, pieces, ping, want) in [
+            (false, vec![], None, 0),
+            (true, vec![], None, 0),
+            (true, vec![&b"data: one\n\n"[..]], None, 1),
+            (true, vec![&b"data: one\n\n"[..]], Some(&b": still here\n\n"[..]), 1),
+        ] {
+            let (got, end) = read(&service(headers, pieces, ping).await).await;
+            assert_eq!(got.len(), want);
+            assert!(crate::harness::retry::is_transient_provider_text(&end.format()), "{}", end.format());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_letter_split_over_two_pieces_stays_whole() {
+        let (got, _) = read(&service(true, vec![b"data: caf\xc3", b"\xa9 \xe6\x97", b"\xa5\n\n"], None).await).await;
+        assert_eq!(got, ["caf\u{e9} \u{65e5}"]);
+    }
+
+    #[test]
+    fn models_on_this_computer_get_more_time() {
+        let local = Patience::for_endpoint("http://localhost:11434/v1/chat/completions");
+        assert!(local.first > Patience::for_endpoint("https://api.example.com/v1").first);
+    }
 }
