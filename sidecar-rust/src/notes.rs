@@ -63,16 +63,7 @@ pub struct NoteSummary {
 
 impl Note {
     pub(crate) fn summary(&self) -> NoteSummary {
-        let excerpt: String = self
-            .body
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(160)
-            .collect();
+        let excerpt = excerpt(&self.body);
         NoteSummary {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -82,6 +73,31 @@ impl Note {
             meeting: self.meeting.clone(),
         }
     }
+}
+
+/// The list's one-line preview: plain text, list items and lines joined with " · ".
+/// Headings and a meeting note's "**Date:**" line are left out (the row already shows the date).
+fn excerpt(body: &str) -> String {
+    body.lines()
+        .map(str::trim)
+        // Headings, the Date line, rules ("---", "* * *") and code fences say nothing in a preview.
+        .filter(|l| !l.starts_with('#') && !l.starts_with("**Date:**") && !l.starts_with("```") && !l.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')))
+        .map(|l| {
+            // Quote and list marks, then a checkbox, then "1. ".
+            let l = if l.starts_with("**") { l } else { l.trim_start_matches(['>', '-', '*', '+', ' ']) };
+            let l = ["[ ]", "[x]", "[X]"].iter().find_map(|b| l.strip_prefix(b)).map_or(l, str::trim_start);
+            match l.split_once(". ") {
+                Some((n, rest)) if !n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()) => rest,
+                _ => l,
+            }
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .replace("**", "") // bold marks: the list shows plain text
+        .chars()
+        .take(160)
+        .collect()
 }
 
 fn write_lock() -> MutexGuard<'static, ()> {
@@ -458,6 +474,16 @@ pub async fn delete_handler(Path(id): Path<String>) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_are_plain_lines_joined_with_dots() {
+        assert_eq!(excerpt("# Packing\n- Badges\n- **Adapters**\n"), "Badges · Adapters");
+        assert_eq!(excerpt("**Date:** Wednesday, December 23 · 2 minutes\n\nWe agreed on Friday."), "We agreed on Friday.");
+        assert_eq!(excerpt("1. Book the room\n2. Send invites\n- [ ] Pay\n10.5 is a number"), "Book the room · Send invites · Pay · 10.5 is a number");
+        assert_eq!(excerpt(&"é".repeat(500)).chars().count(), 160);
+        assert_eq!(excerpt("**Date:** x\n"), "");
+        assert_eq!(excerpt("> Quote\n+ plus\n* [X] done\n- [ ]\n-\n---\n* * *\n```rust\nlet a = 1;\n```"), "Quote · plus · done · let a = 1;");
+    }
 
     #[test]
     fn notes_round_trip_search_and_meetings() {

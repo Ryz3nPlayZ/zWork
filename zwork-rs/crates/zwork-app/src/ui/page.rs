@@ -29,7 +29,7 @@ pub(super) const SIDE_PAD: f32 = 24.;
 const NARROW: f32 = 640.;
 const MENU_W: f32 = 208.;
 const MENU_ROW: f32 = 32.;
-const SCRIM: f32 = 0.42;
+pub(crate) const SCRIM: f32 = 0.42;
 
 pub(crate) type Act = Rc<dyn Fn(&mut Root, &mut Window, &mut Context<Root>)>;
 
@@ -98,6 +98,8 @@ pub(crate) enum Kind {
     Quiet,
     /// Only for the last step in [`confirm`].
     Danger,
+    /// A destructive entry point that asks first (Delete project…): quiet, in the error colour.
+    QuietDanger,
 }
 
 pub(crate) struct Btn {
@@ -147,6 +149,7 @@ impl Btn {
             Kind::Primary => (p.ink, p.ink_soft, p.paper, p.ink),
             Kind::Secondary => (p.paper, p.paper.blend(p.overlay_hover), p.ink, p.line_strong),
             Kind::Quiet => (clear, p.overlay_hover, p.ink_soft, clear),
+            Kind::QuietDanger => (clear, p.overlay_hover, p.error_text(), clear),
             Kind::Danger => (p.error_text(), motion::mix_rgb(p.error_text(), p.ink, 0.15), p.paper, p.error_text()),
         };
         let look = |d: Stateful<Div>| {
@@ -511,12 +514,12 @@ pub(crate) fn open_line(
     done(el)
 }
 
-/// "09:10" today, else "Dec 20".
+/// "9:10 AM" today, else "Dec 20".
 pub(crate) fn time_or_day(ms: i64) -> String {
     let now = chrono::Local::now().date_naive();
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|d| d.with_timezone(&chrono::Local))
-        .map(|d| d.format(if d.date_naive() == now { "%H:%M" } else { "%b %-d" }).to_string())
+        .map(|d| d.format(if d.date_naive() == now { "%-I:%M %p" } else { "%b %-d" }).to_string())
         .unwrap_or_default()
 }
 
@@ -645,6 +648,8 @@ pub(crate) fn ask_box(
     send: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> AnyElement {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    // Like the chat's box: the send button only looks ready when there's something to send.
+    let filled = !state.read(cx).value().trim().is_empty();
     let feel = Feel::new(motion::key("page.send", id), window, cx);
     let fx = feel.sample(window, cx);
     let go = feel_on(clickable(format!("{id}_send"), "Send", p, cx, send), &feel)
@@ -654,9 +659,9 @@ pub(crate) fn ask_box(
         .justify_center()
         .size(px(34.))
         .rounded(px(8.))
-        .bg(fx.mix(p.ink, p.ink_soft))
-        .opacity(fx.press_opacity())
-        .child(widgets::icon(IconName::ArrowUp, p.paper, 16.));
+        .when(filled, |d| d.bg(fx.mix(p.ink, p.ink_soft)).opacity(fx.press_opacity()))
+        .when(!filled, |d| d.bg(p.ink.opacity(0.07)).cursor_default())
+        .child(widgets::icon(IconName::ArrowUp, if filled { p.paper } else { p.ink_faint }, 16.));
     // It has the focus when Home opens, so it says so quietly.
     field_box(false, p)
         .when(focused, |d| d.border_color(p.ink))
@@ -970,7 +975,7 @@ impl Root {
             .rounded(px(12.))
             .border_1()
             .border_color(p.line)
-            .bg(p.paper)
+            .bg(p.paper_raised) // as the sidebar's chat menu: stands off the page
             .shadow_lg()
             .occlude()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -1077,6 +1082,8 @@ impl Root {
         let (trap, first) = dialog_focus(d.id, self.focus_handle.clone(), window, cx);
         let max_h = window.viewport_size().height.as_f32() - 58.;
         let buttons = footer(first, window, cx);
+        let scroll = window.use_keyed_state(SharedString::from(format!("{}_body_scroll", d.id)), cx, |_, _| ScrollHandle::new()).read(cx).clone();
+        let overflows = scroll.max_offset().y > px(0.5);
         let card = div()
             .id(d.id)
             .role(Role::Dialog)
@@ -1102,8 +1109,39 @@ impl Root {
                     .text_color(p.ink)
                     .child(d.title.clone()),
             )
-            .child(div().id(SharedString::from(format!("{}_body", d.id))).min_h(px(0.)).px(px(20.)).pt(px(8.)).overflow_y_scroll().child(body))
-            .child(div().flex().flex_none().justify_end().gap(px(8.)).px(px(20.)).pt(px(16.)).pb(px(20.)).children(buttons))
+            .child({
+                // A scrollbar, so a list that runs under the buttons reads as more, not as cut off.
+                let area = div()
+                    .id(SharedString::from(format!("{}_body", d.id)))
+                    .size_full()
+                    .px(px(20.))
+                    .pt(px(8.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .child(body);
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h(px(0.))
+                    .child(Scrollbar::bind_scroll_parent(area, Rc::new(scroll.clone()), ScrollbarAxis::Vertical))
+                    .child(Scrollbar::vertical(&scroll))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .gap(px(8.))
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .pb(px(20.))
+                    // A line over the buttons when the body scrolls under them, as the forms have
+                    // (always 1px, so showing it can't change whether the body overflows).
+                    .border_t_1()
+                    .border_color(if !overflows { gpui::transparent_black().into() } else if p.is_dark { p.line } else { p.line_soft })
+                    .children(buttons),
+            )
             .focus_trap(d.id, &trap)
             .with_animation(SharedString::from(format!("{}_in", d.id)), Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |el, t| {
                 el.opacity(t)
@@ -1145,8 +1183,15 @@ impl Root {
     /// Asks before something that can't be taken back.
     pub(crate) fn ask(&mut self, spec: Confirm, cx: &mut Context<Self>) {
         just_asked();
+        self.confirm_notice = false;
         self.confirm = Some(spec);
         cx.notify();
+    }
+
+    /// Like [`Self::ask`] for a notice to accept, not something to destroy: the yes isn't red.
+    pub(crate) fn ask_notice(&mut self, spec: Confirm, cx: &mut Context<Self>) {
+        self.ask(spec, cx);
+        self.confirm_notice = true;
     }
 
     pub(super) fn render_confirm(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1167,7 +1212,7 @@ impl Root {
             let run = c.action.clone();
             vec![
                 button("confirm_keep", c.keep.clone(), Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx)),
-                button("confirm_yes", c.confirm.clone(), Kind::Danger).on(&p, window, cx, move |this, window, cx| {
+                button("confirm_yes", c.confirm.clone(), if self.confirm_notice { Kind::Primary } else { Kind::Danger }).on(&p, window, cx, move |this, window, cx| {
                     if too_soon() {
                         return;
                     }

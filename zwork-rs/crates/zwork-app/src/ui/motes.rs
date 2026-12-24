@@ -101,88 +101,56 @@ fn ease_in_out_cubic(p: f32) -> f32 {
     }
 }
 
-/// Piecewise keyframe curve over one normalized cycle: every move eases in and
-/// out, and equal neighbouring values hold still (zero velocity at each boundary).
-fn keyframed(t: f32, keys: &[(f32, f32)]) -> f32 {
-    let t = t.rem_euclid(1.0);
-    for w in keys.windows(2) {
-        let (t0, v0) = w[0];
-        let (t1, v1) = w[1];
-        if t <= t1 {
-            let span = t1 - t0;
-            if span <= f32::EPSILON {
-                return v1;
-            }
-            let p = ((t - t0) / span).clamp(0.0, 1.0);
-            return v0 + (v1 - v0) * ease_in_out_cubic(p);
-        }
-    }
-    keys.last().map(|k| k.1).unwrap_or(0.0)
+/// Faces move on the app's 500 ms clock: a glance step every 3 ticks (1.5 s)
+/// and a blink every 9 (4.5 s). Each move is a short one-shot animation, so
+/// between moves nothing asks for frames and the window sits still.
+const GLANCE_EVERY_TICKS: u64 = 3;
+const BLINK_EVERY_TICKS: u64 = 9;
+const _: () = assert!(BLINK_EVERY_TICKS % GLANCE_EVERY_TICKS == 0, "a blink lands on a glance step");
+static FACE_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Called on each app tick while the Motes page shows; true when faces move now.
+pub(crate) fn face_tick() -> bool {
+    FACE_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % GLANCE_EVERY_TICKS == GLANCE_EVERY_TICKS - 1
 }
 
-/// Curious: rest, glance left and hold, back to centre, glance right and hold.
-const GLANCE_X: &[(f32, f32)] = &[
-    (0.00, 0.0),
-    (0.18, 0.0),
-    (0.25, -1.0),
-    (0.43, -1.0),
-    (0.52, 0.0),
-    (0.62, 0.0),
-    (0.69, 1.0),
-    (0.87, 1.0),
-    (0.97, 0.0),
-    (1.00, 0.0),
-];
-const GLANCE_Y: &[(f32, f32)] = &[
-    (0.00, 0.0),
-    (0.18, 0.0),
-    (0.25, -0.5),
-    (0.43, -0.5),
-    (0.52, 0.0),
-    (0.62, 0.0),
-    (0.69, -0.5),
-    (0.87, -0.5),
-    (0.97, 0.0),
-    (1.00, 0.0),
-];
+fn blink_seq() -> u64 {
+    FACE_TICKS.load(std::sync::atomic::Ordering::Relaxed) / BLINK_EVERY_TICKS
+}
 
-/// Thinking: slower glances up-left, rest, then up-right, then back to rest.
-const THINK_X: &[(f32, f32)] = &[
-    (0.00, 0.25),
-    (0.14, 0.25),
-    (0.24, -0.8),
-    (0.42, -0.8),
-    (0.52, 0.1),
-    (0.64, 0.1),
-    (0.74, 0.9),
-    (0.90, 0.9),
-    (0.98, 0.25),
-    (1.00, 0.25),
-];
-const THINK_Y: &[(f32, f32)] = &[
-    (0.00, -0.3),
-    (0.14, -0.3),
-    (0.24, -1.0),
-    (0.42, -1.0),
-    (0.52, -0.3),
-    (0.64, -0.3),
-    (0.74, -1.0),
-    (0.90, -1.0),
-    (0.98, -0.3),
-    (1.00, -0.3),
-];
+fn glance_seq() -> u64 {
+    FACE_TICKS.load(std::sync::atomic::Ordering::Relaxed) / GLANCE_EVERY_TICKS
+}
 
-/// Eye height during a blink cycle (`t` in 0..1 over one cycle). The lid closes
-/// and reopens along a raised cosine so the blink eases in and out softly.
-fn blink_height(t: f32, base_h: f32) -> f32 {
-    let start = 0.84;
-    let span = 0.08;
-    if t < start || t >= start + span {
-        base_h
-    } else {
-        let p = (t - start) / span;
-        base_h * (1.0 - 0.9 * smooth_pulse(p.clamp(0.0, 1.0)))
-    }
+/// Curious: rest, glance left, rest, glance right (x, y in units of the face's reach).
+const GLANCE_POSES: [(f32, f32); 4] = [(0.0, 0.0), (-1.0, -0.5), (0.0, 0.0), (1.0, -0.5)];
+/// Thinking: up-left, rest, up-right, rest, looking higher than Curious.
+const THINK_POSES: [(f32, f32); 4] = [(0.25, -0.3), (-0.8, -1.0), (0.1, -0.3), (0.9, -1.0)];
+
+/// One glance step: eases from the last pose to this one (the eyes hold between
+/// steps), with a blink on every third step.
+fn glance_step(base: Div, id: &str, poses: [(f32, f32); 4], amp: (f32, f32), eye_h: f32) -> AnyElement {
+    let g = glance_seq();
+    let (from, to) = (poses[((g + 3) % 4) as usize], poses[(g % 4) as usize]);
+    let blink = g % (BLINK_EVERY_TICKS / GLANCE_EVERY_TICKS) == 0;
+    base.with_animation(
+        SharedString::from(format!("{id}_{g}")),
+        Animation::new(Duration::from_millis(420)).with_easing(|t| t),
+        move |d: Div, t| {
+            let e = ease_in_out_cubic(t);
+            let h = if blink { lid(t, eye_h) } else { eye_h };
+            d.relative()
+                .left(px((from.0 + (to.0 - from.0) * e) * amp.0))
+                .top(px((from.1 + (to.1 - from.1) * e) * amp.1))
+                .h(px(h.max(1.5)))
+        },
+    )
+    .into_any_element()
+}
+
+/// Eye height at point `p` (0..1) of one blink: closes 90% along a raised cosine.
+fn lid(p: f32, h: f32) -> f32 {
+    h * (1.0 - 0.9 * smooth_pulse(p.clamp(0.0, 1.0)))
 }
 
 fn build_face(
@@ -235,51 +203,14 @@ fn build_face(
                     },
                 )
                 .into_any_element(),
-            MoteMood::Curious => {
-                let amp_x = (size * 0.060).max(1.5);
-                let amp_y = (size * 0.030).max(0.8);
-                base.with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(5600))
-                        .repeat_synced()
-                        .with_easing(|t| t),
-                    move |d: Div, t| {
-                        let x = keyframed(t, GLANCE_X) * amp_x;
-                        let y = keyframed(t, GLANCE_Y) * amp_y;
-                        d.relative()
-                            .left(px(x))
-                            .top(px(y))
-                            .h(px(blink_height(t, eye_h).max(1.5)))
-                    },
-                )
-                .into_any_element()
-            }
-            MoteMood::Thinking => {
-                let amp_x = (size * 0.042).max(1.1);
-                let amp_y = (size * 0.034).max(0.9);
-                base.with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(6400))
-                        .repeat_synced()
-                        .with_easing(|t| t),
-                    move |d: Div, t| {
-                        let x = keyframed(t, THINK_X) * amp_x;
-                        let y = keyframed(t, THINK_Y) * amp_y;
-                        d.relative()
-                            .left(px(x))
-                            .top(px(y))
-                            .h(px(blink_height(t, eye_h).max(1.5)))
-                    },
-                )
-                .into_any_element()
-            }
+            MoteMood::Curious => glance_step(base, &id, GLANCE_POSES, ((size * 0.060).max(1.5), (size * 0.030).max(0.8)), eye_h),
+            MoteMood::Thinking => glance_step(base, &id, THINK_POSES, ((size * 0.042).max(1.1), (size * 0.034).max(0.9)), eye_h),
+            // A new id per blink restarts the one-shot animation (the lid's 8% of the old 4.4 s loop).
             MoteMood::Calm => base
                 .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(4400))
-                        .repeat_synced()
-                        .with_easing(|t| t),
-                    move |d: Div, t| d.h(px(blink_height(t, eye_h).max(1.5))),
+                    SharedString::from(format!("{id}_{}", blink_seq())),
+                    Animation::new(Duration::from_millis(352)).with_easing(|t| t),
+                    move |d: Div, t| d.h(px(lid(t, eye_h).max(1.5))),
                 )
                 .into_any_element(),
         }
@@ -673,6 +604,17 @@ fn mention_tokens(text: &str, names: &[String]) -> Vec<Vec<(String, bool)>> {
     lines
 }
 
+/// Motes' bubbles, message box and menus: a near-white in light (the Messages look)
+/// and the raised surface in dark, both taken from the colour scheme so Nord and the
+/// others don't get Parchment's greys.
+fn mote_surface(p: &Palette) -> (Rgba, Rgba) {
+    if p.is_dark {
+        (p.paper_raised, p.line_strong)
+    } else {
+        (crate::ui::motion::mix_rgb(p.paper, rgb(0xffffff), 0.7), p.line)
+    }
+}
+
 fn has_mention(text: &str, names: &[String]) -> bool {
     !names.is_empty() && mention_tokens(text, names).iter().any(|l| l.iter().any(|(_, m)| *m))
 }
@@ -683,27 +625,9 @@ fn has_mention(text: &str, names: &[String]) -> bool {
 fn mention_pill_text(text: &str, names: &[String], dark_bubble: bool, p: &Palette) -> AnyElement {
     let lines = mention_tokens(text, names);
     let text_color = if dark_bubble { rgb(0xffffff) } else { p.ink };
-    let pill_fg = if dark_bubble {
-        rgb(0xffffff)
-    } else if p.is_dark {
-        rgb(0x8ab4ff)
-    } else {
-        rgb(0x2563eb)
-    };
-    let mut pill_bg: Hsla = if dark_bubble {
-        rgb(0xffffff).into()
-    } else if p.is_dark {
-        rgb(0x5865f2).into()
-    } else {
-        rgb(0x3b82f6).into()
-    };
-    pill_bg.a = if dark_bubble {
-        0.24
-    } else if p.is_dark {
-        0.32
-    } else {
-        0.16
-    };
+    let pill_fg = if dark_bubble { rgb(0xffffff) } else { p.info_text() };
+    let mut pill_bg: Hsla = if dark_bubble { rgb(0xffffff).into() } else { p.info.into() };
+    pill_bg.a = if dark_bubble { 0.24 } else { p.mention_tint() };
     let mut col = div().flex().flex_col().w_full().gap(px(3.));
     for tokens in lines {
         if tokens.is_empty() {
@@ -1142,11 +1066,7 @@ impl Root {
         // Dropdown anchored straight under the right-side ellipsis trigger:
         // controls are 3 × 32px + 2 × 2px gaps, right inset 14px, so the
         // ellipsis button's right edge sits 82px in from the pane's right edge.
-        let (menu_bg, menu_border) = if p.is_dark {
-            (rgb(0x242428), rgb(0x3a3a40))
-        } else {
-            (rgb(0xffffff), p.line)
-        };
+        let (menu_bg, menu_border) = mote_surface(&p);
         let panel = div()
             .id("mote_menu_panel")
             .absolute()
@@ -1306,7 +1226,7 @@ impl Root {
             .top(px(0.))
             .left(px(0.))
             .size_full()
-            .bg(rgba(0x000000).opacity(0.46))
+            .bg(black().opacity(0.46))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1696,7 +1616,7 @@ impl Root {
             .top(px(0.))
             .left(px(0.))
             .size_full()
-            .bg(rgba(0x000000).opacity(0.46))
+            .bg(black().opacity(0.46))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -2492,11 +2412,11 @@ impl Root {
         } else {
             MoteMood::Calm
         };
-        let imsg_blue = rgb(0x0a84ff);
+        // Messages' blue, a shade deeper so white text on it reads (4.97:1, AA).
+        let imsg_blue = rgb(0x0a6cdf);
         let is_dark = p.is_dark;
-        let assistant_bg = if is_dark { rgb(0x222225) } else { rgb(0xffffff) };
-        let pill_bg = if is_dark { rgb(0x2a2a2e) } else { rgb(0xffffff) };
-        let pill_border = if is_dark { rgb(0x35353a) } else { p.line };
+        let (assistant_bg, pill_border) = mote_surface(&p);
+        let pill_bg = assistant_bg;
 
         // --- Conversation: full-bleed centered thread, no header bar ---
         let mut inner = div().w_full().max_w(px(700.)).flex().flex_col().gap(px(2.));
@@ -2794,7 +2714,7 @@ impl Root {
                                 .border_color(p.line_soft)
                                 .bg(pill_bg)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(p.paper_raised))
+                                .hover(move |s| s.bg(pill_bg.blend(p.overlay_hover)))
                                 .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                                     this.mote_profile_open = true;
                                     cx.notify();
@@ -3352,22 +3272,35 @@ impl Root {
                 cx.notify();
             }))
             .child(widgets::icon(IconName::Plus, p.ink_soft, 18.));
+        // Dictation, as in the main box: tap to talk, tap again to write it down.
+        let (listening, writing) = if self.voice_into_mote { (self.voice_listening, self.voice_writing) } else { (false, false) };
+        let mic_tip: &'static str = if listening { "Stop and write it down" } else if writing { "Writing it down…" } else { "Talk instead of typing" };
         let mic_btn = div()
             .id("mote_voice")
+            .role(gpui::Role::Button)
+            .aria_label(mic_tip)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(px(32.))
             .rounded_full()
-            .cursor_pointer()
-            .hover(move |s| s.bg(p.overlay_hover))
-            .active(move |s| s.opacity(0.75))
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.toast("Voice for Motes is coming soon — use the main composer's mic for now.");
-                cx.notify();
-            }))
-            .child(widgets::icon(IconName::Mic, p.ink_muted, 17.));
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(mic_tip).build(window, cx))
+            .when(writing, |d| d.opacity(0.5))
+            .when(!writing, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(p.overlay_hover))
+                    .active(move |s| s.opacity(0.75))
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                        this.mote_toggle_voice(window, cx);
+                        cx.notify();
+                    }))
+            })
+            .child(if listening {
+                widgets::icon(IconName::Square, imsg_blue.into(), 14.)
+            } else {
+                widgets::icon(IconName::Mic, p.ink_muted, 17.)
+            });
         let send_btn = div()
             .id("mote_send")
             .flex()
@@ -3376,16 +3309,15 @@ impl Root {
             .justify_center()
             .size(px(34.))
             .rounded_full()
-            .bg(imsg_blue)
-            .opacity(if can_send { 1.0 } else { 0.55 })
-            .cursor_pointer()
+            // Grey until there's something to send, as in Messages (a faded blue left the arrow at 2:1).
+            .bg(if can_send { imsg_blue } else { p.line })
             .when(can_send, |d| {
-                d.hover(move |s| s.opacity(0.88)).active(move |s| s.opacity(0.78))
+                d.cursor_pointer().hover(move |s| s.opacity(0.88)).active(move |s| s.opacity(0.78))
             })
             .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
                 this.mote_send_message(window, cx);
             }))
-            .child(widgets::icon(IconName::ArrowUp, rgb(0xffffff), 17.));
+            .child(widgets::icon(IconName::ArrowUp, if can_send { rgb(0xffffff) } else { p.ink_muted }, 17.));
         // Discord-style @mention picker: typing @ in a party chat shows the
         // closest matching members above the composer (↑/↓, Enter/Tab, click).
         let mention_state = if is_party && !paused {
@@ -3396,11 +3328,7 @@ impl Root {
         let mut composer_box = div().relative().w_full().max_w(px(700.)).flex().flex_col();
         if let Some((_, matches)) = &mention_state {
             let sel = self.mote_mention_index.min(matches.len().saturating_sub(1));
-            let (pop_bg, pop_border) = if p.is_dark {
-                (rgb(0x242428), rgb(0x3a3a40))
-            } else {
-                (rgb(0xffffff), p.line)
-            };
+            let (pop_bg, pop_border) = mote_surface(&p);
             let mut popup = div()
                 .id("mote_mention_popup")
                 .absolute()

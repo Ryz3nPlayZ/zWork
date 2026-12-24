@@ -116,11 +116,30 @@ impl Palette {
         self.status_text(self.warning, 0.65)
     }
 
+    /// How strongly an @mention's pill is tinted with `info` (more on dark, where a
+    /// light tint barely shows).
+    pub fn mention_tint(&self) -> f32 {
+        if self.is_dark { 0.24 } else { 0.16 }
+    }
+
+    /// Blue for an @mention, readable on its tint over any surface of the scheme;
+    /// plain ink where no blue is (a custom scheme with surfaces either side of mid-grey).
+    pub fn info_text(&self) -> Rgba {
+        let surfaces = [self.paper, self.paper_raised, self.paper_sunken, self.paper_sidebar]
+            .map(|bg| appearance::mix(bg, self.info, self.mention_tint()));
+        let mut c = if self.is_dark { self.info } else { self.info.blend(self.ink.opacity(0.4)) };
+        for bg in surfaces {
+            c = appearance::readable(bg, c, appearance::TEXT);
+        }
+        if surfaces.iter().all(|bg| appearance::contrast(*bg, c) >= appearance::TEXT) { c } else { self.ink }
+    }
+
     fn status_text(&self, c: Rgba, toward_ink: f32) -> Rgba {
         let c = if self.is_dark { c } else { c.blend(self.ink.opacity(toward_ink)) };
         appearance::readable(self.paper_raised, c, appearance::TEXT)
     }
 }
+
 
 #[cfg(test)]
 mod tests {

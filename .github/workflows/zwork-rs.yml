@@ -65,6 +65,8 @@ jobs:
         run: python3 scripts/launch-check.py
       - name: Plumbing check (app calls vs backend routes)
         run: python3 scripts/plumbing-check.py --list
+      - name: Files check (what is in an attached file reaches the model)
+        run: python3 scripts/files-check.py
       - name: Clippy (errors only for now)
         run: cargo clippy --workspace --all-targets -- -A clippy::all -D clippy::correctness
       - name: Tests

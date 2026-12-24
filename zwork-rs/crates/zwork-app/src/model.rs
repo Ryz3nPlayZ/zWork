@@ -146,10 +146,8 @@ pub struct UiMessage {
     pub feedback: Option<String>,
     pub created_at: i64,
     pub streaming: bool,
-    /// When this reply started streaming locally (for tokens/sec).
+    /// When this reply started streaming locally (for its elapsed time).
     pub stream_started: Option<Instant>,
-    /// Completion speed in output tokens per second, set once the reply finishes.
-    pub tok_per_sec: Option<f64>,
     /// Thinking block inside the process panel (expanded by default, like the original).
     pub thinking_open: bool,
     /// Assistant process/tools panel expanded (collapsed by default like the original).
@@ -176,51 +174,11 @@ impl Default for UiMessage {
             created_at: 0,
             streaming: false,
             stream_started: None,
-            tok_per_sec: None,
             thinking_open: true,
             tools_open: false,
             tools_manual: false,
         }
     }
-}
-
-impl UiMessage {
-    /// Computes completion tokens/sec once the stream is finished.
-    pub fn finish_timing(&mut self) {
-        if self.tok_per_sec.is_some() {
-            return;
-        }
-        let Some(start) = self.stream_started else { return };
-        let secs = start.elapsed().as_secs_f64();
-        if secs < 0.05 {
-            return;
-        }
-        let tokens = self
-            .usage
-            .as_ref()
-            .and_then(usage_output_tokens)
-            .unwrap_or_else(|| {
-                // Fallback estimate when the provider sends no usage record: ~4 chars per token.
-                let chars = self.text.chars().filter(|c| !c.is_whitespace()).count();
-                (chars as f64 / 4.0).round() as u64
-            });
-        if tokens == 0 {
-            return;
-        }
-        self.tok_per_sec = Some(tokens as f64 / secs);
-    }
-}
-
-fn usage_output_tokens(u: &Value) -> Option<u64> {
-    ["completion_tokens", "output_tokens", "output"]
-        .iter()
-        .find_map(|k| {
-            u.get(*k).and_then(|v| {
-                v.as_u64()
-                    .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
-            })
-        })
-        .filter(|n| *n > 0)
 }
 
 impl Default for Role {
@@ -663,7 +621,6 @@ impl UiChat {
                 if !text.is_empty() {
                     if let Some(last) = self.messages.last_mut().filter(|m| m.role == Role::Assistant) {
                         last.streaming = false;
-                        last.finish_timing();
                     }
                     // Drop the empty streaming assistant before the queued user turn.
                     self.push_user_message(&text);
@@ -791,7 +748,6 @@ impl UiChat {
                 if let Some(last) = self.messages.last_mut() {
                     if last.role == Role::Assistant {
                         last.streaming = false;
-                        last.finish_timing();
                     }
                 }
                 self.messages.push(UiMessage {
@@ -834,7 +790,6 @@ impl UiChat {
                     if msg.role == Role::Assistant {
                         msg.streaming = false;
                         msg.artifact_build = None;
-                        msg.finish_timing();
                     }
                 }
                 self.purge_empty_assistant();
@@ -911,7 +866,6 @@ impl UiChat {
         if let Some(m) = self.messages.last_mut().filter(|m| m.role == Role::Assistant) {
             m.streaming = false;
             m.artifact_build = None;
-            m.finish_timing();
         }
         std::mem::take(&mut self.queued).iter().map(|q| s(q, "text")).filter(|t| !t.trim().is_empty()).collect()
     }

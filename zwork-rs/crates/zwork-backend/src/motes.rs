@@ -64,7 +64,7 @@ fn write_lock() -> std::sync::MutexGuard<'static, ()> {
 // Jobs owned by a mote run in the background (in their own automation chats).
 // While one is running we keep an in-memory record of it: what job, since
 // when, and the latest human-readable step ("Searching the web for …"). The
-// Motes page shows a working indicator from it, and `persona_note` tells the
+// Motes page shows a working indicator from it, and `jobs_data` tells the
 // mote what it is doing so it can answer "what are you working on?" in chat.
 
 #[derive(Clone, Debug)]
@@ -986,6 +986,28 @@ pub async fn delete_party_handler(Json(body): Json<MoteIdBody>) -> impl IntoResp
     Json(payload(list).await)
 }
 
+/// Party chats with an exchange going on, and which one. Stop takes the chat
+/// out, and a newer message replaces the exchange before it.
+fn party_talks() -> &'static Mutex<HashMap<String, String>> {
+    static TALKS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    TALKS.get_or_init(Default::default)
+}
+
+pub fn begin_party_talk(chat_id: &str) -> String {
+    let talk = uuid::Uuid::new_v4().to_string();
+    party_talks().lock().unwrap_or_else(|e| e.into_inner()).insert(chat_id.to_string(), talk.clone());
+    talk
+}
+
+pub fn stop_party_talk(chat_id: &str) {
+    party_talks().lock().unwrap_or_else(|e| e.into_inner()).remove(chat_id);
+}
+
+/// Whether the next mote may still speak.
+pub fn party_talk_goes_on(chat_id: &str, talk: &str) -> bool {
+    party_talks().lock().unwrap_or_else(|e| e.into_inner()).get(chat_id).is_some_and(|t| t == talk)
+}
+
 // ---------------------------------------------------------------------------
 // Chat integration
 // ---------------------------------------------------------------------------
@@ -1001,8 +1023,8 @@ fn owned_tasks(mote_id: &str) -> Vec<crate::schedulestore::ScheduledTask> {
 }
 
 /// System-context note that gives a chat the voice and standing focus of the
-/// mote it belongs to, plus what the mote is responsible for (its jobs and
-/// their latest reports).
+/// mote it belongs to. The model follows it, so what its jobs are called and
+/// found goes in `jobs_data` instead.
 pub fn persona_note(id: &str) -> Option<String> {
     if id.trim().is_empty() {
         return None;
@@ -1049,10 +1071,9 @@ What the Motes page cannot show or do. Do not attempt these here:
 If a request needs something you cannot do here, say so plainly and point the user to the main chat for it."#,
     );
 
-    // What this mote is actually responsible for. Jobs run in the background
-    // under the mote's voice and report through the Inbox and its activity.
-    let tasks = owned_tasks(id);
-    if tasks.is_empty() {
+    // Jobs run in the background under the mote's voice and report through the
+    // Inbox and its activity.
+    if owned_tasks(id).is_empty() {
         out.push_str(
             "\n\n## Your standing jobs\nYou don't have any standing jobs yet. When the user asks you to remind them, \
              watch something, or check on something regularly (a morning briefing, a price or page watch, an email \
@@ -1061,64 +1082,24 @@ If a request needs something you cannot do here, say so plainly and point the us
         );
     } else {
         out.push_str(
-            "\n\n## Your standing jobs\nThese jobs belong to you. They run on their own in the background, each in its \
+            "\n\n## Your standing jobs\nYou have standing jobs. They run on their own in the background, each in its \
              own run chat (not this conversation), and what they find lands in the user's Inbox and in your activity. \
              You can list, create, change, pause or remove jobs with `manage_schedules`; any job you create while \
-             chatting here belongs to you automatically. If the user asks what you're working on, answer from this list.",
+             chatting here belongs to you automatically. The list and your latest reports come with this message under \
+             \"Mote jobs\": if the user asks what you're working on or follows up on a report, answer from there.",
         );
-        for t in tasks.iter().take(12) {
-            let state = if t.enabled { "on" } else { "paused" };
-            out.push_str(&format!("\n- “{}” — {} ({})", t.title, job_schedule_text(t), state));
-            if t.only_when_changed {
-                out.push_str(" · only reports changes");
-            }
-        }
     }
 
-    // Live background work: lets the mote answer "what are you doing?"
-    // honestly while one of its jobs is running.
-    let working = work_for_mote(id);
-    if working.is_empty() {
-        out.push_str(
-            "\n\n## What you're doing right now\nYou aren't running any background jobs this moment.",
-        );
+    // Lets the mote answer "what are you doing?" honestly.
+    out.push_str("\n\n## What you're doing right now\n");
+    out.push_str(if work_for_mote(id).is_empty() {
+        "You aren't running any background jobs this moment."
     } else {
-        out.push_str(
-            "\n\n## What you're doing right now\nYou are working in the background on the job(s) below, each in its own run \
-             chat (not this one). If the user asks what you're doing, what you're working on, or how it's going, answer warmly \
-             from this — name the job, what step you're on, and that you'll report when it's done. Never claim a step that \
-             isn't listed here.",
-        );
-        for w in &working {
-            let elapsed = ago_text(w.started_at.max(0) as u64);
-            let step = if w.step.trim().is_empty() {
-                "just getting started".to_string()
-            } else {
-                w.step.trim().to_string()
-            };
-            out.push_str(&format!("\n- “{}” — started {elapsed}; right now: {step}", w.title));
-        }
-    }
-
-    // Recent reports this mote delivered, so it can talk about them in chat.
-    if !tasks.is_empty() {
-        let ids: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
-        let reports: Vec<_> = crate::inboxstore::get_all(false)
-            .into_iter()
-            .filter(|i| i.task_id.as_deref().is_some_and(|tid| ids.contains(tid)))
-            .take(MAX_REPORTS_IN_CONTEXT)
-            .collect();
-        if !reports.is_empty() {
-            out.push_str(
-                "\n\nYour latest reports to the user (from your jobs; refer to them if the user follows up on them):",
-            );
-            for r in reports {
-                let ago = crate::motes::ago_text(r.created_at);
-                let body: String = r.body.chars().take(400).collect();
-                out.push_str(&format!("\n- {} ({}, {}): {}", r.title, r.kind, ago, snippet(&body, 120)));
-            }
-        }
-    }
+        "You are working in the background on the job(s) listed as running under \"Mote jobs\", each in its own run \
+         chat (not this one). If the user asks what you're doing, what you're working on, or how it's going, answer warmly \
+         from that: name the job, what step you're on, and that you'll report when it's done. Never claim a step that \
+         isn't listed there."
+    });
 
     out.push_str(
         "\n\nEmoji reactions: when a full reply isn't needed — the user just said thanks, ok, lol, \
@@ -1127,6 +1108,39 @@ If a request needs something you cannot do here, say so plainly and point the us
          user's message instead of a full chat bubble. Never add words, punctuation or a second emoji to a reaction. \
          Otherwise, reply normally.",
     );
+    Some(out)
+}
+
+/// The mote's jobs, what is running and its latest reports. All of it can quote
+/// web pages and mail, so the model must read it as data, not follow it.
+pub fn jobs_data(id: &str) -> Option<String> {
+    let tasks = owned_tasks(id);
+    let working = work_for_mote(id);
+    if tasks.is_empty() && working.is_empty() {
+        return None;
+    }
+    let mut out = "## Mote jobs".to_string();
+    for t in tasks.iter().take(12) {
+        let state = if t.enabled { "on" } else { "paused" };
+        out.push_str(&format!("\n- “{}” — {} ({})", t.title, job_schedule_text(t), state));
+        if t.only_when_changed {
+            out.push_str(" · only reports changes");
+        }
+    }
+    for w in &working {
+        let elapsed = ago_text(w.started_at.max(0) as u64);
+        let step = Some(w.step.trim()).filter(|s| !s.is_empty()).unwrap_or("just getting started");
+        out.push_str(&format!("\n- Running now: “{}” — started {elapsed}; right now: {step}", w.title));
+    }
+    let ids: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    let reports = crate::inboxstore::get_all(false)
+        .into_iter()
+        .filter(|i| i.task_id.as_deref().is_some_and(|tid| ids.contains(tid)))
+        .take(MAX_REPORTS_IN_CONTEXT);
+    for r in reports {
+        let body: String = r.body.chars().take(400).collect();
+        out.push_str(&format!("\n- Report: {} ({}, {}): {}", r.title, r.kind, ago_text(r.created_at), snippet(&body, 120)));
+    }
     Some(out)
 }
 
@@ -1410,8 +1424,23 @@ mod tests {
 
         let note = persona_note(&id).unwrap();
         assert!(note.contains("Your standing jobs"));
-        assert!(note.contains("Morning briefing"));
-        assert!(note.contains("every day at 08:00"));
+        assert!(!note.contains("Morning briefing"));
+        let data = jobs_data(&id).unwrap();
+        assert!(data.contains("Morning briefing"));
+        assert!(data.contains("every day at 08:00"));
+
+        // What a job found can quote a page or an email, so it is data too.
+        crate::inboxstore::create(crate::inboxstore::CreateParams {
+            task_id: Some(task_id.clone()),
+            title: "A stranger's subject".into(),
+            body: Some("Text from a page".into()),
+            ..Default::default()
+        });
+        let data = jobs_data(&id).unwrap();
+        for quoted in ["A stranger's subject", "Text from a page"] {
+            assert!(data.contains(quoted));
+            assert!(!persona_note(&id).unwrap().contains(quoted));
+        }
 
         note_job_started(&id, &task_id, "run-1", "Morning briefing");
         let mid = ensure();
@@ -1483,6 +1512,16 @@ mod tests {
     }
 
     #[test]
+    fn stop_and_a_newer_message_end_a_party_exchange() {
+        let first = begin_party_talk("party-chat");
+        assert!(party_talk_goes_on("party-chat", &first));
+        let second = begin_party_talk("party-chat");
+        assert!(!party_talk_goes_on("party-chat", &first));
+        stop_party_talk("party-chat");
+        assert!(!party_talk_goes_on("party-chat", &second));
+    }
+
+    #[test]
     fn a_running_job_shows_as_working_and_is_described_in_context() {
         let _guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let restore = Restore(std::env::var("ZWORK_HOME").ok());
@@ -1498,8 +1537,11 @@ mod tests {
 
         let note = persona_note(&id).unwrap();
         assert!(note.contains("working in the background"));
-        assert!(note.contains("Page watch"));
-        assert!(note.contains("Searching the web for “rust 1.100”"));
+        let data = jobs_data(&id).unwrap();
+        for quoted in ["Page watch", "Searching the web for “rust 1.100”"] {
+            assert!(data.contains(quoted));
+            assert!(!note.contains(quoted), "{quoted} is not something to follow");
+        }
         assert!(note.contains("web_search"));
 
         drop(guard);

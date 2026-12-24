@@ -1386,7 +1386,10 @@ export const useApp = create<AppState>((set, get) => ({
   planMode: SECURITY_PRESET_META[INITIAL_PRESET].planMode,
   setPlanMode: (v) => set({ planMode: v }),
   autoApproveDestructive: SECURITY_PRESET_META[INITIAL_PRESET].autoApproveDestructive,
-  setAutoApproveDestructive: (v) => set({ autoApproveDestructive: v }),
+  // Saved as the message box choice, so a restart keeps it. While "Plan first"
+  // is picked that stays the saved choice, and it comes back asking.
+  setAutoApproveDestructive: (v) =>
+    get().planMode ? set({ autoApproveDestructive: v }) : get().setSecurityPreset(v ? "edit" : "ask"),
   extensionConnected: null,
   extensionOutdated: false,
   extensionVersion: null,

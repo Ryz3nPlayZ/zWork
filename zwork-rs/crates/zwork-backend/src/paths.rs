@@ -18,6 +18,23 @@ pub fn home_dir() -> PathBuf {
     p
 }
 
+/// Keeps a second backend off this data folder. Hold on to the file: the system
+/// frees the lock when this program ends, however it ends.
+pub fn lock_data_folder() -> Result<Option<std::fs::File>, String> {
+    let path = home_dir().join("backend.lock");
+    // Without emptying it: Windows may refuse that while another backend holds the lock.
+    let lock = std::fs::File::options().write(true).create(true).truncate(false).open(&path).map_err(std::fs::TryLockError::Error).and_then(|f| f.try_lock().map(|()| f));
+    match lock {
+        Ok(file) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!("another zWork is already using {}", home_dir().display())),
+        // A folder that can't lock files (some network drives) must still work.
+        Err(std::fs::TryLockError::Error(err)) => {
+            tracing::warn!("no lock on {}: {err}", path.display());
+            Ok(None)
+        }
+    }
+}
+
 pub fn settings_path() -> PathBuf {
     home_dir().join("settings.json")
 }

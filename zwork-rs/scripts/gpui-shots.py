@@ -7,6 +7,7 @@
     python3 scripts/gpui-shots.py OUT_DIR                 # walk every screen
     python3 scripts/gpui-shots.py OUT_DIR --size 860x560  # the smallest window
     python3 scripts/gpui-shots.py OUT_DIR --dark --only home,chat
+    python3 scripts/gpui-shots.py OUT_DIR --empty --only home,notes  # what a new person sees
     python3 scripts/gpui-shots.py OUT_DIR --serve         # start it, then drive it
                                                           # yourself with xdotool
 
@@ -92,14 +93,23 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        users = [m["content"] for m in req.get("messages", []) if m["role"] == "user"]
+        msgs = req.get("messages", [])
+        users = [m["content"] for m in msgs if m["role"] == "user"]
         last = users[-1] if users else ""
-        text = answer(last if isinstance(last, str) else " ".join(p.get("text", "") for p in last))
+        last = last if isinstance(last, str) else " ".join(p.get("text", "") for p in last)
         base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": req.get("model")}
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        for delta, end in (({"role": "assistant", "content": text}, None), ({}, "stop")):
+        if "packing list file" in last and msgs and msgs[-1]["role"] != "tool":
+            # A tool call, so the run shows a tool row and (when asked first) an approval.
+            call = {"index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": "write", "arguments": json.dumps({"path": "packing-list.md", "content": "- Badges\n- Adapters\n"})}}
+            steps = (({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls"))
+        else:
+            text = "Saved it as packing-list.md." if msgs and msgs[-1]["role"] == "tool" else answer(last)
+            steps = (({"role": "assistant", "content": text}, None), ({}, "stop"))
+        for delta, end in steps:
             chunk = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": end}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
@@ -176,6 +186,8 @@ def front(real_port):
                 self.end_headers()
                 return self.wfile.write(json.dumps(fake).encode())
             body = self.rfile.read(int(self.headers.get("content-length") or 0)) or None
+            if self.path == "/api/pilot/run" and b"send" in (body or b"").lower():
+                return self.fake_pilot(body)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
             req = urllib.request.Request(f"http://127.0.0.1:{real_port}{self.path}", body, headers, method=self.command)
             try:
@@ -193,6 +205,27 @@ def front(real_port):
                     self.wfile.flush()
             except OSError:
                 pass
+
+        def fake_pilot(self, body):
+            """A made-up quick-control run (this box has no desktop driver): a place to click, then a question."""
+            act = json.loads(body).get("mode") == "act"
+            send = {"x": 760, "y": 560, "w": 64, "h": 28}
+            events = [{"type": "read", "app": "Mail", "window": "New message"}]
+            if act:
+                events += [{"type": "step", "action": "Type the reply"}, {"type": "result", "ok": True, "action": "Type the reply"},
+                           {"type": "ask", "id": "demo", "action": "Press Send", "reason": "it sends the email", "frame": send}]
+            else:
+                events += [{"type": "point", "label": "Send", "frame": send}, {"type": "say", "text": "Send is at the top left of the message."},
+                           {"type": "done", "text": ""}, {"type": "end"}]
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for e in events:
+                self.wfile.write(f"data: {json.dumps(e)}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(0.3)
+            if act:
+                time.sleep(20)  # the question waits; Stop or the 1.5 s stop timer ends it in the app
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
@@ -304,7 +337,13 @@ def seed(port, home):
             ("Reading list for the quarterly planning offsite with the whole regional team",
              'root = Stack([kpis, books])\nkpis = Stack([Metric("Pages read", "1,240", "+8%"), Metric("Books left", "3", "-1")], "row")\n'
              'books = List([Item("Thinking in Systems", "Donella Meadows", "Done"), Item("An unusually long book title that keeps going well past the edge of a small card", "Somebody with a long name too", "Next")])'),
-            ("Steps this month", 'root = Stack([chart])\nchart = BarChart(["Oct", "Nov", "Dec"], [Series("Steps", [380, 420, 440]), Series("Goal", [400, 400, 400])])')):
+            ("Steps this month", 'root = Stack([chart])\nchart = BarChart(["Oct", "Nov", "Dec"], [Series("Steps", [380, 420, 440]), Series("Goal", [400, 400, 400])])'),
+            ("Offsite budget", 'root = Stack([head, line, table, sep, bars, note, actions])\nhead = Header("Planned against spent", "Updated after this week\'s invoices")\n'
+             'line = LineChart(["Mon", "Tue", "Wed", "Thu", "Fri"], [Series("Spent", [200, 640, 1100, 1480, 2010]), Series("Planned", [400, 800, 1200, 1600, 2000])])\n'
+             'table = Table(["Item", "Planned", "Spent"], [["Venue", "$3,200", "$3,450"], ["Catering", "$1,900", "$1,480"], ["Travel", "$2,100", "$2,100"]])\nsep = Separator()\n'
+             'bars = Stack([Progress("Budget used", 7030, 7200), Progress("Tasks done"), Tag("On track")], "row")\nnote = Text("The venue added a cleaning fee.", "muted")\n'
+             'actions = Buttons([Button("Write to the venue", @ToAssistant("Write to the venue about the cleaning fee")), Button("Open the quote", @OpenUrl("https://example.com/quote"))])'),
+            ("Nothing here yet", 'root = Mystery(1)')):
         wid = uuid.uuid4().hex
         (home / "widgets" / f"{wid}.json").write_text(json.dumps(
             {"id": wid, "title": title, "html": "", "ui": ui, "state": None, "created_at": now, "updated_at": now}))
@@ -343,7 +382,9 @@ class Stage:
         url = f"http://127.0.0.1:{model_port}/v1"
         (home / "settings.json").write_text(json.dumps({
             "default_model": "test", "telemetry_enabled": False, "use_claude_code_config": False,
-            "custom_models": [{"id": "test", "name": "Test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
+            "custom_models": [{"id": "test", "name": "Test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url},
+                              # A team model (the cloud adds these for team accounts), for its notice.
+                              {"id": "zwork-team-kimi", "name": "Team test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
         (data / "prefs.json").write_text(json.dumps({
             "theme": "dark" if self.args.dark else "light", "local_mode": True, "onboarding_done": True,
             "model": "test", "show_finance": True, **json.loads(self.args.prefs)}))
@@ -357,7 +398,8 @@ class Stage:
 
         seeding = self.spawn([str(self.backend)], {**env, "ZWORK_PORT": str(real)}, "seed.log")
         wait_healthy(real)
-        seed(real, home)
+        if not self.args.empty:
+            seed(real, home)
         seeding.terminate()
         seeding.wait()
 
@@ -464,6 +506,15 @@ def page(name):
     return walk
 
 
+def home(s):
+    """Home in steps, so the widgets at the bottom are seen whole."""
+    nav(s, "home")
+    s.shot("home")
+    for i in range(1, 5):
+        s.scroll(-200, 300, 6)
+        s.shot(f"home-{i}")
+
+
 def week(s):
     nav(s, "scheduled")
     s.click(348, 174)
@@ -498,6 +549,24 @@ def chat_menu(s):
     s.shot("chat-menu-last")
     s.click(-300, 90)
     s.scroll(100, 440, -30)
+
+
+def models(s):
+    """The model menu, and the notice a team model asks for on its first pick."""
+    find_chat(s, LONG_TITLE[:20])
+    narrow = s.size[0] < 1000  # the message box is narrower, so its model button sits elsewhere
+    s.click(-242 if narrow else -385, -48 if narrow else -52)
+    s.shot("models")
+    s.click(-345 if narrow else -488, -155 if narrow else -159)  # the team model, last in the list
+    s.shot("models-team-notice")
+    s.key("Escape")
+
+
+def motes_mic(s):
+    """The Motes mic. This box has no microphone, so it shows what a person without one sees."""
+    page("motes")(s)
+    s.click(-89, -48, 2.0)
+    s.shot("motes-mic")
 
 
 def finance(s):
@@ -579,9 +648,9 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"home": page("home"), "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 
 
 def main():
@@ -589,6 +658,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--size", default="1180x760", help="window size; the app allows 860x560 and up")
     ap.add_argument("--dark", action="store_true")
+    ap.add_argument("--empty", action="store_true", help="skip the made-up chats, projects and notes: what a new person sees")
     ap.add_argument("--prefs", default="{}", help='more prefs.json fields as JSON, such as \'{"scheme": "nord"}\' for a palette')
     ap.add_argument("--only", default="", help="comma-separated: " + ", ".join(SCREENS))
     ap.add_argument("--bin", help="folder with zwork and rwork-backend (default target/debug)")

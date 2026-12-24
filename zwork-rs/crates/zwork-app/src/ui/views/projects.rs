@@ -25,23 +25,6 @@ fn project_folder_preview(name: &str) -> String {
     format!("Documents\\zWork\\{clean}")
 }
 
-fn friendly_path(path: &str) -> String {
-    let trimmed = path.trim();
-    for prefix in ["/Users/", "/home/"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            if let Some((_, tail)) = rest.split_once('/') {
-                return tail.to_string();
-            }
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix("C:\\Users\\").or_else(|| trimmed.strip_prefix("c:\\users\\")) {
-        if let Some((_, tail)) = rest.split_once('\\') {
-            return tail.replace('\\', "/");
-        }
-    }
-    trimmed.to_string()
-}
-
 impl Root {
     /// Project card (ProjectView `Card`): raised paper card, folder icon tile,
     /// 13.5px semibold name, instructions preview clamped to 2 lines, faint mono
@@ -75,7 +58,6 @@ impl Root {
                 .flex_col()
                 .flex_1()
                 .min_w(px(300.))
-                .max_w(px(530.))
                 .min_h(px(152.))
                 .gap(px(8.))
                 .p(px(16.))
@@ -139,20 +121,20 @@ impl Root {
                         .flex_1()
                         .text_size(px(12.))
                         .line_height(px(18.))
-                        .text_color(p.ink_faint)
-                        .child("No instructions yet"),
+                        .text_color(p.ink_muted)
+                        .child("No description yet"),
                 );
             }
             if !folder.is_empty() {
                 el = el.child(
+                    // The folder's name, not its full path: where the files go, in plain words.
                     div()
                         .w_full()
-                        .text_size(px(10.5))
-                        .font_family("Consolas")
-                        .text_color(p.ink_faint)
+                        .text_size(px(12.))
+                        .text_color(p.ink_muted)
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .child(friendly_path(&folder)),
+                        .child(format!("Folder: {}", std::path::Path::new(&folder).file_name().and_then(|n| n.to_str()).unwrap_or(&folder))),
                 );
             }
             el = el.child(
@@ -165,7 +147,7 @@ impl Root {
                     .w_full()
                     .pt(px(2.))
                     .text_size(px(11.5))
-                    .text_color(p.ink_faint)
+                    .text_color(p.ink_muted)
                     .child(if chats == 0 {
                         "No chats yet".to_string()
                     } else {
@@ -189,6 +171,11 @@ impl Root {
                 }
             };
             grid = grid.child(self.project_card(&key, proj, cx));
+        }
+        // Empty cells the size of a card keep a lone last card as wide as its column
+        // (the page fits three at most) while one column still fills a small window.
+        for _ in 0..2 {
+            grid = grid.child(div().flex_1().min_w(px(300.)).h(px(0.)));
         }
         grid.into_any_element()
     }
@@ -230,7 +217,8 @@ impl Root {
         };
         let actions = new_project_btn("projects_new", cx);
 
-        let toolbar = if projects.is_empty() {
+        // Search only once there's enough to search (design.md: 5+ items), or while a search is typed.
+        let toolbar = if projects.is_empty() || (projects.len() < 5 && query.is_empty()) {
             None
         } else {
             Some(
@@ -588,15 +576,20 @@ impl Root {
             .pt(px(14.))
             .pb(px(18.))
             .when_some(editing.clone(), |d, id| {
-                let k = id.clone();
-                d.child(div().flex().flex_row().gap(px(8.)).mr_auto().children(confirm_delete_button(
-                    "project_modal_del".to_string(),
-                    format!("project_del_confirm_{id}"),
-                    "Delete project",
-                    &p,
-                    cx,
-                    move |this, _w, cx| this.delete_project(k.clone(), cx),
-                )))
+                // Asks in the shared confirm dialog, like deleting a note.
+                let name = self.project_name_input.read(cx).value().trim().to_string();
+                let del = page::button("project_modal_del", "Delete project…", page::Kind::QuietDanger).disabled(self.project_creating).on(&p, window, cx, move |this, _w, cx| {
+                    let id = id.clone();
+                    let question = page::Confirm {
+                        title: format!("Delete {}?", page::quoted(if name.is_empty() { "this project" } else { &name })).into(),
+                        body: "Its chats move to your main list, and its files stay on your computer.".into(),
+                        keep: "Keep project".into(),
+                        confirm: "Delete project".into(),
+                        action: page::act(move |this, _, cx| this.delete_project(id.clone(), cx)),
+                    };
+                    this.ask(question, cx);
+                });
+                d.child(div().mr_auto().child(del))
             })
             .child(cancel)
             .child(create);

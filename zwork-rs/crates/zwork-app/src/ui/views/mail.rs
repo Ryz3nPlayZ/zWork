@@ -671,6 +671,7 @@ impl Root {
         match r {
             Ok(note) => {
                 let id = crate::model::s(&note, "id");
+                self.stop_party_stream_on_exit(View::Notes, cx);
                 self.view = View::Notes;
                 self.notes_loaded = false;
                 self.spawn_load_view(View::Notes, cx);

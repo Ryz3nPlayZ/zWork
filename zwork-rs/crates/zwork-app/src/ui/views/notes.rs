@@ -132,7 +132,11 @@ impl Root {
     /// Shows a fetched note in the editor.
     pub(crate) fn note_show(&mut self, id: String, stored: Text, cx: &mut Context<Self>) {
         self.notes_save_now(cx);
-        self.note_pending = Some(with(|s| s.opened(&id, stored)));
+        // Like the web app: a note with text opens formatted, an empty one ready to type
+        // (judged by what's shown, which can be text that wasn't saved yet).
+        let shown = with(|s| s.opened(&id, stored));
+        self.note_preview = !shown.1.trim().is_empty();
+        self.note_pending = Some(shown);
         self.note_editing = Some(id);
     }
 
@@ -408,7 +412,7 @@ impl Root {
             }
             parts.join(", ")
         } else if updated > 0 {
-            format!("Last edited {}", rel_time(updated))
+            edited_label(updated)
         } else {
             String::new()
         };
@@ -425,8 +429,9 @@ impl Root {
             .px(px(20.))
             .py(px(16.));
         // The text boxes have their own 10px inside; pull it back in line with the rest.
-        card = card.child(div().mx(px(-10.)).text_size(px(18.)).child(
-            gpui_kit::component::input::Input::new(&self.note_title_input)
+        // The kit's fixed 1.25rem line is shorter than 18px text: it cut off "p" and "g".
+        card = card.child(div().mx(px(-10.)).text_size(px(18.)).child(Styled::h(
+            Styled::line_height(gpui_kit::component::input::Input::new(&self.note_title_input), px(26.))
                 .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .aria_label("Title")
@@ -434,7 +439,8 @@ impl Root {
                 .bordered(false)
                 .focus_bordered(false)
                 .cleanable(false),
-        ));
+            px(34.),
+        )));
         if !meta.is_empty() {
             card = card.child(
                 div()
@@ -444,7 +450,7 @@ impl Root {
                     .items_center()
                     .gap(px(6.))
                     .w_full()
-                    .child(widgets::icon(IconName::CalendarDays, p.ink_muted, 14.))
+                    .child(widgets::icon(if meeting.is_some() { IconName::CalendarDays } else { IconName::Clock }, p.ink_muted, 14.))
                     .child(
                         div()
                             .flex_1()
@@ -478,7 +484,17 @@ impl Root {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(gpui_kit::component::input::Textarea::new(&self.note_editor).appearance(false).bordered(false).h(px(400.))),
+                        .when(!self.note_preview, |d| {
+                            d.child(gpui_kit::component::input::Textarea::new(&self.note_editor).appearance(false).bordered(false).h(px(400.)))
+                        })
+                        .when(self.note_preview, |d| {
+                            let body = self.note_editor.read(cx).value().to_string();
+                            d.px(px(10.)).child(if body.trim().is_empty() {
+                                div().text_size(px(13.)).text_color(p.ink_muted).child("Nothing written yet.").into_any_element()
+                            } else {
+                                crate::ui::markdown_view::render_markdown(&body, &p, "note_preview_md", None, window, cx)
+                            })
+                        }),
                 ),
         );
 
@@ -492,6 +508,20 @@ impl Root {
                 cx.notify();
             }))
             .action(page::row_note(&p, status(id)).into_any_element())
+            .action(if self.note_preview {
+                page::button("note_edit", "Edit", page::Kind::Secondary).icon(IconName::PenLine).small().on(&p, window, cx, |this, window, cx| {
+                    this.note_preview = false;
+                    this.note_editor.update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                })
+            } else {
+                page::button("note_preview", "Preview", page::Kind::Secondary).icon(IconName::Eye).small().on(&p, window, cx, |this, window, cx| {
+                    this.note_preview = true;
+                    // The text box leaves the screen; don't leave the keyboard in it.
+                    window.focus(&this.focus_handle, cx);
+                    cx.notify();
+                })
+            })
             .action(menu)
             .body(self, card, window, cx)
     }
@@ -571,5 +601,36 @@ mod tests {
         s.typed("old", t("abc"));
         s.done(Some("new".into()));
         assert_eq!(s.next(), Some(("new".into(), t("abc"))));
+    }
+}
+
+/// "Edited 5 min ago" in words, from the sidebar's short "5m".
+fn edited_label(ts: i64) -> String {
+    let short = rel_time(ts);
+    let (n, unit) = short.split_at(short.len().saturating_sub(1));
+    let plural = |word: &str| if n == "1" { word.to_string() } else { format!("{word}s") };
+    match (n.parse::<u64>().is_ok(), unit) {
+        _ if short == "now" => "Edited just now".into(),
+        (true, "m") => format!("Edited {n} min ago"),
+        (true, "h") => format!("Edited {n} {} ago", plural("hour")),
+        (true, "d") => format!("Edited {n} {} ago", plural("day")),
+        _ => format!("Edited {short}"),
+    }
+}
+
+#[cfg(test)]
+mod edited_tests {
+    use super::edited_label;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn edit_times_read_as_words() {
+        let ago = |secs: i64| chrono::Utc::now().timestamp_millis() - secs * 1000;
+        assert_eq!(edited_label(ago(5)), "Edited just now");
+        assert_eq!(edited_label(ago(5 * 60)), "Edited 5 min ago");
+        assert_eq!(edited_label(ago(3600)), "Edited 1 hour ago");
+        assert_eq!(edited_label(ago(3 * 3600)), "Edited 3 hours ago");
+        assert_eq!(edited_label(ago(2 * 86_400)), "Edited 2 days ago");
+        assert!(edited_label(ago(30 * 86_400)).starts_with("Edited "));
     }
 }

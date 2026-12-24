@@ -55,9 +55,10 @@ The name, port and folder differ from the shipped app's on purpose, so both can 
 
 ## Signing in
 
-- **Email + password** or **Continue with Google** (opens the system browser and captures the
-  one-time code on a loopback listener, then exchanges it at `api.tryzwork.app`).
-- **Continue without an account** enters local mode (no cloud user; use your own model keys).
+- **Continue with Google**, the only way in in the shipped app (opens the system browser and
+  captures the one-time code on a loopback listener, then exchanges it at `api.tryzwork.app`).
+- **Continue without an account** (no cloud user; use your own model keys) shows only while the app
+  is called "zWork Test".
 - On first run the app shows a minimal Onboarding card (theme choice + Get started / Skip).
 
 ## Adding a model
