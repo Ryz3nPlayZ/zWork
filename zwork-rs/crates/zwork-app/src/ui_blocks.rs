@@ -142,7 +142,7 @@ pub struct ChartSpec {
 
 /// Five validated colours (`chart_1..5`); more series would have to repeat one.
 pub const MAX_SERIES: usize = 5;
-const MAX_ROWS: usize = 500;
+pub const MAX_ROWS: usize = 500;
 
 /// Numbers, or strings like "1,450" / "$12" / "12%" (TS `num`).
 fn num(v: Option<&Value>) -> Option<f64> {

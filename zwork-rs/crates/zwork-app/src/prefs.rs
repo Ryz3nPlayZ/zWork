@@ -54,6 +54,9 @@ pub struct Prefs {
     /// Path to the user's custom profile picture (copied into app data).
     #[serde(default)]
     pub avatar_path: String,
+    /// Quick control's last choice: "guide" (Show me) or "act" (Do it).
+    #[serde(default)]
+    pub pilot_mode: String,
     /// Show a desktop notification when a chat or Mote reply finishes in the
     /// background (the chat isn't the one on screen).
     #[serde(default = "default_true")]
@@ -103,6 +106,7 @@ impl Default for Prefs {
             dismissed_update: String::new(),
             microphone: String::new(),
             avatar_path: String::new(),
+            pilot_mode: String::new(),
             notifications: true,
             show_finance: None,
             unreadable: false,
@@ -132,14 +136,19 @@ impl Prefs {
     }
 
     /// The two switches in Settings. Only one can be on; off goes back to the
-    /// composer's choice, or to asking when that was the same thing.
+    /// composer's choice, or to asking when that was the same thing. "Run risky
+    /// steps without asking" ends with the app; planning first is saved, so a
+    /// restart never goes back to a looser choice.
     pub fn switch_mode(&mut self, mode: &str, on: bool) {
         if !on {
             let back = if self.security_preset == mode { "ask".to_string() } else { self.security_preset.clone() };
             return self.set_preset(&back);
         }
-        self.plan_mode = mode == "plan";
-        self.auto_approve_destructive = mode == "full";
+        if mode == "plan" {
+            return self.set_preset(mode);
+        }
+        self.plan_mode = false;
+        self.auto_approve_destructive = true;
     }
 
     pub fn load(path: &Path) -> Self {
@@ -255,6 +264,14 @@ mod tests {
         p.set_preset("full");
         p.save(&path);
         assert_eq!(Prefs::load(&path).mode(), "full");
+        // Either switch that asks again also survives.
+        p.switch_mode("plan", true);
+        p.save(&path);
+        assert_eq!(Prefs::load(&path).mode(), "plan");
+        p.set_preset("full");
+        p.switch_mode("full", false);
+        p.save(&path);
+        assert_eq!(Prefs::load(&path).mode(), "ask");
         let _ = std::fs::remove_file(&path);
     }
 

@@ -126,7 +126,11 @@ pub fn parse_streaming_json(partial: &str) -> Value {
 struct PartialParser<'a> {
     s: &'a [u8],
     pos: usize,
+    depth: usize,
 }
+
+/// Same limit as serde_json.
+const MAX_DEPTH: usize = 128;
 
 impl<'a> PartialParser<'a> {
     fn skip_ws(&mut self) {
@@ -143,8 +147,13 @@ impl<'a> PartialParser<'a> {
     fn value(&mut self) -> Option<Value> {
         self.skip_ws();
         match self.peek()? {
-            b'{' => Some(self.object()),
-            b'[' => Some(self.array()),
+            b'{' | b'[' if self.depth >= MAX_DEPTH => None,
+            c @ (b'{' | b'[') => {
+                self.depth += 1;
+                let v = if c == b'{' { self.object() } else { self.array() };
+                self.depth -= 1;
+                Some(v)
+            }
             b'"' => Some(Value::String(self.string())),
             b't' => self.literal("true", Value::Bool(true)),
             b'f' => self.literal("false", Value::Bool(false)),
@@ -324,7 +333,7 @@ impl<'a> PartialParser<'a> {
 }
 
 fn partial_parse(s: &str) -> Option<Value> {
-    let mut p = PartialParser { s: s.as_bytes(), pos: 0 };
+    let mut p = PartialParser { s: s.as_bytes(), pos: 0, depth: 0 };
     p.value()
 }
 
@@ -360,6 +369,14 @@ mod tests {
         let v = parse_streaming_json(broken);
         assert_eq!(v["text"], "line1\nline2 \\d");
         assert_eq!(repair_json(r#"{"a":"\u12"}"#), r#"{"a":"\\u12"}"#);
+    }
+
+    #[test]
+    fn deep_nesting_is_capped() {
+        for open in ["[", "{\"a\":", "{\"a\":["] {
+            parse_streaming_json(&open.repeat(100_000));
+        }
+        assert_eq!(parse_streaming_json("{\"a\":[1,[2"), json!({ "a": [1, [2]] }));
     }
 
     #[test]

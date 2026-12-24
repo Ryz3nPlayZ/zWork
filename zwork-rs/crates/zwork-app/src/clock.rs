@@ -2,9 +2,9 @@
 
 use chrono::NaiveTime;
 
-/// "14:10". ponytail: always 24-hour; reading the computer's own 12/24-hour setting goes here.
+/// "2:10 PM", as in chat. ponytail: always 12-hour; reading the computer's own 12/24-hour setting goes here.
 pub fn clock(at: NaiveTime) -> String {
-    at.format("%H:%M").to_string()
+    at.format("%-I:%M %p").to_string()
 }
 
 /// The same for a stored time such as "09:00"; anything else is shown as it is.
@@ -18,7 +18,8 @@ mod tests {
 
     #[test]
     fn writes_a_time_of_day() {
-        assert_eq!(clock_text("09:00"), "09:00");
+        assert_eq!(clock_text("09:00"), "9:00 AM");
+        assert_eq!(clock_text("14:10"), "2:10 PM");
         assert_eq!(clock_text("soon"), "soon");
     }
 }

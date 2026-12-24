@@ -848,7 +848,7 @@ impl Root {
         let refill_text = match refills_at {
             Some(dt) => format!(
                 "You've hit a limit. New tasks can start again {}.",
-                dt.format("%A %H:%M")
+                dt.format("%A %-I:%M %p")
             ),
             None => "Limits free up bit by bit as older use drops off, so there's no single reset day. If one runs out, zWork waits until it frees up.".to_string(),
         };

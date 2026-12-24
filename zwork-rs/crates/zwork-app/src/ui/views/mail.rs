@@ -11,6 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use gpui_kit::component::input::TextareaState;
 
 use super::*;
+use crate::ui::page::{act, ask_button, Confirm};
 use crate::app::SettingsTab;
 
 /// Mail is hidden in the shipped app for now (React #465, and the backend's
@@ -670,6 +671,7 @@ impl Root {
         match r {
             Ok(note) => {
                 let id = crate::model::s(&note, "id");
+                self.stop_party_stream_on_exit(View::Notes, cx);
                 self.view = View::Notes;
                 self.notes_loaded = false;
                 self.spawn_load_view(View::Notes, cx);
@@ -771,27 +773,23 @@ impl Root {
             cx,
             |this, _w, cx| this.mail_action("/api/mail/sync", "Couldn't start syncing. Try again.", cx),
         ));
-        actions = actions.children(confirm_action_button(
-            "mail_clear".into(),
-            "mail_clear_confirm".into(),
-            "Clear cached mail",
-            "Yes, clear it",
-            &p,
-            cx,
-            |this, _w, cx| this.mail_action("/api/mail/clear", "Couldn't clear the cached mail. Try again.", cx),
-        ));
+        actions = actions.child(ask_button("mail_clear", "Clear cached mail", Confirm {
+            title: "Clear the mail saved here?".into(),
+            body: "The copies on this computer are deleted. Nothing changes in Gmail.".into(),
+            keep: "Keep mail".into(),
+            confirm: "Clear mail".into(),
+            action: act(|this, _, cx| this.mail_action("/api/mail/clear", "Couldn't clear the cached mail. Try again.", cx)),
+        }, &p, cx));
         // Through Connectors, Gmail is disconnected there, not here.
         let direct = crate::model::s(&st, "source") != "connection";
         if direct {
-            actions = actions.children(confirm_action_button(
-                "mail_disconnect".into(),
-                "mail_disconnect_confirm".into(),
-                "Disconnect Gmail",
-                "Yes, disconnect",
-                &p,
-                cx,
-                |this, _w, cx| this.mail_action("/api/mail/disconnect", "Couldn't disconnect Gmail. Try again.", cx),
-            ));
+            actions = actions.child(ask_button("mail_disconnect", "Disconnect Gmail", Confirm {
+                title: "Disconnect Gmail?".into(),
+                body: "zWork stops reading your mail. You can connect it again any time.".into(),
+                keep: "Keep connected".into(),
+                confirm: "Disconnect".into(),
+                action: act(|this, _, cx| this.mail_action("/api/mail/disconnect", "Couldn't disconnect Gmail. Try again.", cx)),
+            }, &p, cx));
         }
 
         let mut col = div().flex().flex_col().gap(px(12.)).w_full();

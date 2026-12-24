@@ -18,9 +18,9 @@ use gpui_kit::base::motion::{self, Transition as MotionTransition};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app::{LoginMode, Root};
+use crate::app::Root;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::{page, widgets};
 
 // ───────────────────────────── constants ─────────────────────────────
 
@@ -37,14 +37,38 @@ const WORD_FADE_MS: f32 = 500.0;
 const WORD_BOX_EM: f32 = 1.18;
 
 const JOB_QUESTION: &str = "What do you do every week that you'd rather hand off?";
-const JOBS: [&str; 6] = [
-    "Monthly expense report",
-    "Morning inbox summary",
-    "Chase unpaid invoices",
-    "Weekly client update",
-    "Research a topic into notes",
-    "Fill a template for each client",
+/// What each choice puts in the message box, as in the React app (`lib/chores.ts`).
+const JOBS: [(&str, &str); 6] = [
+    (
+        "Monthly expense report",
+        "Set up my monthly expense report. Ask me which bank or card export to use and what the report should look like, make it once as an Excel file so I can check it, then offer to repeat it every month.",
+    ),
+    (
+        "Morning inbox summary",
+        "Summarize my inbox each morning: what needs a reply, what can wait, and any dates or deadlines. Ask me which email account to use, do it once so I can check it, then offer to repeat it every weekday.",
+    ),
+    (
+        "Chase unpaid invoices",
+        "Help me chase unpaid invoices. Ask me where my list of invoices is, draft a polite reminder for each overdue one, and show me before anything is sent. Then offer to repeat it every week.",
+    ),
+    (
+        "Weekly client update",
+        "Write my weekly client update. Ask me who it's for and where the news comes from, draft it once as a Word file so I can check it, then offer to repeat it every week.",
+    ),
+    (
+        "Research a topic into notes",
+        "Research a topic for me and write it up as short notes with links to the sources. Ask me the topic and what I need it for, do it once so I can check it, then offer to repeat it every week with what's new.",
+    ),
+    (
+        "Fill a template for each client",
+        "Fill my template for each new client or order. Ask me where the template and the list are, make the documents once so I can check them, then offer to repeat it.",
+    ),
 ];
+/// The ready request for a choice made on the first screen.
+pub(crate) fn job_request(job: &str) -> Option<&'static str> {
+    JOBS.iter().find(|(label, _)| *label == job).map(|(_, request)| *request)
+}
+
 const JOB_IDS: [&str; 6] = [
     "onb_job_0",
     "onb_job_1",
@@ -61,7 +85,8 @@ const CARD_PAD_X: f32 = 36.0;
 const BTN_W: f32 = CARD_W - CARD_PAD_X * 2.0;
 const ONB_CARD_W: f32 = 600.0;
 const ONB_PAD: f32 = 36.0;
-const JOB_W: f32 = (ONB_CARD_W - ONB_PAD * 2.0 - 8.0) / 2.0;
+/// Two fit next to each other inside the card's 1px borders.
+const JOB_W: f32 = (ONB_CARD_W - 2.0 - ONB_PAD * 2.0 - 8.0) / 2.0;
 
 thread_local! {
     /// Auth control the pointer is over (UI thread only; Root has no field for it).
@@ -144,6 +169,11 @@ macro_rules! press_up {
             }
         })
     };
+}
+
+/// The shipped app has no way in without an account; this ends when the app gets its real name.
+fn offers_local(app_name: &str) -> bool {
+    app_name == "zWork Test"
 }
 
 // ─────────────────────────── colors & motion ───────────────────────────
@@ -599,7 +629,6 @@ impl Root {
 
     pub(crate) fn render_login(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let signing_up = self.login_mode == LoginMode::SignUp;
         let busy = self.auth_busy;
         let viewport = window.viewport_size();
         let vw: f32 = f32::from(viewport.width);
@@ -659,13 +688,13 @@ impl Root {
             .flex()
             .flex_col()
             .w_full()
-            .mb(px(18.))
+            .mb(px(24.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .mb(px(10.))
+                    .mb(px(12.))
                     .child(div().w(px(16.)).h(px(1.)).bg(p.line_strong))
                     .child(
                         div()
@@ -681,49 +710,16 @@ impl Root {
                     .line_height(px(33.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.ink)
-                    .child(if signing_up { "Create your account" } else { "Welcome back" }),
+                    .child("Sign in to continue"),
             )
             .child(
                 div()
-                    .mt(px(8.))
+                    .mt(px(10.))
                     .text_size(px(14.))
                     .line_height(px(24.))
                     .text_color(p.ink_muted)
-                    .child(if signing_up {
-                        "Start free. Sync your plan, settings and usage."
-                    } else {
-                        "Pick up where you left off."
-                    }),
+                    .child("Pick up where you left off"),
             );
-
-        // Fields.
-        let field = |label: &'static str, input: AnyElement| -> Div {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink)
-                        .child(label),
-                )
-                .child(input)
-        };
-        let mut fields = div().flex().flex_col().gap(px(12.)).w_full();
-        if signing_up {
-            let name_field = field("Name", widgets::input_box(&p, &self.login_name))
-                .with_animation(
-                    "login_name_field",
-                    Animation::new(Duration::from_millis(240)).with_easing(ease_house()),
-                    |el: Div, d| el.opacity(d).mt(px(-4.0 * (1.0 - d))),
-                );
-            fields = fields.child(name_field);
-        }
-        fields = fields
-            .child(field("Email", widgets::input_box(&p, &self.login_email)))
-            .child(field("Password", widgets::input_box(&p, &self.login_password)));
 
         // Error banner (line-strong on paper-sunken, ink text — upstream error style).
         let error_box = self.auth_error.as_ref().map(|err| {
@@ -742,75 +738,10 @@ impl Root {
                 .with_animation(
                     "login_error_in",
                     Animation::new(Duration::from_millis(200)).with_easing(ease_house()),
-                    |el: Div, d| el.opacity(d).mt(px(12.0 * d)),
+                    |el: Div, d| el.opacity(d).mt(px(16.0 * d)),
                 )
                 .into_any_element()
         });
-
-        // Primary submit: h-44 rounded-xl bg-ink, hover ink-soft, press shrinks to ~0.97.
-        let submit_label: SharedString = if busy {
-            if signing_up { "Creating account…" } else { "Signing in…" }
-        } else if signing_up {
-            "Create account"
-        } else {
-            "Sign in"
-        }
-        .into();
-        let submit_bg = hover_color(
-            "sbg",
-            "login_submit",
-            p.ink,
-            if busy { p.ink } else { p.ink_soft },
-            window,
-            cx,
-        );
-        let press = press_amount("login_submit", window, cx);
-        let mut submit = div()
-            .id("login_submit")
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            // Press = shrink to ~0.97 inside a constant footprint (margins grow, box shrinks).
-            .w(px(BTN_W - 13.4 * press))
-            .h(px(44.0 - 1.32 * press))
-            .ml(px(6.7 * press))
-            .mr(px(6.7 * press))
-            .mt(px(12.0 + 0.66 * press))
-            .mb(px(0.66 * press))
-            .rounded(px(12.))
-            .bg(submit_bg)
-            .text_color(p.paper)
-            .text_size(px(14.))
-            .font_weight(FontWeight::MEDIUM);
-        if !busy {
-            submit = submit
-                .cursor_pointer()
-                .on_hover(on_hover_change!("login_submit", cx))
-                .on_mouse_down(MouseButton::Left, press_down!("login_submit", cx))
-                .on_mouse_up(MouseButton::Left, press_up!("login_submit", cx))
-                .on_mouse_up_out(MouseButton::Left, press_up!("login_submit", cx))
-                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.login_submit(cx)));
-        } else {
-            submit = submit.opacity(0.6);
-        }
-        if busy {
-            submit = submit
-                .child(animated_spinner("login_submit_spin", 16.0, p.paper))
-                .child(submit_label);
-        } else {
-            submit = submit.child(submit_label);
-        }
-
-        // Divider "or".
-        let or_row = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .mt(px(12.))
-            .child(div().flex_1().h(px(1.)).bg(p.line))
-            .child(div().text_size(px(11.5)).text_color(p.ink_faint).child("or"))
-            .child(div().flex_1().h(px(1.)).bg(p.line));
 
         // Google button: rounded-xl border-line bg-paper-raised, hover line-strong + sunken.
         let g_bg = hover_color(
@@ -837,10 +768,10 @@ impl Root {
             .justify_center()
             .gap(px(10.))
             .w(px(BTN_W - 13.4 * g_press))
-            .h(px(44.0 - 1.32 * g_press))
+            .h(px(46.0 - 1.32 * g_press))
             .ml(px(6.7 * g_press))
             .mr(px(6.7 * g_press))
-            .mt(px(12.0 + 0.66 * g_press))
+            .mt(px(0.66 * g_press))
             .mb(px(0.66 * g_press))
             .rounded(px(12.))
             .border_1()
@@ -868,104 +799,17 @@ impl Root {
             google = google.child(google_g_icon(20.)).child("Continue with Google");
         }
 
-        // Mode toggle.
-        let toggle_bg = hover_color(
-            "tbg",
-            "login_toggle_mode",
-            rgba(0x00000000),
-            p.overlay_hover,
-            window,
-            cx,
-        );
-        let toggle_link = div()
-            .id("login_toggle_mode")
-            .px(px(6.))
-            .py(px(2.))
-            .rounded(px(6.))
-            .bg(toggle_bg)
-            .cursor_pointer()
-            .text_color(p.ink)
-            .font_weight(FontWeight::MEDIUM)
-            .on_hover(on_hover_change!("login_toggle_mode", cx))
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.login_mode = if this.login_mode == LoginMode::SignUp {
-                    LoginMode::SignIn
-                } else {
-                    LoginMode::SignUp
-                };
-                this.auth_error = None;
-                cx.notify();
-            }))
-            .child(if signing_up { "Sign in" } else { "Create an account" });
-        let toggle_row = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .mt(px(12.))
-            .text_size(px(12.5))
-            .text_color(p.ink_muted)
-            .child(if signing_up { "Already have an account?" } else { "New to zWork?" })
-            .child(toggle_link);
-
-        // Local mode: ghost link + note.
-        let local_bg = hover_color(
-            "lbg",
-            "login_local",
-            rgba(0x00000000),
-            if busy { rgba(0x00000000) } else { p.overlay_hover },
-            window,
-            cx,
-        );
-        let local_fg = hover_color(
-            "lfg",
-            "login_local",
-            p.ink_soft,
-            if busy { p.ink_soft } else { p.ink },
-            window,
-            cx,
-        );
-        let mut local_btn = div()
-            .id("login_local")
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(14.))
-            .py(px(7.))
-            .rounded(px(10.))
-            .bg(local_bg)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(local_fg)
-            .child("Continue without an account");
-        if !busy {
-            local_btn = local_btn
-                .cursor_pointer()
-                .on_hover(on_hover_change!("login_local", cx))
-                .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.continue_local(cx)));
-        } else {
-            local_btn = local_btn.opacity(0.45);
-        }
-        let local = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(6.))
-            .mt(px(12.))
-            .child(local_btn)
-            .child(
-                div()
-                    .px(px(6.))
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(p.ink_faint)
-                    .text_center()
-                    .child("Local mode skips cloud sign-in. Add your own model API key in Settings."),
-            );
+        // Test builds only, so a tester isn't locked out if signing in fails. It works
+        // while Google sign-in waits too: that can take minutes to give up.
+        let local = offers_local(crate::backend::APP_NAME).then(|| {
+            let button = page::button("login_local", "Continue without an account", page::Kind::Quiet)
+                .on(&p, window, cx, |this, _, cx| this.continue_local(cx));
+            div().flex().justify_center().mt(px(12.)).child(button)
+        });
 
         // Footer note.
         let footer_note = div()
-            .mt(px(16.))
+            .mt(px(24.))
             .text_size(px(11.5))
             .text_color(p.ink_faint)
             .text_center()
@@ -977,14 +821,9 @@ impl Root {
             .flex_col()
             .w_full()
             .child(header_copy)
-            .child(fields)
-            .when_some(error_box, |d, e| d.child(e))
-            .child(submit)
-            .child(or_row)
             .child(google)
-            .child(toggle_row)
-            .child(div().mt(px(16.)).h(px(1.)).w_full().bg(p.line_soft))
-            .child(local)
+            .when_some(error_box, |d, e| d.child(e))
+            .when_some(local, |d, b| d.child(b))
             .child(footer_note)
             .with_animations(
                 "login_body_in",
@@ -1017,7 +856,7 @@ impl Root {
                     .w_full()
                     .min_h(px(body_h))
                     .px(px(CARD_PAD_X))
-                    .py(px(22.))
+                    .py(px(32.))
                     .child(body_block),
             );
 
@@ -1245,7 +1084,7 @@ impl Root {
 
         // ── Job choices (CHORES, two columns) ───────────────────────────────────
         let mut job_grid = div().flex().flex_row().flex_wrap().gap(px(8.)).w_full().mt(px(12.));
-        for (i, job) in JOBS.iter().enumerate() {
+        for (i, (job, _)) in JOBS.iter().enumerate() {
             let id = JOB_IDS[i];
             let active = selected_job.as_deref() == Some(*job);
             let hovered = is_hovered(id);
@@ -1351,95 +1190,104 @@ impl Root {
             .justify_end()
             .items_center()
             .w_full()
-            .mt(px(32.))
+            .flex_none()
+            .px(px(pad))
+            .pt(px(16.))
+            .pb(px(pad - 8.0))
             .child(start);
 
         // ── Card ────────────────────────────────────────────────────────────────
+        // The choices scroll in a short window; Start stays in view.
+        let (top, bottom) = (48.0, 24.0);
+        let content = div().id("onboarding_scroll").flex().flex_col().w_full().min_h(px(0.)).overflow_y_scroll().px(px(pad)).pt(px(pad)).pb(px(16.));
         let card = div()
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(ONB_CARD_W))
+            .max_h(px(vh - top - bottom))
             .rounded(px(16.))
             .border_1()
             .border_color(fade(p.line, 0.8))
             .bg(fade(p.paper_raised, 0.95))
             .shadow(card_shadow(p))
-            .p(px(pad))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(self.logo(20.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink)
-                            .child("zWork"),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(24.))
-                    .font_family("Instrument Serif")
-                    .text_size(px(34.))
-                    .line_height(px(37.5))
-                    .text_color(p.ink)
-                    .child("Welcome to zWork."),
-            )
-            .child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(24.))
-                    .text_color(p.ink_muted)
-                    .child("Two quick choices and you're in."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .mt(px(28.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink)
-                            .child(JOB_QUESTION),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(12.5))
-                            .text_color(p.ink_muted)
-                            .child("Pick one to start with, or skip it."),
-                    )
-                    .child(job_grid),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .mt(px(28.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.ink)
-                            .child("Pick a look"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .text_size(px(12.5))
-                            .text_color(p.ink_muted)
-                            .child("More colors in Settings, any time."),
-                    )
-                    .child(tiles_row),
+                content
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(self.logo(20.))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child("zWork"),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(px(24.))
+                        .font_family("Instrument Serif")
+                        .text_size(px(34.))
+                        .line_height(px(37.5))
+                        .text_color(p.ink)
+                        .child("Welcome to zWork."),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(14.))
+                        .line_height(px(24.))
+                        .text_color(p.ink_muted)
+                        .child("Two quick choices and you're in."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .mt(px(28.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .child(JOB_QUESTION),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(12.5))
+                                .text_color(p.ink_muted)
+                                .child("Pick one to start with, or skip it."),
+                        )
+                        .child(job_grid),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .mt(px(28.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.ink)
+                                .child("Pick a look"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(12.5))
+                                .text_color(p.ink_muted)
+                                .child("More colors in Settings, any time."),
+                        )
+                        .child(tiles_row),
+                ),
             )
             .child(footer)
             .with_animation(
@@ -1455,24 +1303,7 @@ impl Root {
             .overflow_hidden()
             .bg(p.paper)
             .child(ambiance)
-            .child(
-                div()
-                    .id("onboarding_scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .w_full()
-                            .min_h(px(vh))
-                            .px(px(16.))
-                            .py(px(48.))
-                            .child(card),
-                    ),
-            )
+            .child(div().flex().flex_col().items_center().justify_center().size_full().px(px(16.)).pt(px(top)).pb(px(bottom)).child(card))
             // EarlyScreenChrome: 48px drag strip across the top (caption cluster paints on top).
             .child(
                 div()
@@ -1492,5 +1323,14 @@ impl Root {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_test_build_opens_without_an_account() {
+        assert!(super::offers_local("zWork Test"));
+        assert!(!super::offers_local("zWork"));
     }
 }

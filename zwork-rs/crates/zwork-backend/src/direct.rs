@@ -259,6 +259,12 @@ fn limits_notice(name: &str, access: Access, hiding: bool) -> Option<String> {
     }
 }
 
+/// Files attached to a message aren't passed on to these programs.
+pub fn files_notice(model_id: &str) -> String {
+    let name = if model_id == CLAUDE_ID { "Claude Code" } else { "Codex" };
+    format!("{name} didn't get the files you attached. To use them, pick another model and send them again.")
+}
+
 /// The same limits, told to the model, so it answers with a plan or the text
 /// itself instead of trying and failing.
 fn limits_for_model(access: Access, hiding: bool) -> &'static str {
@@ -414,9 +420,10 @@ pub fn stream_turn(
     project_id: String,
     heads: Vec<Value>,
     access: Access,
+    has_files: bool,
 ) -> ReceiverStream<Value> {
     let exe = find_exe(if model_id == CLAUDE_ID { "claude" } else { "codex" });
-    stream_turn_with(exe, crate::harness::privacy_mask::enabled(), chat_id, model_id, user_message, project_id, heads, access)
+    stream_turn_with(exe, crate::harness::privacy_mask::enabled(), chat_id, model_id, user_message, project_id, heads, access, has_files)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -429,6 +436,7 @@ fn stream_turn_with(
     project_id: String,
     heads: Vec<Value>,
     access: Access,
+    has_files: bool,
 ) -> ReceiverStream<Value> {
     let (tx, rx) = mpsc::channel::<Value>(256);
     let run_chat = chat_id.clone();
@@ -473,8 +481,11 @@ fn stream_turn_with(
             }))
             .await;
 
-        if let Some(text) = limits_notice(provider, access, hiding) {
-            let _ = tx.send(json!({ "type": "notice", "text": text })).await;
+        // One notice: the app shows only the latest.
+        let notices: Vec<String> =
+            has_files.then(|| files_notice(&model_id)).into_iter().chain(limits_notice(provider, access, hiding)).collect();
+        if !notices.is_empty() {
+            let _ = tx.send(json!({ "type": "notice", "text": notices.join(" ") })).await;
         }
 
         let mut prompt = format!("{}{}", limits_for_model(access, hiding), build_prompt(&chat, &user_message));
@@ -515,6 +526,7 @@ fn stream_turn_with(
         let _ = tx.send(json!({ "type": "end" })).await;
     });
     crate::watchdog::register_run(&run_chat, turn);
+    crate::agent::run_state::release_start(&run_chat);
     ReceiverStream::new(rx)
 }
 
@@ -761,7 +773,7 @@ mod tests {
         let chat = crate::chatstore::create("t", CLAUDE_ID, "");
         let msg = "my card is 4111 1111 1111 1111".to_string();
         let events: Vec<Value> =
-            stream_turn_with(Some(exe), true, chat.id.clone(), CLAUDE_ID.into(), msg, String::new(), vec![], Access::Full).collect().await;
+            stream_turn_with(Some(exe), true, chat.id.clone(), CLAUDE_ID.into(), msg, String::new(), vec![], Access::Full, false).collect().await;
         let prompt = std::fs::read_to_string(home.0.join("prompt.txt")).unwrap();
         assert!(prompt.contains("my card is [[card-1]]") && !prompt.contains("4111"), "{prompt}");
         let text: String = events.iter().filter(|e| e["type"] == "delta").filter_map(|e| e["text"].as_str()).collect();
@@ -772,6 +784,23 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn attached_files_are_mentioned_and_the_next_message_needs_no_wait() {
+        use crate::agent::run_state::claim_start;
+        let _env = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_home, exe) = Home::with_claude(&format!("cat > /dev/null; {DELTA} 'Hello'\n"));
+        let chat = crate::chatstore::create("t", CLAUDE_ID, "");
+        assert!(claim_start(&chat.id));
+        let events = stream_turn_with(Some(exe), false, chat.id.clone(), CLAUDE_ID.into(), "read it".into(), String::new(), vec![], Access::Ask, true);
+        assert!(claim_start(&chat.id), "a second message can start at once");
+        let events: Vec<Value> = events.collect().await;
+        let notices: Vec<&str> = events.iter().filter(|e| e["type"] == "notice").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(notices.len(), 1, "the app shows only the latest");
+        assert!(notices[0].contains("didn't get the files") && notices[0].contains("can only read files"), "{notices:?}");
+    }
+
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     #[allow(clippy::await_holding_lock)]
     async fn stop_ends_the_program_and_what_it_started_and_keeps_the_text() {
@@ -779,7 +808,7 @@ mod tests {
         // The child is in a session of its own, the way both programs run commands.
         let (home, exe) = Home::with_claude(&format!("{DELTA} 'Half a reply'; setsid sleep 300 & sleep 0.2; pgrep -P $$ > pids.txt; echo $$ >> pids.txt; touch ready; sleep 300\n"));
         let chat = crate::chatstore::create("t", CLAUDE_ID, "");
-        let mut events = stream_turn_with(Some(exe), false, chat.id.clone(), CLAUDE_ID.into(), "hi".into(), String::new(), vec![], Access::Ask);
+        let mut events = stream_turn_with(Some(exe), false, chat.id.clone(), CLAUDE_ID.into(), "hi".into(), String::new(), vec![], Access::Ask, false);
         while events.next().await.unwrap()["type"] != "delta" {}
         for _ in 0..100 {
             if home.0.join("ready").exists() { break; }

@@ -155,9 +155,15 @@ impl Root {
             this.open_file(&path, true, cx)
         })];
         if count > 0 {
-            controls.extend(confirm_action_button("lessons_delete".into(), "lessons_delete".into(), "Delete", "Yes, delete what it learned", &p, cx, |this, _w, cx| {
-                this.lessons_clear(cx)
-            }));
+            controls.push(ask_button("lessons_delete", "Delete", Confirm {
+                title: "Delete what zWork learned?".into(),
+                body: "What it picked up from your chats is deleted for good. Your chats stay.".into(),
+                keep: "Keep it".into(),
+                confirm: "Delete it".into(),
+                action: act(|this, _, cx| {
+                    this.lessons_clear(cx)
+                }),
+            }, &p, cx));
         }
         let hint = error.unwrap_or_else(|| lessons_hint(count));
         Some(self.setting_row("What zWork learned", &hint, div().flex().flex_row().gap(px(6.)).children(controls).into_any_element()))

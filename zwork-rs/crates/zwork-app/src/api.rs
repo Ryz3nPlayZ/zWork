@@ -625,20 +625,6 @@ impl CloudApi {
         self.call(reqwest::Method::POST, "/api/desktop/auth/exchange", None, Some(json!({ "code": code }))).await
     }
 
-    pub async fn email_sign_in(&self, email: &str, password: &str) -> ApiResult<Value> {
-        self.call(reqwest::Method::POST, "/api/desktop/auth/email/sign-in", None, Some(json!({ "email": email, "password": password }))).await
-    }
-
-    pub async fn email_sign_up(&self, name: &str, email: &str, password: &str) -> ApiResult<Value> {
-        let payload = json!({
-            "name": name,
-            "email": email,
-            "password": password,
-            "callback_url": "zwork://auth-callback",
-        });
-        self.call(reqwest::Method::POST, "/api/desktop/auth/email/sign-up", None, Some(payload)).await
-    }
-
     pub async fn logout(&self, token: &str) -> ApiResult<Value> {
         self.call(reqwest::Method::POST, "/api/desktop/auth/logout", Some(token), Some(json!({}))).await
     }
@@ -652,6 +638,11 @@ impl CloudApi {
     /// Stripe's billing portal (change or cancel the plan, card, invoices); the answer's `url` opens in the browser.
     pub async fn billing_portal(&self, token: &str) -> ApiResult<Value> {
         self.call(reqwest::Method::POST, "/api/billing/portal", Some(token), Some(json!({ "return_url": format!("{WEB_APP_BASE}/billing/portal-return?from=desktop") }))).await
+    }
+
+    /// Records that the account read the notice about the team models (cloud.ts acceptTeamNotice).
+    pub async fn team_accept(&self, token: &str) -> ApiResult<Value> {
+        self.call(reqwest::Method::POST, "/api/team/accept", Some(token), None).await
     }
 
     pub async fn redeem(&self, code: &str, token: Option<&str>) -> ApiResult<Value> {

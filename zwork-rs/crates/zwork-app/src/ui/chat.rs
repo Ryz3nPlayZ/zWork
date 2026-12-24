@@ -19,11 +19,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::app::{Root, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
+use crate::app::{Root, Screen, SettingsTab, View, FORK_MERGE_MS, FORK_SPLIT_MS};
 use crate::model::{PendingGate, PendingQuestion, Role, UiChat, UiMessage, UiSubagent, UiTool};
 use crate::slash::SlashKind;
 use crate::theme::Palette;
 use crate::ui::markdown_view::body_px;
+use crate::ui::page::{act, ask_button, Confirm};
 use crate::ui::artifact::{render_artifact_building, render_message_body, render_panel, InlineArtifactLayout};
 use crate::ui::selectable_text::SelectableRichText;
 use crate::ui::thinking_logo;
@@ -241,13 +242,13 @@ fn animated_effort_label(slot: &'static str, text: &'static str, color: impl Int
 /// Code's colour-coded effort slider and T3 Code's spectrum reasoning slider.
 fn effort_meta(effort: &str) -> (Rgba, &'static str) {
     match effort {
-        "low" => (rgba(0x3fb89bff), "Quick answers and simple, well-scoped edits."),
-        "medium" => (rgba(0x5b9cf0ff), "Balanced speed and depth for everyday work."),
-        "high" => (rgba(0x8f6bf2ff), "More careful reasoning for harder changes."),
-        "xhigh" => (rgba(0xe15f8aff), "Deep reasoning for complex bugs and design."),
+        "low" => (rgba(0x3fb89bff), "Quick answers to simple questions."),
+        "medium" => (rgba(0x5b9cf0ff), "Balanced speed and care for everyday work."),
+        "high" => (rgba(0x8f6bf2ff), "More time on harder tasks."),
+        "xhigh" => (rgba(0xe15f8aff), "Deep thinking for tricky, many-step work."),
         _ => (
             rgba(0xf08a3cff),
-            "Maximum effort. Uses your allowance faster and may overthink.",
+            "Ultra: the deepest thinking. Uses your allowance faster.",
         ),
     }
 }
@@ -292,25 +293,53 @@ fn credential_label(cred: &str) -> String {
 }
 
 fn tool_icon(tool: &UiTool) -> IconName {
-    let n = format!("{} {}", tool.name, tool.label).to_lowercase();
-    if n.contains("bash") || n.contains("shell") || n.contains("terminal") || n.contains("exec") || n.contains("command") {
+    // The tool's own name decides; the label is free text ("Wrote packing-list.md"
+    // matched "list" and drew a search icon), so it only helps an unknown tool.
+    tool_kind_icon(&tool.name.to_lowercase())
+        .or_else(|| tool_kind_icon(&tool.label.to_lowercase()))
+        .unwrap_or(IconName::Wrench)
+}
+
+fn tool_kind_icon(n: &str) -> Option<IconName> {
+    Some(if n.contains("todo") || n.contains("plan") {
+        // Before write/update: the to-do tool is update_todos (or todo_write).
+        IconName::ListTodo
+    } else if n.contains("bash") || n.contains("shell") || n.contains("terminal") || n.contains("exec") || n.contains("command") {
         IconName::Terminal
+    } else if n.contains("write") || n.contains("edit") || n.contains("create") || n.contains("patch") || n.contains("update") {
+        IconName::Pencil
+    } else if n.contains("delete") || n.contains("remove") {
+        IconName::Trash
     } else if n.contains("read") || n.contains("file") || n.contains("open") || n.contains("doc") {
         IconName::FileText
     } else if n.contains("search") || n.contains("find") || n.contains("grep") || n.contains("glob") || n.contains("list") {
         IconName::Search
-    } else if n.contains("write") || n.contains("edit") || n.contains("create") || n.contains("patch") || n.contains("update") {
-        IconName::Pencil
     } else if n.contains("browser") || n.contains("web") || n.contains("fetch") || n.contains("http") || n.contains("url") {
         IconName::Globe
-    } else if n.contains("delete") || n.contains("remove") {
-        IconName::Trash
     } else if n.contains("folder") || n.contains("dir") {
         IconName::Folder
-    } else if n.contains("todo") || n.contains("plan") {
-        IconName::ListTodo
     } else {
-        IconName::Wrench
+        return None;
+    })
+}
+
+#[cfg(test)]
+mod tool_icon_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn icon(name: &str, label: &str) -> IconName {
+        tool_icon(&UiTool { name: name.into(), label: label.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn the_tool_name_picks_the_icon() {
+        assert_eq!(icon("write", "Wrote packing-list.md"), IconName::Pencil);
+        assert_eq!(icon("read", "Read the guest list"), IconName::FileText);
+        assert_eq!(icon("web_search", "Searched for venues"), IconName::Search);
+        assert_eq!(icon("mystery", "Edited notes"), IconName::Pencil);
+        assert_eq!(icon("mystery", "Did a thing"), IconName::Wrench);
+        assert_eq!(icon("update_todos", "Updated the plan"), IconName::ListTodo);
     }
 }
 
@@ -595,6 +624,9 @@ fn message_action_button(
     wrap.into_any_element()
 }
 
+/// A hosted model row's click while signed out: open the sign-in page.
+const SIGN_IN_ROW: &str = "__sign_in__";
+
 fn format_time(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
@@ -618,6 +650,7 @@ fn seconds_since_midnight() -> u32 {
 
 impl Root {
     pub(crate) fn set_composer_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_composer_set = None;
         self.composer.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
@@ -897,12 +930,16 @@ impl Root {
     // --- Conversation ---
 
     /// Compact header control: h-26 rounded-md border-line bg-paper px-2 py-1 text-[11px] font-medium gap-1.
-    fn chat_header_btn<F>(&self, id: &'static str, p: &Palette, open: bool, on_click: F, content: AnyElement) -> Stateful<Div>
+    fn chat_header_btn<F>(&self, id: &'static str, label: &'static str, p: &Palette, open: bool, on_click: F, content: AnyElement) -> Stateful<Div>
     where
         F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     {
         div()
             .id(id)
+            // The name stays when the label is hidden in a narrow window.
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .aria_expanded(open)
             .flex()
             .flex_row()
             .flex_none()
@@ -932,7 +969,15 @@ impl Root {
 
     /// Floating gradient header over the message list: title (inline rename), drag spacer,
     /// cost caption, Versions and Export dropdowns. Right side keeps 150px caption clearance.
-    fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Too narrow for every label: header and composer buttons go icon-only, like the desktop app, so nothing overlaps.
+    fn chat_compact(&self, window: &Window, panel_open: bool) -> bool {
+        let pane = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 };
+        // The side panel takes up to 560px (render_chat), and covers the chat instead below 760px.
+        let chat_w = if panel_open && pane >= 760.0 { pane - (pane * 0.46).clamp(400.0, 560.0) } else { pane };
+        chat_w < 660.0
+    }
+
+    fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let title = chat.display_title();
         let mut left = div().flex().flex_row().items_center().min_w(px(0.));
         if self.chat_renaming {
@@ -1036,7 +1081,6 @@ impl Root {
                 .child(
                     div()
                         .min_w(px(0.))
-                        .max_w(px(360.))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
@@ -1074,6 +1118,7 @@ impl Root {
         let versions_open = self.chat_versions_open;
         let versions_btn = self.chat_header_btn(
             "chat_versions_btn",
+            "Versions",
             p,
             versions_open,
             cx.listener(|this, _ev: &ClickEvent, _w, cx| {
@@ -1090,9 +1135,10 @@ impl Root {
                 .items_center()
                 .gap(px(4.))
                 .child(widgets::icon(IconName::ClockArrowUp, p.ink, 12.))
-                .child("Versions")
+                .when(!compact, |d| d.child("Versions"))
                 .into_any_element(),
-        );
+        )
+        .when(compact, |d| d.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Versions").build(window, cx)));
         let mut versions_wrap = div().relative().flex().flex_none().child(versions_btn);
         if versions_open {
             let note = |text: String| {
@@ -1160,15 +1206,13 @@ impl Root {
                                     )
                                     .child(div().text_size(px(11.)).text_color(p.ink_faint).child(when)),
                             )
-                            .children(crate::ui::views::confirm_action_button(
-                                format!("chat_branch_del_{id}"),
-                                format!("chat_branch_del:{id}"),
-                                "Delete",
-                                "Yes, delete",
-                                p,
-                                cx,
-                                move |this, _w, cx| this.chat_branch_action(delete_id.clone(), false, cx),
-                            ))
+                            .child(ask_button(format!("chat_branch_del_{id}"), "Delete", Confirm {
+                                title: "Delete this version?".into(),
+                                body: "Its messages are removed for good. The chat you have open stays as it is.".into(),
+                                keep: "Keep version".into(),
+                                confirm: "Delete version".into(),
+                                action: act(move |this, _, cx| this.chat_branch_action(delete_id.clone(), false, cx)),
+                            }, p, cx))
                             .into_any_element()
                     })
                     .collect(),
@@ -1203,6 +1247,7 @@ impl Root {
         let export_open = self.chat_export_open;
         let export_btn = self.chat_header_btn(
             "chat_export_btn",
+            "Export",
             p,
             export_open,
             cx.listener(|this, _ev: &ClickEvent, _w, cx| {
@@ -1216,10 +1261,11 @@ impl Root {
                 .items_center()
                 .gap(px(4.))
                 .child(widgets::icon(IconName::Download, p.ink, 12.))
-                .child("Export")
+                .when(!compact, |d| d.child("Export"))
                 .child(widgets::icon(IconName::ChevronDown, p.ink_muted, 12.))
                 .into_any_element(),
-        );
+        )
+        .when(compact, |d| d.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Export").build(window, cx)));
         let mut export_wrap = div().relative().flex().flex_none().child(export_btn);
         if export_open {
             let export_md = chat_to_markdown(chat);
@@ -1305,15 +1351,14 @@ impl Root {
             right.child(versions_wrap).child(export_wrap)
         };
 
-        // Gradient backdrop: from-paper via-paper/95 to-transparent, no fixed height (py-2.5).
-        // A solid strip covers the top half so scrolled messages/cards never show
-        // through the title and buttons; the gradient fades out below it.
-        let paper_solid = with_alpha(p.paper, 0.97);
-        let paper_clear = with_alpha(p.paper, 0.0);
-        let header_bg = linear_gradient(
+        // A solid strip covers the title and buttons so scrolled messages never show
+        // through them; below it a 12px fade lets the text slip under softly
+        // instead of being sliced off at the strip's edge. The fade ends at 56px,
+        // where the message list's top padding ends, so a chat at rest is untouched.
+        let header_fade = linear_gradient(
             180.0,
-            linear_color_stop(paper_solid, 0.0),
-            linear_color_stop(paper_clear, 1.0),
+            linear_color_stop(p.paper, 0.0),
+            linear_color_stop(with_alpha(p.paper, 0.0), 1.0),
         );
         // With the panel open, the caption buttons float over the panel rather
         // than the chat column, so the chat header reclaims that right gutter.
@@ -1331,7 +1376,6 @@ impl Root {
             .py(px(10.))
             .pl(px(gutter_left))
             .pr(px(gutter_right))
-            .bg(header_bg)
             .rounded_t(px(13.)) // the pane's corners: GPUI doesn't clip children to them
             // The whole header strip is a Windows title-bar drag area: grab
             // any empty spot (around the title, cost, gutters) to move the
@@ -1348,6 +1392,7 @@ impl Root {
                     .rounded_t(px(13.))
                     .bg(p.paper),
             )
+            .child(div().absolute().top(px(44.)).left(px(0.)).right(px(0.)).h(px(12.)).bg(header_fade))
             .child(
                 div()
                     .w_full()
@@ -1369,7 +1414,8 @@ impl Root {
         let streaming_here = self.is_chat_streaming(chat_key);
 
         // Message list: mx-auto max-w-[748px] flex-col gap-5 px-6 pt-14 pb-8.
-        let mut list = div().flex().flex_col().w_full().max_w(px(748.)).gap(px(20.));
+        // The web's 748px column has px-6 inside it: 700px of content, the composer's width.
+        let mut list = div().flex().flex_col().w_full().max_w(px(700.)).gap(px(20.));
         if chat.messages.is_empty() {
             list = list.child(
                 div()
@@ -1522,7 +1568,8 @@ impl Root {
             .child(div().w_full().flex().justify_center().child(list));
 
         // Floating gradient header over the message list.
-        let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), cx);
+        let compact = self.chat_compact(window, open_artifact.is_some());
+        let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), compact, cx);
 
         // Bottom floating stack: todo panel, notice, error, inline cards, composer.
         let mut bottom_col = div().w_full().max_w(px(700.)).flex().flex_col().gap(px(8.));
@@ -2534,9 +2581,9 @@ impl Root {
                 let time = format_time(msg.created_at);
                 let bubble_text = msg.text.trim().to_string();
                 // rounded-[20px] bg-state-selected px-4 py-2.5 text-[15px] leading-[1.6] (24px) ink,
-                // max-w-[75%] of the 748px column (≈ 560px), whitespace-pre-wrap.
+                // max-w-[75%] of the 700px column, whitespace-pre-wrap.
                 let mut bubble = div()
-                    .max_w(px(560.))
+                    .max_w(px(525.))
                     .min_w(px(0.))
                     .rounded(px(20.))
                     .bg(p.overlay_selected)
@@ -2953,7 +3000,8 @@ impl Root {
                 }
 
                 // Inline error card: rounded-lg error tint + AlertCircle 16.
-                if let Some(err) = &msg.error {
+                // The newest reply's error is above the message box already, with Retry.
+                if let Some(err) = msg.error.as_ref().filter(|_| !(is_last && chat.error.is_some())) {
                     body = body.child(
                         div()
                             .mt(px(8.))
@@ -3087,12 +3135,12 @@ impl Root {
                         actions = actions.child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(p.ink_faint)
+                                .text_color(p.ink_muted)
                                 .whitespace_nowrap()
                                 .child(time),
                         );
                     }
-                    let usage_text = format_usage(msg.usage.as_ref(), msg.tok_per_sec);
+                    let usage_text = msg.usage.as_ref().map(format_usage_fields).unwrap_or_default();
                     if !usage_text.is_empty() {
                         actions = actions.child(
                             div()
@@ -3353,16 +3401,11 @@ impl Root {
         let streaming_here = !landing && key.as_deref().is_some_and(|k| self.is_chat_streaming(k));
         let has_text = !self.composer.read(cx).value().trim().is_empty() || !self.attachments.is_empty();
         let pressed = |k: &str| self.pressed_btn.as_deref() == Some(k);
-        let listening = self.voice_listening;
-        let writing = self.voice_writing;
+        let (listening, writing) = self.composer_voice();
         let voice_active = listening || writing;
-        // Too narrow for every label: two buttons go icon-only, like the desktop app, so nothing overlaps.
         let compact = {
-            let pane = f32::from(window.viewport_size().width) - if self.sidebar_open { 258.0 } else { 10.0 };
             let panel_open = !landing && self.artifact_open.as_ref().is_some_and(|o| Some(o.chat_key.as_str()) == key.as_deref());
-            // The side panel takes up to 560px (render_chat), and covers the chat instead below 760px.
-            let chat_w = if panel_open && pane >= 760.0 { pane - (pane * 0.46).clamp(400.0, 560.0) } else { pane };
-            chat_w < 660.0
+            self.chat_compact(window, panel_open)
         };
 
         let mut outer = div().flex().flex_col().w_full();
@@ -3492,6 +3535,14 @@ impl Root {
             .pb(px(8.))
             .child(
                 Textarea::new(&self.composer)
+                    .on_paste({
+                        // A copied picture or copied files become attachments, like dropping them.
+                        let root = cx.entity().downgrade();
+                        move |item, _window, cx| {
+                            let files = crate::attach::pasted_files(item);
+                            !files.is_empty() && root.update(cx, |this, cx| this.attach_paths(files, cx)).is_ok()
+                        }
+                    })
                     .bordered(false)
                     .appearance(false)
                     .text_size(px(15.))
@@ -3999,7 +4050,7 @@ impl Root {
                     .child(widgets::icon(IconName::ArrowUp, fg, 16.));
                 fixed_box(32.0, pressable_circle("composer_send_press", false, 32.0, v)).into_any_element()
             };
-            div().flex().items_center().gap(px(6.)).children(self.render_group_stop(cx)).child(send_btn).into_any_element()
+            send_btn
         };
 
         // Menus are anchored absolute to their triggers (no layout push when opened).
@@ -4072,6 +4123,8 @@ impl Root {
             .items_center()
             .gap(px(4.))
             .min_w(px(0.))
+            // First, so nothing slides under the pointer when it goes.
+            .children(self.render_group_stop(cx).filter(|_| !streaming_here))
             .child(model_wrap)
             .child(effort_wrap)
             .when(voice_active, |d| d.child(done_btn))
@@ -4097,7 +4150,7 @@ impl Root {
 
         // Voice aura around the card's edge: the shader layer is mounted while
         // listening and kept for ~300ms after stop so it fades both ways.
-        if self.voice_glow {
+        if self.voice_glow && !self.voice_into_mote {
             let fading_out = !listening;
             card = card.child(voice_aura::layer(p.is_dark, fading_out));
         }
@@ -4117,7 +4170,7 @@ impl Root {
             )
             .into_any_element();
         outer = outer.child(card_el);
-        if let Some(note) = self.voice_note.clone().filter(|n| !n.is_empty()) {
+        if let Some(note) = self.voice_note.clone().filter(|n| !n.is_empty() && !self.voice_into_mote) {
             outer = outer.child(
                 div()
                     .w_full()
@@ -4711,7 +4764,7 @@ impl Root {
             .left(px(0.))
             .right(px(0.))
             .bottom(px(0.))
-            .bg(rgba(0x000000).opacity(0.42))
+            .bg(black().opacity(0.42))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -5509,7 +5562,20 @@ impl Root {
                     )
                     .child(widgets::icon(IconName::ChevronRight, p.ink_faint, 14.)),
             )
-            .child(self.effort_slider_control(&p, 272.0, window, cx, ultra));
+            .child(self.effort_slider_control(&p, 272.0, window, cx, ultra))
+            // What the level means, in words: "Medium" alone says little.
+            .child(
+                div()
+                    .pt(px(10.))
+                    .w_full()
+                    // Room for two lines, so the menu doesn't change height while you drag.
+                    .min_h(px(44.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(p.ink_muted)
+                    .child(effort_meta(&self.prefs.effort).1),
+            );
         let wrap = div()
             .absolute()
             .right(px(0.))
@@ -5589,7 +5655,7 @@ impl Root {
                 "Doesn't use your allowance · may train on your data · sign in to zWork to use",
                 0,
             ),
-            ("zwork-apex", "Apex", "30×", "Smartest · sign in to zWork to use · Pro plan", 1),
+            ("zwork-apex", "Apex", "30×", "Smartest · sign in to zWork to use", 1),
         ];
         for (id, name, chip, subtitle, plan) in hosted {
             let backend = all.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id));
@@ -5597,16 +5663,36 @@ impl Root {
                 .and_then(|m| m.get("configured").and_then(Value::as_bool))
                 .unwrap_or(false);
             let locked = plan_rank < plan;
-            let click = (configured || locked).then(|| (id.to_string(), locked));
+            let click = if configured || locked {
+                Some((id.to_string(), locked))
+            } else if self.prefs.cloud_token.is_empty() {
+                // "sign in to zWork to use": the row takes them there.
+                Some((SIGN_IN_ROW.to_string(), false))
+            } else {
+                None
+            };
+            // "sign in" only while signed out (the same test the click uses); these fixed
+            // lines said it even after you'd signed in.
+            const SIGN_IN: &str = " · sign in to zWork to use";
+            let mut subtitle = backend
+                .and_then(|m| m.get("subtitle").and_then(Value::as_str))
+                .unwrap_or(subtitle)
+                .replace(SIGN_IN, "");
+            if self.prefs.cloud_token.is_empty() {
+                subtitle.push_str(SIGN_IN);
+            }
+            if locked {
+                subtitle.push_str(" · Pro plan");
+            }
             rows.push(PickRow {
                 key: id.to_string(),
                 name: name.to_string(),
                 chip: (!chip.is_empty()).then(|| chip.to_string()),
-                subtitle: subtitle.to_string(),
+                subtitle,
                 selected: selected_id == id,
                 locked,
                 configured,
-                wrap_subtitle: id == "zwork-free",
+                wrap_subtitle: true,
                 brand: None,
                 click,
             });
@@ -5618,6 +5704,10 @@ impl Root {
             let credential = m.get("credential").and_then(Value::as_str).unwrap_or("");
             let brand = widgets::model_brand(&id_s, credential);
             let mut subtitle = m.get("subtitle").and_then(Value::as_str).unwrap_or("").to_string();
+            // "Ollama (local) · http://127.0.0.1:11434/v1": the address means nothing here (Settings keeps it).
+            if let Some(at) = subtitle.find(" · http") {
+                subtitle.truncate(at);
+            }
             let configured = m.get("configured").and_then(Value::as_bool).unwrap_or(true);
             if !configured && !subtitle.to_lowercase().contains("sign in") {
                 if !subtitle.is_empty() {
@@ -5654,6 +5744,7 @@ impl Root {
             .max_h(px(list_max_h))
             .overflow_y_scroll()
             .flex_none();
+        let any_brand = rows.iter().any(|r| r.brand.is_some());
         for spec in rows {
             let feel = RowFeel::new(format!("model.row.{}", spec.key), window, cx);
             let fx = feel.sample(window, cx);
@@ -5664,8 +5755,8 @@ impl Root {
                 p.overlay_hover.into()
             };
             let bg = row_bg(base, hover, fx);
-            let dim_row = !spec.configured && !spec.locked && !spec.selected;
-            let row_opacity = (if dim_row { 0.5 } else { 1.0 }) * fx.press_opacity();
+            // The alert or lock icon marks a row that can't be used; dimming it too made it unreadable.
+            let row_opacity = fx.press_opacity();
             let mut row = div()
                 .id(SharedString::from(format!("pick_model_{}", spec.key)))
                 .flex()
@@ -5688,12 +5779,19 @@ impl Root {
                         this.show_model_picker = false;
                         this.toast("Apex is included with the Pro plan.");
                         cx.notify();
+                    } else if choose == SIGN_IN_ROW {
+                        // Only the sign-in page: local chats and settings stay as they are,
+                        // and its "Continue without an account" comes back here.
+                        this.show_model_picker = false;
+                        this.auth_error = None;
+                        this.screen = Screen::Login;
+                        cx.notify();
                     } else {
                         this.set_default_model(&choose, cx);
                     }
                 }));
             }
-            let mut content = div()
+            let content = div()
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -5706,6 +5804,8 @@ impl Root {
                         .gap(px(6.))
                         .min_w(px(0.))
                         .when_some(spec.brand, |d, b| d.child(widgets::provider_icon(b, &p, 14.)))
+                        // Rows without a brand keep its place, so every name starts in one line.
+                        .when(spec.brand.is_none() && any_brand, |d| d.child(div().flex_none().size(px(14.))))
                         .child(
                             div()
                                 .min_w(px(0.))
@@ -5718,8 +5818,11 @@ impl Root {
                                 .child(spec.name.clone()),
                         )
                         .when_some(spec.chip.clone(), |d, chip| {
+                            let tip = format!("Uses about {chip} more of your allowance than zWork");
                             d.child(
                                 div()
+                                    .id(SharedString::from(format!("pick_chip_{}", spec.key)))
+                                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                                     .flex_none()
                                     .rounded_full()
                                     .bg(p.paper_sunken)
@@ -5736,6 +5839,8 @@ impl Root {
                     let sub = div()
                         .text_size(px(11.))
                         .text_color(p.ink_soft)
+                        // Line up under the name when a brand icon sits before it.
+                        .when(any_brand, |d| d.pl(px(20.)))
                         .child(spec.subtitle.clone());
                     if spec.wrap_subtitle {
                         sub.line_height(px(16.)).whitespace_normal()
@@ -5743,9 +5848,6 @@ impl Root {
                         sub.whitespace_nowrap().overflow_hidden().text_ellipsis()
                     }
                 });
-            if spec.locked {
-                content = content.opacity(0.55);
-            }
             row = row.child(content);
             if spec.locked {
                 row = row.child(widgets::icon(IconName::Lock, p.ink_faint, 14.));
@@ -6030,20 +6132,6 @@ fn format_tokens(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1000.0)
     } else {
         n.to_string()
-    }
-}
-
-fn format_usage(usage: Option<&Value>, tok_per_sec: Option<f64>) -> String {
-    let base = usage.map(format_usage_fields).unwrap_or_default();
-    match tok_per_sec.filter(|r| r.is_finite() && *r > 0.0) {
-        Some(rate) => {
-            if base.is_empty() {
-                format!("{rate:.1} tok/s")
-            } else {
-                format!("{base} · {rate:.1} tok/s")
-            }
-        }
-        None => base,
     }
 }
 

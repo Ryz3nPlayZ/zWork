@@ -511,6 +511,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mention_reads_on_a_mid_grey_custom_scheme() {
+        // Surfaces either side of the dark/light cut-off pull the blue both ways.
+        for surface in ["#757575", "#7a7a7a", "#808080", "#858585"] {
+            let p = ThemeColors { accent: "#3264aa".into(), surface: surface.into(), text: "#000000".into() }.palette();
+            for bg in surfaces(&p) {
+                let r = contrast(p.info_text(), mix(bg, p.info, p.mention_tint()));
+                // Where no blue reads, it falls back to the scheme's own text colour.
+                assert!(r >= TEXT - 0.01 || p.info_text() == p.ink, "{surface}: {r:.2}");
+            }
+        }
+    }
+
+    #[test]
     fn text_is_readable_in_every_palette() {
         let mut low = Vec::new();
         for (name, p) in all() {
@@ -531,6 +544,7 @@ mod tests {
                 check("gain text", p.success_text(), bg, TEXT);
                 check("loss text", p.error_text(), bg, TEXT);
                 check("warning text", p.warning_text(), bg, TEXT);
+                check("mention text", p.info_text(), mix(bg, p.info, p.mention_tint()), TEXT);
             }
             // A step that waits for an OK, at rest and hovered.
             for tint in [0.05, 0.1] {

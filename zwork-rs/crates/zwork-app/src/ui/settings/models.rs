@@ -669,14 +669,13 @@ impl Root {
             let cred = s(cm, "credential");
             let model_id = s(cm, "model_id");
             let del_id = id.clone();
-            let controls = confirm_delete_button(
-                format!("del_custom_{id}"),
-                format!("settings_cm_del_{id}"),
-                "Remove",
-                &p,
-                cx,
-                move |this, _w, cx| this.delete_custom_model(&del_id, cx),
-            );
+            let controls = ask_button(format!("del_custom_{id}"), "Remove", Confirm {
+                title: format!("Remove {}?", quoted(&name)).into(),
+                body: "zWork forgets this model and its address.".into(),
+                keep: "Keep model".into(),
+                confirm: "Remove model".into(),
+                action: act(move |this, _, cx| this.delete_custom_model(&del_id, cx)),
+            }, &p, cx);
             custom_card = custom_card.child(
                 div()
                     .flex()
@@ -710,7 +709,7 @@ impl Root {
                                     .child(format!("{cred} · {model_id}")),
                             ),
                     )
-                    .child(div().flex().flex_row().items_center().gap(px(6.)).children(controls)),
+                    .child(div().flex().flex_row().items_center().gap(px(6.)).child(controls)),
             );
         }
 
@@ -972,9 +971,15 @@ impl Root {
             })),
         }
         if state == "connected" || state == "plan_off" {
-            actions.extend(confirm_action_button("chatgpt_disconnect".into(), "chatgpt_disconnect".into(), "Disconnect", "Yes, disconnect", &p, cx, |this, _w, cx| {
-                this.chatgpt_action(false, cx)
-            }));
+            actions.push(ask_button("chatgpt_disconnect", "Disconnect", Confirm {
+                title: "Disconnect ChatGPT?".into(),
+                body: "zWork stops using your ChatGPT subscription. You can connect it again any time.".into(),
+                keep: "Keep connected".into(),
+                confirm: "Disconnect".into(),
+                action: act(|this, _, cx| {
+                    this.chatgpt_action(false, cx)
+                }),
+            }, &p, cx));
         }
         let mut card = settings_card(&p).py(px(14.)).gap(px(8.)).child(
             div()

@@ -6,9 +6,12 @@ shipped zWork, and stops cleanly.
 For CI machines and other throwaway computers: it uses the real data folder
 of the test build and ends its processes. Logs and a screenshot go to smoke/.
 """
+import ctypes
 import json
 import os
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -23,6 +26,10 @@ BASE = Path.home() / "Library/Application Support" if MAC else Path(os.environ["
 DATA, SHIPPED_DATA = BASE / NAME, BASE / "zWork"
 BACKEND = "rwork-backend"
 OUT = RS / "smoke"
+# Seconds until a screen must be drawn. The first start gets longer: the system
+# checks a new app, and a slow Mac runner needed 12. A later start took 11 on
+# Windows while the app froze itself, and at most 6 on the slowest Mac runner.
+START_LIMIT = {"Login": 30, "Main": 10}
 OUT.mkdir(exist_ok=True)
 
 
@@ -85,6 +92,55 @@ def open_app():
             subprocess.Popen([APP / f"{NAME}.exe"], cwd="C:\\", stdout=log, stderr=log)
 
 
+def open_again():
+    """A second start of the same program. Not `open` on macOS: that only
+    activates the app that is running."""
+    exe = APP / "Contents/MacOS" / NAME if MAC else APP / f"{NAME}.exe"
+    with open(OUT / "second.log", "ab") as log:
+        return subprocess.Popen([exe], stdout=log, stderr=log)
+
+
+def freeze(pid, on):
+    if MAC:
+        os.kill(pid, signal.SIGSTOP if on else signal.SIGCONT)
+    else:
+        k, nt = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        k.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(k.OpenProcess(0x0800, False, pid))  # PROCESS_SUSPEND_RESUME
+        (nt.NtSuspendProcess if on else nt.NtResumeProcess)(handle)
+        k.CloseHandle(handle)
+
+
+def in_front():
+    """The process whose window is in front."""
+    if MAC:
+        found = re.search(r"\d+", run("lsappinfo", "info", "-only", "pid", run("lsappinfo", "front")))
+        return int(found[0]) if found else None
+    user, pid = ctypes.WinDLL("user32"), ctypes.c_ulong()
+    user.GetForegroundWindow.restype = ctypes.c_void_p
+    user.GetWindowThreadProcessId(ctypes.c_void_p(user.GetForegroundWindow()), ctypes.byref(pid))
+    return pid.value
+
+
+def start_app(screen):
+    """Opens the app and waits for the app's own note in backend.log that it has
+    drawn `screen`. A picture can't tell a slow start from a stuck one."""
+    log = DATA / "backend.log"
+    seen = log.stat().st_size if log.exists() else 0
+    opened = time.time()
+    open_app()
+
+    def reached():
+        new = log.read_bytes()[seen:].decode("utf-8", "replace") if log.exists() else ""
+        return re.search(rf"\[start\] {screen} shown after \d+ ms", new)
+
+    wait_until(f"it shows the {screen} screen within {START_LIMIT[screen]} seconds", reached, START_LIMIT[screen])
+    print(f"start time, {screen}: {time.time() - opened:.1f} s from opening it; its log:")
+    for line in log.read_bytes()[seen:].decode("utf-8", "replace").splitlines():
+        if "[start]" in line:
+            print(f"  {line}")
+
+
 def quit_app():
     # macOS: what Quit in the Dock sends. Windows: what the close button sends.
     print(run("osascript", "-e", f'tell application "{APP}" to quit') if MAC else run("taskkill", "/IM", f"{NAME}.exe"))
@@ -106,9 +162,9 @@ shutil.copytree(RS / "dist" / APP.name, APP)  # fails if one is installed alread
 assert not listening(PORT) and not listening(SHIPPED_PORT) and not SHIPPED_DATA.exists()
 before = files()
 
-open_app()
-time.sleep(15)
-check("the app is still open after 15 seconds", len(pids(NAME)) == 1)
+start_app("Login")
+time.sleep(10)
+check("the app is still open 10 seconds later", len(pids(NAME)) == 1)
 wait_until("its backend answers on its own port", lambda: listening(PORT), 15)
 first = pids(BACKEND)
 check(f"one backend is running {first}", len(first) == 1)
@@ -120,6 +176,40 @@ if not MAC:
     print(run("taskkill", "/F", "/IM", "zwork-backend.exe"))
     check("the shipped app's cleanup leaves it alone", pids(BACKEND) == first)
 screenshot("open")
+
+app = pids(NAME)
+if MAC:
+    run("open", "-a", "Finder")
+else:
+    subprocess.Popen(["notepad.exe"])
+time.sleep(3)
+print(f"another app is in front: {in_front()}, zWork is {app}")
+opened = time.time()
+second = open_again()
+try:
+    code = second.wait(8)
+except subprocess.TimeoutExpired:
+    code = "still running"
+check(f"opened a second time, the second one ends by itself ({code}, {time.time() - opened:.1f} s)", code == 0)
+time.sleep(3)
+check(f"one app {pids(NAME)} and one backend {pids(BACKEND)} remain, the same ones", pids(NAME) == app and pids(BACKEND) == first)
+check("and its backend still answers", listening(PORT))
+print(f"in front after the second start: {in_front()}")
+screenshot("second-start")
+
+for p in app:
+    freeze(p, True)
+second = open_again()
+time.sleep(16)
+check("while the first one hangs, the second one stays to say so", second.poll() is None)
+screenshot("first-one-hangs")
+force(second.pid)
+second.wait()
+for p in app:
+    freeze(p, False)
+time.sleep(3)
+check("and the first one carries on afterwards", pids(NAME) == app and pids(BACKEND) == first and listening(PORT))
+
 # Next time, go past sign-in so there is a picture of the main window too.
 prefs = DATA / "prefs.json"
 saved = json.loads(prefs.read_text("utf-8")) if prefs.exists() else {}
@@ -128,10 +218,10 @@ prefs.write_text(json.dumps(saved | {"local_mode": True, "onboarding_done": True
 for p in pids(NAME):
     force(p)
 time.sleep(2)
-print("backend left behind by a force quit:", pids(BACKEND) or "none")
-open_app()
-wait_until("after a force quit it opens with a new backend",
-           lambda: len(pids(BACKEND)) == 1 and pids(BACKEND) != first and listening(PORT), 30)
+check(f"a force quit leaves its backend {pids(BACKEND)} behind", pids(BACKEND) == first and listening(PORT))
+start_app("Main")
+check(f"after a force quit it opens with a new backend {pids(BACKEND)}, the old one is gone",
+      len(pids(BACKEND)) == 1 and pids(BACKEND) != first and listening(PORT))
 time.sleep(5)
 check("and stays open", len(pids(NAME)) == 1)
 screenshot("main")

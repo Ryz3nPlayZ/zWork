@@ -12,6 +12,7 @@ use std::sync::{LazyLock, Mutex};
 use gpui_kit::component::input::TextareaState;
 
 use super::*;
+use crate::ui::page::{act, ask_button, quoted, Confirm};
 use crate::dictation::MicTap;
 
 const MB: f64 = 1_000_000.0;
@@ -228,6 +229,16 @@ async fn stop_recording(api: crate::api::Api, id: String) {
         }
     });
     fetch_status(api, String::new());
+}
+
+fn delete_question(title: &str, id: String) -> Confirm {
+    Confirm {
+        title: format!("Delete {}?", quoted(title)).into(),
+        body: "The notes and the recording are removed from this computer for good.".into(),
+        keep: "Keep meeting".into(),
+        confirm: "Delete meeting".into(),
+        action: act(move |this, _, cx| this.meetings_delete(&id, cx)),
+    }
 }
 
 impl Root {
@@ -783,14 +794,13 @@ impl Root {
                 cx.notify();
             }));
             let del_id = id.clone();
-            row = row.children(confirm_delete_button(
-                format!("meetings_pending_del_{id}"),
-                format!("meetings_pending_del_confirm_{id}"),
-                "Delete",
-                &p,
-                cx,
-                move |this, _w, cx| this.meetings_delete(&del_id, cx),
-            ));
+            row = row.child(ask_button(format!("meetings_pending_del_{id}"), "Delete", Confirm {
+                title: "Delete this recording?".into(),
+                body: "It hasn't been written up yet, so nothing of it stays.".into(),
+                keep: "Keep recording".into(),
+                confirm: "Delete recording".into(),
+                action: act(move |this, _, cx| this.meetings_delete(&del_id, cx)),
+            }, &p, cx));
         }
         row.into_any_element()
     }
@@ -800,13 +810,7 @@ impl Root {
         let id = crate::model::s(m, "id");
         let title = Some(crate::model::s(m, "title")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Meeting".into());
         let created = m.get("created_at").and_then(Value::as_i64).unwrap_or(0);
-        let confirm_key = format!("meetings_del_confirm_{id}");
-        let confirming = ui_expanded(&confirm_key);
-        let meta = if confirming {
-            "The notes and the recording are removed from this computer.".to_string()
-        } else {
-            Some(crate::model::s(m, "excerpt")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| started_label(created))
-        };
+        let meta = Some(crate::model::s(m, "excerpt")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| started_label(created));
         let open_id = id.clone();
         let mut row = div()
             .flex()
@@ -828,23 +832,12 @@ impl Root {
                     .gap(px(1.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| this.meetings_show(&open_id, cx)))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(title))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(title.clone()))
                     .child(div().text_size(px(12.)).text_color(p.ink_muted).whitespace_nowrap().text_ellipsis().child(meta)),
             );
-        if !confirming {
-            row = row.child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(rel_time(created)));
-        }
-        let del_id = id.clone();
-        if confirming {
-            row = row.children(confirm_delete_button(format!("meetings_del_{id}"), confirm_key, "Delete", &p, cx, move |this, _w, cx| {
-                this.meetings_delete(&del_id, cx)
-            }));
-        } else {
-            row = row.child(row_icon_btn(format!("meetings_del_{id}"), IconName::Trash, &p, cx, move |_this, _w, cx| {
-                ui_set_expanded(&format!("meetings_del_confirm_{del_id}"), true);
-                cx.notify();
-            }));
-        }
+        row = row.child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(rel_time(created)));
+        let question = delete_question(&title, id.clone());
+        row = row.child(row_icon_btn(format!("meetings_del_{id}"), IconName::Trash, &p, cx, move |this, _w, cx| this.ask(question.clone(), cx)));
         row.into_any_element()
     }
 
@@ -896,10 +889,7 @@ impl Root {
                     move |this, window, cx| this.meetings_ask(ask_title.clone(), window, cx),
                 ));
             }
-            let del_id = id.clone();
-            bar = bar.children(confirm_delete_button("meetings_open_del".into(), "meetings_open_del_confirm".into(), "Delete", &p, cx, move |this, _w, cx| {
-                this.meetings_delete(&del_id, cx)
-            }));
+            bar = bar.child(ask_button("meetings_open_del", "Delete", delete_question(&title, id.clone()), &p, cx));
 
             let mut card = div().flex().flex_col().w_full().rounded(px(16.)).border_1().border_color(p.line).bg(p.paper_raised).px(px(24.)).py(px(20.));
             let editors = EDITORS.with(|e| e.borrow().clone());

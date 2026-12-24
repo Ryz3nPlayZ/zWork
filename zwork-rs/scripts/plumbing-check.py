@@ -40,8 +40,6 @@ CHOICES = {"action": ["approve", "reject"], "ext": ["docx", "pdf"]}
 CLOUD_PATHS = {
     "/api/session",
     "/api/desktop/auth/exchange",
-    "/api/desktop/auth/email/sign-in",
-    "/api/desktop/auth/email/sign-up",
     "/api/desktop/auth/logout",
     "/api/desktop/auth/start",
     "/api/team/redeem",

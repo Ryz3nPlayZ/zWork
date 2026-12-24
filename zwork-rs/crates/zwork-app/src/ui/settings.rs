@@ -15,10 +15,11 @@ use crate::open::open_url;
 use crate::model::s;
 use crate::theme::Palette;
 use crate::ui::views::{
-    alpha, badge, clear_hover_state, confirm_action_button, confirm_delete_button, ease_smooth, fade_in, hover_bg, lerp_color, segmented, Tone,
+    alpha, badge, clear_hover_state, ease_smooth, fade_in, hover_bg, segmented, Tone,
 };
 use crate::ui::widgets::{self, BtnKind};
 use crate::ui::{motion, page};
+use crate::ui::page::{act, ask_button, quoted, Confirm};
 
 mod about;
 mod account;

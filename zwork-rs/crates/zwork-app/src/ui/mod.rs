@@ -21,6 +21,7 @@ pub mod views;
 pub mod voice_aura;
 pub mod webview;
 pub mod widgets;
+pub mod pilot;
 
 use std::sync::Arc;
 
@@ -54,7 +55,8 @@ impl Render for Root {
                 self.open_chat(&chat_id, window, cx);
             }
         }
-        if std::mem::take(&mut self.pending_composer_focus) {
+        let main = self.screen == crate::app::Screen::Main && self.view == View::Chat;
+        if main && std::mem::take(&mut self.pending_composer_focus) {
             self.focus_composer(window, cx);
         }
         if let Some(asked) = self.home_ask_arrived.take() {
@@ -63,6 +65,10 @@ impl Render for Root {
                     i.set_value("", window, cx);
                 }
             });
+        }
+        // The chat just started or got its real id: the text in the box belongs to it now.
+        if main {
+            self.draft_for = self.draft_key();
         }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
@@ -78,13 +84,31 @@ impl Render for Root {
             });
             self.placeholder_synced.clear();
         }
+        if let Some(text) = self.pending_mote_set.take() {
+            let end = gpui_kit::base::input::Position::new(text.matches('\n').count() as u32, u32::MAX);
+            let place = self.view == View::Motes;
+            self.mote_message_input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                if place {
+                    state.set_cursor_position(end, window, cx);
+                }
+            });
+        }
         if let Some(text) = self.project_instr_pending.take() {
             self.project_instr_input.update(cx, |state, cx| state.set_value(text, window, cx));
         }
         // Deferred note text import (set_value needs a window).
         if let Some((title, content)) = self.note_pending.take() {
             self.note_title_input.update(cx, |state, cx| state.set_value(title, window, cx));
-            self.note_editor.update(cx, |state, cx| state.set_value(content, window, cx));
+            // Only while Notes shows: the note may arrive after they've moved on.
+            let empty = content.trim().is_empty() && self.view == View::Notes;
+            self.note_editor.update(cx, |state, cx| {
+                state.set_value(content, window, cx);
+                // An empty note is ready to type into, as on the web.
+                if empty {
+                    state.focus(window, cx);
+                }
+            });
         }
         // Deferred mote form sync (name + focus loaded from the sidecar).
         if let Some((name, focus)) = self.mote_form_pending.take() {
@@ -122,6 +146,11 @@ impl Render for Root {
         let screen = self.screen;
         // Login is a fixed-size window: no resizing past its opening bounds.
         crate::window_lock::sync_login_lock(window, screen == Screen::Login);
+        if screen != Screen::Boot && !std::mem::replace(&mut self.start_logged, true) {
+            // On the next frame, so this one has really been drawn.
+            let backend = self.backend.clone();
+            window.on_next_frame(move |_, _| crate::backend::log_start(&backend, &format!("{screen:?} shown")));
+        }
         let chat_menu = sidebar::chat_menu_entity(window, cx);
         div()
             .size_full()
