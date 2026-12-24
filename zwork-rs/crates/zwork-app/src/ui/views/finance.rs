@@ -572,6 +572,8 @@ impl Root {
             None,
             Some(toolbar),
             col.into_any_element(),
+            window,
+            cx,
         )
     }
 

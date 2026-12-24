@@ -297,6 +297,8 @@ impl Root {
             Some(actions),
             toolbar,
             content,
+            window,
+            cx,
         )
     }
 

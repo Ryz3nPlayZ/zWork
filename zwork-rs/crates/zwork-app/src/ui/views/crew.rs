@@ -820,7 +820,9 @@ impl Root {
 
         // A form opens at the top of the page, however far down the button was.
         let scroll = if busy_form { "crew_form_scroll" } else { "crew_scroll" };
-        self.page_shell_full(scroll, "Crew", "Named helpers for the jobs you ask zWork to do repeatedly.", actions, None, col.into_any_element())
+        // Four buttons don't fit beside the title of a small window.
+        let (actions, toolbar) = if self.is_narrow(window) { (None, actions) } else { (actions, None) };
+        self.page_shell_full(scroll, "Crew", "Named helpers for the jobs you ask zWork to do repeatedly.", actions, toolbar, col.into_any_element(), window, cx)
     }
 }
 
