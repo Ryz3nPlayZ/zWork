@@ -121,7 +121,7 @@ pub fn trigger_fields(t: &Timing, clear_other: bool) -> Result<Value, String> {
     })
 }
 
-/// Plain-language line under the form: "Weekdays at 09:00".
+/// Plain-language line under the form: "Weekdays at 9:00 AM".
 pub fn describe(t: &Timing) -> String {
     if t.repeat == Repeat::Interval {
         return match interval_minutes(t) {
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn describes_and_names() {
-        assert_eq!(describe(&t(Repeat::Weekdays)), "Weekdays at 09:00");
+        assert_eq!(describe(&t(Repeat::Weekdays)), "Weekdays at 9:00 AM");
         let mut x = t(Repeat::Interval);
         x.amount = "90".into();
         assert_eq!(describe(&x), "Every 1 h 30 min");

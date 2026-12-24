@@ -203,7 +203,9 @@ impl Root {
         let V::Call { name, args } = action else { return };
         let arg = args.first().map(V::text).unwrap_or_default();
         match name.as_str() {
-            "@ToAssistant" if !arg.trim().is_empty() => self.ask_now(&arg, window, cx),
+            "@ToAssistant" if !arg.trim().is_empty() => {
+                    self.ask_now(&arg, window, cx);
+                }
             "@OpenUrl" if arg.get(..8).is_some_and(|h| h.eq_ignore_ascii_case("https://")) || arg.get(..7).is_some_and(|h| h.eq_ignore_ascii_case("http://")) => {
                 let _ = crate::open::open_url(&arg);
             }
