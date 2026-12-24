@@ -686,57 +686,15 @@ impl Root {
         actions: Option<AnyElement>,
         toolbar: Option<AnyElement>,
         content: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = self.palette;
-        let mut header = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_end()
-            .justify_between()
-            .gap(px(12.))
-            .w_full()
-            .mb(px(20.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .min_w(px(0.))
-                    .when(!title.is_empty(), |d| d.child(widgets::page_title(title, &p)))
-                    .when(!subtitle.is_empty(), |d| d.child(widgets::page_subtitle(subtitle, &p))),
-            );
+        let mut shell = page::page_shell(scroll_id, title.to_string(), subtitle.to_string());
         if let Some(actions) = actions {
-            header = header.child(div().flex().flex_row().items_center().gap(px(6.)).flex_none().child(actions));
+            shell = shell.action(div().flex_none().child(actions).into_any_element());
         }
-        let mut col = div()
-            .w_full()
-            .max_w(px(960.))
-            .flex()
-            .flex_col()
-            .px(px(24.))
-            .pt(px(32.))
-            .pb(px(64.))
-            .child(header);
-        if let Some(toolbar) = toolbar {
-            col = col.child(div().w_full().mb(px(16.)).child(toolbar));
-        }
-        let col = col.child(content);
-        div()
-            .id(scroll_id)
-            // Not a flex box: that would pin the page to the window's height and stop it scrolling.
-            .flex_1()
-            .min_h(px(0.))
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(fade_in(col, format!("page_in_{scroll_id}"), 180, 8.0)),
-            )
-            .into_any_element()
+        let body = div().flex().flex_col().gap(px(16.)).w_full().children(toolbar).child(content);
+        shell.body(self, body, window, cx)
     }
 
     /// Dashed EmptyState: icon tile, 13.5px semibold sentence, short body, optional action.

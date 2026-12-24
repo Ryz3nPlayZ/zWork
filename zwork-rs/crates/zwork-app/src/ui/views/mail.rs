@@ -699,7 +699,7 @@ impl Root {
             } else {
                 loading().into_any_element()
             };
-            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body);
+            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body, window, cx);
         };
         let flag = |k: &str| st.get(k).and_then(Value::as_bool).unwrap_or(false);
         let days = st.get("retention_days").and_then(Value::as_u64).unwrap_or(30);
@@ -711,7 +711,7 @@ impl Root {
                 "This version of zWork can't sign in to Google for Mail. To have zWork read and answer your email now, connect Gmail in Settings, under Connectors.",
                 None,
             );
-            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body);
+            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body, window, cx);
         }
         if !flag("connected") && !flag("sign_in") {
             let action = vbtn("mail_open_connectors", Some(IconName::Plug), "Open Connectors", VBtn::Primary, false, &p, cx, |this, window, cx| {
@@ -725,7 +725,7 @@ impl Root {
                 &format!("Connect Gmail in Connectors. zWork then keeps a read-only copy of the last {days} days of your mail on this computer, so it can find things fast and answer from your mail. Replies only go out when you approve them."),
                 Some(action),
             );
-            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body);
+            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body, window, cx);
         }
         if !flag("connected") {
             let action = div()
@@ -755,7 +755,7 @@ impl Root {
                     Some(action),
                 )
             };
-            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body);
+            return self.page_shell_full("mail_scroll", "Mail", "", None, None, body, window, cx);
         }
 
         let me = crate::model::s(&st, "email");
@@ -844,7 +844,7 @@ impl Root {
 
         if let Some(thread_id) = open {
             col = col.child(self.render_mail_thread(&thread_id, &me, window, cx));
-            return self.page_shell_full("mail_scroll", "Mail", &subtitle, Some(actions.into_any_element()), None, col.into_any_element());
+            return self.page_shell_full("mail_scroll", "Mail", &subtitle, Some(actions.into_any_element()), None, col.into_any_element(), window, cx);
         }
 
         let search = cached_search_input(3, "Search mail", window, cx);
@@ -910,7 +910,7 @@ impl Root {
                 }
             }
         }
-        self.page_shell_full("mail_scroll", "Mail", &subtitle, Some(actions.into_any_element()), Some(toolbar), col.into_any_element())
+        self.page_shell_full("mail_scroll", "Mail", &subtitle, Some(actions.into_any_element()), Some(toolbar), col.into_any_element(), window, cx)
     }
 
     fn mail_row(&self, m: &Value, folder: Folder, last: bool, now: chrono::DateTime<chrono::Local>, cx: &mut Context<Self>) -> AnyElement {

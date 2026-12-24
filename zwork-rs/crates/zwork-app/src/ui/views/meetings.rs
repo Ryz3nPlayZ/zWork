@@ -706,6 +706,8 @@ impl Root {
             actions,
             Some(toolbar),
             col.into_any_element(),
+            window,
+            cx,
         )
     }
 
@@ -951,7 +953,7 @@ impl Root {
         };
 
         let col = div().flex().flex_col().w_full().child(bar).child(content);
-        self.page_shell_full("meeting_scroll", "Meetings", "", None, None, col.into_any_element())
+        self.page_shell_full("meeting_scroll", "Meetings", "", None, None, col.into_any_element(), window, cx)
     }
 }
 

@@ -2999,6 +2999,11 @@ impl Root {
                     ));
                 }
 
+                // The words have stopped and no step shows its own progress.
+                if let Some(line) = Some(msg).filter(|_| !text_trimmed.is_empty()).and_then(|m| crate::model::quiet_line(m.quiet_secs())) {
+                    body = body.child(div().mt(px(6.)).text_size(px(13.)).line_height(px(20.)).text_color(p.ink_muted).child(line));
+                }
+
                 // Inline error card: rounded-lg error tint + AlertCircle 16.
                 // The newest reply's error is above the message box already, with Retry.
                 if let Some(err) = msg.error.as_ref().filter(|_| !(is_last && chat.error.is_some())) {
@@ -5947,33 +5952,14 @@ pub(crate) fn render_streaming_text(text: &str, p: &Palette, prefix: &str) -> An
         .text_color(p.ink);
     for (i, text) in lines.iter().enumerate() {
         if i == last_idx {
-            let mut row = div().flex().flex_row().items_start().w_full().min_h(px(line));
-            if !text.is_empty() {
-                row = row.child(
-                    div()
-                        .flex_none()
-                        .max_w(relative(0.96))
-                        .whitespace_normal()
-                        .child(SelectableRichText::new(
-                            ElementId::Name(format!("chat_sel_stream_{prefix}_{i}").into()),
-                            text.to_string(),
-                        )),
-                );
-            }
-            let caret = div()
-                .flex_none()
-                .mt(px(4.5))
-                .ml(px(3.))
-                .w(px(2.))
-                .h(px(17.))
-                .rounded(px(1.))
-                .bg(p.ink)
-                .with_animation(
+            let ink = p.ink;
+            let row = div().w_full().min_h(px(line)).pr(px(6.)).whitespace_normal().child(
+                SelectableRichText::new(ElementId::Name(format!("chat_sel_stream_{prefix}_{i}").into()), text.to_string()).with_animation(
                     SharedString::from(format!("{prefix}_caret_blink")),
                     Animation::new(Duration::from_secs(1)).repeat().with_steps(2),
-                    |d: Div, t| d.opacity(if t < 0.25 { 1.0 } else { 0.0 }),
-                );
-            row = row.child(caret);
+                    move |el: SelectableRichText, t| if t < 0.25 { el.caret(ink.into()) } else { el },
+                ),
+            );
             col = col.child(row);
         } else {
             col = col.child(

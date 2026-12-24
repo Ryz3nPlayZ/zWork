@@ -148,12 +148,35 @@ pub struct UiMessage {
     pub streaming: bool,
     /// When this reply started streaming locally (for its elapsed time).
     pub stream_started: Option<Instant>,
+    /// When the last piece of this reply arrived.
+    pub last_progress: Option<Instant>,
     /// Thinking block inside the process panel (expanded by default, like the original).
     pub thinking_open: bool,
     /// Assistant process/tools panel expanded (collapsed by default like the original).
     pub tools_open: bool,
     /// The user clicked the process toggle during this stream, so auto open/close stops.
     pub tools_manual: bool,
+}
+
+impl UiMessage {
+    /// Seconds without anything new, while no step of the reply is running that
+    /// shows its own progress.
+    pub fn quiet_secs(&self) -> u64 {
+        let busy = self.artifact_build.is_some() || self.tools.iter().any(|t| !t.done) || self.subagents.iter().any(UiSubagent::is_running);
+        if !self.streaming || busy {
+            return 0;
+        }
+        self.last_progress.map_or(0, |t| t.elapsed().as_secs())
+    }
+}
+
+/// What to say under a reply that has stopped moving for `secs` seconds.
+pub fn quiet_line(secs: u64) -> Option<String> {
+    match secs {
+        0..=4 => None,
+        5..=44 => Some("Still working…".to_string()),
+        _ => Some("Waiting for the AI service. If it stays quiet, zWork tries again by itself.".to_string()),
+    }
 }
 
 impl Default for UiMessage {
@@ -174,6 +197,7 @@ impl Default for UiMessage {
             created_at: 0,
             streaming: false,
             stream_started: None,
+            last_progress: None,
             thinking_open: true,
             tools_open: false,
             tools_manual: false,
@@ -384,6 +408,11 @@ impl UiChat {
     /// Applies one SSE `StreamEvent` (raw JSON) to the chat.
     pub fn apply_event(&mut self, ev: &Value) {
         let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(ty, "delta" | "thinking_delta" | "artifact_build" | "tool_use" | "tool_start" | "tool_result" | "tool_progress" | "activity") {
+            if let Some(msg) = self.messages.last_mut().filter(|m| m.streaming) {
+                msg.last_progress = Some(Instant::now());
+            }
+        }
         match ty {
             "delta" => {
                 let text = s(ev, "text");
@@ -392,6 +421,14 @@ impl UiChat {
                 // The finished artifact block replaces the live-building draft.
                 if msg.artifact_build.is_some() && text.contains("[[/DOCUMENT]]") {
                     msg.artifact_build = None;
+                }
+            }
+            // The AI service broke off and is asked again: its half answer goes.
+            "retry" => {
+                let half = s(ev, "text");
+                let msg = self.ensure_assistant();
+                if let Some(kept) = msg.text.strip_suffix(half.as_str()).map(str::len) {
+                    msg.text.truncate(kept);
                 }
             }
             "artifact_build" => {
@@ -1089,6 +1126,19 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_reply_that_stops_moving_says_so() {
+        let mut msg = UiMessage { streaming: true, text: "Half".into(), ..Default::default() };
+        let ago = |secs| Instant::now().checked_sub(std::time::Duration::from_secs(secs));
+        assert_eq!(quiet_line(msg.quiet_secs()), None);
+        msg.last_progress = ago(10);
+        assert_eq!(quiet_line(msg.quiet_secs()).as_deref(), Some("Still working…"));
+        msg.last_progress = ago(60);
+        assert!(quiet_line(msg.quiet_secs()).unwrap().contains("tries again"));
+        msg.tools.push(UiTool::default());
+        assert_eq!(quiet_line(msg.quiet_secs()), None, "a running step shows its own progress");
+    }
+
+    #[test]
     fn remove_queued_drops_only_the_matching_chip() {
         let mut q = vec![
             json!({"entry_id": "a", "kind": "steer", "text": "first"}),
@@ -1256,6 +1306,8 @@ mod tests {
         let mut chat = UiChat::new_temp("tmp_1".into(), "Test".into(), "m".into());
         chat.push_user_message("hi");
         chat.push_assistant_placeholder();
+        chat.apply_event(&json!({"type":"delta","text":"Half an ans"}));
+        chat.apply_event(&json!({"type":"retry","text":"Half an ans"}));
         chat.apply_event(&json!({"type":"delta","text":"Hel"}));
         chat.apply_event(&json!({"type":"delta","text":"lo"}));
         chat.apply_event(&json!({"type":"thinking_delta","text":"hmm"}));
