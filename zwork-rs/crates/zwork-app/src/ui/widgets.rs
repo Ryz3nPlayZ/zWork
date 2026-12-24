@@ -410,7 +410,9 @@ where
 /// Old: new code uses `page::text_field`.
 pub fn input_box(p: &Palette, state: &Entity<InputState>) -> AnyElement {
     let _ = p;
-    div().w_full().child(Input::new(state).cleanable(true)).into_any_element()
+    // 32px like the buttons beside it (the kit's medium input is 2rem, 28px at this app's rem).
+    // `Styled::h`, not `Input::h`, which only sizes multi-line inputs.
+    div().w_full().child(Styled::h(Input::new(state).cleanable(true), px(32.))).into_any_element()
 }
 
 pub fn textarea_box(p: &Palette, state: &Entity<TextareaState>, bordered: bool) -> AnyElement {

@@ -141,13 +141,6 @@ fn swatch(c: Rgba) -> Div {
 
 /// A ```chart block: bars as divs; lines, areas and donuts painted on a canvas.
 pub fn render_chart(spec: &ChartSpec, p: &Palette) -> AnyElement {
-    let names: Vec<String> = spec.series.iter().map(|s| series_label(s)).collect();
-    let plot = match spec.kind {
-        ChartType::Bar => bar_plot(spec, p),
-        ChartType::Line | ChartType::Area => line_plot(spec, p),
-        ChartType::Donut => donut_plot(spec, p),
-    };
-    let ns = names.len();
     div()
         .flex()
         .flex_col()
@@ -163,6 +156,24 @@ pub fn render_chart(spec: &ChartSpec, p: &Palette) -> AnyElement {
         .when_some(spec.title.clone(), |d, t| {
             d.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(t))
         })
+        .child(render_plot(spec, spec.series.iter().map(|s| series_label(s)).collect(), p))
+        .into_any_element()
+}
+
+/// The legend and plot of a chart, with no frame, for a chart inside a card of its own.
+/// `names` are the series as the legend shows them.
+pub fn render_plot(spec: &ChartSpec, names: Vec<String>, p: &Palette) -> Div {
+    let plot = match spec.kind {
+        ChartType::Bar => bar_plot(spec, p),
+        ChartType::Line | ChartType::Area => line_plot(spec, p),
+        ChartType::Donut => donut_plot(spec, p),
+    };
+    let ns = names.len();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .w_full()
         .when(ns > 1 && spec.kind != ChartType::Donut, |d| {
             let mut legend = div().flex().flex_row().flex_wrap().gap(px(16.)).text_size(px(12.)).text_color(p.ink_muted);
             for (i, n) in names.iter().enumerate() {
@@ -171,7 +182,6 @@ pub fn render_chart(spec: &ChartSpec, p: &Palette) -> AnyElement {
             d.child(legend)
         })
         .child(plot)
-        .into_any_element()
 }
 
 /// Horizontal bars: label, bar from the zero line, full value. Negative values grow left.

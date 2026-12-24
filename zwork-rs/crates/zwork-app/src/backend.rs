@@ -549,23 +549,40 @@ mod tests {
         assert_eq!(respawn_delay(500), RESPAWN_SLOW);
     }
 
+    /// Not a check: what the next test starts and ends.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn stand_in_backend() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn only_a_backend_an_earlier_zwork_left_behind_is_ended() {
         let dir = std::env::temp_dir().join(format!("zwork-left-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let paths = BackendPaths { data_dir: dir.clone(), home_dir: dir.clone(), workspace: dir.clone(), log_file: dir.join("log") };
-        // Stands in for a backend: `ps` shows its file name.
+        // Stands in for a backend: `ps` shows its file name. This test program itself, because a
+        // copy of a system one may end at once (`sleep` is part of a bigger program on new Ubuntus).
         let exe = dir.join("rwork-backend");
-        std::fs::copy("/bin/sleep", &exe).unwrap();
-        let start = || std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let me = std::env::current_exe().unwrap();
+        std::fs::hard_link(&me, &exe).or_else(|_| std::fs::copy(&me, &exe).map(|_| ())).unwrap();
+        let start = || {
+            std::process::Command::new(&exe)
+                .args(["--ignored", "--exact", "backend::tests::stand_in_backend"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
         let (mut ours, mut other) = (start(), start());
         std::fs::write(pid_file(&paths), ours.id().to_string()).unwrap();
 
         // Nothing holds the folder: the number is an old one, whoever has it now.
         std::fs::write(dir.join("backend.lock"), "").unwrap();
         end_leftover(&paths).await;
-        assert!(ours.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(300)); // long enough to notice a stand-in that ends by itself
+        assert!(ours.try_wait().unwrap().is_none() && other.try_wait().unwrap().is_none());
 
         let lock = std::fs::File::open(dir.join("backend.lock")).unwrap();
         lock.try_lock().unwrap();

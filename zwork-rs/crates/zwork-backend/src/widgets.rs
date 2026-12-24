@@ -69,7 +69,8 @@ pub fn all() -> Vec<Widget> {
         .flatten()
         .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
         .collect();
-    out.sort_by_key(|w| w.created_at);
+    // Same-second widgets (several saved in one reply) keep one order between launches.
+    out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
     out
 }
 
@@ -281,7 +282,7 @@ pub fn prompt_block() -> String {
     )
 }
 
-/// How to write `ui`, with zWork's widget library. Keep in step with WIDGET_LIBRARY in app/src/components/today/GenUI.tsx (genuiSpec.test.ts checks).
+/// How to write `ui`, with zWork's widget library. Keep in step with WIDGET_LIBRARY in app/src/components/today/GenUI.tsx (genuiSpec.test.ts checks) and in zwork-rs/crates/zwork-app/src/genui.rs (its tests check).
 const SPEC_GUIDE: &str = "- `ui` (prefer it for numbers, lists, tables and charts): a short program in OpenUI Lang, one `name = value` statement per line. \
 Arguments are positional in the order below; leave optional ones off the end, or write null to skip one. Names can be used before they're defined. \
 The page starts at `root`. Values are strings, numbers, true/false/null, [lists] and {objects}. Components:\n\

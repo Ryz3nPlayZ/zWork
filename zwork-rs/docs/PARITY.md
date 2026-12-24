@@ -50,7 +50,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Message rendering: roles, bubbles, copy | ✅ | |
 | Markdown: headings, paragraphs, bold/italic/strike/inline code/links, lists, quotes, rules, GFM tables, fenced code w/ copy | ✅ | `pulldown-cmark` + `StyledText` highlights |
 | Artifacts: `[[DOCUMENT]]` blocks and substantial fenced pages/charts/diagrams/sheets/code become cards with a Claude-style side panel (Preview/Table/Chart/Diagram/Source, rendered HTML/SVG preview, syntax-highlighted source, copy, download, open in browser) | yes | `artifacts.rs` (parser + tests), `ui/artifact.rs`; HTML/SVG previews render through headless Edge/Chrome. Native `create_artifact` tool call (real function calling + tool prompt) is enabled for OpenCode and Claude-family models; other models keep the prompt-block fallback. |
-| Syntax highlighting in code blocks | ⬜ | Monospace + language label + copy |
+| Syntax highlighting in code blocks | ✅ | Same highlighter as the artifact panel (`artifact::highlight_line`); blocks with no language or over 20 KB stay plain |
 | KaTeX math / ```ui blocks | no | Rendered as code; ```chart / ```mermaid / ```html blocks open as artifacts |
 | Thinking section (collapsible) | ✅ | |
 | Tool cards (status, risk, expandable input/result, action card) | ✅ | `tool_use`, `tool_start`, `tool_progress`, `tool_result`, `tool_complete`, `activity` |
@@ -59,7 +59,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Permission gate card (Allow / Deny) | ✅ | `/gate/:gate_id/approve|reject` |
 | Ask-question card (options + free-text via composer) | ✅ | `/answer-question` |
 | Todo panel above composer | ✅ | |
-| Attachments: file picker, paste, drag-drop (`/api/uploads`) | 🟡 | + opens the native picker, drop onto the composer works, chips are removable, files go in the send body. Not done: paste, editing a sent message's files, files while a reply streams |
+| Attachments: file picker, paste, drag-drop (`/api/uploads`) | 🟡 | + opens the native picker, drop onto the composer works, pasting a copied picture or copied files attaches them (text that comes with a picture still pastes as text; on Linux the clipboard gives only a picture or text, and copied files paste as their names), chips are removable, files go in the send body. Not done: editing a sent message's files, files while a reply streams |
 | Edit a sent message | 🟡 | Pencil on hover, inline editor, Save re-sends (`POST .../rewind` with `user_index` + `text`, like the React app). Not done: changing the files on it |
 | Fork from a reply | ✅ | `POST /api/chats/:id/fork` |
 | Rewind to here / branch history (`/branches`) | ⬜ | The React app has no separate Rewind button: edit is the rewind. Restoring parked branches isn't built |
@@ -86,7 +86,7 @@ Legend: ✅ ported · 🟡 partial / simplified · ⬜ deferred (planned P2) · 
 | Settings → Usage & plan (plan card, Upgrade / Manage plan) | 🟡 | Upgrade opens `app.tryzwork.app/plan` in the browser; React shows its in-app Plan page |
 | Settings → Computer access (macOS desktop-control steps, Chrome extension pairing, skip-risky-check switch) | ✅ | `/api/desktop/status`, `/permissions/grant`, `/api/browser-bridge/status`, `/api/extension/*`. Windows/Linux show browser + safety only, as React does. "Asked" memory lasts until the app closes (React keeps it on disk) |
 | Provider catalog browser + Ollama pull + runtime installer | ⬜ | Catalog fetched, not rendered |
-| Today (greeting, stat tiles, meetings/overnight/waiting, empty state) | 🟡 | `/api/today`; no Bento drag/resize, GenUI or widgets/iframe |
+| Today (greeting, stat tiles, meetings/overnight/waiting, empty state) | 🟡 | `/api/today`. Widgets written as OpenUI Lang specs are drawn on Home natively (`genui.rs`, `ui/views/genui_view.rs`: all 15 library parts, tables and charts full width); page widgets open in the browser. No Bento drag/resize or embedded widget pages |
 | Inbox (list, unread badge, mark read/all read, done, delete, approve) | ✅ | `/api/inbox*` |
 | Notes (list/search, create, load, edit title+Markdown body, save, delete) | ✅ | `/api/notes*` (`body` field) |
 | Scheduled (list, enable toggle, run now, delete, create + edit form) | ✅ | New/Edit dialog: name, what to do, every day / weekdays / some days / every few hours, time or interval, only-when-changed, pause. Not done: crew member, email-trigger creation, week view; time is typed as 24-hour HH:MM |

@@ -110,6 +110,10 @@ pub enum AppEvent {
     AuthSuccess { token: String, user: Value },
     AuthError(String),
     SignedOut,
+    /// The cloud's answer to the team-model notice: the account as it is now, then model `id` is picked.
+    TeamNoticeSaved { id: String, user: Result<Value, String> },
+    /// One event of a quick-control run (`seq` names the run).
+    Pilot { seq: u64, ev: Value },
     Stream { key: String, event: Value },
     StreamClosed { key: String, error: Option<String> },
     ChatLoaded { key: String, chat: Value },
@@ -437,6 +441,10 @@ pub struct Root {
     pub crew_selected_id: Option<String>,
     /// Dictation state: live mic capture, final whisper pass, and the aura fade.
     pub voice_listening: bool,
+    /// The recording writes into the Motes message box, not the main one.
+    pub voice_into_mote: bool,
+    /// Dictated text for the Motes box, applied with a Window (like `pending_composer_set`).
+    pub pending_mote_set: Option<String>,
     /// True while the voice glow is mounted (kept briefly after stop so it can fade out).
     pub voice_glow: bool,
     /// Recording stopped and the speech model is turning it into text.
@@ -495,6 +503,13 @@ pub struct Root {
     pub shortcuts_open: bool,
     /// The question on screen before something that can't be taken back.
     pub(crate) confirm: Option<crate::ui::page::Confirm>,
+    /// The open question is a notice to accept, so its yes isn't red.
+    pub(crate) confirm_notice: bool,
+    /// Quick control's bar: its run, lines and windows (ui/pilot.rs).
+    pub(crate) pilot: crate::ui::pilot::Pilot,
+    pub(crate) pilot_input: Entity<InputState>,
+    /// Stop in the bar's question, which takes the keyboard when it appears.
+    pub(crate) pilot_stop_focus: FocusHandle,
     /// The one open "…" menu of the new page parts.
     pub(crate) open_menu: Option<crate::ui::page::Menu>,
     /// The page Settings was opened from, with the open project.
@@ -532,6 +547,8 @@ pub struct Root {
     pub project_instr_orig: Option<String>,
     pub project_instr_pending: Option<String>,
     pub note_editing: Option<String>,
+    /// The open note shows its text formatted; Edit switches to the text box.
+    pub note_preview: bool,
     pub note_editor: Entity<TextareaState>,
     pub note_title_input: Entity<InputState>,
     /// (title, content) waiting to be applied to the note editor in render.
@@ -658,6 +675,7 @@ impl Root {
             Backend::start()
         };
         let api = Api::new(backend.base_url(), backend.token());
+        crate::crash::set_target(&backend.base_url(), &backend.token());
         let cloud = CloudApi::new();
         let (tx, rx) = async_channel::unbounded();
         #[cfg(target_os = "windows")]
@@ -713,11 +731,28 @@ impl Root {
         let chat_gate_input = cx.new(|cx| InputState::new(window, cx).placeholder("Tell zWork what to do instead…"));
         let note_editor = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write in Markdown…")
+                .placeholder("Decisions, follow-ups, who said what…")
                 .auto_grow(6, 40)
         });
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
         let home_ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask zWork anything"));
+        let pilot_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask where something is"));
+        let pilot_sub = cx.subscribe(&pilot_input, |this: &mut Root, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => this.pilot_start(cx),
+            _ => cx.notify(),
+        });
+        // Quick control from any app; its window closes with this one.
+        if let Some(keys) = crate::ui::pilot::register_shortcut(cx) {
+            cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+                while keys.recv().await.is_ok() {
+                    if this.update(cx, |r, cx| r.pilot_toggle(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let close_pilot = cx.on_release(|this, cx| this.pilot_shutdown(cx));
         let project_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026 tax return"));
         let project_desc_input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -817,6 +852,8 @@ impl Root {
                 }),
                 quit_notes,
                 close_notes,
+                pilot_sub,
+                close_pilot,
                 focus_lost_sub,
                 composer_sub,
                 edit_sub,
@@ -913,6 +950,8 @@ impl Root {
             crew_members: Vec::new(),
             crew_selected_id: None,
             voice_listening: false,
+            voice_into_mote: false,
+            pending_mote_set: None,
             voice_glow: false,
             voice_writing: false,
             voice_note: None,
@@ -947,6 +986,10 @@ impl Root {
             project_modal_open: false,
             shortcuts_open: false,
             confirm: None,
+            confirm_notice: false,
+            pilot: Default::default(),
+            pilot_input,
+            pilot_stop_focus: cx.focus_handle(),
             open_menu: None,
             settings_from: (View::Chat, None),
             notes_failed: false,
@@ -977,6 +1020,7 @@ impl Root {
             project_instr_orig: None,
             project_instr_pending: None,
             note_editing: None,
+            note_preview: false,
             note_editor,
             note_title_input,
             note_pending: None,
@@ -1075,6 +1119,9 @@ impl Root {
         let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let res = this.update(cx, |root, cx| {
+                if root.view == View::Motes && crate::ui::motes::face_tick() {
+                    cx.notify();
+                }
                 if let Some((_, at)) = &root.toast {
                     if at.elapsed() > Duration::from_secs(5) {
                         root.toast = None;
@@ -1244,15 +1291,17 @@ impl Root {
     /// Push the signed-in cloud session into the local engine settings:
     /// the router bearer token, base URL, tier, hosted model lineup, and a
     /// default model if there is none. Failure shows a banner with a retry.
-    fn spawn_cloud_sync(&mut self, token: String, tier: String) {
+    fn spawn_cloud_sync(&mut self, token: String, user: &Value) {
         if token.trim().is_empty() {
             return;
         }
         self.cloud_sync_error = None;
+        let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
+        let team = team_models(user);
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
-            match run_cloud_sync(&api, &token, &tier).await {
+            match run_cloud_sync(&api, &token, &tier, &team).await {
                 Ok((settings, providers)) => {
                     let _ = tx
                         .send(AppEvent::SettingsUpdated { settings: Ok(settings), providers: Ok(providers), note: None })
@@ -1267,15 +1316,9 @@ impl Root {
 
     /// "Try again" on the cloud setup banner.
     pub fn retry_cloud_sync(&mut self, cx: &mut Context<Self>) {
-        let tier = self
-            .user
-            .as_ref()
-            .and_then(|u| u.get("tier"))
-            .and_then(Value::as_str)
-            .unwrap_or("free")
-            .to_string();
+        let user = self.user.clone().unwrap_or(Value::Null);
         let token = self.prefs.cloud_token.clone();
-        self.spawn_cloud_sync(token, tier);
+        self.spawn_cloud_sync(token, &user);
         cx.notify();
     }
 
@@ -1441,8 +1484,7 @@ impl Root {
                     self.analytics_loaded = false;
                     self.analytics_failed = false;
                     let token = self.prefs.cloud_token.clone();
-                    let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
-                    self.spawn_cloud_sync(token, tier);
+                    self.spawn_cloud_sync(token, &user);
                     self.prefs.cloud_user = Some(user);
                     self.prefs.save(&self.prefs_path);
                     self.local_mode = false;
@@ -1508,8 +1550,7 @@ impl Root {
                 self.analytics = Value::Null;
                 self.analytics_loaded = false;
                 self.analytics_failed = false;
-                let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
-                self.spawn_cloud_sync(token.clone(), tier);
+                self.spawn_cloud_sync(token.clone(), &user);
                 self.prefs.cloud_token = token;
                 self.prefs.cloud_user = Some(user.clone());
                 self.prefs.local_mode = false;
@@ -1518,11 +1559,31 @@ impl Root {
                 self.local_mode = false;
                 self.spawn_bootstrap();
             }
+            AppEvent::Pilot { seq, ev } => self.pilot_event(seq, ev, cx),
+            AppEvent::TeamNoticeSaved { id, user } => match user {
+                Err(e) => self.toast(e),
+                Ok(mut user) => {
+                    if let Some(o) = user.as_object_mut() {
+                        o.insert("team_accepted".into(), Value::Bool(true)); // what the cloud just saved
+                        self.user = Some(user.clone());
+                        self.prefs.cloud_user = Some(user);
+                        self.prefs.save(&self.prefs_path);
+                        self.set_default_model(&id, cx);
+                    }
+                }
+            },
             AppEvent::AuthError(e) => {
                 self.auth_busy = false;
                 self.auth_error = Some(e);
             }
             AppEvent::SignedOut => {
+                // The next account may not be on the team.
+                let api = self.api.clone();
+                runtime().spawn(async move {
+                    if let Err(err) = sync_team_models(&api, &[]).await {
+                        eprintln!("team models: {err}");
+                    }
+                });
                 self.prefs.cloud_token.clear();
                 self.prefs.cloud_user = None;
                 self.prefs.local_mode = false;
@@ -2138,7 +2199,7 @@ impl Root {
             }
             AppEvent::DictationPartial { seq, text } => {
                 if seq == self.voice_seq && self.voice_listening && !self.voice_writing {
-                    self.pending_composer_set = Some(format!("{}{}", self.voice_lead, text.trim()));
+                    self.set_voice_text(format!("{}{}", self.voice_lead, text.trim()));
                     cx.notify();
                 }
             }
@@ -2157,7 +2218,7 @@ impl Root {
                     self.placeholder_synced.clear();
                     match result {
                         Ok(text) if !text.trim().is_empty() => {
-                            self.pending_composer_set = Some(format!("{lead}{}", text.trim()));
+                            self.set_voice_text(format!("{lead}{}", text.trim()));
                         }
                         Ok(_) => {}
                         Err(e) => self.toast(e),
@@ -2433,6 +2494,19 @@ impl Root {
             self.close_schedule_form(cx);
         } else if self.project_modal_open {
             self.close_new_project(cx);
+        } else if self.mote_menu_open {
+            // Before, Esc left Motes' menu and sheets up and the next click only dismissed them.
+            self.mote_menu_open = false;
+            cx.notify();
+        } else if self.mote_profile_open || self.party_editor_open {
+            // In a field Esc only leaves it, as in Settings, so unsaved edits stay.
+            if window.context_stack().iter().any(|c| c.contains("Input")) {
+                window.focus(&self.focus_handle, cx);
+            } else {
+                self.mote_profile_open = false;
+                self.party_editor_open = false;
+                cx.notify();
+            }
         } else if self.view == View::Settings
             && !(self.account_menu_open || self.model_connect_open || self.avatar_crop.is_some() || self.palette_open)
         {
@@ -2612,6 +2686,23 @@ impl Root {
     /// Mic button: tap to start recording from the default microphone, tap Done
     /// to stop and transcribe locally. Ignored while the model is writing.
     pub fn composer_toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_voice(false, window, cx);
+    }
+
+    /// The Motes box's mic: the same dictation, written into that box.
+    pub fn mote_toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_voice(true, window, cx);
+    }
+
+    fn toggle_voice(&mut self, into_mote: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = self.voice_listening || self.voice_writing;
+        // The other box is recording: its own button stops it.
+        if busy && self.voice_into_mote != into_mote {
+            return;
+        }
+        if !busy {
+            self.voice_into_mote = into_mote;
+        }
         if self.voice_writing {
             return;
         }
@@ -2636,14 +2727,19 @@ impl Root {
         let seq = self.voice_seq;
         let tap = recorder.tap();
         self.voice_recorder = Some(recorder);
-        let typed = self.composer.read(cx).value().trim_end().to_string();
+        let typed = if self.voice_into_mote { self.mote_message_input.read(cx).value() } else { self.composer.read(cx).value() };
+        let typed = typed.trim_end().to_string();
         self.voice_lead = if typed.is_empty() { String::new() } else { format!("{typed} ") };
         self.voice_listening = true;
         self.voice_writing = false;
         self.voice_note = None;
         self.voice_glow = true;
         self.placeholder_synced.clear();
-        self.focus_composer(window, cx);
+        if self.voice_into_mote {
+            self.mote_message_input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.focus_composer(window, cx);
+        }
         // Warm the local speech model while the person talks (fetch/load once).
         let warm_api = self.api.clone();
         runtime().spawn(async move {
@@ -2726,6 +2822,19 @@ impl Root {
         cx.notify();
     }
 
+    fn set_voice_text(&mut self, text: String) {
+        if self.voice_into_mote {
+            self.pending_mote_set = Some(text);
+        } else {
+            self.pending_composer_set = Some(text);
+        }
+    }
+
+    /// The main box's listening look, only when the recording is for it.
+    pub(crate) fn composer_voice(&self) -> (bool, bool) {
+        (self.voice_listening && !self.voice_into_mote, self.voice_writing && !self.voice_into_mote)
+    }
+
     /// Drops an active recording/transcription without inserting text.
     pub fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
         if !self.voice_listening && !self.voice_writing && !self.voice_glow {
@@ -2738,8 +2847,17 @@ impl Root {
         self.voice_note = None;
         self.voice_recorder.take();
         self.composer_voice_task = None;
+        self.pending_mote_set = None;
         self.placeholder_synced.clear();
         cx.notify();
+    }
+
+    /// A recording for the Motes box ends when that box goes away or starts over:
+    /// nothing would show it, and its words would land in another conversation.
+    fn stop_mote_voice(&mut self, cx: &mut Context<Self>) {
+        if self.voice_into_mote && (self.voice_listening || self.voice_writing) {
+            self.cancel_dictation(cx);
+        }
     }
 
     /// Let the spinning globe settle into its resting frame on the newest
@@ -2789,6 +2907,15 @@ impl Root {
         }
         list.retain(|c| c.kind != "automation");
         list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        // A chat that's open keeps the name the sidebar shows, such as the one
+        // zWork gives a new chat after its first reply.
+        for c in list.iter().filter(|c| !c.id.starts_with("tmp_")) {
+            let key = self.resolve_chat_key(&c.id);
+            // The list says "New chat" for a chat the server hasn't named yet; keep ours then.
+            if let Some(chat) = self.chats.get_mut(&key).filter(|_| !c.title.trim().is_empty() && c.title != "New chat") {
+                chat.title.clone_from(&c.title);
+            }
+        }
         self.chat_summaries = list;
     }
 
@@ -2836,7 +2963,7 @@ impl Root {
     /// Matches the original composer placeholder: landing vs an active conversation.
     pub(crate) fn composer_placeholder(&self) -> String {
         match self.open_project_name() {
-            Some(name) if !self.voice_listening && !self.voice_writing => format!("Ask anything about {name}"),
+            Some(name) if self.composer_voice() == (false, false) => format!("Ask anything about {name}"),
             _ => self.chat_placeholder().into(),
         }
     }
@@ -2849,10 +2976,11 @@ impl Root {
     }
 
     fn chat_placeholder(&self) -> &'static str {
-        if self.voice_listening {
+        let (listening, writing) = self.composer_voice();
+        if listening {
             return "Listening…";
         }
-        if self.voice_writing {
+        if writing {
             return "Writing it down…";
         }
         if self.landing_exiting {
@@ -3137,6 +3265,9 @@ impl Root {
         if view == View::Settings && self.view != View::Settings {
             self.settings_from = (self.view, self.active_project.clone());
         }
+        if view != View::Motes {
+            self.stop_mote_voice(cx);
+        }
         self.view = view;
         self.open_menu = None;
         crate::ui::views::week::week_reset();
@@ -3375,6 +3506,10 @@ impl Root {
     /// Removes the project; its chats move to the main list and the folder is never touched.
     pub fn delete_project(&mut self, id: String, cx: &mut Context<Self>) {
         self.project_creating = true;
+        // Leave the deleted project's page now, so nothing reloads it afterwards.
+        if self.active_project.as_deref() == Some(id.as_str()) {
+            self.active_project = None;
+        }
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
@@ -3442,6 +3577,7 @@ impl Root {
 
     /// Switches the Motes page to a single mote.
     pub fn mote_choose_mote(&mut self, id: String, cx: &mut Context<Self>) {
+        self.stop_mote_voice(cx);
         self.party_selected = None;
         self.party_session = None;
         self.pending_party_id = None;
@@ -3458,6 +3594,7 @@ impl Root {
 
     /// Switches the Motes page to a party (group chat of motes).
     pub fn mote_choose_party(&mut self, id: String, cx: &mut Context<Self>) {
+        self.stop_mote_voice(cx);
         self.party_selected = Some(id);
         self.mote_session = None;
         self.pending_mote_id = None;
@@ -3908,6 +4045,9 @@ impl Root {
         if message.is_empty() {
             return;
         }
+        if self.voice_into_mote && (self.voice_listening || self.voice_writing) {
+            self.cancel_dictation(cx);
+        }
         // Party mode: the Motes page is showing a group chat of several motes.
         let party_mode = self.current_party();
         let (id, chat_id) = if let Some(party) = &party_mode {
@@ -4022,6 +4162,7 @@ impl Root {
     /// Starts a fresh conversation on the Motes page (the next message opens a
     /// new linked chat for the selected mote; the old chat stays in history).
     pub fn mote_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_mote_voice(cx);
         self.mote_menu_open = false;
         self.mote_profile_open = false;
         // An in-flight reply keeps streaming in the background; the fresh chat
@@ -4146,6 +4287,12 @@ impl Root {
                         this.slash_accept(window, cx);
                     } else {
                         this.send_message(window, cx);
+                        // The box puts the line break in before telling us; with nothing to
+                        // send it would stay as a blank line. (Not `submit_on_enter`: it hands
+                        // Enter on, and a platform may then type it anyway.)
+                        if this.composer_text(cx).trim().is_empty() {
+                            this.composer.update(cx, |state, cx| state.set_value("", window, cx));
+                        }
                     }
                 }
             }
@@ -4405,7 +4552,7 @@ impl Root {
             return;
         }
         // Sending while dictating ends listening/transcription first.
-        if self.voice_listening || self.voice_writing {
+        if self.composer_voice() != (false, false) {
             self.cancel_dictation(cx);
         }
         // A pending question morphs the composer into its free-text answer row.
@@ -5219,6 +5366,11 @@ impl Root {
         runtime().spawn(async move {
             if api.rename_chat(&id_owned, &title_owned).await.is_ok() {
                 let _ = tx.send(AppEvent::Toast("Renamed".into())).await;
+                // A list fetched before the rename landed would put the old name back.
+                if let Ok(v) = api.list_chats().await {
+                    let list = v.get("chats").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let _ = tx.send(AppEvent::ChatsList(list)).await;
+                }
             }
         });
         if let Some(chat) = self.chats.get_mut(id) {
@@ -5757,12 +5909,49 @@ impl Root {
     }
 
     pub fn set_default_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        let accepted = self.user.as_ref().and_then(|u| u.get("team_accepted")).and_then(Value::as_bool).unwrap_or(false);
+        if id.starts_with(TEAM_PREFIX) && !accepted {
+            self.show_model_picker = false;
+            let id = id.to_string();
+            self.ask_notice(
+                crate::ui::page::Confirm {
+                    title: "Before you use team models".into(),
+                    body: "These models are for the zWork team to test. They run on NVIDIA's free trial service, \
+                           and NVIDIA may use what you send them to train its models, so don't send anything private. \
+                           We'll only ask once."
+                        .into(),
+                    keep: "Not now".into(),
+                    confirm: "I understand".into(),
+                    action: crate::ui::page::act(move |this, _, cx| this.accept_team_notice(id.clone(), cx)),
+                },
+                cx,
+            );
+            return;
+        }
         self.model = id.to_string();
         self.prefs.model = id.to_string();
         self.prefs.save(&self.prefs_path);
         self.show_model_picker = false;
         self.crew_menu_open = false;
         self.save_settings_only(json!({ "default_model": id }), "Default model updated", cx);
+    }
+}
+
+impl Root {
+    /// Saves the team-model notice on the account, then picks the model.
+    fn accept_team_notice(&mut self, id: String, cx: &mut Context<Self>) {
+        let (cloud, token, tx) = (self.cloud.clone(), self.prefs.cloud_token.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let user = cloud.team_accept(&token).await.map_err(|e| match &e {
+                // The cloud answers 403 with this word as the body.
+                ApiError::Status { body, .. } if body.contains("team_access_required") => {
+                    "Your account doesn't have team access. Pick another model.".to_string()
+                }
+                _ => "Couldn't save that. Try again in a moment.".to_string(),
+            });
+            let _ = tx.send(AppEvent::TeamNoticeSaved { id, user }).await;
+        });
+        cx.notify();
     }
 }
 
@@ -5861,7 +6050,7 @@ fn default_model_fix(current: &str, models: &[Value]) -> Option<&'static str> {
 
 /// Writes the token, hosted models and (if missing) default model into the
 /// engine, then returns fresh settings and providers. Any failed step is an Err.
-async fn run_cloud_sync(api: &Api, token: &str, tier: &str) -> Result<(Value, Value), String> {
+async fn run_cloud_sync(api: &Api, token: &str, tier: &str, team: &[(String, String)]) -> Result<(Value, Value), String> {
     let e = |x: ApiError| api_error_text(&x);
     api.put_settings(json!({
         "api_keys": { "zwork_router": token },
@@ -5882,6 +6071,10 @@ async fn run_cloud_sync(api: &Api, token: &str, tier: &str) -> Result<(Value, Va
         .await
         .map_err(e)?;
     }
+    // Its own step, as in store.ts: a team model that won't save doesn't stop the rest.
+    if let Err(err) = sync_team_models(api, team).await {
+        eprintln!("team models: {err}");
+    }
     let (mut settings, mut providers) = (api.settings().await.map_err(e)?, api.providers().await.map_err(e)?);
     let models = providers.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
     if let Some(id) = default_model_fix(&s(&settings, "default_model"), &models) {
@@ -5892,9 +6085,104 @@ async fn run_cloud_sync(api: &Api, token: &str, tier: &str) -> Result<(Value, Va
     Ok((settings, providers))
 }
 
+const TEAM_PREFIX: &str = "zwork-team-";
+
+/// Puts the account's team models in the engine and takes out the ones it no longer
+/// lists (store.ts syncTeamModels). An empty `team` takes them all out, as on sign-out.
+async fn sync_team_models(api: &Api, team: &[(String, String)]) -> Result<(), String> {
+    let e = |x: ApiError| api_error_text(&x);
+    let saved = api.custom_models().await.map_err(e)?;
+    for id in stale_team_models(&saved, team) {
+        api.delete_custom_model(&id).await.map_err(e)?;
+    }
+    for (id, name) in new_team_models(&saved, team) {
+        api.upsert_custom_model(json!({
+            "id": id,
+            "name": name,
+            "shape": "openai",
+            "credential": "zwork_router",
+            "model_id": id,
+            "base_url_override": ROUTER_BASE,
+        }))
+        .await
+        .map_err(e)?;
+    }
+    // A default that was taken out goes back to zWork.
+    let settings = api.settings().await.map_err(e)?;
+    let current = s(&settings, "default_model");
+    if current.starts_with(TEAM_PREFIX) && !team.iter().any(|(id, _)| *id == current) {
+        api.put_settings(json!({ "default_model": "zwork-auto" })).await.map_err(e)?;
+    }
+    Ok(())
+}
+
+/// Team models the engine doesn't have yet, or has under another name.
+fn new_team_models<'a>(saved: &Value, team: &'a [(String, String)]) -> Vec<&'a (String, String)> {
+    let have = saved.get("custom_models").and_then(Value::as_array).cloned().unwrap_or_default();
+    team.iter()
+        .filter(|(id, name)| !have.iter().any(|m| s(m, "id") == *id && s(m, "name") == *name))
+        .collect()
+}
+
+/// The team models the cloud lists for this account, as (id, name). Only `zwork-team-` ids.
+fn team_models(user: &Value) -> Vec<(String, String)> {
+    user.get("team_models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str)?.trim();
+            let name = m.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
+            id.starts_with(TEAM_PREFIX).then(|| (id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+/// Saved team models (from `/api/custom-models`) that the account no longer lists.
+fn stale_team_models(saved: &Value, team: &[(String, String)]) -> Vec<String> {
+    saved
+        .get("custom_models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("id").and_then(Value::as_str))
+        .filter(|id| id.starts_with(TEAM_PREFIX) && !team.iter().any(|(t, _)| t == id))
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod cloud_sync_tests {
-    use super::default_model_fix;
+    use super::{default_model_fix, new_team_models, stale_team_models, team_models};
+
+    #[test]
+    fn team_models_come_only_from_team_ids() {
+        let user = json!({ "team_models": [
+            { "id": "zwork-team-kimi", "name": "Kimi K3.1 Pro" },
+            { "id": "zwork-team-glm", "name": " " },
+            { "id": "gpt-x", "name": "Not a team model" },
+            { "name": "No id" },
+        ]});
+        let want = vec![("zwork-team-kimi".to_string(), "Kimi K3.1 Pro".to_string()), ("zwork-team-glm".to_string(), "zwork-team-glm".to_string())];
+        assert_eq!(team_models(&user), want);
+        assert!(team_models(&json!({ "tier": "pro" })).is_empty());
+    }
+
+    #[test]
+    fn only_unlisted_team_models_are_removed() {
+        let saved = json!({ "custom_models": [{ "id": "zwork-team-kimi" }, { "id": "zwork-team-old" }, { "id": "zwork-auto" }, { "id": "my-ollama" }] });
+        let team = vec![("zwork-team-kimi".to_string(), "Kimi".to_string())];
+        assert_eq!(stale_team_models(&saved, &team), vec!["zwork-team-old".to_string()]);
+        assert_eq!(stale_team_models(&saved, &[]), vec!["zwork-team-kimi".to_string(), "zwork-team-old".to_string()]);
+    }
+
+    #[test]
+    fn only_new_or_renamed_team_models_are_saved() {
+        let saved = json!({ "custom_models": [{ "id": "zwork-team-kimi", "name": "Kimi" }, { "id": "zwork-team-glm", "name": "GLM 5" }] });
+        let team = vec![("zwork-team-kimi".to_string(), "Kimi".to_string()), ("zwork-team-glm".to_string(), "GLM 5.3".to_string()), ("zwork-team-new".to_string(), "New".to_string())];
+        let ids: Vec<&str> = new_team_models(&saved, &team).iter().map(|t| t.0.as_str()).collect();
+        assert_eq!(ids, ["zwork-team-glm", "zwork-team-new"]);
+    }
     use serde_json::{json, Value};
 
     fn models(ids: &[&str]) -> Vec<Value> {

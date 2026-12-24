@@ -9,6 +9,7 @@ pub mod artifacts;
 mod assets;
 mod backend;
 mod cloud_auth;
+mod crash;
 mod files;
 mod markdown;
 mod model;
@@ -24,6 +25,7 @@ mod stream_run;
 mod slash;
 mod theme;
 mod ui;
+mod genui;
 mod ui_blocks;
 mod wallpaper;
 mod window_lock;
@@ -56,6 +58,7 @@ fn load_fonts(cx: &mut App) {
 }
 
 fn main() {
+    crash::install();
     std::sync::LazyLock::force(&backend::STARTED);
     let single = match single::claim(&backend::BackendPaths::resolve().data_dir, single::WAIT) {
         Ok(single) => single,

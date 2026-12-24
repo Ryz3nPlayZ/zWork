@@ -31,7 +31,7 @@ impl Root {
             None => div()
                 .size(px(AVATAR_STAGE))
                 .rounded_full()
-                .bg(rgba(0x1a1a20))
+                .bg(rgb(0x1a1a20))
                 .into_any_element(),
         };
         let stage = div()
@@ -84,7 +84,7 @@ impl Root {
             .justify_center()
             .rounded_full()
             .p(px(4.))
-            .bg(rgba(0xffffff).opacity(0.12))
+            .bg(white().opacity(0.12))
             .child(stage);
 
         // Zoom slider: thin track with a white fill and a compact white thumb.
@@ -100,7 +100,7 @@ impl Root {
                     .right(px(8.))
                     .h(px(4.))
                     .rounded_full()
-                    .bg(rgba(0xffffff).opacity(0.22))
+                    .bg(white().opacity(0.22))
                     .child(
                         div()
                             .h_full()
@@ -149,7 +149,7 @@ impl Root {
                 div()
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba(0xffffff).opacity(0.62))
+                    .text_color(white().opacity(0.62))
                     .child("Zoom"),
             )
             .child(zoom_slider)
@@ -157,7 +157,7 @@ impl Root {
                 div()
                     .w(px(40.))
                     .text_size(px(12.))
-                    .text_color(rgba(0xffffff).opacity(0.78))
+                    .text_color(white().opacity(0.78))
                     .child(zoom_label),
             );
 
@@ -171,17 +171,17 @@ impl Root {
             .px(px(16.))
             .rounded(px(10.))
             .border_1()
-            .border_color(rgba(0xffffff).opacity(0.20))
-            .bg(rgba(0xffffff).opacity(0.04))
+            .border_color(white().opacity(0.20))
+            .bg(white().opacity(0.04))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgba(0xffffff).opacity(0.10)))
+            .hover(move |s| s.bg(white().opacity(0.10)))
             .active(move |s| s.opacity(0.85))
             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| this.cancel_avatar_crop(cx)))
             .child(
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgba(0xffffff).opacity(0.86))
+                    .text_color(white().opacity(0.86))
                     .child("Cancel"),
             );
 
@@ -243,7 +243,7 @@ impl Root {
                         div()
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .text_color(rgba(0xffffff).opacity(0.58))
+                            .text_color(white().opacity(0.58))
                             .child("Drag to reposition · scroll or use the slider to zoom"),
                     ),
             )

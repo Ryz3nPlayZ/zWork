@@ -156,6 +156,14 @@ fn render_blocks(
     col
 }
 
+/// A table drawn exactly like one in a reply, from plain cell text.
+pub(crate) fn render_table(headers: Vec<String>, rows: Vec<Vec<String>>, p: &Palette, path: &str, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
+    let cell = |t: String| vec![Inline { text: t, spans: Vec::new() }];
+    let headers = headers.into_iter().map(cell).collect();
+    let rows = rows.into_iter().map(|r| r.into_iter().map(cell).collect()).collect();
+    render_block(MdBlock::Table { headers, rows }, p, path, 0, true, None, window, cx)
+}
+
 fn render_block(
     block: MdBlock,
     p: &Palette,
@@ -365,14 +373,12 @@ fn render_block(
                 }
                 table = table.child(head);
             }
-            let row_count = rows.len();
             for (ri, row) in rows.into_iter().enumerate() {
                 let mut r = div()
                     .flex()
                     .flex_row()
                     .w_full()
                     .when(!headers.is_empty() || ri > 0, |d| d.border_t_1())
-                    .when(ri + 1 < row_count, |d| d.border_b_1())
                     .border_color(p.line);
                 for ci in 0..cols {
                     let mut cell = cell_layout(ci);
@@ -668,13 +674,39 @@ fn render_code_block(
                     .font_family("Consolas")
                     .text_color(p.ink_soft)
                     .whitespace_nowrap()
-                    .child(SelectableRichText::new(
-                        ElementId::Name(format!("chat_sel_code_{safe_prefix}_{idx}").into()),
-                        code,
-                    )),
+                    .child({
+                        let text = SelectableRichText::new(ElementId::Name(format!("chat_sel_code_{safe_prefix}_{idx}").into()), code.clone());
+                        match code_runs(&code, &lang, p) {
+                            Some(runs) => text.with_runs(runs),
+                            None => text,
+                        }
+                    }),
             ),
         )
         .into_any_element()
+}
+
+/// Colours for a code block, line by line with the artifact panel's highlighter.
+/// shortcut: blocks over 20 KB stay plain, since this runs on every frame; cache the runs if long code needs colour.
+fn code_runs(code: &str, lang: &str, p: &Palette) -> Option<Vec<TextRun>> {
+    if code.len() > 20_000 || !crate::ui::artifact::highlights(lang) {
+        return None;
+    }
+    let mut runs = Vec::new();
+    let mut lines = code.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        runs.extend(crate::ui::artifact::highlight_line(line, lang, p));
+        if lines.peek().is_some() {
+            let mut nl = runs.last().cloned().unwrap_or_else(|| TextRun { len: 0, font: font("Consolas"), color: p.ink_soft.into(), background_color: None, underline: None, strikethrough: None });
+            nl.len = 1;
+            nl.background_color = None;
+            nl.underline = None;
+            nl.strikethrough = None;
+            runs.push(nl);
+        }
+    }
+    // The runs must cover the text exactly, or the text draws without them.
+    (runs.iter().map(|r| r.len).sum::<usize>() == code.len()).then_some(runs)
 }
 
 /// Builds rich text runs covering the whole inline text so each span can carry its
@@ -686,12 +718,9 @@ fn inline_runs(inline: &Inline, p: &Palette, color: Hsla, weight: FontWeight, ba
     let mut runs: Vec<TextRun> = Vec::new();
     let mut pos = 0usize;
     // @mention highlight colours (Discord-style tinted pill behind @Name).
-    let mention_fg: Hsla = if p.is_dark { rgb(0x8ab4ff) } else { rgb(0x2563eb) }.into();
-    let mention_bg: Hsla = {
-        let mut h: Hsla = if p.is_dark { rgb(0x5865f2) } else { rgb(0x3b82f6) }.into();
-        h.a = if p.is_dark { 0.30 } else { 0.16 };
-        h
-    };
+    // From the scheme's info blue, so every colour scheme gets its own.
+    let mention_fg: Hsla = p.info_text().into();
+    let mention_bg: Hsla = p.info.opacity(p.mention_tint()).into();
     let make_run = |len: usize, st: Option<&crate::markdown::InlineStyle>, mention: bool| -> TextRun {
         let bold = st.is_some_and(|s| s.bold);
         let italic = st.is_some_and(|s| s.italic) || base_italic;
@@ -819,4 +848,34 @@ fn inline_element(
         );
     }
     el.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn code_colours_cover_every_byte() {
+        let p = Palette::light();
+        for code in ["fn main() {\n    let s = \"héllo — ok\"; // note\n}\n", "\n\n", "x", "<div class=\"a\">ü</div>\r\nnext"] {
+            let runs = code_runs(code, "rust", &p).or_else(|| code_runs(code, "html", &p)).expect("runs");
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), code.len(), "{code:?}");
+        }
+        assert!(code_runs("plain", "", &p).is_none());
+        assert!(code_runs("don't https://x", "text", &p).is_none());
+        assert!(code_runs(&"x".repeat(20_001), "rust", &p).is_none());
+    }
+
+    #[test]
+    fn code_colours_are_readable_in_light_and_dark() {
+        let code = "fn f() { let s = \"a\"; 42 } // c\n<div class=\"x\">";
+        for p in [Palette::light(), Palette::dark()] {
+            for run in code_runs(code, "rust", &p).unwrap().into_iter().chain(code_runs(code, "html", &p).unwrap()) {
+                let c: Rgba = run.color.into();
+                let ratio = crate::appearance::contrast(p.paper_sunken, c);
+                assert!(ratio >= 4.49, "{c:?} on paper_sunken is {ratio:.2}");
+            }
+        }
+    }
 }
