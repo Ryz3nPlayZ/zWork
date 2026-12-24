@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -23,22 +24,30 @@ use crate::model::ArtifactBuildDraft;
 use crate::runtime::runtime;
 use crate::theme::Palette;
 use crate::ui::chat::{render_streaming_text, with_alpha};
+use crate::ui::diagram::{self, Drawing};
 use crate::ui::markdown_view::render_markdown;
 use crate::ui::motion;
 use crate::ui::selectable_text::SelectableRichText;
+use crate::ui::settings::appearance::hex_of;
 use crate::ui::widgets;
 
-const PREVIEW_WINDOW_W: u32 = 1200;
-const PREVIEW_WINDOW_H: u32 = 820;
-/// Monotonic generation for preview files, so two concurrent renders can never
-/// write the same PNG.
+/// Pages are pictured as wide as a reply, so their text is the size it was written in.
+const PREVIEW_W: u32 = 760;
+/// The window a page first opens in, and the tallest picture taken of one.
+const PREVIEW_H: u32 = 820;
+const PREVIEW_MAX_H: u32 = 4000;
 static PREVIEW_GEN: AtomicU64 = AtomicU64::new(1);
+/// A longer page ends in a fade in the reply; the side panel shows all of it.
+const INLINE_PAGE_MAX_H: f32 = 760.;
+/// Space around the content of the side panel.
+const PANEL_PAD: f32 = 20.;
 
 /// Result of the headless-browser preview render for HTML/SVG artifacts.
 #[derive(Clone, Debug)]
 pub enum ArtifactPreview {
     Loading,
-    Ready(PathBuf),
+    /// The picture and its height for each pixel of width.
+    Ready(PathBuf, f32),
     Failed(String),
 }
 
@@ -389,7 +398,10 @@ fn render_inline_artifact_card(
         ArtifactKind::Web | ArtifactKind::Svg => {
             root.request_inline_preview(&key, artifact);
             let img_w = (layout.width - 2.0).max(200.0);
-            let default_h = (img_w * PREVIEW_WINDOW_H as f32 / PREVIEW_WINDOW_W as f32).round().max(140.0);
+            let default_h = match root.artifact_previews.get(&key) {
+                Some(ArtifactPreview::Ready(_, ratio)) => (img_w * ratio).clamp(80.0, INLINE_PAGE_MAX_H),
+                _ => 420.0,
+            };
             // The embedded page reports how much vertical room its real layout
             // needs; until then (or if WebView2 is unavailable) use the default
             // page aspect for the static screenshot / skeleton.
@@ -399,17 +411,15 @@ fn render_inline_artifact_card(
                 .map(|h| h.max(140.0))
                 .unwrap_or(default_h);
             let inner: AnyElement = match root.artifact_previews.get(&key) {
-                Some(ArtifactPreview::Ready(path)) => {
-                    let path = path.clone();
+                Some(ArtifactPreview::Ready(path, ratio)) => {
+                    let full_h = img_w * ratio;
                     div()
+                        .relative()
                         .w_full()
                         .h(px(img_h))
-                        .child(
-                            img(PathBuf::from(path))
-                                .w_full()
-                                .h(px(img_h))
-                                .object_fit(ObjectFit::Cover),
-                        )
+                        .overflow_hidden()
+                        .child(img(path.clone()).w(px(img_w)).h(px(full_h)))
+                        .when(full_h > img_h, |d| d.child(building_bottom_fade(p)))
                         .with_animation(
                             SharedString::from(format!("artinline_reveal_{sid}")),
                             Animation::new(Duration::from_millis(280)).with_easing(motion::ease_smooth),
@@ -536,24 +546,7 @@ fn render_inline_artifact_card(
             body = body.child(render_chart_preview(artifact, &sid, p));
         }
         ArtifactKind::Mermaid => {
-            let fade = linear_gradient(
-                180.0,
-                linear_color_stop(with_alpha(p.paper, 0.0), 0.0),
-                linear_color_stop(with_alpha(p.paper, 0.96), 1.0),
-            );
-            body = body
-                .max_h(px(380.))
-                .overflow_hidden()
-                .child(render_mermaid_preview(artifact, &sid, p))
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(0.))
-                        .left(px(0.))
-                        .right(px(0.))
-                        .h(px(48.))
-                        .bg(fade),
-                );
+            body = body.child(render_inline_diagram(diagram::drawing(&artifact.content, p), &sid, layout.width, p));
         }
         _ => {}
     }
@@ -1112,17 +1105,14 @@ pub fn render_artifact_building(
                     .child(building_bottom_fade(p))
                     .into_any_element()
             }
-            Some(ArtifactKind::Mermaid) if !parse_mermaid(&draft.content).0.is_empty() => {
-                let partial = drafting_artifact(draft, ArtifactKind::Mermaid);
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(body_h))
-                    .overflow_hidden()
-                    .child(render_mermaid_preview(&partial, &sid, p))
-                    .child(building_bottom_fade(p))
-                    .into_any_element()
-            }
+            Some(ArtifactKind::Mermaid) if diagram::partial(&draft.content, p).is_some() => div()
+                .relative()
+                .w_full()
+                .h(px(body_h))
+                .overflow_hidden()
+                .child(render_inline_diagram(diagram::partial(&draft.content, p), &sid, layout.width, p))
+                .child(building_bottom_fade(p))
+                .into_any_element(),
             Some(ArtifactKind::Web) | Some(ArtifactKind::Svg) => {
                 let partial = drafting_artifact(draft, kind.unwrap());
                 building_code_preview(&draft.content, &partial.language, p)
@@ -1282,15 +1272,13 @@ impl Root {
     fn start_preview_task(&self, key: &str, artifact: &Artifact) {
         let cache_dir = self.artifact_cache_dir();
         let gen = PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
-        let dark = self.palette.is_dark;
+        let (dark, theme) = (self.palette.is_dark, page_theme_css());
         let rendered = artifact.clone();
         let tx = self.tx.clone();
         let key = key.to_string();
         runtime().spawn(async move {
-            let result = render_preview_png(&rendered, &cache_dir, gen, dark)
-                .await
-                .map(|path| path.to_string_lossy().to_string());
-            let _ = tx.send(AppEvent::ArtifactPreview { key, result, dark }).await;
+            let result = render_preview_png(&rendered, &cache_dir, gen, dark).await;
+            let _ = tx.send(AppEvent::ArtifactPreview { key, result, theme }).await;
         });
     }
 
@@ -1311,7 +1299,7 @@ impl Root {
     /// or retries a failed/missing one.
     fn ensure_artifact_preview(&mut self, key: &str, artifact: &Artifact) {
         match self.artifact_previews.get(key) {
-            Some(ArtifactPreview::Ready(_)) => return,
+            Some(ArtifactPreview::Ready(..)) => return,
             Some(ArtifactPreview::Loading) => return,
             _ => {}
         }
@@ -1356,62 +1344,32 @@ pub fn render_panel(
     cx: &mut Context<Root>,
 ) -> AnyElement {
     let artifact = &open.artifact;
-    let accent = kind_accent(artifact.kind, p);
     let key = open.key.clone();
 
-    // Header: icon, title, close. Reserves 146px on the right for the caption
-    // cluster floating over the pane's top-right corner.
+    // The name leads. On Windows and Linux the window's own buttons float over this corner.
     let close_key = key.clone();
     let header = div()
         .flex()
         .flex_row()
         .flex_none()
         .items_center()
-        .gap(px(10.))
-        .h(px(60.))
-        .pl(px(16.))
-        .pr(px(146.))
+        .gap(px(12.))
+        .h(px(52.))
+        .pt(px(4.))
+        .pl(px(PANEL_PAD))
+        .pr(px(if super::TRAFFIC_LIGHTS { 14. } else { 146. }))
         .child(
             div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .rounded(px(8.))
-                .bg(accent.opacity(0.14))
-                .child(widgets::icon(kind_icon(artifact.kind), accent, 15.)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(1.))
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(px(13.5))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.ink)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(artifact.title.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .text_color(p.ink_faint)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(artifact.subtitle()),
-                ),
+                .text_size(px(15.))
+                .line_height(px(22.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(artifact.title.clone()),
         )
         .child(
             div()
@@ -1441,7 +1399,8 @@ pub fn render_panel(
         .items_center()
         .justify_between()
         .gap(px(8.))
-        .px(px(14.))
+        .pl(px(PANEL_PAD - 10.))
+        .pr(px(14.))
         .pb(px(10.))
         .border_b_1()
         .border_color(p.line_soft);
@@ -1456,15 +1415,10 @@ pub fn render_panel(
             .flex_row()
             .flex_none()
             .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.paper_sunken);
+            .gap(px(2.));
         for (tab, label) in tabs {
             let active = open.tab == tab;
-            let tab_bg = if active { p.paper } else { p.paper_sunken };
+            let tab_bg = if active { p.overlay_selected } else { motion::clear(p.overlay_hover) };
             let tab_fg = if active { p.ink } else { p.ink_muted };
             seg = seg.child(
                 div()
@@ -1599,7 +1553,7 @@ pub fn render_panel(
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .overflow_y_scroll()
+                .map(|d| if artifact.kind == ArtifactKind::Mermaid { d.overflow_scroll() } else { d.overflow_y_scroll() })
                 .child(content),
         )
         .with_animation(
@@ -1627,9 +1581,9 @@ fn render_panel_content(
             ArtifactKind::Document => render_document_preview(root, artifact, &sid, p, window, cx),
             ArtifactKind::Spreadsheet => render_sheet_preview(artifact, &sid, p),
             ArtifactKind::Chart => render_chart_preview(artifact, &sid, p),
-            ArtifactKind::Mermaid => render_mermaid_preview(artifact, &sid, p),
+            ArtifactKind::Mermaid => render_panel_diagram(artifact, panel_width, p),
             ArtifactKind::Web | ArtifactKind::Svg => {
-                render_web_preview(root, open, panel_width, p, cx)
+                render_web_preview(root, open, panel_width, p)
             }
             _ => render_code_view(artifact, &sid, p),
         }
@@ -1654,17 +1608,10 @@ fn render_document_preview(
     let prefix = format!("artdoc_{sid}");
     div()
         .w_full()
-        .px(px(14.))
-        .py(px(14.))
         .child(
             div()
                 .w_full()
-                .rounded(px(14.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.paper_sunken)
-                .px(px(22.))
-                .py(px(20.))
+                .p(px(PANEL_PAD))
                 .text_size(px(14.))
                 .line_height(px(24.))
                 .child(render_markdown(&artifact.content, p, &prefix, copied_key, window, cx)),
@@ -2578,316 +2525,46 @@ fn render_chart_preview(artifact: &Artifact, sid: &str, p: &Palette) -> AnyEleme
 }
 
 // ---------------------------------------------------------------------------
-// Mermaid diagram preview (nodes + labeled flow rows)
+// Diagram preview
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
-struct FlowEdge {
-    from: String,
-    to: String,
-    label: Option<String>,
+/// Smallest scales a diagram is shown at, in a reply and in the panel; a wider one scrolls sideways.
+const INLINE_DIAGRAM_SCALE: f32 = 0.6;
+const PANEL_DIAGRAM_SCALE: f32 = 0.9;
+
+fn diagram_picture(d: Drawing, scale: f32) -> Div {
+    div().flex_none().child(img(d.image).w(px(d.w * scale)).h(px(d.h * scale)))
 }
 
-fn parse_node_token(token: &str) -> (String, String) {
-    let t = token.trim().trim_end_matches(';').trim();
-    let id_end = t
-        .char_indices()
-        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_' || *c == '-'))
-        .map(|(i, _)| i)
-        .unwrap_or(t.len());
-    let id = t[..id_end].trim().to_string();
-    let rest = t[id_end..].trim();
-    let mut label = String::new();
-    if !rest.is_empty() {
-        let inner = rest
-            .trim_start_matches(|c| matches!(c, '[' | '(' | '{' | '>' | '/'))
-            .trim_end_matches(|c| matches!(c, ']' | ')' | '}' | '>' | '/'))
-            .trim()
-            .trim_matches('"')
-            .trim();
-        label = inner.to_string();
-    }
-    let id = if id.is_empty() { t.chars().take(3).collect() } else { id };
-    if label.is_empty() { label = id.clone(); }
-    (id, label)
+fn undrawable(p: &Palette) -> AnyElement {
+    div().w_full().p(px(20.)).child(empty_preview_card("This diagram couldn't be drawn. Its text is under Source.", p)).into_any_element()
 }
 
-fn parse_mermaid(content: &str) -> (Vec<(String, String)>, Vec<FlowEdge>) {
-    let mut nodes: Vec<(String, String)> = Vec::new();
-    let mut edges: Vec<FlowEdge> = Vec::new();
-    let arrow_list = ["-.->", "-->", "---", "==>", "->>", "-->>", "--x", "--o"];
-    let register = |tok: &str, nodes: &mut Vec<(String, String)>| -> (String, String) {
-        let (id, label) = parse_node_token(tok);
-        if id.is_empty() {
-            return (id, label);
-        }
-        if let Some(existing) = nodes.iter_mut().find(|(nid, _)| *nid == id) {
-            if existing.1 == existing.0 && label != existing.0 {
-                existing.1 = label.clone();
-            }
-        } else {
-            nodes.push((id.clone(), label.clone()));
-        }
-        (id, label)
-    };
-    for raw in content.lines() {
-        let mut line = raw.trim();
-        if line.is_empty() || line.starts_with("%%") {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("graph ")
-            || lower.starts_with("flowchart")
-            || lower.starts_with("sequencediagram")
-            || lower.starts_with("classdiagram")
-            || lower.starts_with("statediagram")
-            || lower.starts_with("erdiagram")
-            || lower.starts_with("gantt")
-            || lower.starts_with("journey")
-            || lower.starts_with("pie")
-            || lower.starts_with("mindmap")
-            || lower.starts_with("timeline")
-            || lower.starts_with("subgraph")
-            || lower == "end"
-            || lower.starts_with("direction ")
-            || lower.starts_with("classdef ")
-            || lower.starts_with("class ")
-            || lower.starts_with("style ")
-            || lower.starts_with("linkstyle ")
-            || lower.starts_with("click ")
-        {
-            continue;
-        }
-        // Sequence-diagram messages: A->>B: label
-        if let Some((left, right)) = line.split_once(':') {
-            if let Some((a, arrow, b)) = split_arrow(left, &arrow_list) {
-                let _ = arrow;
-                let (from, _) = register(a, &mut nodes);
-                let (to, _) = register(b, &mut nodes);
-                edges.push(FlowEdge { from, to, label: Some(right.trim().trim_matches('"').to_string()) });
-                continue;
-            }
-        }
-        // Chain: A --> B --> C
-        let mut parts: Vec<(String, Option<String>)> = Vec::new();
-        let mut rest = line;
-        loop {
-            if let Some((left, arrow, right)) = split_arrow(rest, &arrow_list) {
-                let mut right_clean = right.trim();
-                let mut edge_label: Option<String> = None;
-                if right_clean.starts_with('|') {
-                    if let Some(end) = right_clean[1..].find('|') {
-                        edge_label = Some(right_clean[1..1 + end].trim().to_string());
-                        right_clean = right_clean[2 + end..].trim();
-                    }
-                }
-                let _ = arrow;
-                parts.push((left.trim().to_string(), edge_label));
-                rest = right_clean;
-                if split_arrow(rest, &arrow_list).is_none() {
-                    if !rest.trim().is_empty() {
-                        parts.push((rest.trim().to_string(), None));
-                    }
-                    break;
-                }
-            } else {
-                if !rest.trim().is_empty() {
-                    parts.push((rest.trim().to_string(), None));
-                }
-                break;
-            }
-        }
-        if parts.len() >= 2 {
-            for pair in parts.windows(2) {
-                let (from, _) = register(&pair[0].0, &mut nodes);
-                let (to, _) = register(&pair[1].0, &mut nodes);
-                edges.push(FlowEdge { from, to, label: pair[0].1.clone() });
-            }
-        } else if parts.len() == 1 {
-            register(&parts[0].0, &mut nodes);
-        }
-        line = line.trim_end_matches(';');
-        let _ = line;
-    }
-    (nodes, edges)
-}
-
-fn split_arrow<'a>(line: &'a str, arrows: &[&str]) -> Option<(&'a str, usize, &'a str)> {
-    let mut best: Option<(usize, usize)> = None;
-    for a in arrows {
-        if let Some(pos) = line.find(a) {
-            match best {
-                Some((bp, _)) if bp <= pos => {}
-                _ => best = Some((pos, a.len())),
-            }
-        }
-    }
-    let (pos, arrow_len) = best?;
-    let left = &line[..pos];
-    let right = &line[pos + arrow_len..];
-    if left.trim().is_empty() || right.trim().is_empty() {
-        return None;
-    }
-    Some((left, arrow_len, right))
-}
-
-fn render_mermaid_preview(artifact: &Artifact, _sid: &str, p: &Palette) -> AnyElement {
-    let (nodes, edges) = parse_mermaid(&artifact.content);
-    if nodes.is_empty() {
-        return div()
-            .w_full()
-            .px(px(14.))
-            .py(px(14.))
-            .child(empty_preview_card("This diagram is too complex to sketch inline. Open Source to view it.", p))
-            .into_any_element();
-    }
-    let label_for = |id: &str| -> String {
-        nodes
-            .iter()
-            .find(|(nid, _)| nid == id)
-            .map(|(_, l)| l.clone())
-            .unwrap_or_else(|| id.to_string())
-    };
-    let node_pill = |label: String, primary: bool, p: &Palette| -> AnyElement {
-        let bg = if primary { p.chart_1.opacity(0.13) } else { p.paper_sunken };
-        let border = if primary { p.chart_1.opacity(0.35) } else { p.line };
-        div()
-            .flex()
-            .flex_1()
-            .min_w(px(0.))
-            .items_center()
-            .justify_center()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .px(px(10.))
-            .py(px(7.))
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.ink)
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(label)
-            .into_any_element()
-    };
-
-    let mut col = div().flex().flex_col().w_full().gap(px(6.));
-    if edges.is_empty() {
-        for (i, (nid, label)) in nodes.iter().enumerate().take(24) {
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .w_full()
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(p.chart_1.opacity(0.13))
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.chart_1)
-                            .child(format!("{}", i + 1)),
-                    )
-                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.5)).text_color(p.ink).child(label.clone())),
-            );
-            let _ = nid;
-        }
-    } else {
-        for edge in edges.iter().take(40) {
-            // The edge label sits inline on the arrow: — Yes →, so it reads as
-            // part of the connection instead of floating between two rows.
-            let mut arrow_row = div()
-                .flex()
-                .flex_row()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .gap(px(3.))
-                .w(px(92.))
-                .child(div().flex_none().w(px(14.)).h(px(1.)).bg(p.line_strong));
-            if let Some(label) = &edge.label {
-                arrow_row = arrow_row.child(
-                    div()
-                        .min_w(px(0.))
-                        .max_w(px(56.))
-                        .text_size(px(10.5))
-                        .line_height(px(14.))
-                        .text_color(p.ink_muted)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(label.clone()),
-                );
-            }
-            arrow_row = arrow_row.child(widgets::icon(IconName::ChevronRight, p.ink_faint, 12.));
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .w_full()
-                    .gap(px(2.))
-                    .child(node_pill(label_for(&edge.from), edge.label.is_none(), p))
-                    .child(arrow_row)
-                    .child(node_pill(label_for(&edge.to), false, p)),
-            );
-        }
-    }
-
+/// In a reply: as wide as the column. Below reading size it scrolls sideways instead.
+fn render_inline_diagram(d: Option<Drawing>, sid: &str, width: f32, p: &Palette) -> AnyElement {
+    let Some(d) = d else { return undrawable(p) };
+    let scale = (width / d.w).clamp(INLINE_DIAGRAM_SCALE, 1.0);
     div()
+        .id(SharedString::from(format!("artinline_diagram_{sid}")))
         .w_full()
-        .px(px(14.))
-        .py(px(14.))
-        .child(
-            div()
-                .w_full()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.paper)
-                .p(px(16.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .child("Flow"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.ink_faint)
-                                .child(format!(
-                                    "{} node{} · {} connection{}",
-                                    nodes.len(),
-                                    if nodes.len() == 1 { "" } else { "s" },
-                                    edges.len(),
-                                    if edges.len() == 1 { "" } else { "s" }
-                                )),
-                        ),
-                )
-                .child(div().w_full().h(px(1.)).bg(p.line_soft))
-                .child(col),
-        )
+        .flex()
+        .overflow_x_scroll()
+        .child(diagram_picture(d, scale))
+        .into_any_element()
+}
+
+fn render_panel_diagram(artifact: &Artifact, panel_width: f32, p: &Palette) -> AnyElement {
+    let Some(d) = diagram::drawing(&artifact.content, p) else { return undrawable(p) };
+    let room = panel_width - 2.0 * PANEL_PAD;
+    let scale = (room / d.w).clamp(PANEL_DIAGRAM_SCALE, 1.0);
+    let wide = d.w * scale > room;
+    div()
+        .flex()
+        .flex_none()
+        .p(px(PANEL_PAD))
+        .when(wide, |el| el.w(px(d.w * scale + 2.0 * PANEL_PAD)))
+        .when(!wide, |el| el.w_full().justify_center())
+        .child(diagram_picture(d, scale))
         .into_any_element()
 }
 
@@ -2895,197 +2572,14 @@ fn render_mermaid_preview(artifact: &Artifact, _sid: &str, p: &Palette) -> AnyEl
 // Web / SVG preview (headless browser screenshot inside a browser frame)
 // ---------------------------------------------------------------------------
 
-fn render_web_preview(
-    root: &Root,
-    open: &OpenArtifact,
-    panel_width: f32,
-    p: &Palette,
-    cx: &mut Context<Root>,
-) -> AnyElement {
-    let artifact = &open.artifact;
-    let key = &open.key;
-    let state = root.artifact_previews.get(key);
-    let img_w = (panel_width - 30.0).max(160.0);
-    let img_h = (img_w * PREVIEW_WINDOW_H as f32 / PREVIEW_WINDOW_W as f32).round().max(120.0);
-
-    let frame = |body: AnyElement, p: &Palette| -> Div {
-        div()
-            .w_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.line)
-            .bg(p.paper)
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .w_full()
-                    .h(px(32.))
-                    .px(px(12.))
-                    .bg(p.paper_sunken)
-                    .border_b_1()
-                    .border_color(p.line_soft)
-                    .child(div().flex().flex_row().items_center().gap(px(5.)).child(div().size(px(8.)).rounded_full().bg(p.line_strong)).child(div().size(px(8.)).rounded_full().bg(p.line_strong)).child(div().size(px(8.)).rounded_full().bg(p.line_strong)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .justify_center()
-                            .child(
-                                div()
-                                    .rounded_full()
-                                    .bg(p.paper)
-                                    .border_1()
-                                    .border_color(p.line_soft)
-                                    .px(px(10.))
-                                    .py(px(2.))
-                                    .text_size(px(10.))
-                                    .font_family("Consolas")
-                                    .text_color(p.ink_faint)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(format!("artifact://{}", artifact.filename)),
-                            ),
-                    )
-                    .child(div().w(px(34.))),
-            )
-            .child(body)
+fn render_web_preview(root: &Root, open: &OpenArtifact, panel_width: f32, p: &Palette) -> AnyElement {
+    let img_w = panel_width - 2.0 * PANEL_PAD;
+    let body = match root.artifact_previews.get(&open.key) {
+        Some(ArtifactPreview::Ready(path, ratio)) => img(path.clone()).w(px(img_w)).h(px(img_w * ratio)).into_any_element(),
+        Some(ArtifactPreview::Failed(err)) => empty_preview_card(&format!("{err} You can still open it in your browser."), p),
+        _ => inline_preview_skeleton(p, 420.0, img_w, &safe_id(&open.key)),
     };
-
-    let body: AnyElement = match state {
-        Some(ArtifactPreview::Ready(path)) => {
-            img(PathBuf::from(path))
-                .w_full()
-                .h(px(img_h))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element()
-        }
-        Some(ArtifactPreview::Failed(err)) => {
-            let err = err.clone();
-            let art = artifact.clone();
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .w_full()
-                .h(px(img_h))
-                .px(px(24.))
-                .bg(p.paper_sunken)
-                .child(widgets::icon(IconName::TriangleAlert, p.warning, 22.))
-                .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child("Preview unavailable"))
-                .child(div().text_size(px(11.5)).text_color(p.ink_muted).text_center().child(err))
-                .child(
-                    div()
-                        .id("artifact_open_browser_retry")
-                        .mt(px(4.))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(32.))
-                        .px(px(12.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(p.line)
-                        .bg(p.paper)
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.ink)
-                        .hover(move |s| s.bg(p.overlay_hover))
-                        .active(move |s| s.opacity(0.8))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                            this.open_artifact_in_browser(&art, cx);
-                        }))
-                        .child(widgets::icon(IconName::ExternalLink, p.ink_muted, 14.))
-                        .child("Open in browser"),
-                )
-                .into_any_element()
-        }
-        _ => {
-            // Loading skeleton: pulsing page placeholder under the browser chrome.
-            let bar = |w: f32, h: f32, color: Rgba| -> Div {
-                div().w(px(w)).h(px(h)).rounded(px(4.)).bg(color)
-            };
-            let skeleton = div()
-                .flex()
-                .flex_col()
-                .gap(px(9.))
-                .w_full()
-                .h(px(img_h))
-                .p(px(22.))
-                .bg(p.paper_sunken)
-                .child(bar(52.0, 8.0, p.overlay_selected))
-                .child(bar(170.0, 16.0, p.overlay_selected))
-                .child(div().h(px(4.)))
-                .child(bar(240.0, 8.0, p.overlay_hover))
-                .child(bar(205.0, 8.0, p.overlay_hover))
-                .child(bar(228.0, 8.0, p.overlay_hover))
-                .child(div().h(px(4.)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(10.))
-                        .child(div().flex_1().h(px(54.)).rounded(px(8.)).bg(p.overlay_hover))
-                        .child(div().flex_1().h(px(54.)).rounded(px(8.)).bg(p.overlay_hover))
-                        .child(div().flex_1().h(px(54.)).rounded(px(8.)).bg(p.overlay_hover)),
-                )
-                .with_animation(
-                    SharedString::from(format!("art_web_loading_{}", safe_id(key))),
-                    Animation::new(Duration::from_millis(1300)).repeat_synced().with_easing(|t| t),
-                    |d: Div, t| d.opacity(0.55 + 0.40 * (t * std::f32::consts::PI).sin()),
-                );
-            div()
-                .relative()
-                .w_full()
-                .child(skeleton)
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(12.))
-                        .left(px(0.))
-                        .right(px(0.))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.))
-                                .rounded_full()
-                                .bg(p.paper)
-                                .border_1()
-                                .border_color(p.line)
-                                .px(px(10.))
-                                .py(px(4.))
-                                .text_size(px(11.))
-                                .text_color(p.ink_muted)
-                                .child(widgets::icon(IconName::LoaderCircle, p.ink_muted, 12.))
-                                .child("Rendering preview…"),
-                        ),
-                )
-                .into_any_element()
-        }
-    };
-
-    let mut col = div().flex().flex_col().gap(px(8.)).w_full().px(px(14.)).py(px(14.)).child(frame(body, p));
-    col = col.child(
-        div()
-            .text_size(px(11.5))
-            .line_height(px(16.))
-            .text_color(p.ink_faint)
-            .child("Rendered in an isolated headless view. Open in browser to interact with the page."),
-    );
-    col.into_any_element()
+    div().w_full().p(px(PANEL_PAD)).child(body).into_any_element()
 }
 
 // ---------------------------------------------------------------------------
@@ -3104,7 +2598,7 @@ fn rgba_bytes(c: Rgba) -> (u8, u8, u8) {
 /// WebView2 and returns its `file:///` URL. Kept separate from the headless
 /// preview files so both can coexist.
 fn live_webview_url(artifact: &Artifact, cache_dir: &Path) -> Option<String> {
-    let id = stable_hash(&format!("live:{}:{}:{}", artifact.title, artifact.filename, artifact.content));
+    let id = stable_hash(&format!("live:{}:{}:{}:{}", page_theme_css(), artifact.title, artifact.filename, artifact.content));
     // `page_`, not the older `live_`: those files were saved without PAGE_RULES.
     let path = cache_dir.join(format!("page_{id:016x}.html"));
     if !path.exists() {
@@ -3126,36 +2620,52 @@ fn file_url(path: &Path) -> String {
     format!("file:///{p}")
 }
 
-/// Theme contract injected before every artifact page's own styles. The
-/// `--zwork-*` custom properties mirror zWork's Parchment palette and switch
-/// with `light-dark()` / the WebView's preferred color scheme. Pages can use
-/// these variables directly or override them with their own `light-dark()`
-/// / `@media (prefers-color-scheme: dark)` rules.
-pub(crate) const ARTIFACT_THEME_CSS: &str = r#"
-:root{
-  color-scheme: light dark;
-  --zwork-bg: light-dark(#f2f0e8, #161618);
-  --zwork-surface: light-dark(#eae8e0, #1f1f22);
-  --zwork-surface-2: light-dark(#e4e1d7, #242428);
-  --zwork-ink: light-dark(#302e28, #ececea);
-  --zwork-ink-soft: light-dark(#504c44, #d5d5d3);
-  --zwork-ink-muted: light-dark(#6a665d, #a0a09d);
-  --zwork-ink-faint: light-dark(#9b968a, #6c6c6a);
-  --zwork-line: light-dark(#dad6ca, #2d2d31);
-  --zwork-line-soft: light-dark(#e4e0d4, #28282c);
-  --zwork-line-strong: light-dark(#c8c4b8, #3e3e42);
-  --zwork-accent: light-dark(#302e28, #ececea);
+/// The `--zwork-*` colours every page is written against, from the scheme in use.
+static PAGE_CSS: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new(page_css(&Palette::light())));
+
+/// Called when the scheme changes: pages drawn from then on use its colours.
+pub(crate) fn set_page_theme(p: &Palette) {
+    *PAGE_CSS.write().unwrap_or_else(|e| e.into_inner()) = page_css(p);
 }
-html{background-color:var(--zwork-bg);}
-body{margin:0;background-color:var(--zwork-bg);color:var(--zwork-ink);}
-/* Artifacts scroll with the wheel/touch but never show a browser scrollbar. */
-*{scrollbar-width:none !important;-ms-overflow-style:none !important;}
-*::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;}
-"#;
+
+pub(crate) fn page_theme_css() -> String {
+    PAGE_CSS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn page_css(p: &Palette) -> String {
+    let mut vars = format!("color-scheme:{};", if p.is_dark { "dark" } else { "light" });
+    for (name, c) in [
+        ("bg", p.paper),
+        ("surface", p.paper_raised),
+        ("surface-2", p.paper_raised.blend(p.overlay_hover)),
+        ("ink", p.ink),
+        ("ink-soft", p.ink_soft),
+        ("ink-muted", p.ink_muted),
+        ("ink-faint", p.ink_faint),
+        ("line", p.line),
+        ("line-soft", p.line_soft),
+        ("line-strong", p.line_strong),
+        ("accent", p.accent),
+        ("chart-1", p.chart_1),
+        ("chart-2", p.chart_2),
+        ("chart-3", p.chart_3),
+        ("chart-4", p.chart_4),
+        ("chart-5", p.chart_5),
+    ] {
+        vars += &format!("--zwork-{name}:{};", hex_of(c));
+    }
+    format!(
+        ":root{{{vars}}}html{{background-color:var(--zwork-bg);}}body{{margin:0;background-color:var(--zwork-bg);color:var(--zwork-ink);}}\
+         /* Pages scroll with the wheel but never show a browser scrollbar. */\
+         *{{scrollbar-width:none !important;}}*::-webkit-scrollbar{{display:none !important;}}"
+    )
+}
 
 fn theme_prelude() -> String {
+    let css = page_theme_css();
+    let scheme = if css.contains("color-scheme:dark") { "dark" } else { "light" };
     format!(
-        "<meta name=\"color-scheme\" content=\"light dark\"><style id=\"zwork-theme-base\">{ARTIFACT_THEME_CSS}</style><script>(function(){{try{{var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.setAttribute('data-zwork-theme',d?'dark':'light');}}catch(e){{}}}})();</script>"
+        "<meta name=\"color-scheme\" content=\"{scheme}\"><style id=\"zwork-theme-base\">{css}</style><script>(function(){{try{{var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;document.documentElement.setAttribute('data-zwork-theme',d?'dark':'light');}}catch(e){{}}}})();</script>"
     )
 }
 
@@ -3273,72 +2783,82 @@ fn browser_candidates() -> Vec<PathBuf> {
     out
 }
 
-async fn render_preview_png(artifact: &Artifact, cache_dir: &Path, seq: u64, dark: bool) -> Result<PathBuf, String> {
+/// Written into the page itself for [`page_height`] to read: how tall its content is,
+/// and how much of the window the browser keeps for itself.
+/// Things that would still be moving are at their end.
+const MEASURE_PAGE: &str = "<style>*,*::before,*::after{animation-duration:1ms!important;animation-delay:0s!important;transition:none!important}</style><script>addEventListener('load',function(){setTimeout(function(){var d=document.documentElement,b=document.body;d.setAttribute('data-zwork-h',Math.ceil(Math.max(b?b.scrollHeight:0,b?b.getBoundingClientRect().bottom:0))+','+(outerHeight-innerHeight))},600)})</script>";
+
+fn page_height(dom: &str) -> Option<(u32, u32)> {
+    let (h, chrome) = dom.split("data-zwork-h=\"").nth(1)?.split('"').next()?.split_once(',')?;
+    Some((h.parse().ok()?, chrome.parse().unwrap_or(0).min(400)))
+}
+
+/// A picture of the whole page and its height for each pixel of width.
+async fn render_preview_png(artifact: &Artifact, cache_dir: &Path, seq: u64, dark: bool) -> Result<(PathBuf, f32), String> {
     let browser = browser_candidates()
         .into_iter()
         .find(|p| p.is_file())
-        .ok_or_else(|| "No Chromium-based browser found for previews.".to_string())?;
+        .ok_or_else(|| "Seeing pages here needs Chrome or Edge on this computer.".to_string())?;
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("couldn't create preview cache: {e}"))?;
-    let id = stable_hash(&format!("{}:{}:{}", artifact.title, artifact.filename, artifact.content));
-    // Theme is part of the filename so light/dark screenshots never overwrite
-    // each other, and `--blink-settings=preferredColorScheme` pins the page's
-    // `prefers-color-scheme` / `light-dark()` to zWork's active theme.
-    let stem = format!("{id:016x}_{seq}_{}", if dark { "d" } else { "l" });
+    let page = html_document(artifact);
+    let stem = format!("{:016x}_{seq}", stable_hash(&page));
     let html_path = cache_dir.join(format!("preview_{stem}.html"));
     let png_path = cache_dir.join(format!("preview_{stem}.png"));
     let profile_dir = cache_dir.join(format!("profile_{stem}"));
-    std::fs::write(&html_path, html_document(artifact)).map_err(|e| format!("couldn't write preview page: {e}"))?;
+    std::fs::write(&html_path, format!("{page}{MEASURE_PAGE}")).map_err(|e| format!("couldn't write preview page: {e}"))?;
     let _ = std::fs::remove_file(&png_path);
 
-    let mut cmd = tokio::process::Command::new(&browser);
-    cmd.arg("--headless=new")
-        .arg("--disable-gpu")
-        .arg("--hide-scrollbars")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-extensions")
-        .arg("--disable-background-networking")
-        .arg("--disable-sync")
-        .arg("--mute-audio")
-        // The page may not reach any server while its picture is taken, by a link or a redirect either.
-        .arg("--host-resolver-rules=MAP * ~NOTFOUND")
-        .arg("--proxy-server=direct://")
-        .arg(if dark {
-            "--blink-settings=preferredColorScheme=0"
-        } else {
-            "--blink-settings=preferredColorScheme=1"
-        })
-        .arg(format!("--user-data-dir={}", profile_dir.display()))
-        .arg(format!("--window-size={PREVIEW_WINDOW_W},{PREVIEW_WINDOW_H}"))
-        .arg(format!("--screenshot={}", png_path.display()))
-        .arg(file_url(&html_path))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(0x0800_0000);
-    }
-    let status = match tokio::time::timeout(Duration::from_secs(25), cmd.status()).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            let _ = std::fs::remove_dir_all(&profile_dir);
-            return Err(format!("couldn't launch the preview renderer: {e}"));
+    let run = async |extra: &[String]| -> Result<String, String> {
+        let mut cmd = tokio::process::Command::new(&browser);
+        cmd.arg("--headless=new")
+            .arg("--disable-gpu")
+            .arg("--hide-scrollbars")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--disable-extensions")
+            .arg("--disable-background-networking")
+            .arg("--disable-sync")
+            .arg("--mute-audio")
+            // Scripts get a moment to fill the page in.
+            .arg("--virtual-time-budget=3000")
+            // The page may not reach any server while its picture is taken, by a link or a redirect either.
+            .arg("--host-resolver-rules=MAP * ~NOTFOUND")
+            .arg("--proxy-server=direct://")
+            .arg(if dark { "--blink-settings=preferredColorScheme=0" } else { "--blink-settings=preferredColorScheme=1" })
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .args(extra)
+            .arg(file_url(&html_path))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x0800_0000);
         }
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(&profile_dir);
-            return Err("The preview renderer took too long.".into());
+        match tokio::time::timeout(Duration::from_secs(25), cmd.output()).await {
+            Ok(Ok(out)) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            Ok(Ok(_)) => Err("This page couldn't be drawn here.".into()),
+            Ok(Err(e)) => Err(format!("Couldn't start the browser that draws pages: {e}.")),
+            Err(_) => Err("This page took too long to draw.".into()),
         }
     };
+    let result = async {
+        let dom = run(&[format!("--window-size={PREVIEW_W},{PREVIEW_H}"), "--dump-dom".into()]).await?;
+        let (h, chrome) = page_height(&dom).unwrap_or((PREVIEW_H, 0));
+        let h = h.clamp(80, PREVIEW_MAX_H);
+        run(&[
+            format!("--window-size={PREVIEW_W},{}", h + chrome),
+            "--force-device-scale-factor=2".into(),
+            format!("--screenshot={}", png_path.display()),
+        ])
+        .await?;
+        let (w, px_h) = image::image_dimensions(&png_path).map_err(|_| "This page couldn't be drawn here.".to_string())?;
+        // Without the strip the browser kept for itself.
+        Ok((png_path.clone(), (h as f32 / PREVIEW_W as f32).min(px_h as f32 / w.max(1) as f32)))
+    }
+    .await;
     let _ = std::fs::remove_dir_all(&profile_dir);
-    if !status.success() {
-        return Err("The preview renderer couldn't draw this page.".into());
-    }
-    let ok = std::fs::metadata(&png_path).map(|m| m.len() > 0).unwrap_or(false);
-    if !ok {
-        return Err("The preview renderer didn't finish the screenshot.".into());
-    }
-    Ok(png_path)
+    result
 }
 
 pub(crate) fn sanitize_file_name(name: &str) -> String {

@@ -25,7 +25,7 @@ an interactive web page (preview), SVG, Markdown document (doc), spreadsheet (sh
 (diagram), or complete code file (code). Call this whenever the result is a deliverable the user will read, run or \
 keep working on; put the COMPLETE content in the tool call instead of writing it in chat. The artifact appears to \
 the user immediately (preview pages are embedded live and bare in chat: no header/frame/Open button; they must look \
-clean and support zWork light and dark themes via the --zwork-* CSS variables, light-dark(), or prefers-color-scheme). \
+clean and support zWork light and dark themes via the --zwork-* CSS variables). \
 After it succeeds, reply in at most two short sentences about what you made; never repeat the artifact body in chat. \
 Do not use this for Word/Excel/PowerPoint/PDF files on disk — use the file tools for real files.";
 
@@ -77,8 +77,8 @@ Rules:
 5. A reply may create more than one artifact when the user asked for several deliverables. For options the user picks between, or key numbers, keep the existing `\u{0060}\u{0060}\u{0060}ui` cards in chat; inline math uses `$$…$$`.
 6. Never say \"artifact\" if the user's own wording uses a plainer term like \"document\", \"page\" or \"spreadsheet\"—match them. Say it is ready in the side panel.
 7. Preview pages must look right in BOTH zWork light and dark themes. zWork injects these CSS custom properties on `:root` before your styles and updates them live when the theme changes:
-   `--zwork-bg`, `--zwork-surface`, `--zwork-surface-2`, `--zwork-ink`, `--zwork-ink-soft`, `--zwork-ink-muted`, `--zwork-ink-faint`, `--zwork-line`, `--zwork-line-soft`, `--zwork-line-strong`, `--zwork-accent`.
-   `--zwork-bg` is zWork's chat paper color (it already equals the surface the artifact sits on). Keep `html, body` background on `var(--zwork-bg)` so the page blends seamlessly into the conversation — no visible box, outer card, or border around the whole page. Use the surface/line tokens only for real interface elements inside the page (controls, rows, swatches, tables, small stat blocks). Add one restrained brand accent that has good contrast in both themes. Never hard-code a single-theme palette for the whole page.
+   `--zwork-bg`, `--zwork-surface`, `--zwork-surface-2`, `--zwork-ink`, `--zwork-ink-soft`, `--zwork-ink-muted`, `--zwork-ink-faint`, `--zwork-line`, `--zwork-line-soft`, `--zwork-line-strong`, `--zwork-accent`, and for data series `--zwork-chart-1` to `--zwork-chart-5` (use them in that order). They follow the color scheme the user picked, so never write their values out as hex.
+   `--zwork-bg` is zWork's chat paper color (it already equals the surface the artifact sits on). Keep `html, body` background on `var(--zwork-bg)` so the page blends seamlessly into the conversation — no visible box, outer card, or border around the whole page. Use the surface/line tokens only for real interface elements inside the page (controls, rows, swatches, tables, small stat blocks). Never hard-code a single-theme palette for the whole page.
 8. Preview polish: design for roughly 620–760px wide and fluid down to 360px, keeping essential content within about 640px of height where practical. Use a clean system-ui font stack, generous spacing, one clear heading, real working controls with hover/focus/active states, and no filler. The page should read as one uncluttered composition placed directly on the chat surface — no outer wrapper panel/card, title strip, fake browser chrome, or \"Open\" controls.";
 
 /// Visual house style for chat artifacts: the clean, full-bleed data-dashboard
@@ -90,14 +90,14 @@ pub const HOUSE_STYLE: &str = "\
 Preview pages, charts and visualizers: full-bleed on `var(--zwork-bg)`, no outer card or browser chrome, one centered column about 720px wide with 20px padding.
 
 - Header: a title (20-24px, weight 650-700) and one muted subtitle line (13px, `--zwork-ink-muted`), then the content.
-- Data rows: label on the left, a rounded track (`--zwork-surface-2`, 24px high) with a soft gradient bar that animates in (blue `#4f7cff` end, near-white start in dark theme; deeper blue in light), tabular value on the right. Other series: teal #2dd4bf, amber #f5b942, rose #fb7185.
+- Data rows: label on the left, a rounded track (`--zwork-surface-2`, 24px high) with a solid bar in `--zwork-chart-1` that animates in, tabular value on the right. Other series: `--zwork-chart-2` to `--zwork-chart-5`.
 - Controls: small pill buttons or chips, soft hover states, 0.6s width transitions, tooltips for exact values.
 - Footer: a dot legend and a quiet one-line footnote (11px, `--zwork-ink-faint`). Say so when the data is illustrative.
-- Colors come from `--zwork-*` tokens or `light-dark()`, readable in both themes. System-ui, 12-14px body, whitespace over boxes, compact numbers ($2.1T, 72%).
+- Every color is a `--zwork-*` token, or `color-mix()` of them: no hex values, no gradients. System-ui, 12-14px body, whitespace over boxes, compact numbers ($2.1T, 72%).
 - Avoid: outer wrapper cards, fake \"Open\" bars, neon glows, rainbow gradients, giant type, lorem ipsum, emoji, heavy gridlines.";
 
 /// Short per-turn reminder placed in `<zwork-context>`.
-pub const TURN_NOTE: &str = "For an editable deliverable this turn (page, SVG, Markdown document, spreadsheet, chart, Mermaid diagram or complete code file), call the `create_artifact` tool instead of typing the body in chat. Follow the house visual style from the Artifacts section by default (full-bleed on --zwork-bg, crisp title + muted subtitle, rounded gradient data rows/bars, tabular values, minimal pill controls, legend + quiet footnote). Preview pages must be clean, theme-aware (use the `--zwork-*` variables or `light-dark()` / `prefers-color-scheme` so they adapt to zWork's light and dark themes), responsive, and free of any outer header/Open chrome. After it succeeds, keep your reply to a sentence or two.";
+pub const TURN_NOTE: &str = "For an editable deliverable this turn (page, SVG, Markdown document, spreadsheet, chart, Mermaid diagram or complete code file), call the `create_artifact` tool instead of typing the body in chat. Follow the house visual style from the Artifacts section by default (full-bleed on --zwork-bg, crisp title + muted subtitle, rounded data rows/bars in the chart colors, tabular values, minimal pill controls, legend + quiet footnote). Preview pages must be clean, theme-aware (use only the `--zwork-*` variables for color, so they match the user's color scheme), responsive, and free of any outer header/Open chrome. After it succeeds, keep your reply to a sentence or two.";
 
 /// Strong per-turn directive for messages that clearly ask for a visual
 /// deliverable ("make a visualizer of a graph", "build a pomodoro timer", ...).
@@ -108,7 +108,7 @@ pub const ARTIFACT_TURN_NOTE: &str = "The user is asking for a visual deliverabl
 Call `create_artifact` immediately as your first action, with the complete self-contained content in one call. \
 Do NOT use bash, file tools, headless browsers, screenshots, Playwright or test scripts to create, preview or verify it — the chat renders artifacts live and interactively already. \
 Keep planning brief, and keep the artifact compact and polished (roughly 150–450 lines of clean HTML/CSS/JS for a `preview` page; use `graph` JSON for charts, `diagram` Mermaid for diagrams, `svg` for SVG) rather than sprawling. \
-Follow the house visual style from the Artifacts section: full-bleed on `--zwork-bg` with no outer card, bold title + muted subtitle, rounded pill tracks with soft white-to-blue gradient bars and tabular values for data, minimal pill/chip controls (sort, filters), a small dot legend and a quiet footnote. \
+Follow the house visual style from the Artifacts section: full-bleed on `--zwork-bg` with no outer card, bold title + muted subtitle, rounded pill tracks with solid bars in the chart colors and tabular values for data, minimal pill/chip controls (sort, filters), a small dot legend and a quiet footnote. \
 After the tool succeeds, reply in one or two short sentences.";
 
 /// Pointers to real repos/files/disk tools stay on the normal agent path.

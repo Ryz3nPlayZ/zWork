@@ -117,6 +117,11 @@ pub(crate) fn ease_out_soft() -> impl Fn(f32) -> f32 {
     cubic_bezier(0.0, 0.0, 0.2, 1.0)
 }
 
+/// Half the pane, so a page or diagram is readable, and the chat keeps the other half.
+fn docked_panel_width(pane_w: f32) -> f32 {
+    (pane_w * 0.5).clamp(400.0, 800.0).min((pane_w - 300.0).max(320.0))
+}
+
 pub(crate) fn with_alpha(c: Rgba, alpha: f32) -> Hsla {
     let mut h: Hsla = c.into();
     h.a = alpha.clamp(0.0, 1.0);
@@ -1835,7 +1840,7 @@ impl Root {
         let seam = if maximized { 0.0 } else { 5.0 };
         let pane_w = (viewport_w - sidebar_w - 2.0 * seam).max(300.0);
         if pane_w >= 760.0 {
-            let panel_w = (pane_w * 0.46).clamp(400.0, 560.0).min((pane_w - 300.0).max(320.0));
+            let panel_w = docked_panel_width(pane_w);
             div()
                 .size_full()
                 .flex()
@@ -2321,14 +2326,14 @@ impl Root {
             .as_ref()
             .is_some_and(|o| active_chat.as_deref() == Some(o.chat_key.as_str()));
         let chat_w = if panel_open && pane_w >= 760.0 {
-            let panel_w = (pane_w * 0.46).clamp(400.0, 560.0).min((pane_w - 300.0).max(320.0));
+            let panel_w = docked_panel_width(pane_w);
             pane_w - panel_w
         } else {
             pane_w
         };
         // Message list: max-w-[748px] with 24px horizontal padding; assistant
         // body: 28px avatar + 12px gap, capped at 92% of the row.
-        let list_w = (chat_w - 48.0).clamp(200.0, 748.0);
+        let list_w = (chat_w.min(748.0) - 48.0).max(200.0);
         (list_w - 40.0).min(list_w * 0.92).max(180.0)
     }
 

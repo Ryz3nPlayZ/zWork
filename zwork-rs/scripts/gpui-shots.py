@@ -121,12 +121,61 @@ class Model(BaseHTTPRequestHandler):
                     "function": {"name": "write", "arguments": json.dumps({"path": "packing-list.md", "content": "- Badges\n- Adapters\n"})}}
             steps = (({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls"))
         else:
-            text = "Saved it as packing-list.md." if msgs and msgs[-1]["role"] == "tool" else answer(last)
+            text = ARTIFACTS if "money loop" in last else "Saved it as packing-list.md." if msgs and msgs[-1]["role"] == "tool" else answer(last)
             steps = (({"role": "assistant", "content": text}, None), ({}, "stop"))
         for delta, end in steps:
             chunk = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": end}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
+
+
+# A diagram with many connections and a small web page, as the model writes them.
+MONEY = """flowchart LR
+  NV[Nvidia] -->|"invests up to $100B"| OA[OpenAI]
+  NV -->|"invests up to $10B"| AN[Anthropic]
+  NV -->|"$2B stake"| CW[CoreWeave]
+  NV -->|"$2B stake"| NB[Nebius]
+  NV -->|"up to $2B"| XA[xAI]
+  NV -->|"guarantees leases"| OA
+  NV -->|"$36B capacity deal"| CW
+  AMD[AMD] -->|"warrants for 10%"| OA
+  AMD -->|"up to $5B"| AN
+  BC[Broadcom] -->|"backstops leases"| AN
+  BC -->|"lends A/R"| AN
+  MS[Microsoft] -->|"owns 27%"| OA
+  MS -->|"invests $5B"| AN
+  AZ[Amazon] -->|"invests $38B"| OA
+  AZ -->|"invests $8B"| AN
+  GO[Google] -->|"invests $3B"| AN
+  OA -->|"$250B Azure"| MS
+  OA -->|"~$300B compute"| OR[Oracle]
+  OA -->|"$138B AWS"| AZ
+  OA -->|"$22.4B compute"| CW
+  AN -->|"$30B Azure"| MS
+  AN -->|"TPU deal"| GO
+  AN -->|"AWS Trainium"| AZ
+  OR -->|"buys GPUs"| NV
+"""
+PAGE = """<!DOCTYPE html><html><head><style>
+body{font:14px/1.5 system-ui;padding:24px}h1{font-size:22px;margin:0 0 4px}p{color:var(--zwork-ink-muted);margin:0 0 16px}
+.row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}.tile{background:var(--zwork-surface);border-radius:12px;padding:14px}
+.tile b{display:block;font-size:20px}.bar{height:14px;border-radius:7px;background:var(--zwork-chart-1);margin:4px 0 14px;animation:grow 1s both}@keyframes grow{from{width:0}}
+</style></head><body><h1>The big tech money loop</h1><p>How chipmakers, clouds and AI labs fund each other.</p>
+<div class="row"><div class="tile"><b>$1.6T</b>compute promised</div><div class="tile"><b>$110B</b>revenue a year</div><div class="tile"><b>$118B</b>guarantees</div></div>
+<div id="bars"></div><script>for(const [n,v] of [["OpenAI",96],["Anthropic",74],["Microsoft",61],["Amazon",52],["Google",40],["CoreWeave",33],["Oracle",30],["Nebius",12]])bars.innerHTML+=`${n}<div class="bar" style="width:${v}%"></div>`;</script>
+<p>Last line of the page.</p></body></html>"""
+ARTIFACTS = f"""Here is every deal in one map:
+
+[[DOCUMENT kind="diagram" title="The AI money loop" language="mermaid"]]
+{MONEY}[[/DOCUMENT]]
+
+And a page with the totals:
+
+[[DOCUMENT kind="preview" title="The big tech money loop" language="html"]]
+{PAGE}
+[[/DOCUMENT]]
+
+Nvidia pays into almost everyone, and most of it comes back as orders."""
 
 
 # --- Made-up market data, in front of the real backend -----------------------
@@ -299,6 +348,7 @@ def seed(port, home):
     for title, text, extra in (
             ("Birthday ideas for Sam", "Ideas for a birthday dinner?", {"attachments": files}),
             ("Weekly numbers", "Summarise the weekly numbers", {}),
+            ("Money map", "Show me the money loop", {}),
             ("Lisbon flights in May", "Find a morning flight to Lisbon", {}),
             ("Rewrite the welcome email", "Make this email warmer", {}),
             ("Agenda for day one", "Draft an agenda", {"project_id": pid}),
@@ -596,6 +646,20 @@ def attach(s):
     s.shot("attach-4-files")
 
 
+def artifacts(s):
+    """A diagram and a web page in a reply, then each in the side panel."""
+    find_chat(s, "Money map")
+    time.sleep(6)
+    s.shot("artifacts-1-page")
+    s.scroll(-400, 300, -30)
+    s.shot("artifacts-2-diagram")
+    s.click(-500, 330)
+    s.shot("artifacts-3-panel-diagram")
+    s.scroll(500 - s.size[0], 300, 40)
+    s.click(500 - s.size[0], 300)
+    s.shot("artifacts-4-panel-page")
+
+
 def chat_menu(s):
     nav(s, "home")
     small = s.size[1] < 700
@@ -707,7 +771,7 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 

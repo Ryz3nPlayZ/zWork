@@ -177,7 +177,7 @@ pub enum AppEvent {
     CommandsLoaded(Result<Value, String>),
     /// Headless-browser screenshot for a web/SVG artifact preview finished.
     /// `dark` is the theme it was rendered for; stale-theme results are dropped.
-    ArtifactPreview { key: String, result: Result<String, String>, dark: bool },
+    ArtifactPreview { key: String, result: Result<(PathBuf, f32), String>, theme: String },
     /// A native inline WebView2 controller appeared/disappeared or an
     /// environment handler finished. Triggers a repaint so bounds are applied.
     ArtifactsChanged,
@@ -1766,16 +1766,16 @@ impl Root {
                     }
                 }
             }
-            AppEvent::ArtifactPreview { key, result, dark } => {
+            AppEvent::ArtifactPreview { key, result, theme } => {
                 // A theme switch clears pending work; ignore a screenshot that
                 // was rendered for the previous theme.
-                if dark != self.palette.is_dark {
+                if theme != crate::ui::artifact::page_theme_css() {
                     cx.notify();
                     return;
                 }
                 self.artifact_preview_pending.borrow_mut().remove(&key);
                 let state = match result {
-                    Ok(path) => ArtifactPreview::Ready(PathBuf::from(path)),
+                    Ok((path, ratio)) => ArtifactPreview::Ready(path, ratio),
                     Err(err) => ArtifactPreview::Failed(err),
                 };
                 // Bound the in-memory preview map; cards re-request lazily if
@@ -2407,6 +2407,7 @@ impl Root {
         };
         self.palette = crate::appearance::palette(&self.prefs.scheme, &self.prefs.own_colors, dark);
         self.wallpaper.base = Some(self.palette);
+        crate::ui::artifact::set_page_theme(&self.palette);
         let dark = self.palette.is_dark;
         // Static previews are rendered per theme (see `render_preview_png`);
         // drop the old theme's screenshots so inline cards + the panel request
