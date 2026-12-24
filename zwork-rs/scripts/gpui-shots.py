@@ -441,6 +441,7 @@ class Stage:
             time.sleep(0.5)
         else:
             sys.exit("no window after a minute")
+        self.port = port
         wait_healthy(port)
         self.x("windowsize", self.win, *self.size)
         self.x("windowmove", self.win, 40, 40)
@@ -729,7 +730,7 @@ def main():
     try:
         stage.start()
         if args.serve:
-            print(f"DISPLAY={stage.env['DISPLAY']} window={stage.win} files={stage.tmp}", flush=True)
+            print(f"port={stage.port} DISPLAY={stage.env['DISPLAY']} window={stage.win} files={stage.tmp}", flush=True)
             threading.Event().wait()
         for name in filter(None, args.only.split(",")) if args.only else [n for n in SCREENS if n != "quiet"]:
             SCREENS[name](stage)
