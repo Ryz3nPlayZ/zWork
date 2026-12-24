@@ -28,6 +28,10 @@ const NAV_GAP: f32 = 2.0;
 const CHAT_H: f32 = 30.0;
 /// SectionLabel height (h-6) and the list's top offset below it.
 const LABEL_H: f32 = 24.0;
+/// A group chat's row: the title and who wrote last.
+const GROUP_H: f32 = 48.0;
+/// The most recent projects; the rest are behind "All projects".
+const HOME_PROJECTS: usize = 5;
 /// Glide highlight slide: 300ms ease-snap (`cubic-bezier(.32,.72,0,1)`).
 const DUR_GLIDE: Duration = Duration::from_millis(300);
 // ---------------------------------------------------------------------------
@@ -366,14 +370,15 @@ impl Glide {
         &self,
         top_of: impl Fn(usize) -> f32,
         active: Option<usize>,
-        height: f32,
+        height_of: impl Fn(usize) -> f32,
         p: &Palette,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
         let s = *self.state.read(cx);
         let visible = s.hovered.is_some() && s.hovered != active;
-        let target_top = top_of(s.hovered.unwrap_or(s.last));
+        let at = s.hovered.unwrap_or(s.last);
+        let (target_top, height) = (top_of(at), height_of(at));
         let (top, op) = window.with_id(self.scope.clone(), |window| {
             let top: f32 = motion::tween_value("glide.top", target_top, motion::snap(DUR_GLIDE), window, cx);
             let op: f32 = motion::tween_value(
@@ -558,7 +563,7 @@ impl Root {
         let nav_hl = nav_glide.highlight(
             |i| i as f32 * (ROW_H + NAV_GAP),
             nav_active,
-            ROW_H,
+            |_| ROW_H,
             &p,
             window,
             cx,
@@ -599,161 +604,76 @@ impl Root {
                 Some((id, name))
             })
             .collect();
-        let shown_projects: Vec<(String, String)> = projects.clone();
-        let all_projects_active = self.view == View::Projects;
-        let expanded = self.projects_expanded;
-
-        // Projects: a single folder icon toggles the dropdown; the project
-        // list opens directly underneath it.
-        let toggle_feel = Feel::new(motion::key("sidebar.projects", "toggle"), window, cx);
-        let toggle_fx = toggle_feel.sample(window, cx);
-        let toggle_bg = motion::mix(
-            // Open, "All projects" right below carries the highlight.
-            if all_projects_active && !expanded {
-                p.overlay_selected
-            } else {
-                motion::clear(p.overlay_hover)
-            },
-            p.overlay_hover,
-            toggle_fx.hover,
-        );
-        let toggle_fg: Rgba = motion::mix_rgb(
-            if all_projects_active && !expanded {
-                p.ink
-            } else {
-                p.ink_muted
-            },
-            p.ink,
-            toggle_fx.hover,
-        );
-        let folder_active = all_projects_active && !expanded;
-        let folder = div()
-            .id("projects_toggle")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.))
-            .w_full()
-            .h(px(ROW_H))
-            .px(px(8.))
-            .rounded(px(6.))
-            .bg(toggle_bg)
-            .opacity(toggle_fx.press_opacity())
-            .cursor_pointer()
-            .occlude()
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
-                this.forward_sidebar_scroll(ev, window, cx);
-            }))
-            .on_hover(toggle_feel.on_hover())
-            .on_mouse_down(MouseButton::Left, toggle_feel.on_down())
-            .on_mouse_up(MouseButton::Left, toggle_feel.on_up())
-            .on_mouse_up_out(MouseButton::Left, toggle_feel.on_up())
-            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                this.projects_expanded = !this.projects_expanded;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(20.))
-                    .child(widgets::icon(
-                        if expanded {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::Folder
-                        },
-                        toggle_fg,
-                        16.,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .font_weight(if folder_active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                    .text_color(toggle_fg)
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child("Projects"),
-            );
-        let header = div()
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .h(px(32.))
-            .child(folder);
-
-        let mut projects_section = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .px(px(8.))
-            .pt(px(8.))
-            .child(header);
-
-        let start_with_dialog = projects.is_empty();
-        if expanded {
-            let mut proj_list = div().flex().flex_col().gap(px(1.)).mt(px(4.));
-            for (pid, name) in shown_projects.iter() {
-                proj_list = proj_list.child(self.project_row(pid, name, &p, window, cx));
-                let mut kids: Vec<&ChatSummaryUi> = self
-                    .chat_summaries
-                    .iter()
-                    .filter(|c| c.project_id == *pid)
-                    .collect();
-                kids.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                for c in kids {
-                    proj_list = proj_list.child(self.project_chat_row(c, &p, window, cx));
-                }
-            }
-            proj_list = proj_list.child(self.project_row_custom(
-                "sidebar_all_projects",
-                motion::key("sidebar.all_projects", "row"),
-                IconName::FolderOpen,
-                if projects.is_empty() { "Start a project" } else { "All projects" },
-                all_projects_active && self.active_project.is_none(),
-                None,
-                None,
+        let on_projects = self.view == View::Projects;
+        let add = {
+            let feel = Feel::new(motion::key("sidebar.projects", "new"), window, cx);
+            let fx = feel.sample(window, cx);
+            div()
+                .id("sidebar_new_project")
+                .role(Role::Button)
+                .aria_label("New project")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(28.))
+                .rounded(px(6.))
+                .bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover))
+                .opacity(fx.press_opacity())
+                .cursor_pointer()
+                .occlude()
+                .on_hover(feel.on_hover())
+                .on_mouse_down(MouseButton::Left, feel.on_down())
+                .on_mouse_up(MouseButton::Left, feel.on_up())
+                .on_mouse_up_out(MouseButton::Left, feel.on_up())
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("New project").build(window, cx))
+                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                    this.open_view(View::Projects, window, cx);
+                    this.open_new_project(window, cx);
+                }))
+                .child(widgets::icon(IconName::Plus, motion::mix_rgb(p.ink_muted, p.ink, fx.hover), 14.))
+                .into_any_element()
+        };
+        let glide = Glide::new("sidebar.projects.glide", window, cx);
+        let shown = &projects[..projects.len().min(HOME_PROJECTS)];
+        let active_row = on_projects.then(|| match &self.active_project {
+            None => Some(shown.len()),
+            Some(id) => shown.iter().position(|(pid, _)| pid == id),
+        });
+        let hl = glide.highlight(|i| i as f32 * ROW_H, active_row.flatten(), |_| ROW_H, &p, window, cx);
+        let mut list = div().relative().flex().flex_col().mt(px(2.)).child(hl);
+        for (i, (pid, name)) in shown.iter().enumerate() {
+            let open = pid.clone();
+            list = list.child(self.project_row(
+                format!("sidebar_proj_{pid}"),
+                IconName::Folder,
+                name.clone(),
+                on_projects && self.active_project.as_deref() == Some(pid),
+                Some(IconName::ChevronRight),
+                (&glide, i),
                 &p,
                 window,
                 cx,
-                move |this, window, cx| {
-                    this.open_view(View::Projects, window, cx);
-                    if start_with_dialog {
-                        this.open_new_project(window, cx);
-                    }
-                },
+                move |this, window, cx| this.open_project(&open, window, cx),
             ));
-            projects_section = projects_section.child(
-                proj_list.with_animation(
-                    "projects_dropdown_in",
-                    Animation::new(Duration::from_millis(160)).with_easing(motion::ease_smooth),
-                    |el, d| el.opacity(d).mt(px(4.0 - 3.0 * (1.0 - d))),
-                ),
-            );
         }
+        list = list.child(self.project_row(
+            "sidebar_all_projects",
+            IconName::FolderOpen,
+            if projects.is_empty() { "Start a project" } else { "All projects" },
+            on_projects && self.active_project.is_none(),
+            None,
+            (&glide, shown.len()),
+            &p,
+            window,
+            cx,
+            |this, window, cx| this.open_view(View::Projects, window, cx),
+        ));
+        let projects_section = div().flex().flex_col().flex_none().px(px(8.)).pt(px(8.)).child(section_label_row("Projects", Some(add), &p)).child(list);
 
         // Chats: Today (same local day) / This week (rolling 7A-24h) / Earlier,
-        // newest first, each rendered only when non-empty. Chats filed in a
-        // project live inside that folder above, not in the recents buckets.
-        let known_projects: std::collections::HashSet<&str> = all_projects
-            .iter()
-            .filter_map(|proj| proj.get("id").and_then(Value::as_str))
-            .collect();
-        let unfiled: Vec<ChatSummaryUi> = self
-            .chat_summaries
-            .iter()
-            .filter(|c| c.project_id.is_empty() || !known_projects.contains(c.project_id.as_str()))
-            .cloned()
-            .collect();
-        let (today, week, earlier) = bucket_chats(&unfiled);
+        // newest first, each rendered only when non-empty.
+        let (today, week, earlier) = bucket_chats(&self.chat_summaries);
         let mut chats_section = div().flex().flex_col().px(px(8.)).pt(px(8.)).pb(px(12.));
         let mut first_bucket = true;
         for (key, label, items) in [("today", "Today", today), ("week", "This week", week), ("earlier", "Earlier", earlier)] {
@@ -762,7 +682,15 @@ impl Root {
             }
             let glide = Glide::new(format!("sidebar.chats.{key}.glide"), window, cx);
             let active_idx = items.iter().position(|c| chat_is_active(self, c));
-            let hl = glide.highlight(|i| i as f32 * CHAT_H, active_idx, CHAT_H, &p, window, cx);
+            let tops: Vec<f32> = items.iter().scan(0., |y, c| { let top = *y; *y += chat_row_h(c); Some(top) }).collect();
+            let hl = glide.highlight(
+                |i| tops.get(i).copied().unwrap_or(0.),
+                active_idx,
+                |i| items.get(i).map_or(CHAT_H, chat_row_h),
+                &p,
+                window,
+                cx,
+            );
             let mut list = div().relative().flex().flex_col().mt(px(4.)).child(hl);
             for (idx, c) in items.iter().enumerate() {
                 list = list.child(self.chat_row(c, Some((&glide, idx)), &project_names, &p, window, cx));
@@ -1315,142 +1243,27 @@ impl Root {
             .into_any_element()
     }
 
-    /// Project row: SidebarButton small (12.5px, Folder 16, trailing
-    /// ChevronRight 14 ink-faint). Opens the project's page.
+    /// A row in the project list: 12.5px, 16px icon, optional chevron.
+    #[allow(clippy::too_many_arguments)]
     fn project_row(
         &self,
-        project_id: &str,
-        name: &str,
-        p: &Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id: SharedString = format!("sidebar_proj_{project_id}").into();
-        let pid = project_id.to_string();
-        self.project_row_custom(
-            id.clone(),
-            motion::key("sidebar.proj", project_id.to_string()),
-            IconName::Folder,
-            name.to_string(),
-            self.view == View::Projects && self.active_project.as_deref() == Some(project_id),
-            Some(IconName::ChevronRight),
-            None,
-            p,
-            window,
-            cx,
-            move |this, window, cx| {
-                this.open_project(&pid, window, cx);
-            },
-        )
-    }
-
-    /// A chat nested under its project folder in the sidebar tree: no icon,
-    /// text aligned with the folder label above it (pl-38), 28px tall, opens
-    /// the chat directly. Active chat gets the selected pill + semibold ink.
-    fn project_chat_row(
-        &self,
-        c: &ChatSummaryUi,
-        p: &Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let active = chat_is_active(self, c);
-        let title = if c.title.trim().is_empty() { "New chat".to_string() } else { c.title.clone() };
-        let chat_id = c.id.clone();
-        let feel = Feel::new(motion::key("sidebar.proj_chat", c.id.clone()), window, cx);
-        let fx = feel.sample(window, cx);
-        let fg: Rgba = motion::mix_rgb(if active { p.ink } else { p.ink_muted }, p.ink, fx.hover);
-        let bg = motion::mix(
-            if active { p.overlay_selected } else { motion::clear(p.overlay_hover) },
-            p.overlay_selected,
-            fx.press,
-        );
-        let more_btn = self.chat_more_btn(&c.id, &feel, fx.hovered, 0., p, window, cx);
-        div()
-            .id(SharedString::from(format!("proj_chat_{}", c.id)))
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .h(px(28.))
-            .rounded(px(6.))
-            .pr(px(28.))
-            .bg(bg)
-            .opacity(fx.press_opacity())
-            .occlude()
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
-                this.forward_sidebar_scroll(ev, window, cx);
-            }))
-            .on_hover(feel.on_hover())
-            .on_mouse_down(MouseButton::Left, feel.on_down())
-            .on_mouse_up(MouseButton::Left, feel.on_up())
-            .on_mouse_up_out(MouseButton::Left, feel.on_up())
-            .child(
-                div()
-                    .id(SharedString::from(format!("proj_chat_open_{}", c.id)))
-                    .flex_1()
-                    .pl(px(38.))
-                    .py(px(5.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                        this.open_chat(&chat_id, window, cx);
-                    }))
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .text_color(fg)
-                    .child(title),
-            )
-            .when(self.chat_finished_notice(&c.id), |d| {
-                // Static "finished in the background" dot — no animation.
-                d.child(
-                    div()
-                        .flex_none()
-                        .ml(px(6.))
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(p.accent.opacity(0.6)),
-                )
-            })
-            .child(more_btn)
-            .into_any_element()
-    }
-
-    /// Small SidebarButton with the optional group Glide: 12.5px, 20px icon
-    /// slot (16px icon), fixed 32px height, optional trailing chevron.
-    #[allow(clippy::too_many_arguments)]
-    fn project_row_custom<F>(
-        &self,
-        id: impl Into<ElementId>,
-        scope: ElementId,
+        id: impl Into<SharedString>,
         icon_name: IconName,
         label: impl Into<SharedString>,
         active: bool,
         trailing: Option<IconName>,
-        glide: Option<(&Glide, usize)>,
+        (glide, idx): (&Glide, usize),
         p: &Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-        f: F,
-    ) -> AnyElement
-    where
-        F: Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
-    {
+        f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+    ) -> AnyElement {
+        let id: SharedString = id.into();
         let label: SharedString = label.into();
-        let feel = Feel::new(scope, window, cx);
+        let feel = Feel::new(motion::key("sidebar.proj", id.clone()), window, cx);
         let fx = feel.sample(window, cx);
-        let on_hover: Box<dyn Fn(&bool, &mut Window, &mut App)> = match glide {
-            Some((g, idx)) => {
-                let g_listener = g.listener(idx);
-                Box::new(feel.on_hover_with(move |h, w, cx| g_listener(h, w, cx)))
-            }
-            None => Box::new(feel.on_hover()),
-        };
+        let glide_listener = glide.listener(idx);
+        let on_hover = feel.on_hover_with(move |h, w, cx| glide_listener(h, w, cx));
         let fg: Rgba = motion::mix_rgb(if active { p.ink } else { p.ink_muted }, p.ink, fx.hover);
         let icon_fg: Rgba = motion::mix_rgb(p.ink_muted, p.ink, fx.hover);
         let mut row = div()
@@ -1646,7 +1459,8 @@ impl Root {
                 .into_any_element()
         });
 
-        let more_btn = self.chat_more_btn(&c.id, &feel, fx.hovered, 1., p, window, cx);
+        let height = chat_row_h(c);
+        let more_btn = self.chat_more_btn(&c.id, &feel, fx.hovered, (height - 28.) / 2., p, window, cx);
 
         div()
             .id(row_id)
@@ -1655,7 +1469,7 @@ impl Root {
             .flex_row()
             .items_center()
             .w_full()
-            .h(px(CHAT_H))
+            .h(px(height))
             .rounded(px(6.))
             .pr(px(28.))
             .bg(bg)
@@ -1691,14 +1505,13 @@ impl Root {
                     .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                         this.open_chat(&chat_id, window, cx);
                     }))
+                    .children(self.chat_row_faces(c))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title),
+                            .child(div().truncate().child(title))
+                            .children(self.last_words(c, p)),
                     ),
             )
             .when(finished_notice, |d| {
@@ -1717,6 +1530,72 @@ impl Root {
             .when_some(tag, |d, t| d.child(t))
             .child(more_btn)
             .into_any_element()
+    }
+}
+
+fn is_group_row(c: &ChatSummaryUi) -> bool {
+    // Shared chats without crew have a last speaker too.
+    !c.crew_ids.is_empty() || c.last_speaker.is_some()
+}
+
+fn chat_row_h(c: &ChatSummaryUi) -> f32 {
+    if is_group_row(c) && !c.last_preview.trim().is_empty() { GROUP_H } else { CHAT_H }
+}
+
+/// The start of a message without its formatting marks, on one line.
+fn plain_words(text: &str) -> String {
+    let text = text.replace(['*', '`', '_', '#', '>'], "");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Root {
+    /// Who a chat is with: a member's face, or up to three overlapping ones for a group.
+    fn chat_row_faces(&self, c: &ChatSummaryUi) -> Option<AnyElement> {
+        let member = |id: &str| self.crew_members.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id));
+        let face = |m: &Value, size: f32| {
+            let field = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            crate::ui::crew_face::crew_face(&field("avatar"), &field("color"), size)
+        };
+        if c.crew_ids.is_empty() {
+            return member(&c.crew_id).map(|m| face(m, 18.).into_any_element());
+        }
+        let shown: Vec<&Value> = c.crew_ids.iter().filter_map(|id| member(id)).take(3).collect();
+        (!shown.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .children(shown.into_iter().enumerate().map(|(i, m)| face(m, 20.).when(i > 0, |d| d.ml(px(-8.)))))
+                .into_any_element()
+        })
+    }
+
+    /// "Max: the latest words" under a group chat's title.
+    fn last_words(&self, c: &ChatSummaryUi, p: &Palette) -> Option<AnyElement> {
+        if chat_row_h(c) != GROUP_H {
+            return None;
+        }
+        let last = c.last_speaker.as_deref()?;
+        let member = self.crew_members.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(last));
+        let name = match (last.strip_prefix(crate::ui::views::crew_extras::ROOM_PREFIX), member) {
+            _ if last.is_empty() => "You".to_string(),
+            (Some(person), _) => person.to_string(),
+            (None, m) => m.and_then(|m| m.get("name")).and_then(Value::as_str).unwrap_or_default().to_string(),
+        };
+        let color = member.and_then(|m| m.get("color")).and_then(Value::as_str).and_then(crate::appearance::parse_hex);
+        let ink = color.map_or(p.ink_muted, |c| crate::appearance::readable(p.paper_sidebar.blend(p.overlay_selected), c, 4.5));
+        let who = name.split_whitespace().next().map(|n| format!("{n}: ")).unwrap_or_default();
+        let text = format!("{who}{}", plain_words(&c.last_preview));
+        let mark = HighlightStyle { color: Some(ink.into()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+        Some(
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .line_height(px(17.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(p.ink_muted)
+                .child(StyledText::new(text).with_highlights([(0..who.len(), mark)]))
+                .into_any_element(),
+        )
     }
 }
 

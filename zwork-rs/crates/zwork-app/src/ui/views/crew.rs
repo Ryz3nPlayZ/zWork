@@ -10,7 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use gpui_kit::component::input::TextareaState;
 
 use super::*;
-use crate::ui::page::{act, ask_button, quoted, Confirm};
+use crate::ui::page::{self, act, ask_button, quoted, Confirm};
 
 /// Up to this many members, so a group chat stays a conversation. Matches the backend.
 pub(crate) const GROUP_MAX: usize = 4;
@@ -382,8 +382,7 @@ impl Root {
             return Some(div().flex_none().size(px(28.)).into_any_element());
         }
         let member = self.crew_members.iter().find(|m| s(m, "id") == id);
-        let initials = member.map(|m| initials(&s(m, "name"))).filter(|i| !i.is_empty()).unwrap_or_else(|| "?".into());
-        Some(widgets::member_avatar(member.and_then(|m| hex_color(&s(m, "color"))), &initials, 28., &self.palette))
+        Some(member.map_or_else(|| widgets::person_avatar("?", 28., &self.palette), |m| super::crew_extras::face(m, 28.)))
     }
 
     /// The header's "Members" button and, when open, the menu to add or take out crew.
@@ -437,7 +436,7 @@ impl Root {
                 confirm: "Remove from group".into(),
                 action: act(move |this, _, cx| this.group_members_call(key.clone(), None, Some(rid.clone()), cx)),
             }, &p, cx);
-            list = list.child(member_row(&p, &name, remove));
+            list = list.child(member_row(&p, self.crew_members.iter().find(|m| s(m, "id") == *id), &name, remove));
         }
         let can_add = addable(&self.crew_members, &chat.crew_ids);
         if !can_add.is_empty() {
@@ -447,7 +446,7 @@ impl Root {
                 let add = widgets::button(format!("group_add_{i}"), "Add", BtnKind::Ghost, &p, false, cx, move |this, _w, cx| {
                     this.group_members_call(key.clone(), Some(aid.clone()), None, cx)
                 });
-                list = list.child(member_row(&p, &s(m, "name"), add));
+                list = list.child(member_row(&p, Some(m), &s(m, "name"), add));
             }
         } else if chat.crew_ids.len() >= GROUP_MAX {
             list = list.child(
@@ -706,7 +705,7 @@ impl Root {
                         });
                         cx.notify();
                     }))
-                    .child(super::crew_extras::face(&s(m, "name"), &s(m, "color"), 28., &p))
+                    .child(super::crew_extras::face(m, 28.))
                     .child(div().flex_1().min_w(px(0.)).text_size(px(13.5)).text_color(p.ink).child(s(m, "name")))
                     .when(on, |d| d.child(widgets::icon(IconName::Check, p.ink, 14.)));
                 rows = rows.child(row);
@@ -769,49 +768,42 @@ impl Root {
                 );
             }
         } else {
-            let mut list = div().flex().flex_col().gap(px(8.));
-            for (i, m) in crew.iter().enumerate() {
-                let id = s(m, "id");
-                let name = s(m, "name");
-                let job = s(m, "instructions");
-                let job = job.lines().next().unwrap_or("").to_string();
-                let edit_id = id.clone();
-                let del_id = id.clone();
-                let mut buttons = vec![widgets::button(format!("crew_edit_{i}"), "Edit", BtnKind::Ghost, &p, false, cx, move |this, window, cx| {
-                    this.crew_edit(Some(edit_id.clone()), None, window, cx)
-                })];
-                let file_id = id.clone();
-                buttons.push(widgets::button(format!("crew_save_{i}"), "Save as file", BtnKind::Ghost, &p, false, cx, move |this, _w, cx| {
-                    this.crew_to_file(&file_id, cx)
-                }));
-                buttons.push(ask_button(format!("crew_del_{i}"), "Remove", Confirm {
-                    title: format!("Remove {} from your crew?", quoted(&name)).into(),
-                    body: "Their instructions are deleted for good. Chats you had with them stay.".into(),
-                    keep: "Keep in crew".into(),
-                    confirm: "Remove".into(),
-                    action: act(move |this, _, cx| {
-                        this.crew_delete(del_id.clone(), cx)
+            let mut cards = Vec::new();
+            for m in crew.iter() {
+                let (id, name) = (s(m, "id"), s(m, "name"));
+                let (open_id, chat_id, edit_id, file_id, del_id, del_name) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), name.clone());
+                let menu = vec![
+                    page::menu_item("New chat", IconName::MessageSquarePlus, move |this, window, cx| {
+                        this.new_chat(cx);
+                        this.composer_select_crew(Some(chat_id.clone()), cx);
+                        this.focus_composer(window, cx);
                     }),
-                }, &p, cx));
-                let row = widgets::card(&p)
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(super::crew_extras::face(&name, &s(m, "color"), 32., &p))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(name))
-                            .when(!job.is_empty(), |d| {
-                                d.child(div().text_size(px(12.5)).text_color(p.ink_muted).whitespace_nowrap().text_ellipsis().child(job))
-                            }),
-                    )
-                    .child(div().flex().flex_none().gap(px(4.)).children(buttons));
-                list = list.child(row);
+                    page::menu_item("Edit", IconName::Pencil, move |this, window, cx| this.crew_edit(Some(edit_id.clone()), None, window, cx)),
+                    page::menu_item("Save as file", IconName::Download, move |this, _, cx| this.crew_to_file(&file_id, cx)),
+                    page::danger_item("Remove…", IconName::Trash, move |this, _, cx| {
+                        let id = del_id.clone();
+                        let question = Confirm {
+                            title: format!("Remove {} from your crew?", quoted(&del_name)).into(),
+                            body: "Their instructions are deleted for good. Chats you had with them stay.".into(),
+                            keep: "Keep in crew".into(),
+                            confirm: "Remove".into(),
+                            action: act(move |this, _, cx| this.crew_delete(id.clone(), cx)),
+                        };
+                        this.ask(question, cx);
+                    }),
+                ];
+                let menu = page::row_menu(format!("crew_more_{id}"), format!("More for {name}"), menu, &p, window, cx);
+                let foot = match m.get("apps").and_then(Value::as_array).map_or(0, Vec::len) {
+                    0 => "All connected apps".to_string(),
+                    1 => "1 allowed app".to_string(),
+                    n => format!("{n} allowed apps"),
+                };
+                let face = crate::ui::crew_face::crew_face(&s(m, "avatar"), &s(m, "color"), 48.);
+                cards.push(self.crew_card(format!("crew_card_{id}"), face, &name, &s(m, "instructions"), foot, Some(menu), cx, move |this, window, cx| {
+                    this.crew_edit(Some(open_id.clone()), None, window, cx)
+                }));
             }
+            let list = self.card_grid(cards, window);
             col = col.child(list);
         }
         if !busy_form {
@@ -826,13 +818,13 @@ impl Root {
     }
 }
 
-fn member_row(p: &Palette, name: &str, action: AnyElement) -> AnyElement {
+fn member_row(p: &Palette, member: Option<&Value>, name: &str, action: AnyElement) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(px(8.))
         .py(px(3.))
-        .child(widgets::avatar(None, &initials(name), 22., p))
+        .child(member.map_or_else(|| widgets::person_avatar("?", 24., p), |m| super::crew_extras::face(m, 24.)))
         .child(div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(name.to_string()))
         .child(action)
         .into_any_element()

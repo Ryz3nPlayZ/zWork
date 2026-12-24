@@ -29,9 +29,6 @@ pub struct Prefs {
     pub local_mode: bool,
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
-    /// Projects group in the sidebar.
-    #[serde(default = "default_true")]
-    pub projects_expanded: bool,
     #[serde(default)]
     pub model: String,
     #[serde(default = "default_effort")]
@@ -99,7 +96,6 @@ impl Default for Prefs {
             cloud_user: None,
             local_mode: false,
             sidebar_open: true,
-            projects_expanded: true,
             model: String::new(),
             effort: default_effort(),
             web_search: false,

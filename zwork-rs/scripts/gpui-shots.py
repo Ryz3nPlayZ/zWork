@@ -337,10 +337,10 @@ def seed(port, home):
     call(port, "PUT", f"/api/projects/{pid}/context", {"content": "Keep the total under $8,000. Dana signs off on anything above $500."})
     post("/api/projects", {"name": "Home renovation"})
 
-    crew = [post("/api/crew", {"name": n, "color": c, "instructions": i}) for n, c, i in (
-        ("Maxine", "#d97757", "Runs operations. Keeps an eye on budgets, suppliers and deadlines."),
-        ("Orla", "#5b8c6e", "Writes clear, friendly copy and tidies up meeting notes."),
-        ("Bartholomew Featherstonehaugh", "#6b7fb8", "Checks numbers twice. Explains what changed since last week, and says so when something in a report doesn't add up."))]
+    crew = [post("/api/crew", {"name": n, "color": c, "avatar": a, "instructions": i}) for n, a, c, i in (
+        ("Maxine", "clover", "#d97757", "Runs operations. Keeps an eye on budgets, suppliers and deadlines."),
+        ("Orla", "drop", "#2a9d8f", "Writes clear, friendly copy and tidies up meeting notes."),
+        ("Bartholomew Featherstonehaugh", "mech", "#3a6ea5", "Checks numbers twice. Explains what changed since last week, and says so when something in a report doesn't add up."))]
     crew = [c.get("member", c)["id"] for c in crew]
 
     files = [{"name": n, "path": f"/tmp/{n}", "mime": "text/plain", "kind": "file", "size": z} for n, z in (
@@ -593,7 +593,7 @@ def week(s):
 def crew_forms(s):
     for name, x in ("join", -367), ("member", -86):
         nav(s, "crew")
-        s.click(x, 61)
+        s.click(x, 87)
         s.shot("crew-" + name)
         s.scroll(-200, 300, 30)
         s.shot(f"crew-{name}-end")
@@ -696,7 +696,7 @@ def finance(s):
     page("finance")(s)
     s.scroll(-200, 300, -30)
     for name, x in ("screener", 380), ("calendar", 452), ("portfolio", 523):
-        s.click(x, 144, 1.5)
+        s.click(x, 166, 1.5)
         s.shot("finance-" + name)
 
 
@@ -711,12 +711,12 @@ def group(s):
 def project(s):
     nav(s, "home")
     s.scroll(100, 440, -30)
-    s.click(100, 440, 1.5)
+    s.click(100, 432, 1.5)
     s.shot("project")
-    s.click(-90, 61, 1.5)
+    s.click(-90, 87, 1.5)
     s.shot("edit-project")
     s.key("Escape")
-    s.click(285, 61, 1.5)  # back
+    s.click(285, 87, 1.5)  # back
     s.shot("projects")
 
 

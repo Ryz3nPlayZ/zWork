@@ -126,14 +126,14 @@ impl Root {
     /// Everyone who can be named with "@" here: the crew, then the people and crew on other computers.
     pub(super) fn group_people(&self, chat: &UiChat) -> Vec<Person> {
         let crew = chat.crew_ids.iter().filter_map(|id| self.crew_members.iter().find(|m| s(m, "id") == *id));
-        let mut all: Vec<Person> = crew.map(|m| Person { name: s(m, "name"), color: s(m, "color") }).collect();
+        let mut all: Vec<Person> = crew.map(|m| Person { name: s(m, "name"), avatar: s(m, "avatar"), color: s(m, "color") }).collect();
         let room = with(|s| chat.server_id.as_ref().and_then(|id| s.rooms.get(id).cloned()));
         let there = room.iter().flat_map(room_people).filter(|(_, _, me, _)| !me).map(|(_, name, ..)| name);
         let wrote = chat.messages.iter().filter_map(|m| m.speaker.as_deref()?.strip_prefix(ROOM_PREFIX)).map(str::to_string);
         let mut others: Vec<Person> = Vec::new();
         for name in there.chain(wrote) {
             if !name.trim().is_empty() && !others.iter().any(|o| o.name == name) {
-                others.push(Person { name, color: String::new() });
+                others.push(Person { name, ..Default::default() });
             }
         }
         all.append(&mut others);
@@ -148,8 +148,8 @@ impl Root {
             .into_iter()
             .filter_map(|id| {
                 let name = member_name(&self.crew_members, id)?;
-                let color = self.crew_members.iter().find(|m| s(m, "id") == *id).map(|m| s(m, "color")).unwrap_or_default();
-                let tint = super::crew::hex_color(&color).unwrap_or(p.ink_muted);
+                let member = self.crew_members.iter().find(|m| s(m, "id") == *id)?;
+                let tint = super::crew::hex_color(&s(member, "color")).unwrap_or(p.ink_muted);
                 let bubble = div()
                     .flex()
                     .items_center()
@@ -160,7 +160,7 @@ impl Root {
                     .bg(lerp_color(p.paper_raised, tint, 0.13))
                     .border_color(lerp_color(p.line, tint, 0.30))
                     .child(dots(id, &p));
-                let row = div().flex().items_start().gap(px(12.)).w_full().child(face(&name, &color, 28., &p)).child(
+                let row = div().flex().items_start().gap(px(12.)).w_full().child(face(member, 28.)).child(
                     div()
                         .flex()
                         .flex_col()
@@ -303,7 +303,7 @@ impl Root {
         let people = room.as_ref().map(room_people).unwrap_or_default();
         let i_started = people.iter().any(|(_, _, me, owner)| *me && *owner);
         for (i, (user, name, me, owner)) in people.into_iter().enumerate() {
-            let mut row = div().flex().flex_wrap().items_center().gap(px(8.)).child(widgets::member_avatar(None, &initials(&name), 24., &p)).child(
+            let mut row = div().flex().flex_wrap().items_center().gap(px(8.)).child(widgets::person_avatar(&initials(&name), 24., &p)).child(
                 div()
                     .flex_1()
                     .min_w(px(90.))
