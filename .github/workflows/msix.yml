@@ -1,0 +1,57 @@
+name: Microsoft Store package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/msix.yml
+      - scripts/pack-msix.ps1
+      - scripts/test-msix.ps1
+      - app/src-tauri/windows/AppxManifest.xml
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            app/src-tauri -> target
+            sidecar-rust -> target
+      - run: npm ci
+        working-directory: app
+      - name: Download cua-driver
+        shell: bash
+        run: |
+          CUA_VERSION="0.73.4" # keep in step with release.yml
+          curl -fsSL "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_VERSION}/cua-driver-rs-${CUA_VERSION}-windows-x86_64-binary.zip" -o /tmp/cua.zip
+          "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w /tmp/cua.zip)" -C app/src-tauri/binaries cua-driver.exe cua-driver-uia.exe
+      - run: ./scripts/pack-msix.ps1
+        shell: pwsh
+      - name: Keep the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zWork-msix
+          path: dist/zWork-windows-x64.msix
+      - name: Install and start it
+        run: ./scripts/test-msix.ps1
+        shell: pwsh
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: msix-screen
+          path: dist/msix-screen.png
+          if-no-files-found: ignore

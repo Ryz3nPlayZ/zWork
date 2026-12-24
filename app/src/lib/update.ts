@@ -136,9 +136,14 @@ async function checkGitHubReleases(
   }
 }
 
+/** Installed from the Microsoft Store, which delivers the updates itself. */
+export async function isStoreInstall(): Promise<boolean> {
+  return invoke<boolean>("is_store_install").catch(() => false);
+}
+
 export async function detectUpdate(currentVersion: string): Promise<UpdateCardState | null> {
   const IS_TAURI = typeof window !== "undefined" && !!(window as any).__TAURI_INTERNALS__;
-  if (!IS_TAURI) return null;
+  if (!IS_TAURI || (await isStoreInstall())) return null;
   const currentVersionParts = parseVersion(currentVersion);
   const fromUpdater = await checkTauriUpdater(currentVersionParts);
   if (fromUpdater) return fromUpdater;

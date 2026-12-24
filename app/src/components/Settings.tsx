@@ -64,7 +64,7 @@ import { KeyCombo, shortcutCategories } from "./KeybindingsModal";
 import { DICTATION_LANG_KEY, dictationSupported } from "../lib/dictation";
 import { WORD_FIXES_KEY } from "../lib/dictationText";
 import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
-import { detectUpdate, installUpdate, openReleaseUrl } from "../lib/update";
+import { detectUpdate, installUpdate, isStoreInstall, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
 import { DesktopControlSteps, HELPER_NAME, useDesktopControl } from "./DesktopControlSetup";
 
@@ -1582,6 +1582,8 @@ function UpdatesGroup() {
     | { phase: "installing"; card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>> }
     | { phase: "error"; message: string };
   const [state, setState] = useState<State>({ phase: "idle" });
+  const [fromStore, setFromStore] = useState(false);
+  useEffect(() => void isStoreInstall().then(setFromStore), []);
 
   const check = async () => {
     setState({ phase: "checking" });
@@ -1617,6 +1619,14 @@ function UpdatesGroup() {
             : state.phase === "error"
               ? <span className="text-error">{state.message}</span>
               : "zWork also checks by itself every few hours.";
+
+  if (fromStore) {
+    return (
+      <Group title="Updates">
+        <Row label="zWork updates" hint="The Microsoft Store keeps zWork up to date." />
+      </Group>
+    );
+  }
 
   return (
     <Group title="Updates">
