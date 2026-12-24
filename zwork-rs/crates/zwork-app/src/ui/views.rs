@@ -361,6 +361,9 @@ where
                 false,
                 cx,
                 move |this, window, cx| {
+                    if page::too_soon() {
+                        return;
+                    }
                     ui_set_expanded(&key, false);
                     f(this, window, cx);
                 },
@@ -373,6 +376,7 @@ where
     } else {
         let key = confirm_key.clone();
         vec![widgets::button(format!("{id}_ask"), label, BtnKind::Danger, p, false, cx, move |_this, _w, cx| {
+            page::just_asked();
             ui_set_expanded(&key, true);
             cx.notify();
         })]

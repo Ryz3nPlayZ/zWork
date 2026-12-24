@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
 use super::*;
+use crate::ui::page::{act, ask_button, quoted, Confirm};
 use crate::ui_blocks::{ChartSpec, ChartType};
 
 /// The strip at the top of Markets (React `INDEX_STRIP`).
@@ -1373,12 +1374,16 @@ impl Root {
             let gain = value.zip(num(h, "cost")).map(|(v, c)| v - cents(c * shares));
             let rest: Vec<Value> = holdings.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| x.clone()).collect();
             let mut actions = div().w(px(150.)).flex().flex_row().justify_end().gap(px(4.));
-            for b in confirm_action_button(format!("fin_hdel_{i}"), format!("fin_hdel_{sym}"), "Remove", "Yes, remove", &p, cx, move |this, _w, cx| {
-                send(this.api.clone(), Method::Put, "/api/finance/portfolio".into(), json!({ "holdings": rest }), "/api/finance/portfolio", no_note);
-                cx.notify();
-            }) {
-                actions = actions.child(b);
-            }
+            actions = actions.child(ask_button(format!("fin_hdel_{i}"), "Remove", Confirm {
+                title: format!("Remove {}?", quoted(&sym)).into(),
+                body: "It goes from this list, with its shares and cost. Nothing is sold.".into(),
+                keep: "Keep it".into(),
+                confirm: "Remove it".into(),
+                action: act(move |this, _, cx| {
+                    send(this.api.clone(), Method::Put, "/api/finance/portfolio".into(), json!({ "holdings": rest }), "/api/finance/portfolio", no_note);
+                    cx.notify();
+                }),
+            }, &p, cx));
             table = table.child(
                 plain_row(&p, true)
                     .child(cell(sym.clone(), 70., false, p.ink).font_weight(FontWeight::MEDIUM).when(narrow, |d| d.flex_1()))
@@ -1557,22 +1562,18 @@ impl Root {
         }
 
         let mut reset = div().flex().flex_row().gap(px(6.));
-        for b in confirm_action_button(
-            "fin_reset".into(),
-            "fin_reset".into(),
-            "Start over with $100,000",
-            "Yes, clear my practice positions and orders",
-            &p,
-            cx,
-            |this, _w, cx| {
+        reset = reset.child(ask_button("fin_reset", "Start over with $100,000", Confirm {
+            title: "Start over with $100,000?".into(),
+            body: "Your practice positions and orders are cleared for good.".into(),
+            keep: "Keep going".into(),
+            confirm: "Start over".into(),
+            action: act(|this, _, cx| {
                 send(this.api.clone(), Method::Post, "/api/finance/practice/reset".into(), json!({}), "/api/finance/practice", |_| {
                     Ok(Some("Practice money reset to $100,000.".into()))
                 });
                 cx.notify();
-            },
-        ) {
-            reset = reset.child(b);
-        }
+            }),
+        }, &p, cx));
 
         div()
             .flex()
@@ -1615,12 +1616,16 @@ impl Root {
                             "Watching".into()
                         };
                         let mut r = plain_row(&p, i > 0).child(grow(what, p.ink)).child(cell(state, 120., true, p.ink_muted));
-                        for b in confirm_delete_button(format!("fin_adel_{i}"), format!("fin_adel_{id}"), "Delete", &p, cx, move |this, _w, cx| {
-                            send(this.api.clone(), Method::Delete, format!("/api/finance/alerts/{}", enc(&id)), Value::Null, "/api/finance/alerts", no_note);
-                            cx.notify();
-                        }) {
-                            r = r.child(b);
-                        }
+                        r = r.child(ask_button(format!("fin_adel_{i}"), "Delete", Confirm {
+                            title: "Delete this alert?".into(),
+                            body: "zWork stops watching this price.".into(),
+                            keep: "Keep alert".into(),
+                            confirm: "Delete alert".into(),
+                            action: act(move |this, _, cx| {
+                                send(this.api.clone(), Method::Delete, format!("/api/finance/alerts/{}", enc(&id)), Value::Null, "/api/finance/alerts", no_note);
+                                cx.notify();
+                            }),
+                        }, &p, cx));
                         c = c.child(r);
                     }
                     c.into_any_element()

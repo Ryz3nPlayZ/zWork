@@ -900,18 +900,16 @@ impl Root {
                 right = right.child(muted(&p, "One moment…"));
             } else if a.active {
                 let slug = a.app.clone();
-                right = right.children(confirm_action_button(
-                    format!("conn_disconnect_{}", a.app),
-                    format!("conn_disconnect:{}", a.app),
-                    "Disconnect",
-                    "Yes, disconnect",
-                    &p,
-                    cx,
-                    move |this, _w, cx| {
+                right = right.child(ask_button(format!("conn_disconnect_{}", a.app), "Disconnect", Confirm {
+                    title: format!("Disconnect {}?", quoted(&a.name)).into(),
+                    body: "zWork stops using this app straight away. You can connect it again any time.".into(),
+                    keep: "Keep connected".into(),
+                    confirm: "Disconnect".into(),
+                    action: act(move |this, _, cx| {
                         this.composio_disconnect_app(slug.clone());
                         cx.notify();
-                    },
-                ));
+                    }),
+                }, &p, cx));
             } else {
                 let slug = a.app.clone();
                 right = right.child(widgets::button(
@@ -927,12 +925,7 @@ impl Root {
                     },
                 ));
             }
-            let desc = if ui_confirming(&a.app) {
-                format!("zWork will stop using {}. You can connect it again any time.", a.name)
-            } else {
-                String::new()
-            };
-            card = card.child(self.setting_row(&a.name, &desc, right.into_any_element()));
+            card = card.child(self.setting_row(&a.name, "", right.into_any_element()));
             if let Some(e) = app_err(&a.app) {
                 card = card.child(div().pb(px(12.)).child(error_line(&p, e)));
             }
@@ -1274,24 +1267,19 @@ impl Root {
                 this.mcp_open_form(Some((n4.clone(), config.clone())), w, cx);
                 cx.notify();
             }))
-            .children(confirm_action_button(
-                format!("conn_mcp_remove_{name}"),
-                format!("conn_mcp_remove:{name}"),
-                "Remove",
-                "Yes, remove",
-                &p,
-                cx,
-                move |this, _w, cx| {
+            .child(ask_button(format!("conn_mcp_remove_{name}"), "Remove", Confirm {
+                title: format!("Remove {}?", quoted(&name)).into(),
+                body: "zWork stops using this server and forgets its settings.".into(),
+                keep: "Keep server".into(),
+                confirm: "Remove server".into(),
+                action: act(move |this, _, cx| {
                     let n = n5.clone();
                     with(|s| s.open.retain(|x| x != &n));
                     this.mcp_action(n, |api, n| Box::pin(async move { api.mcp_remove(&n).await }));
                     cx.notify();
-                },
-            ));
+                }),
+            }, &p, cx));
         details = details.child(buttons);
-        if crate::ui::views::ui_expanded(&format!("conn_mcp_remove:{name}")) {
-            details = details.child(muted(&p, format!("Remove {name}? zWork will stop using this server and forget its settings.")));
-        }
         col.child(details).into_any_element()
     }
 
@@ -1460,10 +1448,6 @@ impl Root {
 
 fn str_of(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
-}
-
-fn ui_confirming(app: &str) -> bool {
-    crate::ui::views::ui_expanded(&format!("conn_disconnect:{app}"))
 }
 
 #[cfg(test)]

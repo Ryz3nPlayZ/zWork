@@ -17,6 +17,7 @@ use crate::shortcuts;
 use crate::theme::Palette;
 use crate::ui::chat_export::ExportFormat;
 use crate::ui::motion::{self, Feel};
+use crate::ui::page::{act, quoted, Confirm};
 use crate::ui::widgets;
 
 /// Nav / project row height (py-1.5 + 20px icon slot = 32).
@@ -39,8 +40,6 @@ pub(crate) struct ChatMenuState {
     pub chat_id: String,
     /// Window-space point where the row's ellipsis button was pressed.
     pub anchor: (f32, f32),
-    /// "Delete chat" was clicked once; the next click deletes.
-    pub confirm_delete: bool,
     /// "Move to project" was clicked: the menu lists the projects instead.
     pub picking: bool,
 }
@@ -213,13 +212,7 @@ impl Root {
                 .child(item("pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)))
                 // Set apart, so the one destructive entry isn't one more export.
                 .child(div().flex_none().h(px(1.)).bg(p.line).my(px(4.)))
-                .child(item(
-                    "delete",
-                    if menu.confirm_delete { "Yes, delete" } else { "Delete chat" },
-                    IconName::Trash,
-                    p.error_text(),
-                    ChatMenuAction::Delete,
-                ))
+                .child(item("delete", "Delete chat", IconName::Trash, p.error_text(), ChatMenuAction::Delete))
         };
         // Upstream row menu uses `animate-fade-in` (180ms ease-out, opacity +
         // 2px rise), unlike the account menu's 260ms `menu-in`.
@@ -240,7 +233,7 @@ impl Root {
     }
 }
 
-/// One row of the chat menu. Asking to delete, or for the projects, keeps the menu open.
+/// One row of the chat menu. Asking for the projects keeps the menu open.
 #[allow(clippy::too_many_arguments)]
 fn chat_menu_item(
     menu: &ChatMenuState,
@@ -263,7 +256,6 @@ fn chat_menu_item(
     );
     let entity = entity.clone();
     let chat_id = menu.chat_id.clone();
-    let ask_first = matches!(action, ChatMenuAction::Delete) && !menu.confirm_delete;
     let pick = matches!(action, ChatMenuAction::PickProject);
     div()
         .id(SharedString::from(id))
@@ -289,7 +281,6 @@ fn chat_menu_item(
         .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
             entity.update(cx, |v, cx| {
                 match v.as_mut() {
-                    Some(menu) if ask_first => menu.confirm_delete = true,
                     Some(menu) if pick => menu.picking = true,
                     _ => *v = None,
                 }
@@ -298,8 +289,19 @@ fn chat_menu_item(
             match &action {
                 ChatMenuAction::Export(format) => this.export_chat(&chat_id, *format, cx),
                 ChatMenuAction::Move(project) => this.move_chat(&chat_id, project.clone(), cx),
-                ChatMenuAction::Delete if !ask_first => this.delete_chat(&chat_id, cx),
-                ChatMenuAction::Delete | ChatMenuAction::PickProject => cx.notify(),
+                ChatMenuAction::Delete => {
+                    let id = chat_id.clone();
+                    let title = this.chat_summaries.iter().find(|c| c.id == id).map_or("this chat".into(), |c| quoted(&c.title));
+                    let question = Confirm {
+                        title: format!("Delete {title}?").into(),
+                        body: "Its messages are removed for good.".into(),
+                        keep: "Keep chat".into(),
+                        confirm: "Delete chat".into(),
+                        action: act(move |this, _, cx| this.delete_chat(&id, cx)),
+                    };
+                    this.ask(question, cx)
+                }
+                ChatMenuAction::PickProject => cx.notify(),
             }
         }))
         .child(widgets::icon(icon, if color == p.ink { p.ink_muted } else { color }, 14.))
@@ -1556,7 +1558,7 @@ impl Root {
                     let anchor = (ev.position.x.as_f32(), ev.position.y.as_f32());
                     let chat_id = open_chat_id.clone();
                     open_entity.update(cx, |v, cx| {
-                        *v = Some(ChatMenuState { chat_id, anchor, confirm_delete: false, picking: false });
+                        *v = Some(ChatMenuState { chat_id, anchor, picking: false });
                         cx.notify();
                     });
                 },

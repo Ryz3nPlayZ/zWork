@@ -619,6 +619,9 @@ impl UiChat {
                 // A queued message rotated in: show it as a user bubble.
                 let text = s(ev, "text");
                 if !text.is_empty() {
+                    if let Some(last) = self.messages.last_mut().filter(|m| m.role == Role::Assistant) {
+                        last.streaming = false;
+                    }
                     // Drop the empty streaming assistant before the queued user turn.
                     self.push_user_message(&text);
                     self.push_assistant_placeholder();

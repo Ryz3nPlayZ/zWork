@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{A11yDisabledExt, FocusTrapElement, Scrollbar, ScrollbarAxis};
@@ -1182,6 +1182,7 @@ impl Root {
 
     /// Asks before something that can't be taken back.
     pub(crate) fn ask(&mut self, spec: Confirm, cx: &mut Context<Self>) {
+        just_asked();
         self.confirm_notice = false;
         self.confirm = Some(spec);
         cx.notify();
@@ -1200,13 +1201,21 @@ impl Root {
             this.confirm = None;
             cx.notify();
         });
+        // The second half of a double click lands beside the window: it stays.
+        let click_away = act({
+            let close = close.clone();
+            move |this, w, cx| if !too_soon() { close(this, w, cx) }
+        });
         let body = div().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(c.body.clone());
-        let d = Dialog { id: "confirm", title: c.title.clone(), width: 420., scrim_closes: true, close: close.clone() };
+        let d = Dialog { id: "confirm", title: c.title.clone(), width: 420., scrim_closes: true, close: click_away };
         Some(self.dialog(d, body, window, cx, |first, window, cx| {
             let run = c.action.clone();
             vec![
                 button("confirm_keep", c.keep.clone(), Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx)),
                 button("confirm_yes", c.confirm.clone(), if self.confirm_notice { Kind::Primary } else { Kind::Danger }).on(&p, window, cx, move |this, window, cx| {
+                    if too_soon() {
+                        return;
+                    }
                     this.confirm = None;
                     run(this, window, cx);
                     cx.notify();
@@ -1216,8 +1225,36 @@ impl Root {
     }
 }
 
+/// A button for something that can't be taken back: it asks in a window first.
+pub(crate) fn ask_button(id: impl Into<ElementId>, label: &'static str, question: Confirm, p: &Palette, cx: &mut Context<Root>) -> AnyElement {
+    widgets::button(id, label, widgets::BtnKind::Danger, p, false, cx, move |this, _, cx| this.ask(question.clone(), cx))
+}
+
+/// Longer than the slowest double click.
+const READ_TIME: Duration = Duration::from_millis(600);
+
+thread_local! {
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A question came up: see [`too_soon`].
+pub(crate) fn just_asked() {
+    ASKED.set(Some(Instant::now()));
+}
+
+/// A yes this soon after the question is the rest of a double click, not an answer.
+/// It counts as asking again, so fast clicking never gets through.
+pub(crate) fn too_soon() -> bool {
+    let soon = ASKED.get().is_some_and(|at| at.elapsed() < READ_TIME);
+    if soon {
+        just_asked();
+    }
+    soon
+}
+
 /// A question naming the thing, what happens to what, a button that says what stays
 /// ("Keep note") and one that repeats the verb ("Delete note").
+#[derive(Clone)]
 pub(crate) struct Confirm {
     pub title: SharedString,
     pub body: SharedString,

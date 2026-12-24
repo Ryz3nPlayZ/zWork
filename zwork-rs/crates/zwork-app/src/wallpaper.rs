@@ -53,6 +53,8 @@ pub struct State {
     pub base: Option<Palette>,
     drawn: Option<(Job, Drawn)>,
     busy: bool,
+    /// Why the picked picture can't be used.
+    pub error: Option<String>,
 }
 
 impl State {
@@ -179,7 +181,7 @@ fn paint(job: &Job) -> RgbaImage {
     let (cw, ch) = (w.div_ceil(cell), h.div_ceil(cell));
     let mut img = match (&job.picture, wallpaper(&look.wallpaper)) {
         (Some((path, _)), _) => open_picture(path)
-            .map(|p| p.resize_to_fill(cw, ch, imageops::FilterType::Triangle).into_rgba8())
+            .map(|p| fill(&p, cw, ch))
             .unwrap_or_else(|_| RgbaImage::from_pixel(cw, ch, px_of(job.palette.paper))),
         (None, Some(g)) => paint_gradient(g, cw, ch),
         (None, None) => RgbaImage::from_pixel(cw, ch, px_of(job.palette.paper)),
@@ -323,11 +325,33 @@ fn open_picture(path: &Path) -> image::ImageResult<image::DynamicImage> {
     Ok(picture)
 }
 
+/// The middle of the picture, cut to the window's shape and then scaled. Cutting first keeps a
+/// very thin picture from being blown up whole.
+fn fill(picture: &image::DynamicImage, w: u32, h: u32) -> RgbaImage {
+    let (pw, ph) = (picture.width() as u64, picture.height() as u64);
+    let (w64, h64) = (w.max(1) as u64, h.max(1) as u64);
+    let cut_w = pw.min((ph * w64).div_ceil(h64)).max(1);
+    let cut_h = ph.min((pw * h64).div_ceil(w64)).max(1);
+    let cut = picture.crop_imm(((pw - cut_w) / 2) as u32, ((ph - cut_h) / 2) as u32, cut_w as u32, cut_h as u32);
+    cut.resize_exact(w, h, imageops::FilterType::Triangle).into_rgba8()
+}
+
+/// More than a 200-megapixel photo takes once opened.
+const MOST_BYTES: u64 = 1_000_000_000;
+
+fn too_big(path: &Path) -> bool {
+    let size = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.into_decoder().ok()).map(|d| d.total_bytes());
+    size.is_some_and(|bytes| bytes > MOST_BYTES)
+}
+
 /// Copies a picked picture in as a JPEG of at most 2560 px a side.
 pub fn keep_picture(from: &Path, to: &Path) -> Result<(), String> {
     let known = image::ImageReader::open(from).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.format());
     if known.is_none() {
-        return Err("That file isn't a picture.".into());
+        return Err("That file isn't a picture. Choose a JPEG or PNG.".into());
+    }
+    if too_big(from) {
+        return Err("That picture is too big for zWork. Choose a smaller one.".into());
     }
     let picture = open_picture(from).map_err(|_| "zWork couldn't open that picture. Try a JPEG or PNG.")?;
     let picture = if picture.width().max(picture.height()) > 2560 {
@@ -393,6 +417,32 @@ mod tests {
     }
 
     #[test]
+    fn a_very_thin_picture_fills_the_window_quickly() {
+        let thin = |w, h| image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x.max(y) * 255 / w.max(h)) as u8; 3])));
+        for (w, h) in [(3, 4000), (4000, 3), (1, 1), (1080, 2400)] {
+            let img = fill(&thin(w, h), 1180, 760);
+            assert_eq!(img.dimensions(), (1180, 760));
+            // The middle of the picture is what shows.
+            assert!(img.get_pixel(590, 380).0[0].abs_diff(127) < 8 || w == 1, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_would_fill_the_memory_is_refused() {
+        // A BMP that says it is 60,000 by 60,000 pixels.
+        let mut bmp = b"BM".to_vec();
+        for n in [54u32, 0, 54, 40, 60_000, 60_000, 1 | (24 << 16), 0, 0, 0, 0, 0, 0] {
+            bmp.extend(n.to_le_bytes());
+        }
+        let dir = std::env::temp_dir();
+        let (from, to) = (dir.join(format!("zwork-big-{}.bmp", std::process::id())), dir.join("zwork-big-out.jpg"));
+        std::fs::write(&from, bmp).unwrap();
+        let kept = keep_picture(&from, &to);
+        let _ = std::fs::remove_file(&from);
+        assert!(kept.unwrap_err().contains("too big"));
+    }
+
+    #[test]
     fn gradients_run_from_the_first_color_to_the_last() {
         let dune = wallpaper("dune").unwrap();
         let img = paint_gradient(dune, 300, 200);
@@ -422,7 +472,7 @@ mod tests {
         let (big, notes, out) = (dir.join("big.png"), dir.join("notes.txt"), dir.join("wallpaper.jpg"));
         RgbaImage::from_pixel(3000, 30, Px([200, 40, 40, 255])).save(&big).unwrap();
         std::fs::write(&notes, "just some text").unwrap();
-        assert_eq!(keep_picture(&notes, &out).unwrap_err(), "That file isn't a picture.");
+        assert_eq!(keep_picture(&notes, &out).unwrap_err(), "That file isn't a picture. Choose a JPEG or PNG.");
         let fake = dir.join("fake.png");
         std::fs::write(&fake, "just some text").unwrap();
         assert_eq!(keep_picture(&fake, &out).unwrap_err(), "zWork couldn't open that picture. Try a JPEG or PNG.");

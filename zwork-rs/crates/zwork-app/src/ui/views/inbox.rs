@@ -107,7 +107,7 @@ impl Root {
         }
         self.open_chat(&s(item, "chat_id"), window, cx);
         if let Some(text) = draft {
-            let _ = self.tx.try_send(AppEvent::ComposerRestore(text));
+            let _ = self.tx.try_send(AppEvent::ComposerRestore { key: s(item, "chat_id"), text });
         }
     }
 

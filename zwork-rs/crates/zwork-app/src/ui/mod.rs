@@ -55,8 +55,13 @@ impl Render for Root {
                 self.open_chat(&chat_id, window, cx);
             }
         }
-        if std::mem::take(&mut self.pending_composer_focus) {
+        let main = self.screen == crate::app::Screen::Main && self.view == View::Chat;
+        if main && std::mem::take(&mut self.pending_composer_focus) {
             self.focus_composer(window, cx);
+        }
+        // The chat just started or got its real id: the text in the box belongs to it now.
+        if main {
+            self.draft_for = self.draft_key();
         }
         // Deferred composer text (dictation partial/final gets applied with a Window).
         if let Some(text) = self.pending_composer_set.take() {
