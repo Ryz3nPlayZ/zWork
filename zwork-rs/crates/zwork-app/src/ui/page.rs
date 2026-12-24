@@ -324,8 +324,7 @@ impl Page {
             .w_full()
             .max_w(px(self.width + 2. * SIDE_PAD))
             .px(px(SIDE_PAD))
-            // Room for the focus ring of what is in the title row.
-            .pt(px(4.))
+            .pt(px(30.))
             .pb(px(64.))
             .child(head)
             .when(!self.subtitle.is_empty(), |d| {
@@ -342,7 +341,7 @@ impl Page {
                 )
             })
             .children(below.map(|s| div().mt(px(12.)).child(s)))
-            .child(div().w_full().mt(px(24.)).child(content));
+            .child(div().w_full().mt(px(20.)).child(content));
         let scroll = window.use_keyed_state(self.id, cx, |_, _| ScrollHandle::new()).read(cx).clone();
         // Tab brings the title row back to the very edge, which would cut its focus ring.
         if (-4. ..0.).contains(&scroll.offset().y.as_f32()) {
@@ -1315,8 +1314,9 @@ impl Root {
 }
 
 /// A button for something that can't be taken back: it asks in a window first.
+/// Quiet itself: the red belongs on the button that really does it.
 pub(crate) fn ask_button(id: impl Into<ElementId>, label: &'static str, question: Confirm, p: &Palette, cx: &mut Context<Root>) -> AnyElement {
-    widgets::button(id, label, widgets::BtnKind::Danger, p, false, cx, move |this, _, cx| this.ask(question.clone(), cx))
+    widgets::button(id, label, widgets::BtnKind::Ghost, p, false, cx, move |this, _, cx| this.ask(question.clone(), cx))
 }
 
 /// Longer than the slowest double click.

@@ -42,7 +42,7 @@ impl Palette {
             paper_soft: rgb(0xeeEce4),
             paper_raised: rgb(0xeae8e0),
             paper_sunken: rgb(0xf6f4ec),
-            paper_sidebar: rgb(0xecebe2),
+            paper_sidebar: rgb(0xeceae2),
             ink: rgb(0x302e28),
             ink_soft: rgb(0x504c44),
             ink_muted: rgb(0x6a665d),

@@ -16,9 +16,10 @@ const HEADER: f32 = 52.;
 // Pure logic (unit tested)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Person {
     pub name: String,
+    pub avatar: String,
     pub color: String,
 }
 
@@ -214,7 +215,11 @@ impl Root {
                         }
                     }))
                     .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| this.mention_pick(who, window, cx)))
-                    .child(super::crew_extras::face(&person.name, &person.color, 24., &p))
+                    .child(if person.color.is_empty() {
+                        widgets::person_avatar(&super::crew::initials(&person.name), 24., &p)
+                    } else {
+                        crate::ui::crew_face::crew_face(&person.avatar, &person.color, 24.).into_any_element()
+                    })
                     .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(person.name.clone())),
             );
         }
@@ -257,7 +262,7 @@ mod tests {
     use core::prelude::v1::test;
 
     fn people(names: &[&str]) -> Vec<Person> {
-        names.iter().map(|n| Person { name: n.to_string(), color: String::new() }).collect()
+        names.iter().map(|n| Person { name: n.to_string(), ..Default::default() }).collect()
     }
 
     #[test]

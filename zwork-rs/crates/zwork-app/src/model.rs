@@ -20,6 +20,10 @@ pub struct ChatSummaryUi {
     pub preview: String,
     /// The crew the chat belongs to ("finance" puts Finance in the sidebar).
     pub crew_id: String,
+    /// A group chat's members, and whoever wrote last ("" is the person at this computer).
+    pub crew_ids: Vec<String>,
+    pub last_speaker: Option<String>,
+    pub last_preview: String,
 }
 
 impl ChatSummaryUi {
@@ -41,6 +45,9 @@ impl ChatSummaryUi {
             },
             preview: s(v, "preview"),
             crew_id: s(v, "crew_id"),
+            crew_ids: v.get("crew_ids").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.as_str().map(str::to_string)).collect(),
+            last_speaker: v.get("last_speaker").and_then(Value::as_str).map(str::to_string),
+            last_preview: s(v, "last_preview"),
         }
     }
 }

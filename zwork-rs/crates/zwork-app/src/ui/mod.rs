@@ -13,6 +13,7 @@ pub(crate) mod page;
 pub mod palette;
 pub mod selectable_text;
 pub mod settings;
+pub mod crew_face;
 pub mod diagram;
 pub mod sidebar;
 pub mod thinking_logo;
@@ -304,16 +305,6 @@ impl Root {
                 |d: Div, t| d.opacity(t).relative().top(px(6.0 * (1.0 - t))),
             ))
             .into_any_element()
-    }
-
-    /// Fold/unfold the Projects group and remember the choice.
-    pub(crate) fn set_projects_expanded(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.projects_expanded = open;
-        if self.prefs.projects_expanded != open {
-            self.prefs.projects_expanded = open;
-            self.prefs.save(&self.prefs_path);
-        }
-        cx.notify();
     }
 
     /// Toggle the sidebar and persist the preference. The width / pane / controls

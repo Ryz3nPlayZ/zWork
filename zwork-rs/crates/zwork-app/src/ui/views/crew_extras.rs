@@ -12,16 +12,10 @@ use super::crew::{answer_error, hex_color, initials, starts_run};
 use super::week::GRID_MIN_WIDTH;
 use super::*;
 use crate::model::{Role, UiChat};
+use crate::ui::crew_face::{COLORS, FACES, crew_face};
 
-/// The colors a member can have, as in the React editor. They are saved with the member.
-const COLORS: [&str; 8] = ["#d97757", "#52796f", "#6d597a", "#3a6ea5", "#b5651d", "#a44a3f", "#2a9d8f", "#c9a227"];
-/// The pictures the React app can draw. This app keeps the choice but shows initials.
-const AVATARS: [&str; 18] = [
-    "clover", "flower", "triangle", "square", "blob", "ghost", "circle", "drop", "star", "droid", "mech", "alien", "hexagon", "cat", "cloud", "pill",
-    "pebble", "puddle",
-];
 /// Who wrote a message that came from another person's computer: "room:Kim".
-pub(super) const ROOM_PREFIX: &str = "room:";
+pub(crate) const ROOM_PREFIX: &str = "room:";
 /// Files bigger than this aren't read: a crew member is a name and a page of instructions.
 const FILE_MAX: usize = 64 * 1024;
 const NAME_MAX: usize = 80;
@@ -198,7 +192,7 @@ fn from_file(bytes: &[u8]) -> Result<Draft, &'static str> {
     }
     Ok(Draft {
         name,
-        avatar: AVATARS.iter().find(|a| **a == field("avatar")).unwrap_or(&AVATARS[0]).to_string(),
+        avatar: FACES.iter().find(|a| **a == field("avatar")).unwrap_or(&FACES[0]).to_string(),
         color: COLORS.iter().find(|c| c.eq_ignore_ascii_case(field("color"))).unwrap_or(&COLORS[0]).to_string(),
         instructions,
         apps,
@@ -273,7 +267,7 @@ pub(super) fn edit(new: bool, draft: &Draft) {
         s.page_error = None;
         s.look = Look {
             new,
-            avatar: if draft.avatar.is_empty() { AVATARS[0].into() } else { draft.avatar.clone() },
+            avatar: if draft.avatar.is_empty() { FACES[0].into() } else { draft.avatar.clone() },
             color: if draft.color.is_empty() { COLORS[0].into() } else { draft.color.clone() },
             limit: !draft.apps.is_empty(),
             apps: draft.apps.iter().map(|a| a.to_lowercase()).collect(),
@@ -317,9 +311,9 @@ fn from_room(speaker: Option<&str>) -> Option<&str> {
     speaker?.strip_prefix(ROOM_PREFIX)
 }
 
-/// A member's initials on their color.
-pub(super) fn face(name: &str, color: &str, size: f32, p: &Palette) -> AnyElement {
-    widgets::member_avatar(hex_color(color), &initials(name), size, p)
+/// A crew member's face.
+pub(super) fn face(member: &Value, size: f32) -> AnyElement {
+    crew_face(&s(member, "avatar"), &s(member, "color"), size).into_any_element()
 }
 
 impl Root {
@@ -464,7 +458,7 @@ impl Root {
                 .items_start()
                 .gap(px(12.))
                 .w_full()
-                .child(if first { face(name, "", 28., &p) } else { div().flex_none().w(px(28.)).into_any_element() })
+                .child(if first { widgets::person_avatar(&initials(name), 28., &p) } else { div().flex_none().w(px(28.)).into_any_element() })
                 .child(
                     div()
                         .flex()
@@ -544,12 +538,41 @@ impl Root {
         )
     }
 
-    /// Color and apps, under the name and job in the editor.
+    /// Face, color and apps, under the name and job in the editor.
     pub(super) fn render_look(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let (look, known) = with(|s| (s.look.clone(), s.apps.clone()));
         let label = |text: &'static str| div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(text);
 
+        let mut faces = div().flex().flex_wrap().gap(px(6.));
+        for face in FACES {
+            let on = look.avatar == face || (look.avatar.is_empty() && face == FACES[0]);
+            let mut name = face.to_string();
+            name[..1].make_ascii_uppercase();
+            faces = faces.child(
+                div()
+                    .id(SharedString::from(format!("crew_face_{face}")))
+                    .role(gpui_kit::gpui::Role::RadioButton)
+                    .aria_label(name.clone())
+                    .aria_selected(on)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(52.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if on { p.ink_faint } else { crate::ui::motion::clear(p.ink_faint) })
+                    .when(on, |d| d.bg(p.overlay_selected))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(if on { p.overlay_selected } else { p.overlay_hover }))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx))
+                    .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                        with(|s| s.look.avatar = face.into());
+                        cx.notify();
+                    }))
+                    .child(crew_face(face, &look.color, 30.)),
+            );
+        }
         let mut colors = div().flex().flex_wrap().gap(px(8.));
         for c in COLORS {
             let on = look.color.eq_ignore_ascii_case(c);
@@ -575,7 +598,9 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(label("Color"))
+            .child(label("Look"))
+            .child(faces)
+            .child(div().mt(px(4.)).child(label("Color")))
             .child(colors)
             .child(div().mt(px(4.)).child(label("What can they use?")))
             .child(div().flex().child(segmented(
@@ -638,6 +663,74 @@ impl Root {
         col.into_any_element()
     }
 
+    /// Three cards to a row, two in a small window.
+    pub(super) fn card_grid(&self, cards: Vec<AnyElement>, window: &Window) -> AnyElement {
+        let per_row = if self.page_width(960., window) >= GRID_MIN_WIDTH { 3 } else { 2 };
+        let mut grid = div().flex().flex_col().gap(px(12.)).w_full();
+        let mut cards = cards.into_iter().peekable();
+        while cards.peek().is_some() {
+            let mut line = div().flex().gap(px(12.)).w_full();
+            // An empty place in the last row keeps the same card width.
+            for _ in 0..per_row {
+                line = line.child(div().flex().flex_1().min_w(px(0.)).children(cards.next()));
+            }
+            grid = grid.child(line);
+        }
+        grid.into_any_element()
+    }
+
+    /// A crew member, yours or ready-made: face, name, job and a quiet last line.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn crew_card(
+        &self,
+        id: String,
+        face: Div,
+        name: &str,
+        job: &str,
+        foot: String,
+        menu: Option<AnyElement>,
+        cx: &mut Context<Self>,
+        open: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+    ) -> AnyElement {
+        let p = self.palette;
+        let (name, job) = (name.to_string(), job.replace('\n', " "));
+        let card = hover_bg(id, p.paper_raised, p.paper_raised.blend(p.overlay_hover), cx, move |el, cx| {
+            el.flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .p(px(16.))
+                .rounded(px(16.))
+                .border_1()
+                .border_color(p.line)
+                .cursor_pointer()
+                .active(|s| s.opacity(0.94))
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| open(this, window, cx)))
+                .child(face)
+                .child(div().mt(px(12.)).truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .mt(px(4.))
+                        .text_size(px(12.5))
+                        .line_height(px(18.))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .text_color(p.ink_muted)
+                        .child(job),
+                )
+                .child(div().mt(px(12.)).text_size(px(11.5)).text_color(p.ink_muted).child(foot))
+        });
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .child(card)
+            .children(menu.map(|m| div().absolute().top(px(10.)).right(px(10.)).occlude().child(m)))
+            .into_any_element()
+    }
+
     /// Ready-made members not added yet (matched by name).
     pub(super) fn render_ready_made(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette;
@@ -646,56 +739,31 @@ impl Root {
         if list.is_empty() {
             return None;
         }
-        let per_row = if self.page_width(960., window) >= GRID_MIN_WIDTH { 3 } else { 2 };
-        let mut grid = div().flex().flex_col().gap(px(12.)).w_full();
-        for row in list.chunks(per_row) {
-            let mut line = div().flex().gap(px(12.)).w_full();
-            for t in row {
-                let t: &'static Template = t;
-                let card = hover_bg(format!("crew_ready_{}", t.name), p.paper_raised, p.paper_raised.blend(p.overlay_hover), cx, move |el, cx| {
-                    el.flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(8.))
-                        .p(px(16.))
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_color(p.line)
-                        .cursor_pointer()
-                        .active(|s| s.opacity(0.94))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                            let draft = Draft {
-                                name: t.name.into(),
-                                avatar: t.avatar.into(),
-                                color: t.color.into(),
-                                instructions: t.instructions.into(),
-                                apps: Vec::new(),
-                            };
-                            this.crew_edit(None, Some(draft), window, cx);
-                        }))
-                        .child(face(t.name, t.color, 40., &p))
-                        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(t.name))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.5))
-                                .line_height(px(18.))
-                                .line_clamp(3)
-                                .text_ellipsis()
-                                .text_color(p.ink_muted)
-                                .child(t.instructions.replace('\n', " ")),
-                        )
-                        .child(div().text_size(px(12.)).text_color(p.ink_soft).child(format!("Works best: {}", t.when)))
-                });
-                line = line.child(div().flex().flex_1().min_w(px(0.)).child(card));
-            }
-            // The last row keeps the same card width.
-            for _ in row.len()..per_row {
-                line = line.child(div().flex_1());
-            }
-            grid = grid.child(line);
-        }
+        let cards = list
+            .into_iter()
+            .map(|t| {
+                self.crew_card(
+                    format!("crew_ready_{}", t.name),
+                    crew_face(t.avatar, t.color, 48.),
+                    t.name,
+                    t.instructions,
+                    format!("Works best: {}", t.when),
+                    None,
+                    cx,
+                    move |this, window, cx| {
+                        let draft = Draft {
+                            name: t.name.into(),
+                            avatar: t.avatar.into(),
+                            color: t.color.into(),
+                            instructions: t.instructions.into(),
+                            apps: Vec::new(),
+                        };
+                        this.crew_edit(None, Some(draft), window, cx);
+                    },
+                )
+            })
+            .collect();
+        let grid = self.card_grid(cards, window);
         let title = if self.crew_members.is_empty() { "Start with a ready-made member" } else { "Ready-made members" };
         Some(
             div()
@@ -759,7 +827,7 @@ mod tests {
     #[test]
     fn ready_made_members_use_looks_the_app_has() {
         for t in &TEMPLATES {
-            assert!(COLORS.contains(&t.color) && AVATARS.contains(&t.avatar) && !t.instructions.contains("  "), "{}", t.name);
+            assert!(COLORS.contains(&t.color) && FACES.contains(&t.avatar) && !t.instructions.contains("  "), "{}", t.name);
         }
         assert!(COLORS.iter().all(|c| hex_color(c).is_some()));
     }

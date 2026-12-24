@@ -502,7 +502,6 @@ pub struct Root {
     pub schedules: Value,
     pub notes: Vec<Value>,
     pub projects: Value,
-    pub projects_expanded: bool,
     /// "New project" dialog state.
     pub project_modal_open: bool,
     /// The keyboard shortcuts window (Ctrl+/ or the account menu).
@@ -684,7 +683,6 @@ impl Root {
         let prefs_path = prefs_path(&data_dir);
         let prefs = Prefs::load(&prefs_path);
         let sidebar_open = prefs.sidebar_open;
-        let projects_expanded = prefs.projects_expanded;
 
         // Start the sidecar supervisor inside the tokio runtime, then create clients.
         let backend = {
@@ -1002,7 +1000,6 @@ impl Root {
             schedules: Value::Null,
             notes: Vec::new(),
             projects: Value::Null,
-            projects_expanded,
             project_modal_open: false,
             shortcuts_open: false,
             confirm: None,
@@ -1636,10 +1633,8 @@ impl Root {
                     self.stream_seq.insert(key.clone(), seq);
                 }
                 if ty == "chats_organized" {
-                    // The model just moved chats into folders (Projects): show
-                    // the Projects tree expanded, and reload chats + projects
+                    // The model just moved chats into projects: reload both
                     // right away, before the final reply lands.
-                    self.set_projects_expanded(true, cx);
                     self.spawn_refresh_organization();
                     cx.notify();
                 } else if ty == "chat" {
@@ -1866,10 +1861,6 @@ impl Root {
                 // The next message sends the chat's project along, so it must know the new one.
                 if let Some(chat) = self.chats.get_mut(&id) {
                     chat.project_id = project_id.clone();
-                }
-                // Show where it went.
-                if !project_id.is_empty() {
-                    self.set_projects_expanded(true, cx);
                 }
                 self.spawn_refresh_organization();
                 cx.notify();
