@@ -121,7 +121,7 @@ pub fn trigger_fields(t: &Timing, clear_other: bool) -> Result<Value, String> {
     })
 }
 
-/// Plain-language line under the form: "Weekdays at 09:00".
+/// Plain-language line under the form: "Weekdays at 9:00 AM".
 pub fn describe(t: &Timing) -> String {
     if t.repeat == Repeat::Interval {
         return match interval_minutes(t) {
@@ -138,7 +138,7 @@ pub fn describe(t: &Timing) -> String {
         Repeat::Weekdays => "Weekdays".to_string(),
         _ => days.iter().map(|d| DAY_NAMES[*d as usize]).collect::<Vec<_>>().join(", "),
     };
-    format!("{when} at {}", normalize_time(&t.time).unwrap_or_else(|| t.time.clone()))
+    format!("{when} at {}", crate::clock::clock_text(&normalize_time(&t.time).unwrap_or_else(|| t.time.clone())))
 }
 
 /// A name for a task nobody named: the first six words of the plan.
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn describes_and_names() {
-        assert_eq!(describe(&t(Repeat::Weekdays)), "Weekdays at 09:00");
+        assert_eq!(describe(&t(Repeat::Weekdays)), "Weekdays at 9:00 AM");
         let mut x = t(Repeat::Interval);
         x.amount = "90".into();
         assert_eq!(describe(&x), "Every 1 h 30 min");

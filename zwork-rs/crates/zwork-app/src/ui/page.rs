@@ -6,13 +6,14 @@
 // Pages move over one by one; until the last one has, some parts have no user yet.
 #![allow(dead_code)]
 
+use crate::clock::clock;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{A11yDisabledExt, FocusTrapElement, Scrollbar, ScrollbarAxis};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{self, Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -109,11 +110,12 @@ pub(crate) struct Btn {
     icon: Option<IconName>,
     small: bool,
     disabled: bool,
+    pressed: Option<bool>,
     focus: Option<FocusHandle>,
 }
 
 pub(crate) fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, kind: Kind) -> Btn {
-    Btn { id: id.into(), label: label.into(), kind, icon: None, small: false, disabled: false, focus: None }
+    Btn { id: id.into(), label: label.into(), kind, icon: None, small: false, disabled: false, pressed: None, focus: None }
 }
 
 impl Btn {
@@ -127,6 +129,11 @@ impl Btn {
     }
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    /// For a button that stays on or off, such as a day of the week.
+    pub(crate) fn pressed(mut self, on: bool) -> Self {
+        self.pressed = Some(on);
         self
     }
     /// Gives it the handle a [`Root::dialog`] focuses first.
@@ -177,6 +184,9 @@ impl Btn {
             return look(el).opacity(0.4).cursor_not_allowed().a11y_disabled(true).into_any_element();
         }
         let mut el = feel_on(clickable(self.id.clone(), self.label.clone(), p, cx, f), &feel);
+        if let Some(on) = self.pressed {
+            el = el.aria_toggled(if on { Toggled::True } else { Toggled::False });
+        }
         if let Some(handle) = &self.focus {
             el = el.track_focus(&handle.clone().tab_stop(true));
         }
@@ -195,6 +205,11 @@ pub(crate) fn icon_button(
     f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> AnyElement {
     done(icon_box(id.into(), icon, label.into(), p, window, cx, f))
+}
+
+thread_local! {
+    /// Whether a "…" menu is on screen, for tooltips, which can't read `Root`.
+    static MENU_IS_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn icon_box(
@@ -218,7 +233,13 @@ fn icon_box(
         .rounded(px(8.))
         .bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover))
         .opacity(fx.press_opacity())
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+        .tooltip(move |window, cx| {
+            // The hint must not cover the menu this button has just opened.
+            if MENU_IS_OPEN.get() {
+                return cx.new(|_| gpui_kit::gpui::Empty).into();
+            }
+            gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+        })
         .child(widgets::icon(icon, motion::mix_rgb(p.ink_muted, p.ink, fx.hover), 16.))
 }
 
@@ -379,6 +400,9 @@ pub(crate) struct Row {
     leading: Option<AnyElement>,
     trailing: Vec<AnyElement>,
     open: Option<Act>,
+    problem: Option<SharedString>,
+    body: Option<Option<AnyElement>>,
+    instead: Option<AnyElement>,
 }
 
 pub(crate) fn list_row(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Row {
@@ -390,10 +414,28 @@ pub(crate) fn list_row(id: impl Into<SharedString>, title: impl Into<SharedStrin
         leading: None,
         trailing: Vec::new(),
         open: None,
+        problem: None,
+        body: None,
+        instead: None,
     }
 }
 
 impl Row {
+    /// Words in the error color before the second line.
+    pub(crate) fn problem(mut self, text: impl Into<SharedString>) -> Self {
+        self.problem = Some(text.into());
+        self
+    }
+    /// For a row that opens in place: what shows under it, or None while it is closed.
+    pub(crate) fn body(mut self, body: Option<AnyElement>) -> Self {
+        self.body = Some(body);
+        self
+    }
+    /// Shows this in the row's place, such as an [`undo_row`].
+    pub(crate) fn instead(mut self, el: AnyElement) -> Self {
+        self.instead = Some(el);
+        self
+    }
     pub(crate) fn second(mut self, text: impl Into<SharedString>) -> Self {
         self.second = text.into();
         self
@@ -435,6 +477,11 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
             let line = if p.is_dark { p.line } else { p.line_soft };
             card = card.child(div().mx(px(12.)).h(px(1.)).flex_none().when(!near, |d| d.bg(line)));
         }
+        if let Some(el) = row.instead {
+            card = card.child(el);
+            continue;
+        }
+        let open_now = row.body.as_ref().map(Option::is_some);
         let weight = if row.strong { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM };
         let look = |d: Stateful<Div>| {
             d.flex()
@@ -453,8 +500,16 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
                         .flex_1()
                         .min_w(px(0.))
                         .child(cut_title(row.title.clone(), weight, p.ink))
-                        .when(!row.second.is_empty(), |d| {
-                            d.child(div().truncate().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(row.second.clone()))
+                        .when(!row.second.is_empty() || row.problem.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .children(row.problem.map(|w| div().flex_none().text_color(p.error_text()).child(w)))
+                                    .child(div().flex_1().min_w(px(0.)).truncate().text_color(p.ink_soft).child(row.second.clone())),
+                            )
                         }),
                 )
                 .children(row.trailing)
@@ -462,11 +517,15 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
         card = card.child(match row.open {
             Some(open) => {
                 let ring = focus_ring_inside(p);
-                let el = clickable(row.id.clone(), row.title.clone(), p, cx, move |this, w, cx| open(this, w, cx));
+                let el = clickable(row.id.clone(), row.title.clone(), p, cx, move |this, w, cx| open(this, w, cx))
+                    .when_some(open_now, |d, open| d.aria_expanded(open));
                 done(look(feel_on(el, feel)).bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover)).focus_visible(move |s| s.shadow(ring)))
             }
             None => look(div().id(row.id.clone())).into_any_element(),
         });
+        if let Some(body) = row.body.flatten() {
+            card = card.child(motion::fade_in(div().w_full().px(px(12.)).pt(px(4.)).pb(px(12.)).child(body), SharedString::from(format!("{}_body", row.id))));
+        }
     }
     card.into_any_element()
 }
@@ -475,7 +534,7 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
 pub(crate) fn cut_title(title: impl Into<SharedString>, weight: FontWeight, ink: Rgba) -> AnyElement {
     let title = title.into();
     let line = div().id(title.clone()).w_full().truncate().text_size(px(13.)).line_height(px(20.)).font_weight(weight).text_color(ink);
-    let long = title.chars().count() > 28;
+    let long = title.chars().count() > 44;
     line.child(title.clone())
         .when(long, |d| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)))
         .into_any_element()
@@ -519,7 +578,7 @@ pub(crate) fn time_or_day(ms: i64) -> String {
     let now = chrono::Local::now().date_naive();
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|d| d.with_timezone(&chrono::Local))
-        .map(|d| d.format(if d.date_naive() == now { "%-I:%M %p" } else { "%b %-d" }).to_string())
+        .map(|d| if d.date_naive() == now { clock(d.time()) } else { d.format("%b %-d").to_string() })
         .unwrap_or_default()
 }
 
@@ -580,6 +639,22 @@ pub(crate) fn open_card(
             .opacity(fx.press_opacity())
             .child(content),
     )
+}
+
+/// A field with its name above it, and a hint or what is wrong below.
+pub(crate) fn labelled(p: &Palette, label: &'static str, field: impl IntoElement, hint: Option<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .w_full()
+        .child(div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(label))
+        .child(field)
+        .children(hint)
+}
+
+pub(crate) fn hint(p: &Palette, text: impl Into<SharedString>) -> AnyElement {
+    div().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(text.into()).into_any_element()
 }
 
 /// A line that shows or hides what is under it.
@@ -678,7 +753,18 @@ pub(crate) fn ask_box(
 
 pub(crate) fn text_area(state: &Entity<TextareaState>, height: f32, p: &Palette, window: &Window, cx: &App) -> AnyElement {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
-    field_box(focused, p).child(Textarea::new(state).appearance(false).bordered(false).h(px(height))).into_any_element()
+    field_box(focused, p)
+        // Tab goes to the next field, as in every form, instead of indenting.
+        .capture_action(|_: &input::IndentInline, window, cx| {
+            window.focus_next(cx);
+            cx.stop_propagation();
+        })
+        .capture_action(|_: &input::OutdentInline, window, cx| {
+            window.focus_prev(cx);
+            cx.stop_propagation();
+        })
+        .child(Textarea::new(state).appearance(false).bordered(false).h(px(height)))
+        .into_any_element()
 }
 
 /// Whether a list of this length gets a search field.
@@ -928,6 +1014,7 @@ impl Root {
     }
 
     pub(super) fn render_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        MENU_IS_OPEN.set(self.open_menu.is_some());
         let menu = self.open_menu.as_ref()?;
         let p = self.palette;
         let divider_at = menu.items.iter().position(|(i, _)| i.danger).filter(|i| *i > 0);
@@ -1027,7 +1114,7 @@ struct DialogFocus {
 
 /// The dialog's own focus, and the control that has it first. Lives as long as the
 /// dialog is on screen; after that the focus goes back to where it was.
-fn dialog_focus(id: &'static str, home: FocusHandle, window: &mut Window, cx: &mut App) -> (FocusHandle, FocusHandle) {
+fn dialog_focus(id: &'static str, home: FocusHandle, field: Option<FocusHandle>, window: &mut Window, cx: &mut App) -> (FocusHandle, FocusHandle) {
     let state = window.use_keyed_state(id, cx, move |window, cx| {
         cx.defer_in(window, |s: &mut DialogFocus, window, cx| {
             let first = if s.trap.contains(&s.first, window) { &s.first } else { &s.trap };
@@ -1052,7 +1139,7 @@ fn dialog_focus(id: &'static str, home: FocusHandle, window: &mut Window, cx: &m
             }
         })
         .detach();
-        DialogFocus { trap: cx.focus_handle(), first: cx.focus_handle(), opener: window.focused(cx) }
+        DialogFocus { trap: cx.focus_handle(), first: field.unwrap_or_else(|| cx.focus_handle()), opener: window.focused(cx) }
     });
     let s = state.read(cx);
     (s.trap.clone(), s.first.clone())
@@ -1065,6 +1152,8 @@ pub(crate) struct Dialog {
     /// A click beside the dialog closes it. Not once something has been typed.
     pub scrim_closes: bool,
     pub close: Act,
+    /// The field in the body to start in; without one the first button of the footer has it.
+    pub field: Option<FocusHandle>,
 }
 
 impl Root {
@@ -1079,7 +1168,7 @@ impl Root {
         footer: impl FnOnce(FocusHandle, &mut Window, &mut Context<Self>) -> Vec<AnyElement>,
     ) -> AnyElement {
         let p = self.palette;
-        let (trap, first) = dialog_focus(d.id, self.focus_handle.clone(), window, cx);
+        let (trap, first) = dialog_focus(d.id, self.focus_handle.clone(), d.field, window, cx);
         let max_h = window.viewport_size().height.as_f32() - 58.;
         let buttons = footer(first, window, cx);
         let scroll = window.use_keyed_state(SharedString::from(format!("{}_body_scroll", d.id)), cx, |_, _| ScrollHandle::new()).read(cx).clone();
@@ -1207,7 +1296,7 @@ impl Root {
             move |this, w, cx| if !too_soon() { close(this, w, cx) }
         });
         let body = div().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(c.body.clone());
-        let d = Dialog { id: "confirm", title: c.title.clone(), width: 420., scrim_closes: true, close: click_away };
+        let d = Dialog { id: "confirm", title: c.title.clone(), width: 420., scrim_closes: true, close: click_away, field: None };
         Some(self.dialog(d, body, window, cx, |first, window, cx| {
             let run = c.action.clone();
             vec![

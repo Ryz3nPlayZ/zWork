@@ -5,6 +5,7 @@
 //! rows inside one rounded group, dashed empty states, and quiet motion
 //! (180ms page fade, 140ms hover color transitions, eased expands).
 
+use crate::clock::clock;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -292,6 +293,14 @@ pub(crate) fn segmented<V: Clone + PartialEq + 'static>(
             .text_size(px(12.))
             .whitespace_nowrap()
             .cursor_pointer()
+            .role(Role::RadioButton)
+            .aria_label(*label)
+            .aria_selected(active)
+            .tab_index(0)
+            .focus_visible({
+                let ring = page::focus_ring(p);
+                move |s| s.shadow(ring)
+            })
             .when(active, |d| {
                 d.bg(p.paper)
                     .text_color(p.ink)
@@ -310,7 +319,7 @@ pub(crate) fn segmented<V: Clone + PartialEq + 'static>(
                 div()
                     .text_size(px(11.))
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(p.ink_faint)
+                    .text_color(p.ink_soft)
                     .child(c.to_string()),
             );
         }
@@ -530,6 +539,11 @@ pub(crate) fn ui_expanded(key: &str) -> bool {
     VIEW_UI.with(|u| u.borrow().expanded.get(key).copied().unwrap_or(false))
 }
 
+/// Whether the user opened or closed this; None when they did neither.
+fn ui_opened(key: &str) -> Option<bool> {
+    VIEW_UI.with(|u| u.borrow().expanded.get(key).copied())
+}
+
 pub(crate) fn ui_set_expanded(key: &str, val: bool) {
     VIEW_UI.with(|u| {
         u.borrow_mut().expanded.insert(key.to_string(), val);
@@ -615,15 +629,33 @@ fn time_of_ms(ms: i64) -> String {
     }
     let ms = if ms > 10_000_000_000 { ms } else { ms * 1000 };
     chrono::DateTime::from_timestamp_millis(ms)
-        .map(|d| d.with_timezone(&chrono::Local).format("%-I:%M %p").to_string())
+        .map(|d| clock(d.with_timezone(&chrono::Local).time()))
         .unwrap_or_default()
+}
+
+/// "today", "tomorrow", "yesterday", else "Fri, Dec 25".
+fn day_word(ms: i64) -> String {
+    use chrono::Datelike;
+    let Some(d) = chrono::DateTime::from_timestamp_millis(ms) else { return String::new() };
+    let d = d.with_timezone(&chrono::Local).date_naive();
+    match d.num_days_from_ce() - chrono::Local::now().date_naive().num_days_from_ce() {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        _ => d.format("%a, %b %-d").to_string(),
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// "Sat, Dec 20, 2:30 PM" for a meeting reference's start (empty if unparseable).
 fn meeting_label(m: &Value) -> String {
     let start = s(m, "start");
     parse_meeting_dt(&start)
-        .map(|d| d.format("%a, %b %-d, %-I:%M %p").to_string())
+        .map(|d| format!("{}, {}", d.format("%a, %b %-d"), clock(d.time())))
         .unwrap_or_default()
 }
 
@@ -804,7 +836,7 @@ impl Root {
             this.shortcuts_open = false;
             cx.notify();
         });
-        let d = page::Dialog { id: "shortcuts", title: "Keyboard shortcuts".into(), width: 480., scrim_closes: true, close: close.clone() };
+        let d = page::Dialog { id: "shortcuts", title: "Keyboard shortcuts".into(), width: 480., scrim_closes: true, close: close.clone(), field: None };
         self.dialog(d, div().pt(px(8.)).child(crate::ui::settings::shortcut_list(&p)), window, cx, |first, window, cx| {
             vec![page::button("shortcuts_close", "Close", page::Kind::Secondary).focus(first).on(&p, window, cx, move |this, w, cx| close(this, w, cx))]
         })
