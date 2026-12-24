@@ -469,19 +469,6 @@ pub fn card_flat(p: &Palette) -> Div {
         .bg(p.paper)
 }
 
-pub fn page_title(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
-    div()
-        .text_size(px(22.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.ink)
-        .child(text.into())
-        .into_any_element()
-}
-
-pub fn page_subtitle(text: impl Into<SharedString>, p: &Palette) -> AnyElement {
-    div().text_size(px(13.)).text_color(p.ink_muted).child(text.into()).into_any_element()
-}
-
 /// Group heading above a card/list: `text-[13.5px] font-semibold text-ink`
 /// (SettingsParts.tsx `Group`, design.md section heading). Callers pass the
 /// final cased copy.

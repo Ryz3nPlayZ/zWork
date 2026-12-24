@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::api::{Api, ApiError, CloudApi};
 use crate::backend::{Backend, BackendPaths, Health};
 use crate::cloud_auth::{cloud_error_text, google_desktop_auth};
-use crate::model::{s, ChatSummaryUi, UiChat};
+use crate::model::{s, ChatSummaryUi, UiAttachment, UiChat};
 use crate::prefs::{prefs_path, Prefs};
 use crate::runtime::runtime;
 use crate::slash::{self, SlashItem};
@@ -586,6 +586,12 @@ pub struct Root {
     pub pending_mote_id: Option<String>,
     /// Files attached to the message being written.
     pub attachments: Vec<crate::attach::Attachment>,
+    /// True while the native attach picker is open.
+    pub attachment_picking: bool,
+    /// True while OS files are dragged over the window (shows the drop layer).
+    pub file_drag_over: bool,
+    /// Last observed message-list scroll offset, to resync follow on scrollbar drags.
+    pub last_scroll_y: f32,
     /// iMessage-like "Edit mote" sheet on the Motes page.
     pub mote_profile_open: bool,
     /// Scroll state for the Motes conversation thread.
@@ -662,6 +668,8 @@ pub struct Root {
     pub cloud_sync_error: Option<String>,
     /// Full-screen profile picture crop editor state (set after choosing an image).
     pub avatar_crop: Option<AvatarCropState>,
+    /// Image chosen in the background avatar picker, applied on the next render.
+    pub pending_avatar_pick: Option<PathBuf>,
     pub avatar_zoom_slider: Entity<SliderState>,
     pub wallpaper: crate::wallpaper::State,
     pub own_color_pickers: Option<crate::ui::settings::appearance::Pickers>,
@@ -676,6 +684,7 @@ impl Root {
         let prefs_path = prefs_path(&data_dir);
         let prefs = Prefs::load(&prefs_path);
         let sidebar_open = prefs.sidebar_open;
+        let projects_expanded = prefs.projects_expanded;
 
         // Start the sidecar supervisor inside the tokio runtime, then create clients.
         let backend = {
@@ -993,7 +1002,7 @@ impl Root {
             schedules: Value::Null,
             notes: Vec::new(),
             projects: Value::Null,
-            projects_expanded: true,
+            projects_expanded,
             project_modal_open: false,
             shortcuts_open: false,
             confirm: None,
@@ -1052,6 +1061,9 @@ impl Root {
             mote_session: None,
             pending_mote_id: None,
             attachments: Vec::new(),
+            attachment_picking: false,
+            file_drag_over: false,
+            last_scroll_y: 0.0,
             mote_profile_open: false,
             mote_thread_scroll: ScrollHandle::default(),
             mote_fresh_chat: false,
@@ -1100,6 +1112,7 @@ impl Root {
             settings_error: None,
             cloud_sync_error: None,
             avatar_crop: None,
+            pending_avatar_pick: None,
             avatar_zoom_slider,
             wallpaper: Default::default(),
             own_color_pickers: None,
@@ -1626,7 +1639,7 @@ impl Root {
                     // The model just moved chats into folders (Projects): show
                     // the Projects tree expanded, and reload chats + projects
                     // right away, before the final reply lands.
-                    self.projects_expanded = true;
+                    self.set_projects_expanded(true, cx);
                     self.spawn_refresh_organization();
                     cx.notify();
                 } else if ty == "chat" {
@@ -1855,7 +1868,9 @@ impl Root {
                     chat.project_id = project_id.clone();
                 }
                 // Show where it went.
-                self.projects_expanded |= !project_id.is_empty();
+                if !project_id.is_empty() {
+                    self.set_projects_expanded(true, cx);
+                }
                 self.spawn_refresh_organization();
                 cx.notify();
             }
@@ -2294,9 +2309,12 @@ impl Root {
                         .crew_members
                         .iter()
                         .any(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()));
-                    if !exists {
+                    if !exists || self.crew_members.is_empty() {
                         self.crew_selected_id = None;
                     }
+                }
+                if self.crew_members.is_empty() {
+                    self.crew_menu_open = false;
                 }
             }
         }
@@ -4730,7 +4748,12 @@ impl Root {
             return;
         }
         let atts = std::mem::take(&mut self.attachments);
-        let shown = crate::attach::with_names(&text, &atts);
+        let ui_atts: Vec<UiAttachment> = atts.iter().map(crate::attach::Attachment::shown).collect();
+        let title_src = if text.is_empty() {
+            atts.first().map(|a| a.name.clone()).unwrap_or_default()
+        } else {
+            text.clone()
+        };
         // Sent from a project's page: the new chat belongs to that project.
         let in_project = self.active_project.clone().filter(|_| self.view == View::Projects);
         // First message from the landing: let it collapse before revealing the chat.
@@ -4751,9 +4774,9 @@ impl Root {
                         id
                     } else {
                         let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-                        let title = title_from_message(&shown);
+                        let title = title_from_message(&title_src);
                         let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
-                        c.push_user_message(&shown);
+                        c.push_user_message_with_attachments(&text, &ui_atts);
                         c.push_assistant_placeholder();
                         c.messages.first_mut().map(|m| m.created_at);
                         self.chats.insert(new_key.clone(), c);
@@ -4761,13 +4784,13 @@ impl Root {
                         new_key
                     }
                 } else {
-                    self.create_temp_chat(&shown, &mut Vec::new())
+                    self.create_temp_chat(&text, &ui_atts)
                 }
             } else {
                 let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-                let title = title_from_message(&shown);
+                let title = title_from_message(&title_src);
                 let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
-                c.push_user_message(&shown);
+                c.push_user_message_with_attachments(&text, &ui_atts);
                 c.push_assistant_placeholder();
                 self.chats.insert(new_key.clone(), c);
                 self.active_chat_id = Some(new_key.clone());
@@ -4786,7 +4809,7 @@ impl Root {
                 .last()
                 .is_some_and(|m| m.role == crate::model::Role::Assistant && m.streaming && m.text.is_empty() && chat.streaming);
             if !already_added {
-                chat.push_user_message(&shown);
+                chat.push_user_message_with_attachments(&text, &ui_atts);
                 chat.push_assistant_placeholder();
             }
             if let Some(project) = in_project {
@@ -4855,7 +4878,7 @@ impl Root {
             body["chat_id"] = json!(id);
         }
         if is_new_chat {
-            body["new_chat_title"] = json!(title_from_message(&shown));
+            body["new_chat_title"] = json!(title_from_message(&title_src));
         }
         // A party conversation carries its party id; the sidecar lets each
         // active member (or only those @mentioned) answer in turn. Otherwise a
@@ -5151,10 +5174,15 @@ impl Root {
         self.stream_tasks.insert(key.to_string(), handle.abort_handle());
     }
 
-    fn create_temp_chat(&mut self, text: &str, _unused: &mut Vec<()>) -> String {
+    fn create_temp_chat(&mut self, text: &str, attachments: &[UiAttachment]) -> String {
         let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-        let mut c = UiChat::new_temp(new_key.clone(), title_from_message(text), self.model.clone());
-        c.push_user_message(text);
+        let title_src = if text.is_empty() {
+            attachments.first().map(|a| a.name.clone()).unwrap_or_default()
+        } else {
+            text.to_string()
+        };
+        let mut c = UiChat::new_temp(new_key.clone(), title_from_message(&title_src), self.model.clone());
+        c.push_user_message_with_attachments(text, attachments);
         c.push_assistant_placeholder();
         self.chats.insert(new_key.clone(), c);
         self.active_chat_id = Some(new_key.clone());
@@ -5486,16 +5514,39 @@ impl Root {
         }
     }
 
-    /// Opens the native file picker and attaches what was chosen.
+    /// Opens the native file picker through GPUI's platform dialog (owned and
+    /// run off the UI thread) and attaches what was chosen once it closes.
     pub fn choose_attachments(&mut self, cx: &mut Context<Self>) {
-        let Some(picked) = rfd::FileDialog::new().set_title("Attach files").pick_files() else {
+        if self.attachment_picking {
             return;
-        };
-        self.attach_paths(picked, cx);
+        }
+        self.attachment_picking = true;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |root, cx| {
+                root.attachment_picking = false;
+                if !picked.is_empty() {
+                    root.attach_paths(picked, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Reads each file, shows its chip, and uploads it through `/api/uploads`.
     pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        self.file_drag_over = false;
         for path in paths {
             let api = self.api.clone();
             let tx = self.tx.clone();
@@ -5535,16 +5586,28 @@ impl Root {
         }
     }
 
-    /// Opens a native image picker, then shows the full-screen crop editor.
-    pub fn choose_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picked) = rfd::FileDialog::new()
-            .set_title("Choose a profile picture")
-            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
-            .pick_file()
-        else {
-            return;
-        };
-        self.begin_avatar_crop(picked, window, cx);
+    /// Opens a native image picker (GPUI's platform dialog, off the UI
+    /// thread), then shows the full-screen crop editor on the next render.
+    pub fn choose_avatar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a profile picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            if let Some(path) = picked {
+                let _ = this.update(cx, |root, cx| {
+                    root.pending_avatar_pick = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Decodes the picked image and opens the full-screen crop editor.

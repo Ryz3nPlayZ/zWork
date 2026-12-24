@@ -157,6 +157,9 @@ pub struct WalkOptions<'a> {
     pub root: &'a Path,
     pub respect_gitignore: bool,
     pub signal: Option<&'a AbortSignal>,
+    /// Directories for which this returns true are neither reported nor entered
+    /// (e.g. `node_modules`, `target` for the symbols outline).
+    pub skip_dir: Option<&'a dyn Fn(&Path) -> bool>,
 }
 
 /// Walk `root` depth-first, calling `visit` for every entry (files and
@@ -174,7 +177,7 @@ pub fn walk(options: WalkOptions<'_>, visit: &mut dyn FnMut(&WalkEntry) -> bool)
             }
         }
     }
-    walk_dir(options.root, &mut stack, options.respect_gitignore, options.signal, visit).map(|_| ())
+    walk_dir(options.root, &mut stack, options.respect_gitignore, options.signal, options.skip_dir, visit).map(|_| ())
 }
 
 fn walk_dir(
@@ -182,6 +185,7 @@ fn walk_dir(
     stack: &mut Vec<IgnoreFile>,
     respect_gitignore: bool,
     signal: Option<&AbortSignal>,
+    skip_dir: Option<&dyn Fn(&Path) -> bool>,
     visit: &mut dyn FnMut(&WalkEntry) -> bool,
 ) -> Result<bool, String> {
     if signal.is_some_and(|s| s.is_aborted()) {
@@ -216,6 +220,9 @@ fn walk_dir(
             Err(_) => continue,
         };
         let is_dir = file_type.is_dir();
+        if is_dir && skip_dir.is_some_and(|skip| skip(&path)) {
+            continue;
+        }
         if respect_gitignore && is_ignored(stack, &path, is_dir) {
             continue;
         }
@@ -223,7 +230,7 @@ fn walk_dir(
             keep_going = false;
             break;
         }
-        if is_dir && !walk_dir(&path, stack, respect_gitignore, signal, visit)? {
+        if is_dir && !walk_dir(&path, stack, respect_gitignore, signal, skip_dir, visit)? {
             keep_going = false;
             break;
         }
@@ -274,7 +281,7 @@ mod tests {
         fs::write(root.join(".git/HEAD"), "").unwrap();
 
         let mut seen = Vec::new();
-        walk(WalkOptions { root: &root, respect_gitignore: true, signal: None }, &mut |e| {
+        walk(WalkOptions { root: &root, respect_gitignore: true, signal: None, skip_dir: None }, &mut |e| {
             if !e.is_dir {
                 seen.push(super::super::path_utils::relative_posix(&e.path, &root).unwrap());
             }

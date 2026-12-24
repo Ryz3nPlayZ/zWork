@@ -464,6 +464,8 @@ zWork's own work area is `{workspace_root}`. Put deliverables (drafts, reports, 
 5. Batch independent tool calls together — read multiple files at once, not one at a time.
 6. Read before writing. Never edit a file you haven't read first.
 
+{dev_tools_block}
+
 ### Tool group workflows
 
 **Websites:** To read a public page or a document at a URL, use `web_fetch`: it is fast and cheap. Use `browser_*` tools when you need the user's real Chrome, where they are signed in, or need to click, type or fill in a form. To open pages for the user to look at, run one shell command with all the URLs (macOS: `open -a \"Google Chrome\" URL1 URL2`, Windows PowerShell: `Start-Process chrome -ArgumentList 'URL1','URL2'`); that needs no desktop control. To find a site's newest items, try its RSS feed before its web page.
@@ -617,6 +619,27 @@ const MOTE_NO_ARTIFACTS_BLOCK: &str = r#"## No artifacts in Motes
 
 This is a Mote conversation, shown in the Motes page. It renders ordinary markdown only: no sidebar or output-block panel, no live preview cards, no file buttons and no interactive cards. Never emit `[[DOCUMENT ...]]` or `[[ARTIFACT ...]]` blocks, never call `create_artifact`, and never use ```chart, ```mermaid, ```html, ```svg or ```ui blocks. Give the answer directly as normal markdown: paragraphs, lists, tables, links and ordinary code fences for code. For numbers or comparisons use a markdown table. If the user wants a chart, diagram or interactive artifact, put the key data in a table and tell them to ask for the visual in a main chat."#;
 
+/// Extra tool guidance for models the user added themselves (opencode,
+/// opencode-go, custom OpenAI/Anthropic-compatible endpoints, ...): the
+/// extended dev/coding toolset and how to work in a codebase with it.
+const ADDED_MODEL_DEV_TOOLS_BLOCK: &str = "\
+### Development and coding toolset
+
+You are connected through a model the user added themselves, so zWork unlocks the extended developer toolset on top of the tools above:
+
+- `apply_patch(patch, dry_run?)` — apply a unified diff (git-style `---`/`+++`/`@@` hunks, one or more files) in one call. The whole patch is validated before anything is written, so a failed hunk changes nothing. Prefer it for multi-file changes or diff-shaped edits; use `edit` for a small single-file replacement and `write` for a new file written from scratch.
+- `symbols(query?, path?, glob?, kind?, limit?)` — list function, method, class, type and constant definitions across the codebase (`path:line: kind name`). Fastest way to find where something lives before reading files.
+- `git(action, ...)` — `status`, `diff` (unstaged or `staged`), `log`, `show`, `branch` (list, switch, or create with `create: true`), `add`, `commit`. Use `bash` for push, pull, fetch, rebase and other commands that reach the network.
+- `bash(..., run_in_background: true)` — start a long-running process (dev server, watcher, build) and get a shell id back immediately. Read new output with `bash_output(shell_id, wait_ms?)` and stop the whole process tree with `kill_shell(shell_id)`. Do not block a foreground command on a server; run it in the background and check its log.
+- Every `bash` command starts fresh in the working directory, so `cd` and variables don't carry over: chain steps in one command. They time out after 180 seconds by default; pass `timeout` in seconds to change it (up to 3600; `0` disables). Long output is saved to a temp file and its path is shown in the result.
+
+When working on code:
+1. Locate with `symbols`, `grep` and `find`; read the relevant regions with `read` (batch independent reads in one turn).
+2. Change with `apply_patch` (multi-file) or `edit` (small exact replacements). Read a file before editing it.
+3. Run the project's tests, type checks or build with `bash` (for example `cargo test`, `npm test`, `pytest`); read the failure, fix it, and run again until it passes. Never claim a test passes without seeing it pass.
+4. Check `git(action: \"diff\")` before finishing so the change is what you intended; leave unrelated files alone.
+5. Restart or stop background servers when you are done with them.";
+
 pub fn build_system_prompt(
     model_name: &str,
     provider_name: &str,
@@ -634,6 +657,7 @@ pub fn build_system_prompt(
     connected_apps_block: &str,
     native_artifact_tool: bool,
     mote_chat: bool,
+    added_model: bool,
 ) -> String {
     // Benchmark / coding-only fast path. When ZWORK_CODING_ONLY is set, render
     // the deterministic coding-focused prompt and skip every block that would
@@ -714,6 +738,11 @@ pub fn build_system_prompt(
     };
 
     let tools_list_block = {
+        let bash_line = if added_model {
+            "- `bash(command, timeout?, run_in_background?)` — run a shell command in the workspace. Commands time out after 180s by default (pass `timeout` in seconds; `0` disables). Set `run_in_background: true` for dev servers, watchers and long builds: returns a shell id immediately; read new output with `bash_output(shell_id, wait_ms?)` and stop it with `kill_shell(shell_id)`."
+        } else {
+            "- `bash(command, timeout?)` — run a shell command in the workspace. Background long-lived servers (`nohup cmd > server.log 2>&1 &`)."
+        };
         let mut list = vec![
             "- `read(path, offset?, limit?)` — read a file (text, or an image you can see).",
             "- `edit(path, edits)` — replace exact, unique text spans in a file. Preferred for targeted changes.",
@@ -721,7 +750,7 @@ pub fn build_system_prompt(
             "- `grep(pattern, path?, glob?)` — regex search across files.",
             "- `find(pattern, path?, limit?)` — find files by glob (e.g. `**/*.xlsx`).",
             "- `ls(path?, limit?)` — list a directory.",
-            "- `bash(command, timeout?)` — run a shell command in the workspace. Background long-lived servers (`nohup cmd > server.log 2>&1 &`).",
+            bash_line,
             "- `web_fetch(url, format?)` — fetch a web page or file by URL and read it as markdown/text.",
             "- `web_search(query?, max_results?)` — search the web; returns titles, URLs, dates and page excerpts. To read a whole page, open its URL with `web_fetch`. Cite the URLs you rely on.",
             "- `search_chats(query?, chat_id?)` — find what was said or decided in past chats; pass a result's chat_id to read it in full.",
@@ -734,6 +763,14 @@ pub fn build_system_prompt(
             "- `spawn_agent(title?, description, model_id?)` - give an independent piece of work to a sub-agent with its own context. Call it several times in one turn to run them in parallel; the brief must be self-contained and end with the output you want back.",
             "- `update_todos(todos)` — a live todo list the user sees in a side panel.",
         ];
+
+        if added_model {
+            list.push("- `apply_patch(patch, dry_run?)` — apply a unified diff to one or more files in one call (validated before writing; creates and deletes files; keeps line endings).");
+            list.push("- `symbols(query?, path?, glob?, kind?, limit?)` — list function, class, struct, type and constant definitions across the codebase (`path:line: kind name`).");
+            list.push("- `git(action, …)` — inspect and shape history: status, diff, log, show, branch, add, commit (use bash for push, pull and rebase).");
+            list.push("- `bash_output(shell_id, wait_ms?)` — read new output from a background shell and check whether it is still running.");
+            list.push("- `kill_shell(shell_id)` — stop a background shell and the processes it started.");
+        }
 
         list.push("- `extract_document(path, pages?)` — read PDFs (OCRs scans), Word, Excel, PowerPoint and OpenDocument files.");
         if include_academic {
@@ -878,6 +915,7 @@ pub fn build_system_prompt(
         .replace("{skills_list}", skills_list)
         .replace("{skill_example_slug}", example_slug)
         .replace("{tools_list_block}", &tools_list_block)
+        .replace("{dev_tools_block}", if added_model { ADDED_MODEL_DEV_TOOLS_BLOCK } else { "" })
         .replace("{runtime_block}", runtime_block())
         .replace("{research_block}", if include_academic {
             "**Research & data:** Use `search_papers` / `format_citation` for academic work, `extract_document` for PDFs/DOCX/XLSX, `get_stock_data` for market data. Don't hand-write citations or parse documents in prose when these tools exist."
@@ -949,7 +987,7 @@ mod size_tests {
             let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let _restore = Restore(std::env::var_os("ZWORK_HOME")); // restores even on panic
             std::env::set_var("ZWORK_HOME", HOME);
-            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", false, false)
+            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", false, false, false)
         };
         let tools: Vec<_> = crate::tools::get_tool_schemas(false)
             .into_iter()
@@ -964,7 +1002,7 @@ mod size_tests {
             let _g = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let _restore = Restore(std::env::var_os("ZWORK_HOME"));
             std::env::set_var("ZWORK_HOME", HOME);
-            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", true, false)
+            build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", true, false, false)
         };
         assert!(tool_prompt.contains("create_artifact"));
         assert!(!tool_prompt.contains("## Sidebar output blocks"));
@@ -975,6 +1013,24 @@ mod size_tests {
         assert!(!prompt.contains("{memory_rules}"));
         // Memory on adds about 550 characters (rules, two tool lines); it was off before. ```ui blocks add about 300.
         assert!(prompt.len() < 19_000, "paperwork prompt grew to {} chars", prompt.len());
+    }
+}
+
+#[cfg(test)]
+mod added_model_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn dev_tools_block_only_for_added_models() {
+        let base = build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", false, false, false);
+        let added = build_system_prompt("m", "p", "u", "macos", "/w", "", "", false, false, "", "docx", true, false, "", false, false, true);
+        assert!(!base.contains("Development and coding toolset"));
+        assert!(!base.contains("`apply_patch("));
+        assert!(added.contains("### Development and coding toolset"));
+        for needle in ["apply_patch(", "symbols(", "git(action", "bash_output(", "kill_shell(", "run_in_background"] {
+            assert!(added.contains(needle), "added-model prompt missing {needle}");
+        }
+        assert!(!added.contains("{dev_tools_block}"));
     }
 }
 

@@ -25,6 +25,20 @@ pub struct Attachment {
     pub data_url: Option<String>,
 }
 
+impl Attachment {
+    /// As a chat shows it. Its path is empty while the upload is still running.
+    pub fn shown(&self) -> crate::model::UiAttachment {
+        crate::model::UiAttachment {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            mime: self.mime.clone(),
+            kind: self.kind.clone(),
+            size: self.size,
+            path: self.path.clone().unwrap_or_default(),
+        }
+    }
+}
+
 pub fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -183,18 +197,6 @@ pub fn send_list(atts: &[Attachment]) -> Vec<Value> {
         .collect()
 }
 
-/// Shows the files in the sent bubble, the way the composer always has.
-pub fn with_names(text: &str, atts: &[Attachment]) -> String {
-    let mut out = text.to_string();
-    for a in atts.iter().filter(|a| a.path.is_some()) {
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&format!("[Attached: {}]", a.name));
-    }
-    out
-}
-
 /// Takes the `[Attached: x]` display lines out of a sent message's text.
 pub fn strip_names(text: &str) -> String {
     let kept: Vec<&str> = text
@@ -252,12 +254,6 @@ mod tests {
         assert_eq!(l[0]["path"], "/u/a.csv");
         assert_eq!(l[0]["client_id"], "a");
         assert_eq!(l[0]["kind"], "file");
-    }
-
-    #[test]
-    fn names_follow_the_text() {
-        assert_eq!(with_names("hi", &[att("a", Some("/p"))]), "hi\n[Attached: a.csv]");
-        assert_eq!(with_names("", &[att("a", Some("/p"))]), "[Attached: a.csv]");
     }
 
     #[test]

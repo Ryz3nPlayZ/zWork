@@ -502,9 +502,11 @@ async fn run() {
     tokio::spawn(agent::harness_turn::resume_interrupted_runs());
 
     if let Err(err) = axum::serve(listener, app).await {
+        harness::tools::background::kill_all();
         tracing::error!("server exited with error: {err}");
         std::process::exit(1);
     }
+    harness::tools::background::kill_all();
 }
 
 /// Logs when the backend stops ticking for a while, so "the app died" reports

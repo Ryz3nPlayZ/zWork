@@ -94,7 +94,7 @@ fn run_grep(search_path: &Path, is_dir: bool, re: &Regex, glob: Option<&Regex>, 
         true
     };
     if is_dir {
-        walk(WalkOptions { root: search_path, respect_gitignore: true, signal }, &mut |entry| {
+        walk(WalkOptions { root: search_path, respect_gitignore: true, signal, skip_dir: None }, &mut |entry| {
             if entry.is_dir {
                 return true;
             }

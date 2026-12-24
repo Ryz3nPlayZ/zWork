@@ -29,6 +29,9 @@ pub struct Prefs {
     pub local_mode: bool,
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
+    /// Projects group in the sidebar.
+    #[serde(default = "default_true")]
+    pub projects_expanded: bool,
     #[serde(default)]
     pub model: String,
     #[serde(default = "default_effort")]
@@ -96,6 +99,7 @@ impl Default for Prefs {
             cloud_user: None,
             local_mode: false,
             sidebar_open: true,
+            projects_expanded: true,
             model: String::new(),
             effort: default_effort(),
             web_search: false,
@@ -170,6 +174,11 @@ impl Prefs {
             let aside = path.with_extension(format!("json.unreadable-{}", chrono::Utc::now().timestamp_millis()));
             Prefs { unreadable: write_private(&aside, &bytes).is_err(), ..Prefs::default() }
         });
+        // Earlier builds saved a hidden "ultrathink" level past Max; that
+        // level is gone now, so those installs land on the normal Max ("Ultra").
+        if prefs.effort == "ultrathink" {
+            prefs.effort = "max".into();
+        }
         let preset = prefs.security_preset.clone();
         prefs.set_preset(&preset);
         prefs.look = std::mem::take(&mut prefs.look).sanitized();
@@ -213,6 +222,18 @@ pub fn prefs_path(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_ultrathink_pref_lands_on_max() {
+        let dir = std::env::temp_dir().join(format!("zwork-prefs-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = prefs_path(&dir);
+        std::fs::write(&path, r#"{"effort":"ultrathink"}"#).unwrap();
+        assert_eq!(Prefs::load(&path).effort, "max");
+        std::fs::write(&path, r#"{"effort":"high"}"#).unwrap();
+        assert_eq!(Prefs::load(&path).effort, "high");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_look_survives_a_restart_and_older_files_get_the_defaults() {

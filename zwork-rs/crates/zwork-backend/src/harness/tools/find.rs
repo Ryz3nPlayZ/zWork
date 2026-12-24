@@ -52,7 +52,7 @@ fn run_find(search_path: &Path, pattern: &str, limit: usize, signal: Option<&Abo
     let re = glob_to_regex(&effective, false)?;
     let mut results = Vec::new();
     let mut limit_reached = false;
-    walk(WalkOptions { root: search_path, respect_gitignore: true, signal }, &mut |entry| {
+    walk(WalkOptions { root: search_path, respect_gitignore: true, signal, skip_dir: None }, &mut |entry| {
         let rel = relative_posix(&entry.path, search_path).unwrap_or_default();
         if rel.is_empty() {
             return true;
