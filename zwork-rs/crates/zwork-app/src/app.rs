@@ -1,0 +1,5224 @@
+//! Application state and event loop for the native zWork app.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::*;
+use serde_json::{json, Value};
+
+use crate::api::{Api, ApiError, CloudApi};
+use crate::backend::{Backend, BackendPaths, Health};
+use crate::cloud_auth::{cloud_error_text, google_desktop_auth};
+use crate::model::{attachment_size_label, mime_from_name, s, ChatSummaryUi, UiAttachment, UiChat};
+use crate::prefs::{prefs_path, Prefs};
+use crate::runtime::runtime;
+use crate::slash::{self, SlashItem};
+use crate::theme::Palette;
+use crate::ui::artifact::{ArtifactPreview, OpenArtifact};
+
+/// Fork transition timings (ms): the source thread splits apart, then the copied
+/// thread's halves converge into the new chat.
+pub const FORK_SPLIT_MS: u64 = 260;
+pub const FORK_MERGE_MS: u64 = 380;
+/// Grace period before a "thinking" placeholder appears for a fresh reply —
+/// quick answers never flash a thinking indicator.
+pub const THINKING_REVEAL_MS: u64 = 700;
+
+gpui_kit::actions!(
+    zwork,
+    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit]
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Boot,
+    Login,
+    Onboarding,
+    Main,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Chat,
+    Today,
+    Inbox,
+    Notes,
+    Scheduled,
+    Projects,
+    Motes,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginMode {
+    SignIn,
+    SignUp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Profile,
+    Account,
+    General,
+    Appearance,
+    Models,
+    Usage,
+    Privacy,
+    Keys,
+    About,
+}
+
+pub enum AppEvent {
+    BackendReady { healthy: bool, crashed: bool, detail: Option<String> },
+    SessionChecked { result: Result<Value, String>, had_token: bool },
+    Boot {
+        settings: Result<Value, String>,
+        providers: Result<Value, String>,
+        chats: Result<Value, String>,
+        onboard: Result<Value, String>,
+        me: Result<Value, String>,
+    },
+    AuthSuccess { token: String, user: Value },
+    AuthError(String),
+    SignedOut,
+    Stream { key: String, event: Value },
+    StreamClosed { key: String, error: Option<String> },
+    ChatLoaded { key: String, chat: Value },
+    ChatLoadFailed { key: String, error: String },
+    ChatForked { seq: u64, result: Result<Value, String> },
+    ChatsList(Vec<Value>),
+    ChatDeleted { id: String },
+    SettingsUpdated { settings: Result<Value, String>, providers: Result<Value, String>, note: Option<String> },
+    Onboarded,
+    Toast(String),
+    TodayLoaded(Result<Value, String>),
+    InboxLoaded(Result<Value, String>),
+    SchedulesLoaded(Result<Value, String>),
+    NotesLoaded(Result<Value, String>),
+    NoteLoaded { id: String, result: Result<Value, String> },
+    NoteSaved { result: Result<Value, String> },
+    ProjectsLoaded(Result<Value, String>),
+    ProjectCreated(Result<Value, String>),
+    MotesLoaded(Result<Value, String>),
+    /// Background poll of `/api/motes` (keeps the working indicator and the
+    /// job activity/updates fresh without disturbing any open form).
+    MotesPolled(Result<Value, String>),
+    /// A message steered into a live Mote reply was accepted; `items` is the
+    /// refreshed queue snapshot for the waiting-message chips.
+    MoteQueueSynced { chat_key: String, items: Value },
+    /// A steer couldn't attach (the reply ended first): put the text back in
+    /// the Motes composer so nothing is lost.
+    MoteResendText(String),
+    /// A steer in a regular chat couldn't attach: restore the composer text.
+    ComposerRestore(String),
+    /// A party create/update request finished (payload or error text).
+    PartySaved(Result<Value, String>),
+    /// A party delete request finished; reload the Motes payload either way.
+    PartyDeleted(Result<Value, String>),
+    /// A new-mote request finished (payload including `saved_id`, or error).
+    MoteCreated(Result<Value, String>),
+    DictationPartial { seq: u64, text: String },
+    DictationDone { seq: u64, lead: String, result: Result<String, String> },
+    DictationNote { seq: u64, note: Option<String> },
+    UsageLoaded(Result<Value, String>),
+    AnalyticsLoaded(Result<Value, String>),
+    CatalogLoaded(Result<Value, String>),
+    ChatDetailForAction(Value),
+    /// `/api/commands` (prompt files + skills) arrived; merge into the slash menu.
+    CommandsLoaded(Result<Value, String>),
+    /// Headless-browser screenshot for a web/SVG artifact preview finished.
+    /// `dark` is the theme it was rendered for; stale-theme results are dropped.
+    ArtifactPreview { key: String, result: Result<String, String>, dark: bool },
+    /// A native inline WebView2 controller appeared/disappeared or an
+    /// environment handler finished. Triggers a repaint so bounds are applied.
+    ArtifactsChanged,
+    /// A desktop notification (chat or Mote reply finished in the background)
+    /// was clicked. Handled on the next render, where a Window is available.
+    NotificationClicked { chat_id: String, is_mote: bool },
+}
+
+/// Diameter (logical px) of the circular crop viewport in the avatar editor.
+pub const AVATAR_STAGE: f32 = 320.0;
+
+/// State for the full-screen profile picture crop editor.
+pub struct AvatarCropState {
+    /// The picked image file (kept for reference; saving writes a new PNG).
+    pub src: std::path::PathBuf,
+    /// Decoded working image, capped to 2048px (used when saving the crop).
+    pub image: image::DynamicImage,
+    /// Small copy (≤ 720px) used to render the live circular preview quickly.
+    pub preview: image::DynamicImage,
+    /// Preview zoom, 1.0 (image covers the circle) to 3.0.
+    pub zoom: f32,
+    /// Pan offset in stage pixels from the centered cover position.
+    pub pan: (f32, f32),
+    /// Last pointer position while dragging, in window pixels.
+    pub drag_last: Option<(f32, f32)>,
+    /// Latest generated circular preview PNG (GPUI clips rectangles only, so
+    /// the circle is baked into the bitmap's alpha channel).
+    pub preview_path: Option<std::path::PathBuf>,
+    pub preview_seq: u64,
+    /// Throttles preview regeneration while dragging.
+    pub last_preview: Option<Instant>,
+}
+
+/// Display geometry for the crop preview: `(display_w, display_h, left, top)`
+/// in stage pixels. At `zoom = 1.0` the shorter side covers the circle; `pan`
+/// shifts the image within the bounds that still keep the circle filled.
+pub fn avatar_crop_layout(image_w: u32, image_h: u32, zoom: f32, pan: (f32, f32), stage: f32) -> (f32, f32, f32, f32) {
+    let iw = image_w.max(1) as f32;
+    let ih = image_h.max(1) as f32;
+    let base = stage / iw.min(ih);
+    let z = zoom.clamp(1.0, 3.0);
+    let dw = iw * base * z;
+    let dh = ih * base * z;
+    let max_dx = ((dw - stage) * 0.5).max(0.0);
+    let max_dy = ((dh - stage) * 0.5).max(0.0);
+    let dx = pan.0.clamp(-max_dx, max_dx);
+    let dy = pan.1.clamp(-max_dy, max_dy);
+    let left = (stage - dw) * 0.5 + dx;
+    let top = (stage - dh) * 0.5 + dy;
+    (dw, dh, left, top)
+}
+
+/// Registers zWork's AppUserModelID under HKCU so Windows toasts show "zWork"
+/// as the source app (unpackaged desktop apps need this for their own name).
+#[cfg(target_os = "windows")]
+fn ensure_notification_app_id(app_id: &str) {
+    if let Ok(key) = windows_registry::CURRENT_USER.create(format!("SOFTWARE\\Classes\\AppUserModelId\\{app_id}")) {
+        let _ = key.set_string("DisplayName", "zWork");
+        let _ = key.set_string("IconBackgroundColor", "0");
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = key.set_hstring("IconUri", &exe.as_path().into());
+        }
+    }
+}
+
+/// One clean line for a desktop notification: artifact blocks, code fences and
+/// common markdown markers are stripped, whitespace collapsed, length capped.
+fn notification_snippet(raw: &str) -> String {
+    let mut text = String::new();
+    let mut rest = raw;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let doc = lower.find("[[document");
+        let art = lower.find("[[artifact");
+        let pos = match (doc, art) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(pos) = pos else {
+            text.push_str(rest);
+            break;
+        };
+        text.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        let tail_lower = tail.to_ascii_lowercase();
+        let close_len = if tail_lower.starts_with("[[document") {
+            tail_lower.find("[[/document]]").map(|i| i + "[[/document]]".len())
+        } else {
+            tail_lower.find("[[/artifact]]").map(|i| i + "[[/artifact]]".len())
+        };
+        match close_len {
+            Some(end) => rest = &tail[end..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    let cleaned = text
+        .replace("```", " ")
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .replace('#', "");
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c == '-' || c == '*' || c == '>' || c.is_whitespace()).trim();
+    if trimmed.is_empty() {
+        return "Replied".to_string();
+    }
+    let mut out: String = trimmed.chars().take(160).collect();
+    if trimmed.chars().count() > 160 {
+        out.push('…');
+    }
+    out
+}
+
+pub struct Root {
+    pub backend: Backend,
+    pub api: Api,
+    pub cloud: CloudApi,
+    pub tx: async_channel::Sender<AppEvent>,
+    pub rx: async_channel::Receiver<AppEvent>,
+    _events_task: Option<Task<()>>,
+    _tick_task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+    _quit_sub: Option<Subscription>,
+
+    pub prefs: Prefs,
+    pub prefs_path: PathBuf,
+    pub palette: Palette,
+    pub focus_handle: FocusHandle,
+    pub screen: Screen,
+    pub view: View,
+    pub boot_error: Option<String>,
+    pub backend_ready: bool,
+    pub offline: bool,
+    pub local_mode: bool,
+    pub user: Option<Value>,
+    pub auth_busy: bool,
+    pub auth_error: Option<String>,
+    pub login_mode: LoginMode,
+    pub onboard_job: Option<String>,
+    pub login_email: Entity<InputState>,
+    pub login_password: Entity<InputState>,
+    pub login_name: Entity<InputState>,
+
+    // Core data
+    pub settings: Value,
+    pub providers: Value,
+    pub me: Value,
+    pub onboard: Value,
+    pub usage: Value,
+    /// Cloud plan usage summary from `GET /api/analytics/summary`.
+    pub analytics: Value,
+    pub analytics_loaded: bool,
+    pub analytics_failed: bool,
+    pub usage_loaded: bool,
+    pub usage_failed: bool,
+    /// Messages range picker on the Usage page: 7 or 30 days.
+    pub usage_range_days: u8,
+    pub chat_summaries: Vec<ChatSummaryUi>,
+    pub chats: HashMap<String, UiChat>,
+    pub chat_aliases: HashMap<String, String>,
+    pub active_chat_id: Option<String>,
+    /// Resolved chat ids whose reply finished while the user was looking at a
+    /// different chat or page. Shown as a small static dot in the sidebar (and
+    /// on the Motes nav row for chat with a mote) until that chat is opened.
+    pub finished_notices: std::collections::HashSet<String>,
+    /// Chat (or Motes page) to open after a desktop notification was clicked.
+    pub pending_notification_open: Option<(String, bool)>,
+    pub sidebar_open: bool,
+
+    // Composer
+    pub composer: Entity<TextareaState>,
+    /// Files attached to the next message (picked or dropped into the window).
+    pub pending_attachments: Vec<UiAttachment>,
+    /// True while the system attach dialog is open on its worker thread.
+    pub attachment_picking: bool,
+    /// True while the OS is dragging files over the window (shows the drop layer).
+    pub file_drag_over: bool,
+    /// Last observed message-list scroll offset, used to resync follow state
+    /// when the scrollbar thumb is dragged (which fires no wheel scroll event).
+    pub last_scroll_y: f32,
+    /// All slash-menu entries: default templates, client built-ins, and the
+    /// sidecar's prompt-file commands + skills.
+    pub slash_commands: Vec<SlashItem>,
+    /// Whether the `/` completion menu is open for the composer draft.
+    pub slash_open: bool,
+    pub slash_matches: Vec<SlashItem>,
+    pub slash_index: usize,
+    /// Byte range of the active `/trigger` token in the composer text.
+    pub slash_start: usize,
+    pub slash_end: usize,
+    pub slash_query: String,
+    pub model: String,
+    pub show_model_picker: bool,
+    /// Dedicated "Connect your model" window/dialog (opened from the model menu).
+    pub model_connect_open: bool,
+    /// Separate "Thinking" (effort) dropdown next to the model button.
+    pub effort_menu_open: bool,
+    /// Continuous-feeling thinking/effort slider state (5 steps).
+    pub effort_slider: Entity<SliderState>,
+    pub placeholder_synced: String,
+    pub account_menu_open: bool,
+    /// Abort handles for every chat currently streaming, keyed by canonical
+    /// chat key. Several chats can reply at once (keep working in one chat
+    /// while another finishes in the background).
+    pub stream_tasks: HashMap<String, tokio::task::AbortHandle>,
+    /// Canonical keys of every chat with an in-flight reply right now.
+    pub streaming_keys: HashSet<String>,
+    pub scroll: ScrollHandle,
+    /// Whether the message list should keep auto-scrolling to the bottom as the
+    /// reply streams. Cleared when the user scrolls up (so they can read while
+    /// it thinks/streams) and restored when they scroll back to the bottom or
+    /// send a new message.
+    pub stream_follow: bool,
+    /// Scroll state for the sidebar's Projects + Chats column. Rows call
+    /// `.occlude()` to beat the window drag surface, which also hides the
+    /// scroll container's hitbox from the wheel; rows forward scroll events
+    /// here through `forward_sidebar_scroll`.
+    pub sidebar_scroll: ScrollHandle,
+    pub editing_gate: bool,
+
+    // Chat motion / interaction state
+    /// True while the landing collapses after the first message is sent.
+    pub landing_exiting: bool,
+    landing_task: Option<Task<()>>,
+    /// Assistant message row currently hovered (chat key, message index).
+    pub hover_msg: Option<(String, usize)>,
+    /// Fork transition: source chat + reply index splitting apart while the copy is made.
+    pub fork_split: Option<(String, usize)>,
+    /// Fork transition: newly opened forked chat + sequence for its merge-in animation.
+    pub fork_merge: Option<(String, u64)>,
+    fork_pending: Option<Value>,
+    fork_split_done: bool,
+    pub fork_seq: u64,
+    fork_task: Option<Task<()>>,
+    /// Copy feedback key ("msg:…" for replies, "md:…" for code blocks) + when it was copied.
+    pub copied: Option<(String, Instant)>,
+    /// Button currently held down (drives the 0.97 press-scale animation).
+    pub pressed_btn: Option<String>,
+    /// Artifact currently open in the right-hand side panel (Claude-style).
+    pub artifact_open: Option<OpenArtifact>,
+    /// Rendered previews for HTML/SVG artifacts, keyed by artifact id.
+    pub artifact_previews: HashMap<String, ArtifactPreview>,
+    /// Artifact previews currently being rendered (guards against duplicate
+    /// headless-browser jobs when the same inline card re-renders every frame).
+    pub artifact_preview_pending: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Last partial-document bucket written to each live-building preview HTML
+    /// file (`build_*.html`), so the embedded preview only reloads when enough
+    /// new content has arrived.
+    pub artifact_build_written: std::cell::RefCell<std::collections::HashMap<String, usize>>,
+    /// Native inline WebView2 controllers for interactive HTML/SVG artifacts.
+    pub artifact_webviews: crate::ui::webview::ArtifactWebviews,
+    /// Monotonic id so each artifact panel open/slide-in replay is unique.
+    pub artifact_seq: u64,
+    /// Security preset dropdown above the composer.
+    pub preset_menu_open: bool,
+    /// Preset picked in the menu, waiting for the risk-confirmation popup
+    /// (`Some("full")` etc.). `None` when no confirmation is showing.
+    pub preset_confirm: Option<String>,
+    /// Dictation state: live mic capture, final whisper pass, and the aura fade.
+    pub voice_listening: bool,
+    /// True while the voice glow is mounted (kept briefly after stop so it can fade out).
+    pub voice_glow: bool,
+    /// Recording stopped and the speech model is turning it into text.
+    pub voice_writing: bool,
+    /// Small status line under the composer while the speech model downloads.
+    pub voice_note: Option<String>,
+    /// Microphone picker popover above the composer mic button.
+    pub mic_menu_open: bool,
+    pub mic_devices: Vec<String>,
+    pub mic_default_name: Option<String>,
+    /// Existing composer text (plus a trailing space) that dictation appends to.
+    voice_lead: String,
+    /// Monotonic run id so results from an older recording are ignored.
+    voice_seq: u64,
+    voice_recorder: Option<crate::dictation::Recorder>,
+    /// Composer text waiting to be applied in `Render::render` (which has a Window).
+    pub pending_composer_set: Option<String>,
+    composer_voice_task: Option<Task<()>>,
+    /// Thinking-globe hand-off: (chat key, assistant message index, generation).
+    /// Set when a reply finishes so the spinning globe can cross-fade into its
+    /// resting frame; cleared once the fade window is over.
+    pub globe_linger: Option<(String, usize, u64)>,
+    globe_linger_seq: u64,
+    globe_linger_task: Option<Task<()>>,
+    /// Todo panel override (None = follow the list: open while working, folded when all done).
+    pub todo_collapsed: Option<bool>,
+    pub todo_collapsed_chat: Option<String>,
+
+    // Chat header / inline cards (chat parity)
+    /// Inline chat-title rename editor (Enter commits, Escape cancels).
+    pub chat_title_input: Entity<InputState>,
+    pub chat_renaming: bool,
+    /// Whether the pointer is over the header title button (reveals the pencil).
+    pub chat_title_hover: bool,
+    pub chat_export_open: bool,
+    pub chat_versions_open: bool,
+    /// Free-text answer row inside the composer's question card.
+    pub chat_question_input: Entity<InputState>,
+    /// "Tell zWork what to do instead" row inside the permission card.
+    pub chat_gate_input: Entity<InputState>,
+
+    // Secondary views
+    pub today: Value,
+    pub inbox: Value,
+    pub schedules: Value,
+    pub notes: Vec<Value>,
+    pub projects: Value,
+    pub projects_expanded: bool,
+    /// "New project" dialog state.
+    pub project_modal_open: bool,
+    pub project_name_input: Entity<InputState>,
+    pub project_desc_input: Entity<TextareaState>,
+    pub project_creating: bool,
+    pub project_error: Option<String>,
+    pub today_loaded: bool,
+    pub inbox_loaded: bool,
+    pub schedules_loaded: bool,
+    pub notes_loaded: bool,
+    pub projects_loaded: bool,
+    pub notes_query: String,
+    pub notes_query_input: Entity<InputState>,
+    pub schedule_title_input: Entity<InputState>,
+    pub schedule_prompt_input: Entity<InputState>,
+    pub schedule_interval_input: Entity<InputState>,
+    pub note_editing: Option<String>,
+    pub note_title: String,
+    pub note_editor: Entity<TextareaState>,
+    pub note_title_input: Entity<InputState>,
+    /// (title, content) waiting to be applied to the note editor in render.
+    pub note_pending: Option<(String, String)>,
+    pub note_dirty: bool,
+
+    // Motes (always-on helpers, our take on ChatGPT's dots)
+    pub motes: Value,
+    pub motes_loaded: bool,
+    /// Throttle + in-flight flag for the background `/api/motes` poll that
+    /// drives the working indicator and live job activity.
+    pub motes_poll_at: Option<Instant>,
+    pub motes_polling: bool,
+    /// Three-dot "Mote menu" popover open on the Motes page.
+    pub mote_menu_open: bool,
+    /// Id of the mote shown on the Motes page.
+    pub mote_selected: Option<String>,
+    pub mote_name_input: Entity<InputState>,
+    pub mote_focus_input: Entity<TextareaState>,
+    pub mote_message_input: Entity<InputState>,
+    /// (name, focus) waiting to be applied to the inputs in render.
+    pub mote_form_pending: Option<(String, String)>,
+    pub mote_saving: bool,
+    pub mote_error: Option<String>,
+    /// Mote bound to the conversation currently being read/sent.
+    pub mote_session: Option<String>,
+    /// Mote for the message being sent right now (from the Motes page).
+    pub pending_mote_id: Option<String>,
+    /// iMessage-like "Edit mote" sheet on the Motes page.
+    pub mote_profile_open: bool,
+    /// Scroll state for the Motes conversation thread.
+    pub mote_thread_scroll: ScrollHandle,
+    /// "New chat" was pressed on the Motes page: the next message starts a
+    /// fresh conversation instead of continuing the linked one.
+    pub mote_fresh_chat: bool,
+    /// Text to put back in the Motes composer when a steer missed its run.
+    pub mote_resend_text: Option<String>,
+    /// Selected mote party (group chat of several motes). When set, the Motes
+    /// page shows that party instead of the selected single mote.
+    pub party_selected: Option<String>,
+    /// Party bound to the conversation currently being read/sent.
+    pub party_session: Option<String>,
+    /// Party for the message being sent right now (from the Motes page).
+    pub pending_party_id: Option<String>,
+    /// Party editor sheet ("New party" / "Edit party") on the Motes page.
+    pub party_editor_open: bool,
+    pub party_editing_id: Option<String>,
+    pub party_name_input: Entity<InputState>,
+    pub party_members_selected: Vec<String>,
+    pub party_error: Option<String>,
+    pub party_saving: bool,
+    /// (name, selected member ids) to apply to the party editor inputs.
+    pub party_form_pending: Option<(String, Vec<String>)>,
+    /// Party id to select once the next MotesLoaded payload arrives.
+    pub pending_party_select: Option<String>,
+    /// Mote id to select once the next MotesLoaded payload arrives.
+    pub pending_mote_select: Option<String>,
+    /// Highlighted row in the Motes composer's @mention suggestion popup.
+    pub mote_mention_index: usize,
+    /// Set after Escape closes the @mention popup until the text changes.
+    pub mote_mention_dismissed: bool,
+    /// One-shot timer that repaints after the thinking-reveal grace period.
+    pub thinking_reveal_task: Option<Task<()>>,
+
+    // Settings forms
+    pub settings_tab: SettingsTab,
+    pub key_openai: Entity<InputState>,
+    pub key_anthropic: Entity<InputState>,
+    pub key_router: Entity<InputState>,
+    pub cm_name: Entity<InputState>,
+    pub cm_model_id: Entity<InputState>,
+    pub cm_credential: Entity<InputState>,
+    pub cm_base_url: Entity<InputState>,
+    pub cm_api_key: Entity<InputState>,
+    pub catalog: Vec<Value>,
+    pub catalog_loaded: bool,
+    pub profile_name_input: Entity<InputState>,
+    pub profile_work_input: Entity<InputState>,
+    pub profile_about_input: Entity<InputState>,
+    pub profile_style_input: Entity<InputState>,
+    pub profile_pending: Option<Value>,
+    pub settings_busy: bool,
+    pub settings_error: Option<String>,
+    /// Full-screen profile picture crop editor state (set after choosing an image).
+    pub avatar_crop: Option<AvatarCropState>,
+    /// Image chosen in the background avatar picker, applied on the next render.
+    pub pending_avatar_pick: Option<PathBuf>,
+    pub avatar_zoom_slider: Entity<SliderState>,
+
+    pub toast: Option<(String, Instant)>,
+}
+
+impl Root {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let paths = BackendPaths::resolve();
+        let data_dir = paths.data_dir.clone();
+        let prefs_path = prefs_path(&data_dir);
+        let prefs = Prefs::load(&prefs_path);
+        let sidebar_open = prefs.sidebar_open;
+
+        // Start the sidecar supervisor inside the tokio runtime, then create clients.
+        let backend = {
+            let _guard = runtime().enter();
+            Backend::start()
+        };
+        let api = Api::new(backend.base_url(), backend.token());
+        let cloud = CloudApi::new();
+        let (tx, rx) = async_channel::unbounded();
+        #[cfg(target_os = "windows")]
+        let parent_hwnd = {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            window.window_handle().ok().and_then(|h| match h.as_raw() {
+                RawWindowHandle::Win32(w) => Some(w.hwnd.get() as isize),
+                _ => None,
+            })
+        };
+        #[cfg(not(target_os = "windows"))]
+        let parent_hwnd = None;
+        let webview_dir = BackendPaths::resolve().data_dir.join("artifact-webviews");
+        let artifact_webviews = crate::ui::webview::ArtifactWebviews::new(parent_hwnd, webview_dir, tx.clone());
+
+        // Text inputs.
+        let login_email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
+        let login_password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let login_name = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("What paperwork can I take off your plate?")
+                .auto_grow(1, 10)
+        });
+        let notes_query_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
+        let key_openai = cx.new(|cx| InputState::new(window, cx).placeholder("sk-…").masked(true));
+        let key_anthropic = cx.new(|cx| InputState::new(window, cx).placeholder("sk-ant-…").masked(true));
+        let key_router = cx.new(|cx| InputState::new(window, cx).placeholder("zwork_…").masked(true));
+        let cm_name = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. GPT-5 mini"));
+        let cm_model_id = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. gpt-5-mini"));
+        let cm_credential = cx.new(|cx| InputState::new(window, cx).placeholder("openai").default_value("openai"));
+        let cm_base_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1 (optional)"));
+        let cm_api_key = cx.new(|cx| InputState::new(window, cx).placeholder("API key (saved for this provider)").masked(true));
+        let note_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Note title"));
+        let profile_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("What should zWork call you?"));
+        let profile_work_input = cx.new(|cx| InputState::new(window, cx).placeholder("What do you do?"));
+        let profile_about_input = cx.new(|cx| InputState::new(window, cx).placeholder("Anything else zWork should know about you?"));
+        let profile_style_input = cx.new(|cx| InputState::new(window, cx).placeholder("How should replies sound? e.g. short and direct"));
+        let schedule_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Task name (e.g. Weekly invoice summary)"));
+        let schedule_prompt_input = cx.new(|cx| InputState::new(window, cx).placeholder("What should zWork do each time?"));
+        let schedule_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("Minutes").default_value("60"));
+        let chat_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Chat title"));
+        let chat_question_input = cx.new(|cx| InputState::new(window, cx).placeholder("Other — type your own answer…"));
+        let chat_gate_input = cx.new(|cx| InputState::new(window, cx).placeholder("Tell zWork what to do instead…"));
+        let note_editor = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Write in Markdown…")
+                .auto_grow(6, 40)
+        });
+        let project_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026 tax return"));
+        let project_desc_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Collect receipts and fill in the forms before April 15")
+                .auto_grow(2, 6)
+        });
+        let mote_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name your mote"));
+        let mote_focus_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("What should it keep an eye on? Goals, routines, how it should help…")
+                .auto_grow(2, 6)
+        });
+        let mote_message_input = cx.new(|cx| InputState::new(window, cx).placeholder("Message your mote…"));
+        let party_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Party name (optional)"));
+        let effort_index = ["low", "medium", "high", "xhigh", "max"]
+            .iter()
+            .position(|e| *e == prefs.effort)
+            .unwrap_or(2) as f32;
+        let effort_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(4.0)
+                .step(1.0)
+                .default_value(effort_index)
+        });
+
+        let avatar_zoom_slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.0)
+                .max(3.0)
+                .step(0.01)
+                .default_value(1.0)
+        });
+
+        let focus_handle = cx.focus_handle();
+        let palette = Palette::light();
+        let quit_backend = backend.clone();
+        let quit_sub = cx.on_app_quit(move |_this, _cx| {
+            let backend = quit_backend.clone();
+            async move {
+                backend.shutdown().await;
+            }
+        });
+
+        // Composer Enter submits; Shift+Enter inserts a newline (handled by the textarea).
+        let composer_sub = cx.subscribe_in(&composer, window, Root::on_composer_event);
+        let email_sub = cx.subscribe_in(&login_email, window, Root::on_login_enter);
+        let password_sub = cx.subscribe_in(&login_password, window, Root::on_login_enter);
+        let chat_title_sub = cx.subscribe_in(&chat_title_input, window, Root::on_chat_title_event);
+        let chat_question_sub = cx.subscribe_in(&chat_question_input, window, Root::on_chat_question_event);
+        let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
+        let project_name_sub = cx.subscribe_in(&project_name_input, window, Root::on_project_name_event);
+        let mote_message_sub = cx.subscribe_in(&mote_message_input, window, Root::on_mote_message_event);
+        let effort_slider_sub = cx.subscribe(&effort_slider, Root::on_effort_slider_event);
+        let avatar_zoom_sub = cx.subscribe(&avatar_zoom_slider, Root::on_avatar_zoom_event);
+        // Clicking outside the app window (deactivating it) dismisses any open
+        // model / effort / composer popover, like a native dropdown.
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.dismiss_composer_menus(cx);
+            }
+        });
+
+        let mut root = Root {
+            backend,
+            api: api.clone(),
+            cloud,
+            tx,
+            rx,
+            _events_task: None,
+            _tick_task: None,
+            _subs: vec![
+                composer_sub,
+                email_sub,
+                password_sub,
+                chat_title_sub,
+                chat_question_sub,
+                chat_gate_sub,
+                project_name_sub,
+                mote_message_sub,
+                effort_slider_sub,
+                avatar_zoom_sub,
+                activation_sub,
+            ],
+            _quit_sub: Some(quit_sub),
+            prefs,
+            prefs_path,
+            palette,
+            focus_handle,
+            screen: Screen::Boot,
+            view: View::Chat,
+            boot_error: None,
+            backend_ready: false,
+            offline: false,
+            local_mode: false,
+            user: None,
+            auth_busy: false,
+            auth_error: None,
+            login_mode: LoginMode::SignIn,
+            onboard_job: None,
+            login_email,
+            login_password,
+            login_name,
+            settings: Value::Null,
+            providers: Value::Null,
+            me: Value::Null,
+            onboard: Value::Null,
+            usage: Value::Null,
+            analytics: Value::Null,
+            analytics_loaded: false,
+            analytics_failed: false,
+            usage_loaded: false,
+            usage_failed: false,
+            usage_range_days: 7,
+            chat_summaries: Vec::new(),
+            finished_notices: std::collections::HashSet::new(),
+            pending_notification_open: None,
+            chats: HashMap::new(),
+            chat_aliases: HashMap::new(),
+            active_chat_id: None,
+            sidebar_open,
+            composer,
+            pending_attachments: Vec::new(),
+            attachment_picking: false,
+            file_drag_over: false,
+            last_scroll_y: 0.0,
+            slash_commands: slash::items(&[]),
+            slash_open: false,
+            slash_matches: Vec::new(),
+            slash_index: 0,
+            slash_start: 0,
+            slash_end: 0,
+            slash_query: String::new(),
+            model: String::new(),
+            show_model_picker: false,
+            model_connect_open: false,
+            effort_menu_open: false,
+            effort_slider,
+            placeholder_synced: String::new(),
+            account_menu_open: false,
+            stream_tasks: HashMap::new(),
+            streaming_keys: HashSet::new(),
+            scroll: ScrollHandle::default(),
+            stream_follow: true,
+            sidebar_scroll: ScrollHandle::default(),
+            editing_gate: false,
+            landing_exiting: false,
+            landing_task: None,
+            hover_msg: None,
+            fork_split: None,
+            fork_merge: None,
+            fork_pending: None,
+            fork_split_done: false,
+            fork_seq: 0,
+            fork_task: None,
+            copied: None,
+            pressed_btn: None,
+            artifact_open: None,
+            artifact_previews: HashMap::new(),
+            artifact_preview_pending: std::cell::RefCell::new(std::collections::HashSet::new()),
+            artifact_build_written: std::cell::RefCell::new(std::collections::HashMap::new()),
+            artifact_webviews,
+            artifact_seq: 0,
+            preset_menu_open: false,
+            preset_confirm: None,
+            voice_listening: false,
+            voice_glow: false,
+            voice_writing: false,
+            voice_note: None,
+            mic_menu_open: false,
+            mic_devices: Vec::new(),
+            mic_default_name: None,
+            voice_lead: String::new(),
+            voice_seq: 0,
+            voice_recorder: None,
+            pending_composer_set: None,
+            composer_voice_task: None,
+            globe_linger: None,
+            globe_linger_seq: 0,
+            globe_linger_task: None,
+            todo_collapsed: None,
+            todo_collapsed_chat: None,
+            chat_title_input,
+            chat_renaming: false,
+            chat_title_hover: false,
+            chat_export_open: false,
+            chat_versions_open: false,
+            chat_question_input,
+            chat_gate_input,
+            today: Value::Null,
+            inbox: Value::Null,
+            schedules: Value::Null,
+            notes: Vec::new(),
+            projects: Value::Null,
+            projects_expanded: true,
+            project_modal_open: false,
+            project_name_input,
+            project_desc_input,
+            project_creating: false,
+            project_error: None,
+            today_loaded: false,
+            inbox_loaded: false,
+            schedules_loaded: false,
+            notes_loaded: false,
+            projects_loaded: false,
+            notes_query: String::new(),
+            notes_query_input,
+            schedule_title_input,
+            schedule_prompt_input,
+            schedule_interval_input,
+            note_editing: None,
+            note_title: String::new(),
+            note_editor,
+            note_title_input,
+            note_pending: None,
+            note_dirty: false,
+            motes: Value::Null,
+            motes_loaded: false,
+            motes_poll_at: None,
+            motes_polling: false,
+            mote_menu_open: false,
+            mote_selected: None,
+            mote_name_input,
+            mote_focus_input,
+            mote_message_input,
+            mote_form_pending: None,
+            mote_saving: false,
+            mote_error: None,
+            mote_session: None,
+            pending_mote_id: None,
+            mote_profile_open: false,
+            mote_thread_scroll: ScrollHandle::default(),
+            mote_fresh_chat: false,
+            mote_resend_text: None,
+            party_selected: None,
+            party_session: None,
+            pending_party_id: None,
+            party_editor_open: false,
+            party_editing_id: None,
+            party_name_input,
+            party_members_selected: Vec::new(),
+            party_error: None,
+            party_saving: false,
+            party_form_pending: None,
+            pending_party_select: None,
+            pending_mote_select: None,
+            mote_mention_index: 0,
+            mote_mention_dismissed: false,
+            thinking_reveal_task: None,
+            settings_tab: SettingsTab::General,
+            key_openai,
+            key_anthropic,
+            key_router,
+            cm_name,
+            cm_model_id,
+            cm_credential,
+            cm_base_url,
+            cm_api_key,
+            catalog: Vec::new(),
+            catalog_loaded: false,
+            profile_name_input,
+            profile_work_input,
+            profile_about_input,
+            profile_style_input,
+            profile_pending: None,
+            settings_busy: false,
+            settings_error: None,
+            avatar_crop: None,
+            pending_avatar_pick: None,
+            avatar_zoom_slider,
+            toast: None,
+        };
+        root.apply_theme(cx);
+        root.spawn_event_loop(cx);
+        root.spawn_tick(cx);
+        root.spawn_boot();
+        root
+    }
+
+    fn spawn_event_loop(&mut self, cx: &mut Context<Self>) {
+        let rx = self.rx.clone();
+        let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+            while let Ok(evt) = rx.recv().await {
+                let res = this.update(cx, |root, cx| {
+                    root.handle_event(evt, cx);
+                    cx.notify();
+                });
+                if res.is_err() {
+                    break;
+                }
+            }
+        });
+        self._events_task = Some(task);
+    }
+
+    fn spawn_tick(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| loop {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            let res = this.update(cx, |root, cx| {
+                if let Some((_, at)) = &root.toast {
+                    if at.elapsed() > Duration::from_secs(5) {
+                        root.toast = None;
+                        cx.notify();
+                    }
+                }
+                if let Some((_, at)) = &root.copied {
+                    if at.elapsed() > Duration::from_millis(1600) {
+                        root.copied = None;
+                        cx.notify();
+                    }
+                }
+                // Keep the Motes working indicator, jobs and job updates fresh
+                // while the app is open (background jobs run without touching
+                // the page). Cheap local GET, throttled and never overlapping.
+                if root.motes_loaded && !root.motes_polling {
+                    let due = root
+                        .motes_poll_at
+                        .map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
+                    if due {
+                        root.motes_poll_at = Some(Instant::now());
+                        root.motes_polling = true;
+                        let api = root.api.clone();
+                        let tx = root.tx.clone();
+                        runtime().spawn(async move {
+                            let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                            let _ = tx.send(AppEvent::MotesPolled(r)).await;
+                        });
+                    }
+                }
+                if root.has_active_stream() {
+                    cx.notify();
+                }
+            });
+            if res.is_err() {
+                break;
+            }
+        });
+        self._tick_task = Some(task);
+    }
+
+    pub(crate) fn spawn_boot(&self) {
+        let backend = self.backend.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let mut healthy = false;
+            for _ in 0..80 {
+                if backend.health().await == Health::Healthy {
+                    healthy = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let _ = tx
+                .send(AppEvent::BackendReady {
+                    healthy,
+                    crashed: backend.crashed(),
+                    detail: crate::backend::resolve_backend_bin().map(|p| p.display().to_string()),
+                })
+                .await;
+        });
+    }
+
+    fn spawn_session_check(&self) {
+        let cloud = self.cloud.clone();
+        let token = self.prefs.cloud_token.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            if token.trim().is_empty() {
+                let _ = tx.send(AppEvent::SessionChecked { result: Err("no stored sign-in".into()), had_token: false }).await;
+                return;
+            }
+            let result = match cloud.session(&token).await {
+                Ok(v) => {
+                    let user = v.get("user").cloned().unwrap_or(v);
+                    Ok(user)
+                }
+                Err(e) => Err(cloud_error_text(&e)),
+            };
+            let _ = tx.send(AppEvent::SessionChecked { result, had_token: true }).await;
+        });
+    }
+
+    pub(crate) fn spawn_bootstrap(&self) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let (settings, providers, chats, onboard, me) = tokio::join!(
+                api.settings(),
+                api.providers(),
+                api.list_chats(),
+                api.onboard_status(),
+                api.me(),
+            );
+            let _ = tx
+                .send(AppEvent::Boot {
+                    settings: settings.map_err(|e| api_error_text(&e)),
+                    providers: providers.map_err(|e| api_error_text(&e)),
+                    chats: chats.map_err(|e| api_error_text(&e)),
+                    onboard: onboard.map_err(|e| api_error_text(&e)),
+                    me: me.map_err(|e| api_error_text(&e)),
+                })
+                .await;
+            // Sidebar supports: unread badge + Projects list.
+            if let Ok(v) = api.list_inbox().await {
+                let _ = tx.send(AppEvent::InboxLoaded(Ok(v))).await;
+            }
+            if let Ok(v) = api.list_projects().await {
+                let _ = tx.send(AppEvent::ProjectsLoaded(Ok(v))).await;
+            }
+            if let Ok(v) = api.list_motes().await {
+                let _ = tx.send(AppEvent::MotesLoaded(Ok(v))).await;
+            }
+            if let Ok(v) = api.commands().await {
+                let _ = tx.send(AppEvent::CommandsLoaded(Ok(v))).await;
+            }
+        });
+    }
+
+    fn spawn_refresh_chats(&self) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            if let Ok(v) = api.list_chats().await {
+                if let Some(arr) = v.get("chats").and_then(Value::as_array) {
+                    let _ = tx.send(AppEvent::ChatsList(arr.clone())).await;
+                }
+            }
+        });
+    }
+
+    /// After `organize_chats` changes chat folders, reload both the chat list
+    /// (for project tags) and the sidebar's Projects list.
+    fn spawn_refresh_organization(&self) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let (chats, projects) = tokio::join!(api.list_chats(), api.list_projects());
+            if let Ok(v) = chats {
+                if let Some(arr) = v.get("chats").and_then(Value::as_array) {
+                    let _ = tx.send(AppEvent::ChatsList(arr.clone())).await;
+                }
+            }
+            if let Ok(v) = projects {
+                let _ = tx.send(AppEvent::ProjectsLoaded(Ok(v))).await;
+            }
+        });
+    }
+
+    /// Push the signed-in cloud session into the local engine settings:
+    /// the router bearer token, base URL, tier, and hosted model lineup.
+    fn spawn_cloud_sync(&self, token: String, tier: String) {
+        if token.trim().is_empty() {
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            const ROUTER_BASE: &str = "https://api.tryzwork.app/api";
+            let patch = json!({
+                "api_keys": { "zwork_router": token },
+                "provider_config": { "zwork_router": { "base_url": ROUTER_BASE } },
+                "account_tier": tier,
+            });
+            let _ = api.put_settings(patch).await;
+            for (id, name) in [("zwork-auto", "zWork"), ("zwork-free", "zWork free"), ("zwork-apex", "Apex")] {
+                let _ = api
+                    .upsert_custom_model(json!({
+                        "id": id,
+                        "name": name,
+                        "shape": "openai",
+                        "credential": "zwork_router",
+                        "model_id": id,
+                        "base_url_override": ROUTER_BASE,
+                    }))
+                    .await;
+            }
+            let (sets, provs) = tokio::join!(api.settings(), api.providers());
+            if let (Ok(s), Ok(p)) = (sets, provs) {
+                let _ = tx
+                    .send(AppEvent::SettingsUpdated {
+                        settings: Ok(s),
+                        providers: Ok(p),
+                        note: None,
+                    })
+                    .await;
+            }
+        });
+    }
+
+    /// Fetch the signed-in user's cloud plan usage for the Usage page.
+    pub(crate) fn spawn_analytics(&self) {
+        let token = self.prefs.cloud_token.clone();
+        if token.is_empty() {
+            return;
+        }
+        let cloud = self.cloud.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            use crate::cloud_auth::cloud_error_text;
+            let r = cloud
+                .analytics_summary(&token)
+                .await
+                .map_err(|e| cloud_error_text(&e));
+            let _ = tx.send(AppEvent::AnalyticsLoaded(r)).await;
+        });
+    }
+
+    pub(crate) fn retry_analytics(&mut self, cx: &mut Context<Self>) {
+        self.analytics = Value::Null;
+        self.analytics_loaded = false;
+        self.analytics_failed = false;
+        self.spawn_analytics();
+        cx.notify();
+    }
+
+    pub(crate) fn retry_usage(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        self.usage_loaded = false;
+        self.usage_failed = false;
+        runtime().spawn(async move {
+            let r = api.usage_month().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::UsageLoaded(r)).await;
+        });
+        cx.notify();
+    }
+
+    fn spawn_load_view(&mut self, view: View, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        match view {
+            View::Today => {
+                runtime().spawn(async move {
+                    let r = api.list_today().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::TodayLoaded(r)).await;
+                });
+            }
+            View::Inbox => {
+                runtime().spawn(async move {
+                    let r = api.list_inbox().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::InboxLoaded(r)).await;
+                });
+            }
+            View::Scheduled => {
+                runtime().spawn(async move {
+                    let r = api.list_schedules().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::SchedulesLoaded(r)).await;
+                });
+            }
+            View::Notes => {
+                let q = self.notes_query.clone();
+                runtime().spawn(async move {
+                    let r = api.list_notes(&q).await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::NotesLoaded(r)).await;
+                });
+            }
+            View::Projects => {
+                runtime().spawn(async move {
+                    let r = api.list_projects().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::ProjectsLoaded(r)).await;
+                });
+            }
+            View::Motes => {
+                runtime().spawn(async move {
+                    let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+                });
+            }
+            View::Settings => {
+                self.usage_loaded = false;
+                self.usage_failed = false;
+                self.analytics_loaded = false;
+                self.analytics_failed = false;
+                self.analytics = Value::Null;
+                self.spawn_analytics();
+                let api2 = self.api.clone();
+                let tx2 = self.tx.clone();
+                runtime().spawn(async move {
+                    let (sets, provs, usage, catalog) = tokio::join!(api2.settings(), api2.providers(), api2.usage_month(), api2.provider_catalog());
+                    if let (Ok(s), Ok(p)) = (sets, provs) {
+                        let _ = tx2.send(AppEvent::SettingsUpdated { settings: Ok(s), providers: Ok(p), note: None }).await;
+                    }
+                    let _ = tx2.send(AppEvent::UsageLoaded(usage.map_err(|e| api_error_text(&e)))).await;
+                    let _ = tx2.send(AppEvent::CatalogLoaded(catalog.map_err(|e| api_error_text(&e)))).await;
+                });
+            }
+            View::Chat => {}
+        }
+        let _ = cx;
+    }
+
+    // --- event handling ---
+
+    pub fn handle_event(&mut self, evt: AppEvent, cx: &mut Context<Self>) {
+        match evt {
+            AppEvent::BackendReady { healthy, crashed, detail } => {
+                self.backend_ready = healthy;
+                self.offline = !healthy;
+                if !healthy {
+                    self.boot_error = Some(if crashed {
+                        "The local zWork engine stopped unexpectedly. Trying to restart…".into()
+                    } else {
+                        match detail {
+                            Some(p) => format!("Couldn't start the local engine.\nBackend binary: {p}"),
+                            None => "Couldn't find the local engine (`rwork-backend`).\nBuild it with `cargo build -p rwork-backend`, then reopen zWork.".into(),
+                        }
+                    });
+                } else {
+                    self.boot_error = None;
+                    self.spawn_session_check();
+                }
+            }
+            AppEvent::SessionChecked { result, had_token } => {
+                match result {
+                    Ok(user) => {
+                        self.user = Some(user.clone());
+                        self.analytics = Value::Null;
+                        self.analytics_loaded = false;
+                        self.analytics_failed = false;
+                        let token = self.prefs.cloud_token.clone();
+                        let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
+                        self.spawn_cloud_sync(token, tier);
+                        self.prefs.cloud_user = Some(user);
+                        self.prefs.save(&self.prefs_path);
+                        self.local_mode = false;
+                        self.spawn_bootstrap();
+                    }
+                    Err(msg) => {
+                        if had_token {
+                            // Stored token is no longer valid.
+                            self.prefs.cloud_token.clear();
+                            self.prefs.cloud_user = None;
+                            self.prefs.save(&self.prefs_path);
+                            if self.prefs.local_mode {
+                                self.local_mode = true;
+                                self.spawn_bootstrap();
+                            } else {
+                                self.screen = Screen::Login;
+                                self.auth_error = Some(format!("Your session expired. Sign in again. ({msg})"));
+                            }
+                        } else if self.prefs.local_mode {
+                            self.local_mode = true;
+                            self.spawn_bootstrap();
+                        } else {
+                            self.screen = Screen::Login;
+                        }
+                    }
+                }
+            }
+            AppEvent::Boot { settings, providers, chats, onboard, me } => {
+                match settings {
+                    Ok(v) => self.settings = v,
+                    Err(e) => self.toast(format!("Settings: {e}")),
+                }
+                match providers {
+                    Ok(v) => self.providers = v,
+                    Err(e) => self.toast(format!("Models: {e}")),
+                }
+                if let Ok(v) = me {
+                    self.me = v;
+                }
+                if let Ok(v) = chats {
+                    self.set_chat_summaries(v.get("chats").and_then(Value::as_array).cloned().unwrap_or_default());
+                }
+                if let Ok(v) = onboard {
+                    self.onboard = v;
+                }
+                self.profile_pending = Some(self.settings.clone());
+                self.sync_model_choice();
+                let completed = self.onboard.get("completed").and_then(Value::as_bool).unwrap_or(false);
+                if !completed && !self.prefs.onboarding_done && !self.local_mode {
+                    self.screen = Screen::Onboarding;
+                } else {
+                    self.screen = Screen::Main;
+                    if completed {
+                        self.prefs.onboarding_done = true;
+                        self.prefs.save(&self.prefs_path);
+                    }
+                }
+                self.apply_theme(cx);
+            }
+            AppEvent::AuthSuccess { token, user } => {
+                self.auth_busy = false;
+                self.auth_error = None;
+                self.analytics = Value::Null;
+                self.analytics_loaded = false;
+                self.analytics_failed = false;
+                let tier = user.get("tier").and_then(Value::as_str).unwrap_or("free").to_string();
+                self.spawn_cloud_sync(token.clone(), tier);
+                self.prefs.cloud_token = token;
+                self.prefs.cloud_user = Some(user.clone());
+                self.prefs.local_mode = false;
+                self.prefs.save(&self.prefs_path);
+                self.user = Some(user);
+                self.local_mode = false;
+                self.spawn_bootstrap();
+            }
+            AppEvent::AuthError(e) => {
+                self.auth_busy = false;
+                self.auth_error = Some(e);
+            }
+            AppEvent::SignedOut => {
+                self.prefs.cloud_token.clear();
+                self.prefs.cloud_user = None;
+                self.prefs.local_mode = false;
+                self.prefs.save(&self.prefs_path);
+                self.user = None;
+                self.local_mode = false;
+                self.analytics = Value::Null;
+                self.analytics_loaded = false;
+                self.analytics_failed = false;
+                self.chats.clear();
+                self.chat_summaries.clear();
+                self.active_chat_id = None;
+                self.screen = Screen::Login;
+                self.auth_error = None;
+            }
+            AppEvent::Stream { key, event } => {
+                let key = self.resolve_chat_key(&key);
+                let ty = s(&event, "type");
+                if ty == "chats_organized" {
+                    // The model just moved chats into folders (Projects): show
+                    // the Projects tree expanded, and reload chats + projects
+                    // right away, before the final reply lands.
+                    self.projects_expanded = true;
+                    self.spawn_refresh_organization();
+                    cx.notify();
+                } else if ty == "chat" {
+                    let new_id = s(&event, "id");
+                    let title = s(&event, "title");
+                    if !new_id.is_empty() && !new_id.starts_with("tmp_") {
+                        self.rekey_chat(&key, &new_id, &title, cx);
+                    }
+                } else {
+                    if let Some(chat) = self.chats.get_mut(&key) {
+                        chat.apply_event(&event);
+                        // A steered message that has just rotated into the run is
+                        // no longer waiting in the queue.
+                        if ty == "user_message" && !chat.queued.is_empty() {
+                            chat.queued.remove(0);
+                        }
+                    }
+                    // Only auto-scroll while the user is looking at the chat
+                    // this event belongs to; background streams must not yank
+                    // whatever chat is on screen.
+                    let viewing = (self.view == View::Chat || self.view == View::Motes)
+                        && self
+                            .active_chat_id
+                            .as_deref()
+                            .map(|a| self.resolve_chat_key(a))
+                            == Some(key.clone());
+                    if self.stream_follow
+                        && viewing
+                        && matches!(
+                            ty.as_str(),
+                            "delta" | "thinking_delta" | "artifact_build" | "tool_use" | "tool_start" | "tool_result" | "tool_progress" | "activity" | "done" | "end" | "card" | "user_message"
+                        )
+                    {
+                        self.scroll.scroll_to_bottom();
+                        if self.view == View::Motes {
+                            self.mote_thread_scroll.scroll_to_bottom();
+                        }
+                    }
+                }
+            }
+            AppEvent::StreamClosed { key, error } => {
+                let key = self.resolve_chat_key(&key);
+                let had_error = error.is_some();
+                if let Some(chat) = self.chats.get_mut(&key) {
+                    chat.streaming = false;
+                    chat.status = None;
+                    // The run is over; any waiting-message chips are stale.
+                    chat.queued.clear();
+                    if let Some(msg) = chat.messages.last_mut() {
+                        if msg.role == crate::model::Role::Assistant {
+                            msg.streaming = false;
+                            msg.artifact_build = None;
+                            msg.finish_timing();
+                        }
+                    }
+                    if let Some(err) = error {
+                        if chat.error.is_none() {
+                            chat.error = Some(err.clone());
+                        }
+                        if let Some(msg) = chat.messages.last_mut() {
+                            if msg.role == crate::model::Role::Assistant && msg.error.is_none() {
+                                msg.error = Some(err);
+                            }
+                        }
+                    }
+                }
+                self.streaming_keys.remove(&key);
+                self.stream_tasks.remove(&key);
+                // Reply finished: the spinning globe settles into its resting frame.
+                self.start_globe_linger(&key, cx);
+                self.spawn_refresh_chats();
+                // Background completion notice: if the reply finished while the
+                // user was in another chat or on another page (or on the Motes
+                // page for a regular chat), leave a small static dot on that
+                // chat row — and on Motes when it's a mote's conversation.
+                let on_screen = (self.view == View::Chat || self.view == View::Motes)
+                    && self
+                        .active_chat_id
+                        .as_deref()
+                        .map(|a| self.resolve_chat_key(a))
+                        == Some(key.clone());
+                if on_screen || had_error {
+                    self.finished_notices.remove(&key);
+                } else {
+                    self.finished_notices.insert(key.clone());
+                    if self.prefs.notifications {
+                        self.send_finished_notification(&key);
+                    }
+                }
+                // Keep the mote's / party's linked chat + activity in step after a chat.
+                if self.mote_session.is_some() || self.party_session.is_some() {
+                    let api = self.api.clone();
+                    let tx = self.tx.clone();
+                    runtime().spawn(async move {
+                        if let Ok(v) = api.list_motes().await {
+                            let _ = tx.send(AppEvent::MotesLoaded(Ok(v))).await;
+                        }
+                    });
+                }
+            }
+            AppEvent::ArtifactsChanged => {
+                cx.notify();
+            }
+            AppEvent::NotificationClicked { chat_id, is_mote } => {
+                self.pending_notification_open = Some((chat_id, is_mote));
+                cx.notify();
+            }
+            AppEvent::CommandsLoaded(result) => {
+                if let Ok(v) = result {
+                    let arr = v.get("commands").and_then(Value::as_array).cloned().unwrap_or_default();
+                    self.slash_commands = slash::items(&arr);
+                    if self.slash_open {
+                        self.refresh_slash_menu(cx);
+                    }
+                }
+            }
+            AppEvent::ArtifactPreview { key, result, dark } => {
+                // A theme switch clears pending work; ignore a screenshot that
+                // was rendered for the previous theme.
+                if dark != self.palette.is_dark {
+                    cx.notify();
+                    return;
+                }
+                self.artifact_preview_pending.borrow_mut().remove(&key);
+                let state = match result {
+                    Ok(path) => ArtifactPreview::Ready(PathBuf::from(path)),
+                    Err(err) => ArtifactPreview::Failed(err),
+                };
+                // Bound the in-memory preview map; cards re-request lazily if
+                // an old preview gets evicted.
+                if self.artifact_previews.len() > 40 && !self.artifact_previews.contains_key(&key) {
+                    self.artifact_previews.clear();
+                }
+                self.artifact_previews.insert(key, state);
+                cx.notify();
+            }
+            AppEvent::ChatLoaded { key, chat } => {
+                let ui = UiChat::from_json(&chat);
+                // If the chat was deleted while loading, ignore.
+                self.chats.insert(key.clone(), ui);
+                if self.view == View::Motes && self.active_chat_id.as_deref() == Some(key.as_str()) {
+                    self.mote_thread_scroll.scroll_to_bottom();
+                } else if self.view == View::Chat
+                    && self
+                        .active_chat_id
+                        .as_deref()
+                        .map(|id| self.resolve_chat_key(id))
+                        .as_deref()
+                        == Some(key.as_str())
+                {
+                    self.stream_follow = true;
+                    self.scroll.scroll_to_bottom();
+                }
+            }
+            AppEvent::ChatLoadFailed { key, error } => {
+                if let Some(chat) = self.chats.get_mut(&key) {
+                    chat.loading = false;
+                    chat.error = Some(error);
+                }
+            }
+            AppEvent::ChatsList(arr) => {
+                self.set_chat_summaries(arr);
+            }
+            AppEvent::ChatForked { seq, result } => {
+                if seq != self.fork_seq {
+                    // A newer fork superseded this response.
+                } else {
+                    match result {
+                        Ok(v) if v.get("success").and_then(Value::as_bool) != Some(false) => {
+                            let chat_val = v.get("chat").cloned().unwrap_or(Value::Null);
+                            let id = chat_val.get("id").and_then(Value::as_str).unwrap_or("");
+                            if id.is_empty() {
+                                self.abort_fork(Some("Couldn't fork this chat.".into()), cx);
+                            } else {
+                                self.fork_pending = Some(chat_val);
+                                self.maybe_commit_fork(seq, cx);
+                            }
+                        }
+                        Ok(v) => {
+                            let msg = v
+                                .get("error")
+                                .and_then(Value::as_str)
+                                .filter(|e| !e.is_empty())
+                                .unwrap_or("Couldn't fork this chat.")
+                                .to_string();
+                            self.abort_fork(Some(msg), cx);
+                        }
+                        Err(e) => self.abort_fork(Some(format!("Couldn't fork this chat: {e}")), cx),
+                    }
+                }
+            }
+            AppEvent::ChatDeleted { id } => {
+                self.chats.remove(&id);
+                self.chat_summaries.retain(|c| c.id != id);
+                if self.active_chat_id.as_deref() == Some(id.as_str()) {
+                    self.active_chat_id = None;
+                }
+            }
+            AppEvent::SettingsUpdated { settings, providers, note } => {
+                self.settings_busy = false;
+                match (settings, providers) {
+                    (Ok(s), Ok(p)) => {
+                        self.settings = s;
+                        self.providers = p;
+                        self.sync_model_choice();
+                        if let Some(n) = note {
+                            self.toast(n);
+                        }
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        self.settings_error = Some(e);
+                    }
+                }
+            }
+            AppEvent::Onboarded => {
+                self.prefs.onboarding_done = true;
+                self.prefs.save(&self.prefs_path);
+                self.screen = Screen::Main;
+                self.view = View::Chat;
+            }
+            AppEvent::Toast(msg) => self.toast(msg),
+            AppEvent::TodayLoaded(r) => {
+                self.today_loaded = true;
+                match r {
+                    Ok(v) => self.today = v,
+                    Err(e) => self.toast(format!("Today: {e}")),
+                }
+            }
+            AppEvent::InboxLoaded(r) => {
+                self.inbox_loaded = true;
+                match r {
+                    Ok(v) => self.inbox = v,
+                    Err(e) => self.toast(format!("Inbox: {e}")),
+                }
+            }
+            AppEvent::SchedulesLoaded(r) => {
+                self.schedules_loaded = true;
+                match r {
+                    Ok(v) => self.schedules = v,
+                    Err(e) => self.toast(format!("Scheduled: {e}")),
+                }
+            }
+            AppEvent::NotesLoaded(r) => {
+                self.notes_loaded = true;
+                match r {
+                    Ok(v) => {
+                        self.notes = v.get("notes").and_then(Value::as_array).cloned().unwrap_or_default();
+                    }
+                    Err(e) => self.toast(format!("Notes: {e}")),
+                }
+            }
+            AppEvent::NoteLoaded { id, result } => match result {
+                Ok(v) => {
+                    if let Some(note) = v.get("note") {
+                        let title = s(note, "title");
+                        let content = {
+                            let body = s(note, "body");
+                            if body.is_empty() { s(note, "content") } else { body }
+                        };
+                        self.note_editing = Some(id);
+                        self.note_title = title.clone();
+                        self.note_pending = Some((title, content));
+                        self.note_dirty = false;
+                    } else if let Some(err) = v.get("error").and_then(Value::as_str) {
+                        self.toast(format!("Note: {err}"));
+                    }
+                }
+                Err(e) => self.toast(format!("Note: {e}")),
+            },
+            AppEvent::NoteSaved { result } => match result {
+                Ok(_) => {
+                    self.note_dirty = false;
+                    self.toast("Note saved");
+                    self.notes_loaded = false;
+                    if self.view == View::Notes {
+                        // refresh list lazily on next open or immediately
+                        self.notes_loaded = false;
+                        let api = self.api.clone();
+                        let tx = self.tx.clone();
+                        runtime().spawn(async move {
+                            let r = api.list_notes("").await.map_err(|e| api_error_text(&e));
+                            let _ = tx.send(AppEvent::NotesLoaded(r)).await;
+                        });
+                    }
+                }
+                Err(e) => self.toast(format!("Couldn't save note: {e}")),
+            },
+            AppEvent::ProjectsLoaded(r) => {
+                self.projects_loaded = true;
+                match r {
+                    Ok(v) => self.projects = v,
+                    Err(e) => self.toast(format!("Projects: {e}")),
+                }
+            }
+            AppEvent::MotesLoaded(r) => {
+                let was_loaded = self.motes_loaded;
+                self.motes_loaded = true;
+                self.mote_saving = false;
+                self.party_saving = false;
+                match r {
+                    Ok(v) => {
+                        let motes = v.get("motes").and_then(Value::as_array).cloned().unwrap_or_default();
+                        let parties = v.get("parties").and_then(Value::as_array).cloned().unwrap_or_default();
+                        if let Some(want) = self.pending_party_select.take() {
+                            if parties.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(want.as_str())) {
+                                self.party_selected = Some(want);
+                                self.mote_fresh_chat = false;
+                            }
+                        }
+                        if let Some(want) = self.pending_mote_select.take() {
+                            if motes.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(want.as_str())) {
+                                self.mote_selected = Some(want);
+                                self.party_selected = None;
+                                self.mote_fresh_chat = false;
+                            }
+                        }
+                        if self
+                            .party_selected
+                            .as_deref()
+                            .is_some_and(|id| !parties.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id)))
+                        {
+                            self.party_selected = None;
+                        }
+                        let valid_selected = self
+                            .mote_selected
+                            .as_deref()
+                            .is_some_and(|id| motes.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(id)));
+                        if !valid_selected {
+                            self.mote_selected = motes
+                                .first()
+                                .and_then(|m| m.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                        if (was_loaded || !valid_selected) && self.party_selected.is_none() {
+                            let selected = self.mote_selected.clone();
+                            if let Some(m) = motes
+                                .iter()
+                                .find(|m| m.get("id").and_then(Value::as_str) == selected.as_deref())
+                                .or_else(|| motes.first())
+                            {
+                                let name = m.get("name").and_then(Value::as_str).unwrap_or("Mote").to_string();
+                                let focus = m.get("instructions").and_then(Value::as_str).unwrap_or("").to_string();
+                                self.mote_form_pending = Some((name, focus));
+                            }
+                        }
+                        self.motes = v;
+                        self.mote_error = None;
+                        if self.view == View::Motes {
+                            self.sync_mote_chat(cx);
+                        }
+                    }
+                    Err(e) => {
+                        self.mote_error = Some(e.clone());
+                        self.toast(format!("Motes: {e}"));
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::PartySaved(r) => {
+                self.party_saving = false;
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.party_error = Some(err.to_string());
+                        } else {
+                            self.party_error = None;
+                            self.party_editor_open = false;
+                            if let Some(pid) = v
+                                .get("party")
+                                .and_then(|p| p.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                            {
+                                self.pending_party_select = Some(pid);
+                            }
+                            let api = self.api.clone();
+                            let tx = self.tx.clone();
+                            runtime().spawn(async move {
+                                let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                                let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        self.party_error = Some(e.clone());
+                        self.toast(format!("Party: {e}"));
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::PartyDeleted(r) => {
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.toast(format!("Party: {err}"));
+                        } else {
+                            self.party_editor_open = false;
+                            self.party_editing_id = None;
+                            self.party_selected = None;
+                            self.pending_party_select = None;
+                            self.mote_fresh_chat = false;
+                            self.toast("Party removed");
+                        }
+                    }
+                    Err(e) => self.toast(format!("Party: {e}")),
+                }
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                runtime().spawn(async move {
+                    let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+                    let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+                });
+                cx.notify();
+            }
+            AppEvent::MoteCreated(r) => {
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.toast(format!("Mote: {err}"));
+                        } else {
+                            let id = v.get("saved_id").and_then(Value::as_str).unwrap_or("").to_string();
+                            if !id.is_empty() {
+                                self.pending_mote_select = Some(id);
+                            }
+                            // Apply the payload like a normal reload, then open the
+                            // edit sheet so the new mote can be named and focused.
+                            self.handle_event(AppEvent::MotesLoaded(Ok(v)), cx);
+                            self.mote_profile_open = true;
+                        }
+                    }
+                    Err(e) => self.toast(format!("Mote: {e}")),
+                }
+                cx.notify();
+            }
+            AppEvent::MotesPolled(r) => {
+                self.motes_polling = false;
+                if let Ok(v) = r {
+                    if v.get("motes").and_then(Value::as_array).is_some() && self.motes != v {
+                        self.motes = v;
+                        cx.notify();
+                    }
+                }
+            }
+            AppEvent::MoteQueueSynced { chat_key, items } => {
+                let key = self.resolve_chat_key(&chat_key);
+                if let Some(chat) = self.chats.get_mut(&key) {
+                    chat.queued = items.as_array().cloned().unwrap_or_default();
+                }
+                cx.notify();
+            }
+            AppEvent::MoteResendText(text) => {
+                if self.mote_resend_text.is_none() {
+                    self.mote_resend_text = Some(text);
+                }
+                self.toast("The reply just finished. Press send to deliver that message.");
+                cx.notify();
+            }
+            AppEvent::ComposerRestore(text) => {
+                if self.pending_composer_set.is_none() {
+                    self.pending_composer_set = Some(text);
+                }
+                self.toast("The reply just finished. Press send to deliver that message.");
+                cx.notify();
+            }
+            AppEvent::ProjectCreated(r) => {
+                self.project_creating = false;
+                match r {
+                    Ok(v) => {
+                        if let Some(err) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+                            self.project_error = Some(err.to_string());
+                        } else {
+                            self.project_modal_open = false;
+                            self.project_error = None;
+                            if let Some(project) = v.get("project").cloned() {
+                                if let Some(arr) = self.projects.get_mut("projects").and_then(Value::as_array_mut) {
+                                    arr.insert(0, project);
+                                } else {
+                                    self.projects = json!({ "projects": [project] });
+                                }
+                                self.projects_loaded = true;
+                            }
+                            // Re-sync with the backend list in the background.
+                            let api = self.api.clone();
+                            let tx = self.tx.clone();
+                            runtime().spawn(async move {
+                                let r = api.list_projects().await.map_err(|e| api_error_text(&e));
+                                let _ = tx.send(AppEvent::ProjectsLoaded(r)).await;
+                            });
+                        }
+                    }
+                    Err(e) => self.project_error = Some(e),
+                }
+                cx.notify();
+            }
+            AppEvent::DictationPartial { seq, text } => {
+                if seq == self.voice_seq && self.voice_listening && !self.voice_writing {
+                    self.pending_composer_set = Some(format!("{}{}", self.voice_lead, text.trim()));
+                    cx.notify();
+                }
+            }
+            AppEvent::DictationNote { seq, note } => {
+                if seq == self.voice_seq && self.voice_writing {
+                    self.voice_note = note;
+                    cx.notify();
+                }
+            }
+            AppEvent::DictationDone { seq, lead, result } => {
+                if seq != self.voice_seq {
+                    // A newer recording (or cancel) superseded this pass.
+                } else {
+                    self.voice_writing = false;
+                    self.voice_note = None;
+                    self.placeholder_synced.clear();
+                    match result {
+                        Ok(text) if !text.trim().is_empty() => {
+                            self.pending_composer_set = Some(format!("{lead}{}", text.trim()));
+                        }
+                        Ok(_) => {}
+                        Err(e) => self.toast(e),
+                    }
+                    cx.notify();
+                }
+            }
+            AppEvent::UsageLoaded(r) => {
+                self.usage_loaded = true;
+                match r {
+                    Ok(v) => {
+                        self.usage_failed = false;
+                        self.usage = v;
+                    }
+                    Err(_) => {
+                        self.usage_failed = true;
+                    }
+                }
+            }
+            AppEvent::AnalyticsLoaded(r) => {
+                self.analytics_loaded = true;
+                match r {
+                    Ok(v) => {
+                        self.analytics_failed = false;
+                        self.analytics = v;
+                    }
+                    Err(_) => {
+                        self.analytics_failed = true;
+                    }
+                }
+            }
+            AppEvent::CatalogLoaded(r) => {
+                self.catalog_loaded = true;
+                if let Ok(v) = r {
+                    self.catalog = v.get("providers").and_then(Value::as_array).cloned().unwrap_or_default();
+                }
+            }
+            AppEvent::ChatDetailForAction(_) => {}
+        }
+        let _ = cx;
+    }
+
+    pub fn resolve_chat_key(&self, key: &str) -> String {
+        let mut k = key.to_string();
+        for _ in 0..4 {
+            match self.chat_aliases.get(&k) {
+                Some(next) if next != &k => k = next.clone(),
+                _ => break,
+            }
+        }
+        k
+    }
+
+    fn rekey_chat(&mut self, old_key: &str, new_id: &str, title: &str, _cx: &mut Context<Self>) {
+        if old_key == new_id {
+            if let Some(chat) = self.chats.get_mut(new_id) {
+                if !title.is_empty() && (chat.title.is_empty() || chat.title == "New chat") {
+                    chat.title = title.to_string();
+                }
+            }
+            return;
+        }
+        if let Some(mut chat) = self.chats.remove(old_key) {
+            chat.server_id = Some(new_id.to_string());
+            if !title.is_empty() {
+                chat.title = title.to_string();
+            }
+            chat.id = new_id.to_string();
+            self.chats.insert(new_id.to_string(), chat);
+        }
+        self.chat_aliases.insert(old_key.to_string(), new_id.to_string());
+        if self.active_chat_id.as_deref() == Some(old_key) {
+            self.active_chat_id = Some(new_id.to_string());
+        }
+        if self.streaming_keys.remove(old_key) {
+            self.streaming_keys.insert(new_id.to_string());
+        }
+        if let Some(handle) = self.stream_tasks.remove(old_key) {
+            self.stream_tasks.insert(new_id.to_string(), handle);
+        }
+        // An artifact opened while the chat was still temporary follows the
+        // chat to its permanent id (its card/preview key is prefixed by chat key).
+        if let Some(open) = self.artifact_open.as_mut() {
+            if open.chat_key == old_key {
+                let old_art_key = open.key.clone();
+                open.chat_key = new_id.to_string();
+                if let Some(rest) = old_art_key.strip_prefix(&format!("{old_key}:")) {
+                    open.key = format!("{new_id}:{rest}");
+                }
+                if let Some(state) = self.artifact_previews.remove(&old_art_key) {
+                    self.artifact_previews.insert(open.key.clone(), state);
+                }
+            }
+        }
+        self.spawn_refresh_chats();
+    }
+
+    pub fn has_active_stream(&self) -> bool {
+        !self.streaming_keys.is_empty()
+    }
+
+    /// True when this chat (by id or alias) is receiving a reply right now.
+    pub fn is_chat_streaming(&self, chat_id: &str) -> bool {
+        self.streaming_keys.contains(&self.resolve_chat_key(chat_id))
+    }
+
+    /// True when the chat shown in the main pane is streaming.
+    pub fn active_chat_streaming(&self) -> bool {
+        self.active_chat_id
+            .as_deref()
+            .is_some_and(|k| self.is_chat_streaming(k))
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        let dark = match self.prefs.theme.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => self.prefs.theme == "system" && system_prefers_dark(),
+        };
+        self.palette = if dark { Palette::dark() } else { Palette::light() };
+        // Static previews are rendered per theme (see `render_preview_png`);
+        // drop the old theme's screenshots so inline cards + the panel request
+        // fresh ones. Live WebView2 artifacts update in place.
+        self.artifact_previews.clear();
+        self.artifact_preview_pending.borrow_mut().clear();
+        Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        let theme = Theme::global_mut(cx);
+        theme.font_family = "Inter".into();
+        theme.mono_font_family = "Consolas".into();
+        theme.font_size = px(14.);
+        theme.mono_font_size = px(12.5);
+        cx.notify();
+    }
+
+    pub fn set_theme(&mut self, theme: &str, cx: &mut Context<Self>) {
+        self.prefs.theme = theme.to_string();
+        self.prefs.save(&self.prefs_path);
+        self.apply_theme(cx);
+    }
+
+    pub fn sync_model_choice(&mut self) {
+        let models = self.models();
+        let ids: Vec<String> = models.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect();
+        if ids.contains(&self.model) {
+            return;
+        }
+        let preferred = [
+            self.prefs.model.clone(),
+            s(&self.providers, "default_model"),
+            s(&self.settings, "default_model"),
+        ]
+        .into_iter()
+        .find(|m| !m.is_empty() && ids.contains(m));
+        self.model = preferred.or_else(|| ids.first().cloned()).unwrap_or_default();
+    }
+
+    pub fn models(&self) -> Vec<Value> {
+        self.providers.get("models").and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
+    pub fn current_model_name(&self) -> String {
+        if self.model.is_empty() {
+            return if self.models().is_empty() { "No models".into() } else { "Choose model".into() };
+        }
+        self.models()
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(self.model.as_str()))
+            .and_then(|m| m.get("name").and_then(Value::as_str))
+            .map(str::to_string)
+            .unwrap_or_else(|| self.model.clone())
+    }
+
+    /// Label shown in the composer's model trigger. Hosted zWork is the default
+    /// display when no real configured model is selected (upstream hosted lineup).
+    pub fn composer_model_display_name(&self) -> String {
+        let hosted = self.model.starts_with("zwork-");
+        if !self.model.is_empty() && !hosted {
+            if let Some(name) = self
+                .models()
+                .iter()
+                .find(|m| m.get("id").and_then(Value::as_str) == Some(self.model.as_str()))
+                .and_then(|m| m.get("name").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+            {
+                return name.to_string();
+            }
+        }
+        if self.model == "zwork-apex" {
+            "Apex".into()
+        } else if self.model == "zwork-free" {
+            "zWork free".into()
+        } else {
+            "zWork".into()
+        }
+    }
+
+    /// Brand mark for the active model (e.g. the blue DeepSeek whale), if any.
+    pub fn composer_model_brand(&self) -> Option<&'static str> {
+        if self.model.is_empty() || self.model.starts_with("zwork-") {
+            return None;
+        }
+        let models = self.models();
+        let cred = models
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(self.model.as_str()))
+            .and_then(|m| m.get("credential").and_then(Value::as_str))
+            .unwrap_or("");
+        crate::ui::widgets::model_brand(&self.model, cred)
+    }
+
+    /// Close any open popover/menu (composer popovers, header dropdowns, account menu).
+    pub fn dismiss_composer_menus(&mut self, cx: &mut Context<Self>) {
+        if self.preset_menu_open
+            || self.preset_confirm.is_some()
+            || self.show_model_picker
+            || self.effort_menu_open
+            || self.mic_menu_open
+            || self.chat_export_open
+            || self.chat_versions_open
+            || self.account_menu_open
+            || self.slash_open
+        {
+            self.preset_menu_open = false;
+            self.preset_confirm = None;
+            self.show_model_picker = false;
+            self.effort_menu_open = false;
+            self.mic_menu_open = false;
+            self.chat_export_open = false;
+            self.chat_versions_open = false;
+            self.account_menu_open = false;
+            self.slash_close_state();
+            cx.notify();
+        }
+    }
+
+    fn slash_close_state(&mut self) {
+        self.slash_open = false;
+        self.slash_matches.clear();
+        self.slash_index = 0;
+        self.slash_start = 0;
+        self.slash_end = 0;
+        self.slash_query.clear();
+    }
+
+    /// Recomputes the `/` completion menu from the composer draft + caret.
+    /// Called on every text change and focus.
+    pub fn refresh_slash_menu(&mut self, cx: &mut Context<Self>) {
+        let (value, cursor) = {
+            let state = self.composer.read(cx);
+            (state.value().to_string(), state.cursor())
+        };
+        if self.active_chat_streaming() {
+            if self.slash_open {
+                self.slash_close_state();
+                cx.notify();
+            }
+            return;
+        }
+        if let Some((start, end, query)) = slash::find_trigger(&value, cursor) {
+            let matches = slash::filter(&self.slash_commands, &query);
+            if matches.is_empty() {
+                self.slash_close_state();
+            } else {
+                let query_changed = !self.slash_open || self.slash_query != query;
+                self.slash_open = true;
+                self.slash_start = start;
+                self.slash_end = end;
+                self.slash_query = query;
+                self.slash_matches = matches;
+                if query_changed {
+                    self.slash_index = 0;
+                } else {
+                    self.slash_index = self.slash_index.min(self.slash_matches.len().saturating_sub(1));
+                }
+            }
+        } else {
+            self.slash_close_state();
+        }
+        cx.notify();
+    }
+
+    /// Inserts the active slash item (template body, or `/command ` for a
+    /// command/skill) replacing the `/query` token, then keeps focus in the
+    /// composer with the caret after the insertion.
+    pub fn slash_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.slash_open || self.slash_matches.is_empty() {
+            return;
+        }
+        let idx = self.slash_index.min(self.slash_matches.len() - 1);
+        let item = self.slash_matches[idx].clone();
+        let value = self.composer.read(cx).value().to_string();
+        let (next, caret) = slash::apply_selection(&value, self.slash_start, self.slash_end, &item.insert_text());
+        self.slash_close_state();
+        self.composer.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.set_selected_range(caret..caret, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Keyboard handling while the slash menu is open. Runs in the capture
+    /// phase around the composer so arrows/Enter/Tab/Esc don't reach the
+    /// textarea. Returns true when the key was consumed.
+    pub fn slash_handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.slash_open {
+            return false;
+        }
+        let key = ev.keystroke.key.to_string();
+        match key.as_str() {
+            "down" => {
+                if !self.slash_matches.is_empty() {
+                    self.slash_index = (self.slash_index + 1).min(self.slash_matches.len() - 1);
+                    cx.notify();
+                }
+                true
+            }
+            "up" => {
+                if !self.slash_matches.is_empty() {
+                    self.slash_index = self.slash_index.saturating_sub(1);
+                    cx.notify();
+                }
+                true
+            }
+            "escape" => {
+                self.slash_close_state();
+                cx.notify();
+                true
+            }
+            "tab" => {
+                self.slash_accept(window, cx);
+                true
+            }
+            "enter" => {
+                // Typing a full command name and pressing Enter runs it right
+                // away (e.g. `/sort-my-chats`); partial names, other items and
+                // templates complete first so arguments/edits can follow.
+                let exact_command = self
+                    .slash_matches
+                    .get(self.slash_index.min(self.slash_matches.len().saturating_sub(1)))
+                    .is_some_and(|it| it.kind.is_command() && it.trigger.eq_ignore_ascii_case(self.slash_query.trim()));
+                self.slash_accept(window, cx);
+                if exact_command {
+                    self.send_message(window, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Open one composer menu (preset / model / effort) and close the others.
+    pub fn composer_toggle_menu(&mut self, menu: &str, cx: &mut Context<Self>) {
+        let open = match menu {
+            "preset" => !(self.preset_menu_open || self.preset_confirm.is_some()),
+            "model" => !self.show_model_picker,
+            "effort" => !self.effort_menu_open,
+            _ => false,
+        };
+        self.preset_menu_open = menu == "preset" && open;
+        self.preset_confirm = None;
+        self.show_model_picker = menu == "model" && open;
+        self.effort_menu_open = menu == "effort" && open;
+        self.mic_menu_open = false;
+        self.chat_export_open = false;
+        self.chat_versions_open = false;
+        self.slash_close_state();
+        cx.notify();
+    }
+
+    /// Shows/hides the microphone picker and refreshes the available devices.
+    pub fn composer_toggle_mic_menu(&mut self, cx: &mut Context<Self>) {
+        self.mic_menu_open = !self.mic_menu_open;
+        if self.mic_menu_open {
+            self.mic_devices = crate::dictation::input_devices();
+            self.mic_default_name = crate::dictation::default_input_name();
+            self.preset_menu_open = false;
+            self.show_model_picker = false;
+        }
+        cx.notify();
+    }
+
+    /// Picks the dictation microphone (None = system default) and persists it.
+    pub fn composer_select_microphone(&mut self, device: Option<String>, cx: &mut Context<Self>) {
+        self.prefs.microphone = device.unwrap_or_default();
+        self.prefs.save(&self.prefs_path);
+        self.mic_menu_open = false;
+        cx.notify();
+    }
+
+    /// Mic button: tap to start recording from the default microphone, tap Done
+    /// to stop and transcribe locally. Ignored while the model is writing.
+    pub fn composer_toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voice_writing {
+            return;
+        }
+        if self.voice_listening {
+            self.stop_dictation(cx);
+            return;
+        }
+        self.mic_menu_open = false;
+        match crate::dictation::Recorder::start(&self.prefs.microphone) {
+            Ok(recorder) => {
+                self.start_dictation(recorder, window, cx);
+            }
+            Err(e) => {
+                self.toast(e);
+                cx.notify();
+            }
+        }
+    }
+
+    fn start_dictation(&mut self, recorder: crate::dictation::Recorder, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice_seq = self.voice_seq.wrapping_add(1);
+        let seq = self.voice_seq;
+        let tap = recorder.tap();
+        self.voice_recorder = Some(recorder);
+        let typed = self.composer.read(cx).value().trim_end().to_string();
+        self.voice_lead = if typed.is_empty() { String::new() } else { format!("{typed} ") };
+        self.voice_listening = true;
+        self.voice_writing = false;
+        self.voice_note = None;
+        self.voice_glow = true;
+        self.placeholder_synced.clear();
+        self.focus_composer(window, cx);
+        // Warm the local speech model while the person talks (fetch/load once).
+        let warm_api = self.api.clone();
+        runtime().spawn(async move {
+            let _ = warm_api.warm_dictation().await;
+        });
+        // While talking, every ~1.2s transcribe what's been said so far.
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let mut last_text = String::new();
+            loop {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                if !tap.is_active() {
+                    break;
+                }
+                let secs = tap.duration_secs();
+                if secs < 0.8 || secs > 28.0 {
+                    continue;
+                }
+                let pcm = tap.pcm16();
+                if let Ok(v) = api.transcribe_dictation(&pcm, "en-US").await {
+                    if v.get("ok").and_then(Value::as_bool) != Some(true) {
+                        continue;
+                    }
+                    let text = v
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !tap.is_active() {
+                        break;
+                    }
+                    if !text.is_empty() && text != last_text {
+                        last_text = text.clone();
+                        let _ = tx.send(AppEvent::DictationPartial { seq, text }).await;
+                    }
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// Stops the microphone and runs the final local whisper pass.
+    pub fn stop_dictation(&mut self, cx: &mut Context<Self>) {
+        if !self.voice_listening {
+            return;
+        }
+        self.voice_listening = false;
+        self.voice_note = None;
+        self.placeholder_synced.clear();
+        let pcm = self.voice_recorder.take().map(|r| r.stop()).unwrap_or_default();
+        let seq = self.voice_seq;
+        // Fade the aura out over ~300ms after stopping.
+        let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update(cx, |root, cx| {
+                if !root.voice_listening {
+                    root.voice_glow = false;
+                    root.composer_voice_task = None;
+                    cx.notify();
+                }
+            });
+        });
+        self.composer_voice_task = Some(task);
+        // Under a quarter second is a slip of the finger, not speech.
+        if pcm.len() < 8_000 {
+            self.voice_writing = false;
+            cx.notify();
+            return;
+        }
+        self.voice_writing = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let lead = self.voice_lead.clone();
+        runtime().spawn(async move {
+            let result = transcribe_dictation_when_ready(&api, &tx, seq, &pcm).await;
+            let _ = tx.send(AppEvent::DictationDone { seq, lead, result }).await;
+        });
+        cx.notify();
+    }
+
+    /// Drops an active recording/transcription without inserting text.
+    pub fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
+        if !self.voice_listening && !self.voice_writing && !self.voice_glow {
+            return;
+        }
+        self.voice_seq = self.voice_seq.wrapping_add(1);
+        self.voice_listening = false;
+        self.voice_writing = false;
+        self.voice_glow = false;
+        self.voice_note = None;
+        self.voice_recorder.take();
+        self.composer_voice_task = None;
+        self.placeholder_synced.clear();
+        cx.notify();
+    }
+
+    /// Let the spinning globe settle into its resting frame on the newest
+    /// assistant message after a reply ends (see `globe_linger`).
+    fn start_globe_linger(&mut self, chat_key: &str, cx: &mut Context<Self>) {
+        let Some(idx) = self.chats.get(chat_key).and_then(|c| {
+            let idx = c.messages.len().checked_sub(1)?;
+            (c.messages.last()?.role == crate::model::Role::Assistant).then_some(idx)
+        }) else {
+            return;
+        };
+        self.globe_linger_seq = self.globe_linger_seq.wrapping_add(1);
+        let seq = self.globe_linger_seq;
+        self.globe_linger = Some((chat_key.to_string(), idx, seq));
+        let task = cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(Duration::from_millis(340)).await;
+            let _ = this.update(cx, |root, cx| {
+                if root.globe_linger.as_ref().is_some_and(|(_, _, s)| *s == seq) {
+                    root.globe_linger = None;
+                    root.globe_linger_task = None;
+                    cx.notify();
+                }
+            });
+        });
+        self.globe_linger_task = Some(task);
+    }
+
+    pub fn set_chat_summaries(&mut self, arr: Vec<Value>) {
+        let mut list: Vec<ChatSummaryUi> = arr.iter().map(ChatSummaryUi::from_json).collect();
+        // Keep active local placeholder chats (temp ids) visible at the top.
+        for (key, chat) in &self.chats {
+            if key.starts_with("tmp_") && !list.iter().any(|c| c.id == *key) {
+                list.insert(
+                    0,
+                    ChatSummaryUi {
+                        id: key.clone(),
+                        title: chat.display_title(),
+                        updated_at: chat.updated_at,
+                        message_count: chat.messages.len(),
+                        model: chat.model.clone(),
+                        preview: chat.last_user_message.clone().unwrap_or_default(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        list.retain(|c| c.kind != "automation");
+        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        self.chat_summaries = list;
+    }
+
+    // --- UI actions ---
+
+    pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.active_chat_id = None;
+        self.artifact_open = None;
+        self.artifact_webviews.close_all();
+        self.slash_close_state();
+        self.view = View::Chat;
+        self.show_model_picker = false;
+        self.preset_menu_open = false;
+        self.chat_renaming = false;
+        self.chat_export_open = false;
+        self.chat_versions_open = false;
+        self.chat_title_hover = false;
+        self.landing_exiting = false;
+        self.landing_task = None;
+        self.hover_msg = None;
+        self.fork_split = None;
+        self.fork_merge = None;
+        self.fork_pending = None;
+        self.fork_split_done = false;
+        self.fork_task = None;
+        self.todo_collapsed = None;
+        self.todo_collapsed_chat = None;
+        self.stream_follow = true;
+        self.mote_session = None;
+        self.pending_mote_id = None;
+        self.party_session = None;
+        self.pending_party_id = None;
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.mote_fresh_chat = false;
+        self.composer.update(cx, |state, cx| {
+            let _ = state;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Matches the original composer placeholder: landing vs an active conversation.
+    pub(crate) fn composer_placeholder(&self) -> &'static str {
+        if self.voice_listening {
+            return "Listening…";
+        }
+        if self.voice_writing {
+            return "Writing it down…";
+        }
+        if self.landing_exiting {
+            return "What paperwork can I take off your plate?";
+        }
+        let Some(id) = &self.active_chat_id else {
+            return "What paperwork can I take off your plate?";
+        };
+        match self.chats.get(&self.resolve_chat_key(id)) {
+            Some(chat) => {
+                if chat.pending_question.is_some() {
+                    "Other — type your own answer…"
+                } else if chat.loaded || !chat.messages.is_empty() {
+                    "Reply to zWork"
+                } else {
+                    "What paperwork can I take off your plate?"
+                }
+            }
+            None => "What paperwork can I take off your plate?",
+        }
+    }
+
+    /// True when the chat pane currently shows the centered landing (no conversation yet).
+    pub(crate) fn shows_landing(&self) -> bool {
+        let Some(id) = &self.active_chat_id else {
+            return true;
+        };
+        match self.chats.get(&self.resolve_chat_key(id)) {
+            Some(chat) if chat.loaded || !chat.messages.is_empty() => false,
+            Some(chat) if chat.loading => false,
+            _ => true,
+        }
+    }
+
+    /// Collapses the landing over 400ms, then reveals the conversation underneath.
+    pub(crate) fn start_landing_exit(&mut self, cx: &mut Context<Self>) {
+        if self.landing_exiting {
+            return;
+        }
+        self.landing_exiting = true;
+        self.landing_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(420)).await;
+            let _ = this.update(cx, |root, cx| {
+                root.landing_exiting = false;
+                root.landing_task = None;
+                root.stream_follow = true;
+                root.scroll.scroll_to_bottom();
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn begin_press(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.pressed_btn.as_deref() != Some(key) {
+            self.pressed_btn = Some(key.to_string());
+            cx.notify();
+        }
+    }
+
+    pub fn end_press(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.pressed_btn.as_deref() == Some(key) {
+            self.pressed_btn = None;
+            cx.notify();
+        }
+    }
+
+    pub fn set_hover_msg(&mut self, chat_key: &str, idx: usize, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            let next = Some((chat_key.to_string(), idx));
+            if self.hover_msg != next {
+                self.hover_msg = next;
+                cx.notify();
+            }
+        } else if self.hover_msg.as_ref() == Some(&(chat_key.to_string(), idx)) {
+            self.hover_msg = None;
+            cx.notify();
+        }
+    }
+
+    /// Records a short-lived "copied" state for a button key.
+    pub fn copy_feedback(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.copied = Some((key.to_string(), Instant::now()));
+        cx.notify();
+    }
+
+    /// Key of the button showing the copied check right now, if any.
+    pub fn copied_key(&self) -> Option<&str> {
+        self.copied
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_millis(1600))
+            .map(|(k, _)| k.as_str())
+    }
+
+    pub fn set_preset(&mut self, next: &str, cx: &mut Context<Self>) {
+        self.prefs.security_preset = next.to_string();
+        self.prefs.plan_mode = next == "plan";
+        self.prefs.auto_approve_destructive = next == "full";
+        self.prefs.save(&self.prefs_path);
+        self.preset_menu_open = false;
+        self.preset_confirm = None;
+        cx.notify();
+    }
+
+    /// From the permission menu: Full access asks first via a short risk popup;
+    /// every other preset applies right away. Picking the active one just closes
+    /// the menu.
+    pub fn ask_preset(&mut self, next: &str, cx: &mut Context<Self>) {
+        self.preset_menu_open = false;
+        if next == "full" && self.prefs.security_preset != "full" {
+            self.preset_confirm = Some(next.to_string());
+            cx.notify();
+        } else {
+            self.set_preset(next, cx);
+        }
+    }
+
+    /// Close the preset risk popup without switching presets.
+    pub fn cancel_preset_confirm(&mut self, cx: &mut Context<Self>) {
+        self.preset_confirm = None;
+        cx.notify();
+    }
+
+    /// The effort ids at the slider's five stops.
+    pub const EFFORT_STEPS: [&'static str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+    pub fn set_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_effort(effort, window, cx);
+        self.effort_menu_open = false;
+        cx.notify();
+    }
+
+    /// Set the effort from outside the slider (the Settings segmented control):
+    /// saves and moves the slider to the matching stop.
+    pub fn choose_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prefs.effort != effort {
+            self.prefs.effort = effort.to_string();
+            self.prefs.save(&self.prefs_path);
+        }
+        let idx = Self::EFFORT_STEPS.iter().position(|e| *e == effort).unwrap_or(2) as f32;
+        let current = self.effort_slider.read(cx).value().end();
+        if (current - idx).abs() > 0.01 {
+            self.effort_slider.update(cx, |state, cx| state.set_value(idx, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_effort_slider_event(
+        this: &mut Root,
+        _entity: Entity<SliderState>,
+        event: &SliderEvent,
+        cx: &mut Context<Root>,
+    ) {
+        let value = match event {
+            SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
+        };
+        let idx = (value.round() as usize).min(4);
+        let id = Root::EFFORT_STEPS[idx];
+        if this.prefs.effort != id {
+            this.prefs.effort = id.to_string();
+            this.prefs.save(&this.prefs_path);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_web_search(&mut self, cx: &mut Context<Self>) {
+        self.prefs.web_search = !self.prefs.web_search;
+        self.prefs.save(&self.prefs_path);
+        cx.notify();
+    }
+
+    pub fn toggle_todo_collapsed(&mut self, chat_key: &str, next: bool, cx: &mut Context<Self>) {
+        self.todo_collapsed = Some(next);
+        self.todo_collapsed_chat = Some(chat_key.to_string());
+        cx.notify();
+    }
+
+    /// Name of the mote that owns this chat, if any.
+    fn mote_name_for_chat(&self, chat_key: &str) -> Option<String> {
+        self.motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|m| {
+                        m.get("chat_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.trim().is_empty() && self.resolve_chat_key(id) == chat_key)
+                    })
+                    .and_then(|m| m.get("name").and_then(Value::as_str))
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+            })
+    }
+
+    /// Fire a desktop notification for a reply that finished in the background.
+    fn send_finished_notification(&self, chat_key: &str) {
+        #[cfg(target_os = "windows")]
+        {
+            let is_mote = self.mote_chat_keys().iter().any(|k| k == chat_key);
+            let title = if is_mote {
+                self.mote_name_for_chat(chat_key).unwrap_or_else(|| "Mote".to_string())
+            } else {
+                self.chats
+                    .get(chat_key)
+                    .map(|c| c.title.trim().to_string())
+                    .filter(|t| !t.is_empty() && t != "New chat")
+                    .or_else(|| {
+                        self.chat_summaries
+                            .iter()
+                            .find(|c| c.id == chat_key)
+                            .map(|c| c.title.trim().to_string())
+                    })
+                    .filter(|t| !t.is_empty() && t != "New chat")
+                    .unwrap_or_else(|| "zWork".to_string())
+            };
+            let reply = self
+                .chats
+                .get(chat_key)
+                .and_then(|c| {
+                    c.messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == crate::model::Role::Assistant)
+                })
+                .map(|m| m.text.clone())
+                .unwrap_or_default();
+            let body = notification_snippet(&reply);
+            let chat_id = chat_key.to_string();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                use tauri_winrt_notification::{Duration, Toast};
+                const APP_ID: &str = "com.zwork.desktop";
+                ensure_notification_app_id(APP_ID);
+                // WinRT needs COM initialized on this worker thread.
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(
+                        None,
+                        windows::Win32::System::Com::COINIT_MULTITHREADED,
+                    );
+                }
+                let id_for_click = chat_id.clone();
+                let tx_click = tx.clone();
+                let toast = Toast::new(APP_ID)
+                    .title(title.as_str())
+                    .text1(body.as_str())
+                    .duration(Duration::Short)
+                    .on_activated(move |_action| {
+                        let _ = tx_click.try_send(AppEvent::NotificationClicked {
+                            chat_id: id_for_click.clone(),
+                            is_mote,
+                        });
+                        Ok(())
+                    });
+                let _ = toast.show();
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = chat_key;
+        }
+    }
+
+    /// Resolved chat ids linked to any mote.
+    pub fn mote_chat_keys(&self) -> Vec<String> {
+        self.motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("chat_id").and_then(Value::as_str))
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| self.resolve_chat_key(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// True when a mote's chat finished in the background and is still unseen.
+    pub fn mote_notice_pending(&self) -> bool {
+        self.mote_chat_keys()
+            .iter()
+            .any(|key| self.finished_notices.contains(key))
+    }
+
+    /// True when any mote is working right now: a background job is running or
+    /// a mote's own chat is streaming a reply.
+    pub fn any_mote_working(&self) -> bool {
+        let background = self
+            .motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|m| m.get("working").and_then(Value::as_bool).unwrap_or(false))
+            });
+        let mut mote_chats = self.mote_chat_keys();
+        mote_chats.extend(self.party_chat_keys());
+        let streaming = self.streaming_keys.iter().any(|k| mote_chats.contains(k));
+        background || streaming
+    }
+
+    /// True when this chat's reply finished while the user was elsewhere.
+    pub fn chat_finished_notice(&self, chat_id: &str) -> bool {
+        self.finished_notices.contains(chat_id)
+            || self.finished_notices.contains(&self.resolve_chat_key(chat_id))
+    }
+
+    pub fn open_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = view;
+        self.show_model_picker = false;
+        self.preset_menu_open = false;
+        if view != View::Chat {
+            self.landing_exiting = false;
+            self.landing_task = None;
+        }
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        if view == View::Motes {
+            self.mote_fresh_chat = false;
+            // Opening Motes clears any "reply finished" notice for its chats.
+            for key in self.mote_chat_keys() {
+                self.finished_notices.remove(&key);
+            }
+        }
+        if view == View::Notes {
+            self.notes_loaded = false;
+            self.spawn_load_view(View::Notes, cx);
+        } else if view == View::Motes {
+            self.motes_loaded = false;
+            self.spawn_load_view(View::Motes, cx);
+        } else if view != View::Chat {
+            self.spawn_load_view(view, cx);
+        }
+        if view == View::Chat {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn open_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.resolve_chat_key(id);
+        // Opening a chat clears its "reply finished" dot.
+        self.finished_notices.remove(&id);
+        let switching_chats = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) != Some(id.clone());
+        if switching_chats {
+            self.artifact_webviews.close_all();
+        }
+        if self.artifact_open.as_ref().is_some_and(|o| o.chat_key != id) {
+            self.artifact_open = None;
+        }
+        // Reopening a chat that belongs to a mote or a party keeps its voice active.
+        self.mote_session = self
+            .motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|m| m.get("chat_id").and_then(Value::as_str) == Some(id.as_str()))
+            })
+            .and_then(|m| m.get("id").and_then(Value::as_str))
+            .map(str::to_string);
+        self.party_session = if self.mote_session.is_some() {
+            None
+        } else {
+            self.motes
+                .get("parties")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|p| p.get("chat_id").and_then(Value::as_str) == Some(id.as_str()))
+                })
+                .and_then(|p| p.get("id").and_then(Value::as_str))
+                .map(str::to_string)
+        };
+        if let Some(pid) = self.party_session.clone() {
+            self.party_selected = Some(pid);
+        }
+        self.pending_mote_id = None;
+        self.pending_party_id = None;
+        self.mote_menu_open = false;
+        self.mote_fresh_chat = false;
+        self.active_chat_id = Some(id.clone());
+        self.view = View::Chat;
+        self.show_model_picker = false;
+        self.preset_menu_open = false;
+        self.chat_renaming = false;
+        self.chat_export_open = false;
+        self.chat_versions_open = false;
+        self.chat_title_hover = false;
+        self.landing_exiting = false;
+        self.landing_task = None;
+        self.hover_msg = None;
+        self.fork_split = None;
+        self.fork_merge = None;
+        self.fork_pending = None;
+        self.fork_split_done = false;
+        self.fork_task = None;
+        self.todo_collapsed = None;
+        self.todo_collapsed_chat = None;
+        self.slash_close_state();
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        let need_load = match self.chats.get(&id) {
+            Some(c) => !c.loaded && !c.loading,
+            None => true,
+        };
+        if need_load {
+            if let Some(c) = self.chats.get_mut(&id) {
+                c.loading = true;
+            }
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let key = id.clone();
+            runtime().spawn(async move {
+                match api.get_chat(&key).await {
+                    Ok(v) => {
+                        let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::ChatLoadFailed { key, error: api_error_text(&e) }).await;
+                    }
+                }
+            });
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn on_project_name_event(
+        this: &mut Root,
+        _entity: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } => this.submit_new_project(cx),
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        }
+    }
+
+    /// Opens the New project dialog with empty fields and focuses the name input.
+    pub fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_modal_open = true;
+        self.project_creating = false;
+        self.project_error = None;
+        self.project_name_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        self.project_desc_input.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub fn close_new_project(&mut self, cx: &mut Context<Self>) {
+        if self.project_creating {
+            return;
+        }
+        self.project_modal_open = false;
+        self.project_error = None;
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Motes (always-on helpers — our take on ChatGPT's dots)
+    // -----------------------------------------------------------------------
+
+    /// The mote currently shown on the Motes page (first one when none is selected).
+    pub(crate) fn current_mote(&self) -> Option<Value> {
+        let motes = self.motes.get("motes").and_then(Value::as_array)?;
+        let selected = self.mote_selected.as_deref();
+        motes
+            .iter()
+            .find(|m| selected.is_some_and(|id| m.get("id").and_then(Value::as_str) == Some(id)))
+            .or_else(|| motes.first())
+            .cloned()
+    }
+
+    /// The party currently shown on the Motes page, if one is selected.
+    pub(crate) fn current_party(&self) -> Option<Value> {
+        let id = self.party_selected.as_deref()?;
+        self.motes
+            .get("parties")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
+    }
+
+    /// Resolved chat ids linked to any mote party.
+    pub fn party_chat_keys(&self) -> Vec<String> {
+        self.motes
+            .get("parties")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p.get("chat_id").and_then(Value::as_str))
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| self.resolve_chat_key(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Switches the Motes page to a single mote.
+    pub fn mote_choose_mote(&mut self, id: String, cx: &mut Context<Self>) {
+        self.party_selected = None;
+        self.party_session = None;
+        self.pending_party_id = None;
+        self.mote_selected = Some(id);
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = false;
+        self.mote_fresh_chat = false;
+        self.mote_form_pending = None;
+        self.active_chat_id = None;
+        self.sync_mote_chat(cx);
+        cx.notify();
+    }
+
+    /// Switches the Motes page to a party (group chat of motes).
+    pub fn mote_choose_party(&mut self, id: String, cx: &mut Context<Self>) {
+        self.party_selected = Some(id);
+        self.mote_session = None;
+        self.pending_mote_id = None;
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = false;
+        self.mote_fresh_chat = false;
+        self.party_session = None;
+        self.active_chat_id = None;
+        self.sync_mote_chat(cx);
+        cx.notify();
+    }
+
+    /// Creates another mote (cycling to an unused look) and opens its edit
+    /// sheet so the user can name it and give it a focus.
+    pub fn mote_create_new(&mut self, cx: &mut Context<Self>) {
+        let looks = ["aurora", "ember", "moss", "tide", "dusk", "rose", "gold"];
+        let list = self
+            .motes
+            .get("motes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let used: Vec<String> = list
+            .iter()
+            .filter_map(|m| m.get("look").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let look = looks
+            .iter()
+            .find(|l| !used.iter().any(|u| u == *l))
+            .copied()
+            .unwrap_or(looks[list.len() % looks.len()]);
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .post("/api/motes/save", json!({ "name": "", "look": look }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MoteCreated(r)).await;
+        });
+        cx.notify();
+    }
+
+    /// Opens the party editor for a brand-new party.
+    pub fn mote_party_new(&mut self, cx: &mut Context<Self>) {
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = true;
+        self.party_editing_id = None;
+        self.party_error = None;
+        self.party_saving = false;
+        self.party_members_selected = Vec::new();
+        self.party_form_pending = Some((String::new(), Vec::new()));
+        cx.notify();
+    }
+
+    /// Opens the party editor for the party currently shown.
+    pub fn mote_party_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(party) = self.current_party() else { return };
+        let id = s(&party, "id");
+        let name = s(&party, "name");
+        let ids: Vec<String> = party
+            .get("mote_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        self.party_editor_open = true;
+        self.party_editing_id = Some(id);
+        self.party_error = None;
+        self.party_saving = false;
+        self.party_members_selected = ids.clone();
+        self.party_form_pending = Some((name, ids));
+        cx.notify();
+    }
+
+    pub fn mote_party_toggle_member(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.party_members_selected.iter().position(|x| *x == id) {
+            self.party_members_selected.remove(pos);
+        } else if self.party_members_selected.len() < 5 {
+            self.party_members_selected.push(id);
+            if self.party_error.as_deref() == Some("Pick at least 2 motes for a party.") {
+                if self.party_members_selected.len() >= 2 {
+                    self.party_error = None;
+                }
+            }
+        } else {
+            self.party_error = Some("A party can have up to 5 motes.".into());
+        }
+        cx.notify();
+    }
+
+    pub fn mote_party_save(&mut self, cx: &mut Context<Self>) {
+        if self.party_saving {
+            return;
+        }
+        if self.party_members_selected.len() < 2 {
+            self.party_error = Some("Pick at least 2 motes for a party.".into());
+            cx.notify();
+            return;
+        }
+        let name = self.party_name_input.read(cx).value().trim().to_string();
+        let mut body = json!({ "name": name, "mote_ids": self.party_members_selected.clone() });
+        if let Some(id) = &self.party_editing_id {
+            body["id"] = json!(id);
+        }
+        self.party_saving = true;
+        self.party_error = None;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .post("/api/motes/parties/save", body)
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::PartySaved(r)).await;
+        });
+        cx.notify();
+    }
+
+    pub fn mote_party_delete(&mut self, id: String, cx: &mut Context<Self>) {
+        if id.trim().is_empty() {
+            return;
+        }
+        self.party_editor_open = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .post("/api/motes/parties/delete", json!({ "id": id }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::PartyDeleted(r)).await;
+        });
+        cx.notify();
+    }
+
+    fn on_mote_message_event(
+        this: &mut Root,
+        _entity: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        match event {
+            InputEvent::PressEnter { shift, .. } => {
+                if !*shift {
+                    this.mote_send_message(window, cx);
+                }
+            }
+            InputEvent::Change => {
+                // Typing narrows/changes the @mention query; re-open the popup
+                // and restart keyboard selection at the best match.
+                this.mote_mention_dismissed = false;
+                this.mote_mention_index = 0;
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        }
+    }
+
+    /// Active `@mention` token in the Motes composer (party chats only): byte
+    /// index of the `@` and party members that match what's typed after it,
+    /// closest first. `None` when the text isn't in a mention.
+    pub(crate) fn mote_mention_state(&self, cx: &App) -> Option<(usize, Vec<Value>)> {
+        if self.mote_mention_dismissed {
+            return None;
+        }
+        let party = self.current_party()?;
+        let text = self.mote_message_input.read(cx).value().to_string();
+        let at = text.rfind('@')?;
+        if at > 0 {
+            let prev = text[..at].chars().next_back()?;
+            if prev.is_alphanumeric() || prev == '@' {
+                return None;
+            }
+        }
+        let query = &text[at + 1..];
+        if query.contains('\n') || query.chars().count() > 24 {
+            return None;
+        }
+        let q = query.trim().to_lowercase();
+        let members = party
+            .get("members")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut scored: Vec<(i32, usize, Value)> = Vec::new();
+        for (i, m) in members.into_iter().enumerate() {
+            let name = m.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let nl = name.to_lowercase();
+            if nl.is_empty() {
+                continue;
+            }
+            let score = if q.is_empty() {
+                Some(0)
+            } else if let Some(pos) = nl.find(&q) {
+                if pos == 0 {
+                    Some(0)
+                } else if nl
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| !w.is_empty() && w.starts_with(&q))
+                {
+                    Some(1)
+                } else {
+                    Some(2)
+                }
+            } else {
+                // Subsequence fuzzy match, e.g. "mt2" matches "Mote 2".
+                let mut want = q.chars().filter(|c| !c.is_whitespace()).peekable();
+                let mut matched = 0usize;
+                let mut gap = 0usize;
+                for c in nl.chars() {
+                    if want.peek() == Some(&c) {
+                        want.next();
+                        matched += 1;
+                    } else if matched > 0 && want.peek().is_some() && c != ' ' {
+                        gap += 1;
+                    }
+                }
+                (want.peek().is_none() && matched > 0).then(|| 3 + gap.min(24) as i32)
+            };
+            if let Some(s) = score {
+                scored.push((s, i, m));
+            }
+        }
+        scored.sort_by_key(|(s, i, _)| (*s, *i));
+        let matches: Vec<Value> = scored.into_iter().map(|(_, _, m)| m).collect();
+        if matches.is_empty() {
+            None
+        } else {
+            Some((at, matches))
+        }
+    }
+
+    /// Replaces the active @mention token in the Motes composer with `@Name `.
+    pub fn mote_mention_choose(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((at, _)) = self.mote_mention_state(cx) else { return };
+        let text = self.mote_message_input.read(cx).value().to_string();
+        let mut next = text[..at].to_string();
+        next.push('@');
+        next.push_str(name);
+        next.push(' ');
+        self.mote_mention_index = 0;
+        self.mote_mention_dismissed = false;
+        self.mote_message_input.update(cx, |state, cx| {
+            state.set_value(next, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Accepts the highlighted @mention suggestion (Tab / Enter).
+    pub fn mote_mention_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, matches)) = self.mote_mention_state(cx) else { return };
+        if matches.is_empty() {
+            return;
+        }
+        let idx = self.mote_mention_index.min(matches.len() - 1);
+        let name = matches[idx]
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !name.is_empty() {
+            self.mote_mention_choose(&name, window, cx);
+        }
+    }
+
+    /// Keyboard handling for the @mention popup (captured before the input):
+    /// ↑/↓ move the highlight, Tab/Enter pick it, Esc closes it.
+    pub fn mote_mention_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((_, matches)) = self.mote_mention_state(cx) else { return false };
+        if matches.is_empty() {
+            return false;
+        }
+        let key = ev.keystroke.key.to_string();
+        match key.as_str() {
+            "down" => {
+                self.mote_mention_index = (self.mote_mention_index + 1).min(matches.len() - 1);
+                cx.notify();
+                true
+            }
+            "up" => {
+                self.mote_mention_index = self.mote_mention_index.saturating_sub(1);
+                cx.notify();
+                true
+            }
+            "tab" | "enter" => {
+                self.mote_mention_accept(window, cx);
+                true
+            }
+            "escape" => {
+                self.mote_mention_dismissed = true;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Saves the name + standing focus of the selected mote.
+    pub fn mote_save(&mut self, cx: &mut Context<Self>) {
+        if self.mote_saving {
+            return;
+        }
+        let Some(mote) = self.current_mote() else { return };
+        let id = s(&mote, "id");
+        let name = self.mote_name_input.read(cx).value().trim().to_string();
+        let focus = self.mote_focus_input.read(cx).value().trim().to_string();
+        self.mote_saving = true;
+        self.mote_error = None;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .save_mote(json!({ "id": id, "name": name, "instructions": focus }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+        });
+        cx.notify();
+    }
+
+    /// Saves a new look (orb palette) for the selected mote immediately.
+    pub fn mote_set_look(&mut self, look: &str, cx: &mut Context<Self>) {
+        let Some(mote) = self.current_mote() else { return };
+        let id = s(&mote, "id");
+        let look = look.to_string();
+        self.mote_menu_open = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            if let Ok(v) = api.save_mote(json!({ "id": id, "look": look })).await {
+                let _ = tx.send(AppEvent::MotesLoaded(Ok(v))).await;
+            }
+        });
+        cx.notify();
+    }
+
+    /// Pauses or resumes the selected mote.
+    pub fn mote_toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(mote) = self.current_mote() else { return };
+        let id = s(&mote, "id");
+        let paused = mote.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        self.mote_menu_open = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .pause_mote(json!({ "id": id, "paused": !paused }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+        });
+        cx.notify();
+    }
+
+    /// Deletes the selected mote (the backend keeps at least one fresh mote).
+    pub fn mote_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(mote) = self.current_mote() else { return };
+        let id = s(&mote, "id");
+        self.mote_menu_open = false;
+        self.motes_loaded = false;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api
+                .delete_mote(json!({ "id": id }))
+                .await
+                .map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+        });
+        self.toast("Mote removed");
+        cx.notify();
+    }
+
+    /// Makes sure the Motes page is looking at the selected mote's conversation
+    /// (loading it from the sidecar when needed).
+    pub(crate) fn sync_mote_chat(&mut self, _cx: &mut Context<Self>) {
+        // A party has its own linked conversation.
+        if let Some(party) = self.current_party() {
+            let pid = s(&party, "id");
+            self.party_session = Some(pid);
+            self.mote_session = None;
+            if self.mote_fresh_chat {
+                return;
+            }
+            let chat_id = s(&party, "chat_id");
+            if chat_id.is_empty() {
+                if !self.active_chat_streaming() {
+                    self.active_chat_id = None;
+                }
+                return;
+            }
+            if self.active_chat_id.as_deref() != Some(chat_id.as_str()) {
+                self.active_chat_id = Some(chat_id.clone());
+            }
+            let need_load = match self.chats.get(&chat_id) {
+                Some(c) => !c.loaded && !c.loading,
+                None => true,
+            };
+            if need_load {
+                if let Some(c) = self.chats.get_mut(&chat_id) {
+                    c.loading = true;
+                }
+                let api = self.api.clone();
+                let tx = self.tx.clone();
+                let key = chat_id.clone();
+                runtime().spawn(async move {
+                    match api.get_chat(&key).await {
+                        Ok(v) => {
+                            let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ChatLoadFailed {
+                                    key,
+                                    error: api_error_text(&e),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            } else {
+                self.mote_thread_scroll.scroll_to_bottom();
+            }
+            return;
+        }
+        self.party_session = None;
+        let Some(mote) = self.current_mote() else { return };
+        let mote_id = s(&mote, "id");
+        self.mote_session = Some(mote_id);
+        if self.mote_fresh_chat {
+            return;
+        }
+        let chat_id = s(&mote, "chat_id");
+        if chat_id.is_empty() {
+            // A brand-new conversation that is still streaming hasn't been
+            // linked on the server yet: keep showing it.
+            if !self.active_chat_streaming() {
+                self.active_chat_id = None;
+            }
+            return;
+        }
+        if self.active_chat_id.as_deref() != Some(chat_id.as_str()) {
+            self.active_chat_id = Some(chat_id.clone());
+        }
+        let need_load = match self.chats.get(&chat_id) {
+            Some(c) => !c.loaded && !c.loading,
+            None => true,
+        };
+        if need_load {
+            if let Some(c) = self.chats.get_mut(&chat_id) {
+                c.loading = true;
+            }
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let key = chat_id.clone();
+            runtime().spawn(async move {
+                match api.get_chat(&key).await {
+                    Ok(v) => {
+                        let _ = tx.send(AppEvent::ChatLoaded { key, chat: v }).await;
+                    }
+                    Err(e) => {
+                        let _ = tx
+                            .send(AppEvent::ChatLoadFailed {
+                                key,
+                                error: api_error_text(&e),
+                            })
+                            .await;
+                    }
+                }
+            });
+        } else {
+            self.mote_thread_scroll.scroll_to_bottom();
+        }
+    }
+
+    /// Sends the quick-reply text typed on the Motes page.
+    pub fn mote_send_quick(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.mote_message_input.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.mote_send_message(window, cx);
+    }
+
+    /// Sends the message typed on the Motes page: chats with the selected mote
+    /// right inside the iMessage-style Motes view, in its own voice.
+    pub fn mote_send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.mote_message_input.read(cx).value().trim().to_string();
+        if message.is_empty() {
+            return;
+        }
+        // Party mode: the Motes page is showing a group chat of several motes.
+        let party_mode = self.current_party();
+        let (id, chat_id) = if let Some(party) = &party_mode {
+            let members = party.get("members").and_then(Value::as_array).cloned().unwrap_or_default();
+            let any_active = members
+                .iter()
+                .any(|m| !m.get("paused").and_then(Value::as_bool).unwrap_or(false));
+            if !any_active {
+                self.toast("Everyone in this party is paused. Resume a mote to chat.");
+                cx.notify();
+                return;
+            }
+            (s(party, "id"), s(party, "chat_id"))
+        } else {
+            let Some(mote) = self.current_mote() else { return };
+            if mote.get("paused").and_then(Value::as_bool).unwrap_or(false) {
+                let name = mote.get("name").and_then(Value::as_str).unwrap_or("Your mote").to_string();
+                self.toast(format!("{name} is paused — resume it to chat."));
+                cx.notify();
+                return;
+            }
+            (s(&mote, "id"), s(&mote, "chat_id"))
+        };
+
+        // The conversation is still replying: hand the new message to its live
+        // run (server-side steer) instead of blocking. It joins the reply at the
+        // agent's next step, and the open stream rotates the thread to show it
+        // as the next user bubble. Any other convo can start its own stream.
+        let active_key = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k));
+        // After "New chat" the stored chat_id still points at the old (possibly
+        // streaming) conversation; a fresh chat never steers into it.
+        let linked_key = (!self.mote_fresh_chat && !chat_id.is_empty()).then(|| self.resolve_chat_key(&chat_id));
+        let stream_key = active_key
+            .filter(|k| self.streaming_keys.contains(k))
+            .or_else(|| linked_key.filter(|k| self.streaming_keys.contains(k)));
+        if let Some(stream_key) = stream_key {
+            let server_id = self
+                .chats
+                .get(&stream_key)
+                .and_then(|c| c.server_id.clone())
+                .or_else(|| (!stream_key.starts_with("tmp_")).then(|| stream_key.clone()));
+            let Some(sid) = server_id else {
+                self.toast("One second, still starting up.");
+                cx.notify();
+                return;
+            };
+            self.mote_message_input.update(cx, |state, cx| state.set_value("", window, cx));
+            self.mote_menu_open = false;
+            self.mote_thread_scroll.scroll_to_bottom();
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let key_for_queue = stream_key.clone();
+            runtime().spawn(async move {
+                match api
+                    .post(&format!("/api/chats/{sid}/steer"), json!({ "message": message }))
+                    .await
+                {
+                    Ok(v) if v.get("queued").and_then(Value::as_bool) == Some(true) => {
+                        // Refresh the waiting-message chips right away.
+                        if let Ok(q) = api.get(&format!("/api/chats/{sid}/queue")).await {
+                            let items = q.get("items").cloned().unwrap_or_else(|| json!([]));
+                            let _ = tx
+                                .send(AppEvent::MoteQueueSynced { chat_key: key_for_queue, items })
+                                .await;
+                        }
+                    }
+                    Ok(_) => {
+                        // The reply ended in the meantime; give the text back.
+                        let _ = tx.send(AppEvent::MoteResendText(message)).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                        let _ = tx.send(AppEvent::MoteResendText(message)).await;
+                    }
+                }
+            });
+            cx.notify();
+            return;
+        }
+
+        let starting_fresh = self.mote_fresh_chat || chat_id.is_empty();
+        self.mote_message_input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.mote_menu_open = false;
+        self.mote_fresh_chat = false;
+        if party_mode.is_some() {
+            self.pending_party_id = Some(id.clone());
+            self.party_session = Some(id);
+            self.pending_mote_id = None;
+            self.mote_session = None;
+        } else {
+            self.pending_mote_id = Some(id.clone());
+            self.mote_session = Some(id);
+            self.pending_party_id = None;
+            self.party_session = None;
+        }
+        if starting_fresh {
+            self.active_chat_id = None;
+        } else {
+            // Continue the existing conversation. If it is still loading from
+            // the sidecar, use the fresh-chat path instead so nothing is lost.
+            let ready = self
+                .chats
+                .get(&chat_id)
+                .is_some_and(|c| c.loaded && !c.loading && !c.streaming);
+            self.active_chat_id = if ready { Some(chat_id) } else { None };
+        }
+        self.composer.update(cx, |state, cx| state.set_value(message, window, cx));
+        self.send_message(window, cx);
+        self.mote_thread_scroll.scroll_to_bottom();
+    }
+
+    /// Starts a fresh conversation on the Motes page (the next message opens a
+    /// new linked chat for the selected mote; the old chat stays in history).
+    pub fn mote_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mote_menu_open = false;
+        self.mote_profile_open = false;
+        // An in-flight reply keeps streaming in the background; the fresh chat
+        // starts its own independent conversation.
+        self.mote_message_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        self.active_chat_id = None;
+        self.mote_fresh_chat = true;
+        self.mote_thread_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Runs, pauses/resumes or deletes one of the selected mote's standing
+    /// jobs from the Motes page, then refreshes the mote (jobs + activity).
+    pub fn mote_job_action(
+        &mut self,
+        task_id: String,
+        action: &'static str,
+        enabled_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if task_id.trim().is_empty() {
+            return;
+        }
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let path = format!("/api/schedules/{}", task_id);
+        runtime().spawn(async move {
+            let res = match action {
+                "toggle" => api.patch(&path, json!({ "enabled": !enabled_now })).await,
+                "run" => api.post(&format!("{path}/run"), json!({})).await,
+                "delete" => api.delete(&path).await,
+                _ => Ok(Value::Null),
+            };
+            match res {
+                Ok(v) => {
+                    if let Some(err) = v.get("error").and_then(Value::as_str) {
+                        let _ = tx.send(AppEvent::Toast(err.to_string())).await;
+                    } else if action == "run" {
+                        let _ = tx
+                            .send(AppEvent::Toast(
+                                "Running now — the result shows up here and in your Inbox.".into(),
+                            ))
+                            .await;
+                    } else if action == "delete" {
+                        let _ = tx.send(AppEvent::Toast("Job removed".into())).await;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                }
+            }
+            let r = api.list_motes().await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::MotesLoaded(r)).await;
+        });
+        cx.notify();
+    }
+
+    /// Creates a project via `POST /api/projects` (new folder in Documents/zWork).
+    pub fn submit_new_project(&mut self, cx: &mut Context<Self>) {
+        if self.project_creating {
+            return;
+        }
+        let name = self.project_name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.project_error = Some("Give the project a name.".into());
+            cx.notify();
+            return;
+        }
+        let description = self.project_desc_input.read(cx).value().trim().to_string();
+        self.project_creating = true;
+        self.project_error = None;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let r = api.create_project(&name, &description).await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::ProjectCreated(r)).await;
+        });
+        cx.notify();
+    }
+
+    fn on_composer_event(
+        this: &mut Root,
+        _entity: &Entity<TextareaState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        match event {
+            InputEvent::PressEnter { shift, .. } => {
+                if !*shift {
+                    if this.slash_open {
+                        // Fallback if the capture-phase handler didn't consume Enter.
+                        this.slash_accept(window, cx);
+                    } else {
+                        this.send_message(window, cx);
+                    }
+                }
+            }
+            InputEvent::Change | InputEvent::Focus => this.refresh_slash_menu(cx),
+            InputEvent::Blur => {
+                if this.slash_open {
+                    this.slash_close_state();
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_login_enter(
+        this: &mut Root,
+        _entity: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) && !this.auth_busy {
+            this.login_submit(cx);
+        }
+    }
+
+    fn on_chat_title_event(
+        this: &mut Root,
+        _entity: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        match event {
+            InputEvent::PressEnter { shift, .. } => {
+                if !*shift {
+                    this.chat_commit_rename(window, cx);
+                }
+            }
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        }
+    }
+
+    fn on_chat_question_event(
+        this: &mut Root,
+        _entity: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        match event {
+            InputEvent::PressEnter { shift, .. } => {
+                if !*shift {
+                    this.chat_submit_question_input(window, cx);
+                }
+            }
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        }
+    }
+
+    fn on_chat_gate_event(
+        this: &mut Root,
+        _entity: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Root>,
+    ) {
+        match event {
+            InputEvent::PressEnter { shift, .. } => {
+                if !*shift {
+                    this.chat_submit_gate_instruction(window, cx);
+                }
+            }
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        }
+    }
+
+    /// Opens the inline title editor seeded with the active chat's title.
+    pub fn chat_begin_rename(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_export_open = false;
+        self.chat_versions_open = false;
+        self.chat_renaming = true;
+        let title = title.to_string();
+        self.chat_title_input.update(cx, |state, cx| {
+            state.set_value(title, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Commits the inline title edit (Enter / check button). Empty or unchanged titles are ignored.
+    pub fn chat_commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_renaming {
+            return;
+        }
+        self.chat_renaming = false;
+        let title = self.chat_title_input.read(cx).value().trim().to_string();
+        if let Some(id) = self.active_chat_id.clone() {
+            let key = self.resolve_chat_key(&id);
+            let current = self.chats.get(&key).map(|c| c.display_title()).unwrap_or_default();
+            if !title.is_empty() && title != current {
+                let server_id = self
+                    .chats
+                    .get(&key)
+                    .and_then(|c| c.server_id.clone())
+                    .or_else(|| (!key.starts_with("tmp_")).then(|| key.clone()));
+                if let Some(sid) = server_id {
+                    self.rename_chat(&sid, &title, cx);
+                } else {
+                    // Local placeholder chat (not named by the server yet): update locally.
+                    if let Some(chat) = self.chats.get_mut(&key) {
+                        chat.title = title.clone();
+                    }
+                    if let Some(s) = self.chat_summaries.iter_mut().find(|c| c.id == key) {
+                        s.title = title.clone();
+                    }
+                }
+            }
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Cancels the inline title edit (Escape / X button).
+    pub fn chat_cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_renaming = false;
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Answers the pending question card from its inline free-text row.
+    pub fn chat_submit_question_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.chat_question_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.chat_question_input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.answer_question(&text, cx);
+        self.focus_composer(window, cx);
+    }
+
+    /// Resolves the pending permission card without an alternative instruction.
+    pub fn chat_resolve_gate(&mut self, approve: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_gate_input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.resolve_gate(approve, cx);
+        self.focus_composer(window, cx);
+    }
+
+    /// Denies with an instruction: resolves the gate as denied and sends the text as the next message.
+    pub fn chat_submit_gate_instruction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.chat_gate_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.chat_gate_input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.resolve_gate(false, cx);
+        // Send as the next message: if the run is still winding down this
+        // steers into it, otherwise it starts the next turn.
+        self.set_composer_text(&text, window, cx);
+        self.send_message(window, cx);
+    }
+
+    pub fn composer_text(&self, cx: &App) -> String {
+        self.composer.read(cx).value().to_string()
+    }
+
+    /// Opens the native file picker through GPUI's platform dialog (which owns
+    /// the modal window and runs it off the foreground thread) and queues the
+    /// chosen files once the picker closes.
+    pub fn pick_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.attachment_picking {
+            return;
+        }
+        self.attachment_picking = true;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |root, cx| {
+                root.attachment_picking = false;
+                if !picked.is_empty() {
+                    root.add_attachment_paths(picked, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Queues files (from the picker or a drag-and-drop) as pending attachments.
+    pub fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut added = 0usize;
+        for path in paths {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let path_str = path.to_string_lossy().to_string();
+            if self.pending_attachments.iter().any(|a| a.path == path_str) {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "file".to_string());
+            let mime = mime_from_name(&name).to_string();
+            let kind = if mime.starts_with("image/") { "image" } else { "file" }.to_string();
+            self.pending_attachments.push(UiAttachment {
+                id: format!("att_{}", uuid::Uuid::new_v4().simple()),
+                name,
+                mime,
+                kind,
+                size: meta.len(),
+                path: path_str,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            cx.notify();
+        }
+    }
+
+    pub fn remove_pending_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.pending_attachments.len();
+        self.pending_attachments.retain(|a| a.id != id);
+        if self.pending_attachments.len() != before {
+            cx.notify();
+        }
+    }
+
+    pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer_text(cx).trim().to_string();
+        let outgoing_attachments = self.pending_attachments.clone();
+        if text.is_empty() && outgoing_attachments.is_empty() {
+            return;
+        }
+        let title_source = if text.is_empty() {
+            outgoing_attachments
+                .first()
+                .map(|a| a.name.clone())
+                .unwrap_or_default()
+        } else {
+            text.clone()
+        };
+        // Sending while dictating ends listening/transcription first.
+        if self.voice_listening || self.voice_writing {
+            self.cancel_dictation(cx);
+        }
+        // A pending question morphs the composer into its free-text answer row.
+        let pending_question = self
+            .active_chat_id
+            .as_deref()
+            .map(|id| self.resolve_chat_key(id))
+            .and_then(|key| self.chats.get(&key))
+            .is_some_and(|c| c.pending_question.is_some());
+        if pending_question {
+            if text.is_empty() {
+                return;
+            }
+            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+            self.answer_question(&text, cx);
+            return;
+        }
+        // Sending in a chat that is still streaming: steer into its live run
+        // (the stream rotates the thread) instead of starting a second run on
+        // the same chat. Other chats are free to start their own streams in
+        // parallel; nothing here pauses work elsewhere.
+        let stream_key = self
+            .active_chat_id
+            .as_deref()
+            .map(|k| self.resolve_chat_key(k))
+            .filter(|k| self.streaming_keys.contains(k));
+        if let Some(sk) = stream_key {
+            // Attachments can't ride a steer into the live run; wait until it finishes.
+            if !outgoing_attachments.is_empty() {
+                self.toast("You can attach files once this reply finishes.");
+                cx.notify();
+                return;
+            }
+            let server_id = self
+                .chats
+                .get(&sk)
+                .and_then(|c| c.server_id.clone())
+                .or_else(|| (!sk.starts_with("tmp_")).then(|| sk.clone()));
+            let Some(sid) = server_id else {
+                self.toast("One second, still starting up.");
+                cx.notify();
+                return;
+            };
+            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+            self.slash_close_state();
+            self.stream_follow = true;
+            self.scroll.scroll_to_bottom();
+            let api = self.api.clone();
+            let tx = self.tx.clone();
+            let key_for_queue = sk.clone();
+            runtime().spawn(async move {
+                match api
+                    .post(&format!("/api/chats/{sid}/steer"), json!({ "message": text }))
+                    .await
+                {
+                    Ok(v) if v.get("queued").and_then(Value::as_bool) == Some(true) => {
+                        if let Ok(q) = api.get(&format!("/api/chats/{sid}/queue")).await {
+                            let items = q.get("items").cloned().unwrap_or_else(|| json!([]));
+                            let _ = tx
+                                .send(AppEvent::MoteQueueSynced { chat_key: key_for_queue, items })
+                                .await;
+                        }
+                    }
+                    Ok(_) => {
+                        let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::Toast(api_error_text(&e))).await;
+                        let _ = tx.send(AppEvent::ComposerRestore(text)).await;
+                    }
+                }
+            });
+            cx.notify();
+            return;
+        }
+        if self.screen != Screen::Main {
+            return;
+        }
+        // First message from the landing: let it collapse before revealing the chat.
+        let from_landing = self.view == View::Chat && self.shows_landing();
+        // Clear the composer and the attached files (they ride this request).
+        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        self.pending_attachments.clear();
+        self.slash_close_state();
+
+        // Determine / create the target chat.
+        let existing_ok = self
+            .active_chat_id
+            .as_ref()
+            .and_then(|id| self.chats.get(id))
+            .is_some_and(|c| c.loaded && !c.streaming && !c.id.starts_with("tmp_"));
+        let chat_key = if existing_ok {
+            self.active_chat_id.clone().unwrap()
+        } else {
+            // Reuse an empty loaded active chat even if it was created on the server.
+            if let Some(id) = self.active_chat_id.clone() {
+                if let Some(c) = self.chats.get_mut(&id) {
+                    if !c.streaming && c.error.is_none() && c.id.starts_with("tmp_") {
+                        id
+                    } else {
+                        let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+                        let title = title_from_message(&title_source);
+                        let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
+                        c.push_user_message_with_attachments(&text, &outgoing_attachments);
+                        c.push_assistant_placeholder();
+                        c.messages.first_mut().map(|m| m.created_at);
+                        self.chats.insert(new_key.clone(), c);
+                        self.active_chat_id = Some(new_key.clone());
+                        new_key
+                    }
+                } else {
+                    self.create_temp_chat(&text, &mut Vec::new())
+                }
+            } else {
+                let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+                let title = title_from_message(&title_source);
+                let mut c = UiChat::new_temp(new_key.clone(), title, self.model.clone());
+                c.push_user_message_with_attachments(&text, &outgoing_attachments);
+                c.push_assistant_placeholder();
+                self.chats.insert(new_key.clone(), c);
+                self.active_chat_id = Some(new_key.clone());
+                // A message sent from the Motes page stays in the chat-style
+                // Motes view; every other view switches to the chat.
+                if self.view != View::Motes {
+                    self.view = View::Chat;
+                }
+                new_key
+            }
+        };
+        // If we reused a chat, append the new user/assistant turn.
+        if let Some(chat) = self.chats.get_mut(&chat_key) {
+            let already_added = chat
+                .messages
+                .last()
+                .is_some_and(|m| m.role == crate::model::Role::Assistant && m.streaming && m.text.is_empty() && chat.streaming);
+            if !already_added {
+                chat.push_user_message_with_attachments(&text, &outgoing_attachments);
+                chat.push_assistant_placeholder();
+            }
+            chat.error = None;
+            chat.updated_at = chrono::Utc::now().timestamp_millis();
+        }
+
+        self.streaming_keys.insert(chat_key.clone());
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        // Repaint once the thinking-reveal grace period elapses, so a fresh
+        // reply doesn't flash a thinking indicator the instant it's sent.
+        self.thinking_reveal_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(crate::app::THINKING_REVEAL_MS))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.has_active_stream() {
+                    cx.notify();
+                }
+            });
+        }));
+        self.show_model_picker = false;
+        self.preset_menu_open = false;
+        self.hover_msg = None;
+        if let Some(c) = self.chats.get_mut(&chat_key) {
+            c.streaming = true;
+        }
+        self.todo_collapsed = None;
+        self.todo_collapsed_chat = Some(chat_key.clone());
+        if from_landing {
+            self.start_landing_exit(cx);
+        }
+        // Show temp chats in the sidebar immediately.
+        self.set_chat_summaries(self.chat_summaries.iter().map(summary_to_json).collect());
+
+        // Stream the real reply from the local engine (`POST /api/chat/stream`).
+        // New chats omit `chat_id`; the server creates the chat and sends a
+        // `chat` event with its id, which rekeys the temporary UI row.
+        let chat_server_id = self.chats.get(&chat_key).and_then(|c| c.server_id.clone());
+        let project_id = self
+            .chats
+            .get(&chat_key)
+            .map(|c| c.project_id.clone())
+            .unwrap_or_default();
+        let is_new_chat = chat_server_id.is_none();
+        let mut body = json!({
+            "run_id": uuid::Uuid::new_v4().to_string(),
+            "message": text,
+            "plan_mode": self.prefs.plan_mode,
+            "auto_approve_destructive": self.prefs.auto_approve_destructive,
+            // Enables the native create_artifact tool on supported model
+            // families (OpenCode / Claude); other models keep prompt blocks.
+            "artifact_mode": true,
+            "web_search_enabled": self.prefs.web_search,
+            "effort": self.prefs.effort.clone(),
+        });
+        if let Some(id) = chat_server_id {
+            body["chat_id"] = json!(id);
+        }
+        if is_new_chat {
+            body["new_chat_title"] = json!(title_from_message(&title_source));
+        }
+        // A party conversation carries its party id; the sidecar lets each
+        // active member (or only those @mentioned) answer in turn. Otherwise a
+        // chat started from (or bound to) a mote carries the mote's id so the
+        // sidecar adds its voice + standing focus and logs activity.
+        if let Some(party_id) = self
+            .pending_party_id
+            .take()
+            .or_else(|| self.party_session.clone())
+        {
+            body["mote_party_id"] = json!(party_id.clone());
+            if is_new_chat {
+                let party_name = self
+                    .motes
+                    .get("parties")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|p| p.get("id").and_then(Value::as_str) == Some(party_id.as_str()))
+                    })
+                    .and_then(|p| p.get("name").and_then(Value::as_str))
+                    .unwrap_or("Mote party")
+                    .to_string();
+                body["new_chat_title"] = json!(party_name);
+            }
+        } else if let Some(mote_id) = self.pending_mote_id.take().or_else(|| self.mote_session.clone()) {
+            body["mote_id"] = json!(mote_id);
+            if is_new_chat {
+                let mote_name = self
+                    .motes
+                    .get("motes")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|m| m.get("id").and_then(Value::as_str) == Some(mote_id.as_str()))
+                    })
+                    .and_then(|m| m.get("name").and_then(Value::as_str))
+                    .unwrap_or("Mote")
+                    .to_string();
+                body["new_chat_title"] = json!(format!("Chat with {mote_name}"));
+            }
+        }
+        if !project_id.is_empty() {
+            body["project_id"] = json!(project_id);
+        }
+        if !self.model.is_empty() {
+            body["model"] = json!(self.model.clone());
+        }
+        if !outgoing_attachments.is_empty() {
+            body["attachments"] = json!(outgoing_attachments.iter().map(UiAttachment::to_wire).collect::<Vec<_>>());
+        }
+
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let key = chat_key.clone();
+        let handle = runtime().spawn(async move {
+            let mut stream = match api.open_chat_stream(body).await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    let msg = format!("zWork couldn't start this reply: {}", api_error_text(&e));
+                    let _ = tx
+                        .send(AppEvent::Stream {
+                            key: key.clone(),
+                            event: json!({ "type": "error", "text": msg }),
+                        })
+                        .await;
+                    let _ = tx.send(AppEvent::StreamClosed { key, error: Some(msg) }).await;
+                    return;
+                }
+            };
+            let mut saw_terminal = false;
+            let mut saw_error = false;
+            while let Some(event) = stream.next_event().await {
+                let ty = s(&event, "type");
+                if ty == "done" || ty == "end" {
+                    saw_terminal = true;
+                }
+                if ty == "error" {
+                    saw_error = true;
+                }
+                if tx
+                    .send(AppEvent::Stream {
+                        key: key.clone(),
+                        event,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let closed_error = if !saw_terminal && !saw_error {
+                let msg = "zWork lost track of this reply. Try again.".to_string();
+                let _ = tx
+                    .send(AppEvent::Stream {
+                        key: key.clone(),
+                        event: json!({ "type": "error", "text": msg }),
+                    })
+                    .await;
+                Some(msg)
+            } else {
+                None
+            };
+            let _ = tx
+                .send(AppEvent::StreamClosed {
+                    key,
+                    error: closed_error,
+                })
+                .await;
+        });
+        self.stream_tasks
+            .insert(chat_key.clone(), handle.abort_handle());
+        cx.notify();
+    }
+
+    fn create_temp_chat(&mut self, text: &str, _unused: &mut Vec<()>) -> String {
+        let new_key = format!("tmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let mut c = UiChat::new_temp(new_key.clone(), title_from_message(text), self.model.clone());
+        c.push_user_message(text);
+        c.push_assistant_placeholder();
+        self.chats.insert(new_key.clone(), c);
+        self.active_chat_id = Some(new_key.clone());
+        self.view = View::Chat;
+        new_key
+    }
+
+    /// Forks the chat at (and including) an assistant reply and opens the copy.
+    /// Plays a split transition on the source thread, then a merge-in on the new chat.
+    pub fn fork_from_message(&mut self, chat_key: &str, idx: usize, message_id: &str, cx: &mut Context<Self>) {
+        let key = self.resolve_chat_key(chat_key);
+        let server_id = self
+            .chats
+            .get(&key)
+            .and_then(|c| c.server_id.clone())
+            .or_else(|| (!key.starts_with("tmp_")).then(|| key.clone()));
+        let Some(chat_id) = server_id else {
+            self.toast("Couldn't fork this chat yet.");
+            return;
+        };
+        if message_id.is_empty() || message_id.starts_with("local_") {
+            self.toast("Couldn't fork this reply yet. Try again in a moment.");
+            return;
+        }
+        // Start the split immediately; the result waits for the split to finish.
+        self.fork_seq = self.fork_seq.wrapping_add(1);
+        let seq = self.fork_seq;
+        self.fork_split = Some((key.clone(), idx));
+        self.fork_merge = None;
+        self.fork_pending = None;
+        self.fork_split_done = false;
+        self.fork_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(FORK_SPLIT_MS))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.fork_seq == seq && root.fork_split.is_some() {
+                    root.fork_split_done = true;
+                    root.maybe_commit_fork(seq, cx);
+                }
+            });
+        }));
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let mid = message_id.to_string();
+        runtime().spawn(async move {
+            let result = api.fork_chat(&chat_id, &mid).await.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::ChatForked { seq, result }).await;
+        });
+        cx.notify();
+    }
+
+    fn abort_fork(&mut self, msg: Option<String>, cx: &mut Context<Self>) {
+        self.fork_split = None;
+        self.fork_pending = None;
+        self.fork_split_done = false;
+        self.fork_task = None;
+        if let Some(m) = msg {
+            self.toast(m);
+        }
+        cx.notify();
+    }
+
+    /// Switches to the forked chat once both the split animation has elapsed and
+    /// the server has returned the copy.
+    fn maybe_commit_fork(&mut self, seq: u64, cx: &mut Context<Self>) {
+        if seq != self.fork_seq || !self.fork_split_done {
+            return;
+        }
+        let Some(chat_val) = self.fork_pending.clone() else { return };
+        let Some((source_key, _)) = self.fork_split.clone() else {
+            self.fork_pending = None;
+            return;
+        };
+        let active_key = self.active_chat_id.as_deref().map(|id| self.resolve_chat_key(id));
+        if active_key.as_deref() != Some(source_key.as_str()) {
+            // The person moved to another chat while the fork was in flight.
+            self.abort_fork(None, cx);
+            return;
+        }
+        let id = chat_val.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        if id.is_empty() {
+            self.abort_fork(Some("Couldn't fork this chat.".into()), cx);
+            return;
+        }
+        let ui = UiChat::from_json(&chat_val);
+        self.chats.insert(id.clone(), ui);
+        self.active_chat_id = Some(id.clone());
+        self.view = View::Chat;
+        self.hover_msg = None;
+        self.chat_export_open = false;
+        self.chat_versions_open = false;
+        self.landing_exiting = false;
+        self.fork_split = None;
+        self.fork_pending = None;
+        self.fork_split_done = false;
+        self.fork_merge = Some((id, seq));
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        self.spawn_refresh_chats();
+        // Clear the merge marker once its entrance animation has finished so
+        // revisiting the chat later does not replay it.
+        self.fork_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(FORK_MERGE_MS + 90))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.fork_seq == seq && root.fork_merge.as_ref().is_some_and(|(_, s)| *s == seq) {
+                    root.fork_merge = None;
+                    root.fork_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Flags a reply as bad, lights up the thumbs-down button, and logs telemetry.
+    pub fn flag_bad_response(&mut self, chat_key: &str, idx: usize, message_id: &str, cx: &mut Context<Self>) {
+        let key = self.resolve_chat_key(chat_key);
+        let Some(chat) = self.chats.get_mut(&key) else { return };
+        let Some(msg) = chat.messages.get_mut(idx) else { return };
+        if msg.feedback.as_deref() == Some("bad") {
+            return;
+        }
+        msg.feedback = Some("bad".into());
+        let chat_id = chat.server_id.clone().unwrap_or(key);
+        let model = self.model.clone();
+        let api = self.api.clone();
+        let mid = message_id.to_string();
+        runtime().spawn(async move {
+            let _ = api
+                .telemetry_event(
+                    "feedback_bad",
+                    json!({ "chat_id": chat_id, "message_id": mid, "model": model }),
+                )
+                .await;
+        });
+        cx.notify();
+    }
+
+    pub fn stop_stream(&mut self, cx: &mut Context<Self>) {
+        // Stop the chat in front of the user (fallback: any active stream).
+        let key = self
+            .active_chat_id
+            .as_deref()
+            .map(|k| self.resolve_chat_key(k))
+            .filter(|k| self.streaming_keys.contains(k))
+            .or_else(|| self.streaming_keys.iter().next().cloned());
+        let Some(key) = key else { return };
+        let server_id = self.chats.get(&key).and_then(|c| c.server_id.clone()).or_else(|| (!key.starts_with("tmp_")).then(|| key.clone()));
+        if let Some(handle) = self.stream_tasks.remove(&key) {
+            handle.abort();
+        }
+        self.streaming_keys.remove(&key);
+        if let Some(chat) = self.chats.get_mut(&key) {
+            chat.streaming = false;
+            chat.status = None;
+            chat.queued.clear();
+            if let Some(m) = chat.messages.last_mut() {
+                if m.role == crate::model::Role::Assistant {
+                    m.streaming = false;
+                    m.finish_timing();
+                }
+            }
+        }
+        if let Some(id) = server_id {
+            let api = self.api.clone();
+            runtime().spawn(async move {
+                let _ = api.stop_chat(&id).await;
+            });
+        }
+        // Stopping mid-reply settles the globe the same way a finished reply does.
+        self.start_globe_linger(&key, cx);
+        cx.notify();
+    }
+
+    pub fn answer_question(&mut self, answer: &str, cx: &mut Context<Self>) {
+        let Some(key) = self.active_chat_id.clone() else { return };
+        let Some(chat) = self.chats.get_mut(&key) else { return };
+        let Some(q) = chat.pending_question.take() else { return };
+        if let Some(m) = chat.messages.last_mut() {
+            m.streaming = false;
+        }
+        chat.push_user_message(answer);
+        chat.push_assistant_placeholder();
+        let qid = q.id.clone();
+        let chat_id = chat.server_id.clone().unwrap_or_else(|| key.clone());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let answer = answer.to_string();
+        runtime().spawn(async move {
+            if let Err(e) = api.answer_question(&chat_id, qid.as_deref(), &answer).await {
+                let _ = tx.send(AppEvent::Toast(format!("Couldn't send the answer: {}", api_error_text(&e)))).await;
+            }
+        });
+        self.stream_follow = true;
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    pub fn resolve_gate(&mut self, approve: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.active_chat_id.clone() else { return };
+        let Some(chat) = self.chats.get_mut(&key) else { return };
+        let Some(gate) = chat.pending_gate.take() else { return };
+        for m in chat.messages.iter_mut() {
+            for t in m.tools.iter_mut() {
+                if t.pending_gate.as_deref() == Some(gate.gate_id.as_str()) {
+                    t.pending_gate = None;
+                }
+            }
+        }
+        let chat_id = chat.server_id.clone().unwrap_or_else(|| key.clone());
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            if let Err(e) = api.resolve_gate(&chat_id, &gate.gate_id, approve).await {
+                let _ = tx.send(AppEvent::Toast(format!("Couldn't send the decision: {}", api_error_text(&e)))).await;
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn delete_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        let key = self.resolve_chat_key(id);
+        if let Some(handle) = self.stream_tasks.remove(&key) {
+            handle.abort();
+        }
+        self.streaming_keys.remove(&key);
+        self.finished_notices.remove(&key);
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let id_owned = id.to_string();
+        runtime().spawn(async move {
+            let _ = api.delete_chat(&id_owned).await;
+            let _ = tx.send(AppEvent::ChatDeleted { id: id_owned }).await;
+        });
+        cx.notify();
+    }
+
+    pub fn rename_chat(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let id_owned = id.to_string();
+        let title_owned = title.to_string();
+        runtime().spawn(async move {
+            if api.rename_chat(&id_owned, &title_owned).await.is_ok() {
+                let _ = tx.send(AppEvent::Toast("Renamed".into())).await;
+            }
+        });
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.title = title.to_string();
+        }
+        if let Some(s) = self.chat_summaries.iter_mut().find(|c| c.id == id) {
+            s.title = title.to_string();
+        }
+        cx.notify();
+    }
+
+    // --- profile picture ---
+
+    /// Custom profile picture path, if one is set and still exists on disk.
+    pub fn avatar_file(&self) -> Option<std::path::PathBuf> {
+        let raw = self.prefs.avatar_path.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let path = std::path::PathBuf::from(raw);
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    fn cleanup_avatar_file(raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let path = std::path::PathBuf::from(trimmed);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Only delete files we created in app data, never the user's original.
+        if name.starts_with("avatar-") {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    /// Opens a native image picker, then shows the full-screen crop editor.
+    pub fn choose_avatar(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        // Use GPUI's platform picker (owned modal on its own thread) so a
+        // blocking Win32 dialog loop never re-enters GPUI on the UI thread.
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a profile picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(mut paths))) => paths.pop(),
+                _ => None,
+            };
+            if let Some(path) = picked {
+                let _ = this.update(cx, |root, cx| {
+                    root.pending_avatar_pick = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Decodes the picked image and opens the full-screen crop editor.
+    pub fn begin_avatar_crop(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let decoded = match image::open(&path) {
+            Ok(img) => img,
+            Err(_) => {
+                self.toast("That file doesn't look like a supported image.");
+                cx.notify();
+                return;
+            }
+        };
+        // Keep the working copy a sensible size for smooth previewing/cropping.
+        let img = if decoded.width() > 2048 || decoded.height() > 2048 {
+            decoded.thumbnail(2048, 2048)
+        } else {
+            decoded
+        };
+        let preview = if img.width() > 720 || img.height() > 720 {
+            img.thumbnail(720, 720)
+        } else {
+            img.clone()
+        };
+        let mut crop = AvatarCropState {
+            src: path,
+            image: img,
+            preview,
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            drag_last: None,
+            preview_path: None,
+            preview_seq: 0,
+            last_preview: None,
+        };
+        Self::refresh_avatar_crop_preview(&mut crop, true);
+        self.avatar_crop = Some(crop);
+        if (self.avatar_zoom_slider.read(cx).value().end() - 1.0).abs() > 0.001 {
+            self.avatar_zoom_slider
+                .update(cx, |state, cx| state.set_value(1.0, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Removes the temporary circular preview PNG owned by the crop state.
+    fn cleanup_avatar_crop_preview(crop: &mut AvatarCropState) {
+        if let Some(path) = crop.preview_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Renders the current crop window into a circular-alpha PNG for the
+    /// preview. `force` bypasses the drag throttle.
+    fn refresh_avatar_crop_preview(crop: &mut AvatarCropState, force: bool) {
+        if !force
+            && crop
+                .last_preview
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(16))
+        {
+            return;
+        }
+        let stage = AVATAR_STAGE;
+        let iw = crop.preview.width();
+        let ih = crop.preview.height();
+        let (_, _, left, top) = avatar_crop_layout(iw, ih, crop.zoom, crop.pan, stage);
+        let base = stage / iw.min(ih) as f32;
+        let scale = (base * crop.zoom.clamp(1.0, 3.0)).max(0.0001);
+        let side_src = stage / scale;
+        let cx_src = (stage * 0.5 - left) / scale;
+        let cy_src = (stage * 0.5 - top) / scale;
+        let side_px = (side_src.round() as u32).clamp(1, iw.min(ih));
+        let x0 = ((cx_src - side_src * 0.5).round().max(0.0) as u32).min(iw - side_px);
+        let y0 = ((cy_src - side_src * 0.5).round().max(0.0) as u32).min(ih - side_px);
+        let out = 256u32;
+        let mut rgba = crop
+            .preview
+            .crop_imm(x0, y0, side_px, side_px)
+            .resize_exact(out, out, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        let r = out as f32 * 0.5;
+        for y in 0..out {
+            for x in 0..out {
+                let dx = x as f32 + 0.5 - r;
+                let dy = y as f32 + 0.5 - r;
+                let dist = (dx * dx + dy * dy).sqrt();
+                // One-pixel antialiased circular edge.
+                let a = (r - dist + 0.5).clamp(0.0, 1.0);
+                let px = rgba.get_pixel_mut(x, y);
+                px[3] = ((px[3] as f32) * a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let seq = crop.preview_seq.wrapping_add(1);
+        let path = std::env::temp_dir().join(format!(
+            "zwork-avatar-crop-{}-{}.png",
+            std::process::id(),
+            seq
+        ));
+        if rgba.save(&path).is_ok() {
+            if let Some(old) = crop.preview_path.replace(path) {
+                let _ = std::fs::remove_file(old);
+            }
+            crop.preview_seq = seq;
+            crop.last_preview = Some(Instant::now());
+        }
+    }
+
+    /// Dismisses the crop editor without changing the profile picture.
+    pub fn cancel_avatar_crop(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut crop) = self.avatar_crop.take() {
+            Self::cleanup_avatar_crop_preview(&mut crop);
+            cx.notify();
+        }
+    }
+
+    /// Applies a zoom level from the slider / wheel, keeping the pan in bounds.
+    pub(crate) fn set_avatar_crop_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let stage = AVATAR_STAGE;
+        let Some(crop) = self.avatar_crop.as_mut() else { return };
+        crop.zoom = zoom.clamp(1.0, 3.0);
+        let (dw, dh, _, _) = avatar_crop_layout(crop.image.width(), crop.image.height(), crop.zoom, (0.0, 0.0), stage);
+        let max_dx = ((dw - stage) * 0.5).max(0.0);
+        let max_dy = ((dh - stage) * 0.5).max(0.0);
+        crop.pan.0 = crop.pan.0.clamp(-max_dx, max_dx);
+        crop.pan.1 = crop.pan.1.clamp(-max_dy, max_dy);
+        Self::refresh_avatar_crop_preview(crop, true);
+        cx.notify();
+    }
+
+    fn on_avatar_zoom_event(
+        &mut self,
+        _entity: Entity<SliderState>,
+        event: &SliderEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let value = match event {
+            SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
+        };
+        self.set_avatar_crop_zoom(value, cx);
+    }
+
+    /// Drag-to-pan in the crop editor.
+    pub(crate) fn avatar_crop_drag_start(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let _ = cx;
+        if let Some(crop) = self.avatar_crop.as_mut() {
+            crop.drag_last = Some((x, y));
+        }
+    }
+
+    pub(crate) fn avatar_crop_drag_move(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let stage = AVATAR_STAGE;
+        let Some(crop) = self.avatar_crop.as_mut() else { return };
+        let Some((lx, ly)) = crop.drag_last else { return };
+        crop.pan.0 += x - lx;
+        crop.pan.1 += y - ly;
+        crop.drag_last = Some((x, y));
+        let (dw, dh, _, _) = avatar_crop_layout(crop.image.width(), crop.image.height(), crop.zoom, crop.pan, stage);
+        let max_dx = ((dw - stage) * 0.5).max(0.0);
+        let max_dy = ((dh - stage) * 0.5).max(0.0);
+        crop.pan.0 = crop.pan.0.clamp(-max_dx, max_dx);
+        crop.pan.1 = crop.pan.1.clamp(-max_dy, max_dy);
+        Self::refresh_avatar_crop_preview(crop, false);
+        cx.notify();
+    }
+
+    pub(crate) fn avatar_crop_drag_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(crop) = self.avatar_crop.as_mut() {
+            crop.drag_last = None;
+            Self::refresh_avatar_crop_preview(crop, true);
+        }
+        cx.notify();
+    }
+
+    /// Crops the chosen region to a square 256px PNG and uses it as the avatar.
+    pub fn save_avatar_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(mut crop) = self.avatar_crop.take() else { return };
+        Self::cleanup_avatar_crop_preview(&mut crop);
+        let iw = crop.image.width();
+        let ih = crop.image.height();
+        let stage = AVATAR_STAGE;
+        let (_, _, left, top) = avatar_crop_layout(iw, ih, crop.zoom, crop.pan, stage);
+        let base = stage / iw.min(ih) as f32;
+        let scale = (base * crop.zoom.clamp(1.0, 3.0)).max(0.0001);
+        let side_src = stage / scale;
+        let cx_src = (stage * 0.5 - left) / scale;
+        let cy_src = (stage * 0.5 - top) / scale;
+        let side_px = (side_src.round() as u32).clamp(1, iw.min(ih));
+        let x0 = ((cx_src - side_src * 0.5).round().max(0.0) as u32).min(iw - side_px);
+        let y0 = ((cy_src - side_src * 0.5).round().max(0.0) as u32).min(ih - side_px);
+        let out = 256u32;
+        let cropped = crop
+            .image
+            .crop_imm(x0, y0, side_px, side_px)
+            .resize_exact(out, out, image::imageops::FilterType::Lanczos3);
+        let dir = self
+            .prefs_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.avatar_crop = Some(crop);
+            self.toast("Couldn't open the profile picture folder.");
+            cx.notify();
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dest = dir.join(format!("avatar-{stamp}.png"));
+        if cropped.save(&dest).is_err() {
+            self.avatar_crop = Some(crop);
+            self.toast("Couldn't save that picture — try another file.");
+            cx.notify();
+            return;
+        }
+        let old = std::mem::replace(&mut self.prefs.avatar_path, dest.to_string_lossy().to_string());
+        self.prefs.save(&self.prefs_path);
+        Self::cleanup_avatar_file(&old);
+        self.toast("Profile picture updated");
+        cx.notify();
+    }
+
+    /// Clears the custom profile picture and falls back to the initials badge.
+    pub fn remove_avatar(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.avatar_path.trim().is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut self.prefs.avatar_path);
+        self.prefs.save(&self.prefs_path);
+        Self::cleanup_avatar_file(&old);
+        self.toast("Profile picture removed");
+        cx.notify();
+    }
+
+    // --- auth ---
+
+    pub fn login_submit(&mut self, cx: &mut Context<Self>) {
+        if self.auth_busy {
+            return;
+        }
+        let email = self.login_email.read(cx).value().trim().to_string();
+        let password = self.login_password.read(cx).value().to_string();
+        let name = self.login_name.read(cx).value().trim().to_string();
+        if email.is_empty() || password.is_empty() {
+            self.auth_error = Some("Enter your email and password.".into());
+            cx.notify();
+            return;
+        }
+        if self.login_mode == LoginMode::SignUp && name.is_empty() {
+            self.auth_error = Some("Enter your name.".into());
+            cx.notify();
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_error = None;
+        let cloud = self.cloud.clone();
+        let tx = self.tx.clone();
+        let mode = self.login_mode;
+        runtime().spawn(async move {
+            let res = if mode == LoginMode::SignIn {
+                cloud.email_sign_in(&email, &password).await
+            } else {
+                cloud.email_sign_up(&name, &email, &password).await
+            };
+            match res {
+                Ok(v) => {
+                    // Sign-up may require email verification instead of returning a token.
+                    let token = s(&v, "token");
+                    if token.is_empty() {
+                        let msg = s(&v, "message");
+                        let _ = tx.send(AppEvent::AuthError(if msg.is_empty() { "Check your inbox to verify your email, then sign in.".into() } else { msg })).await;
+                    } else {
+                        let user = v.get("user").cloned().unwrap_or_else(|| json!({}));
+                        let _ = tx.send(AppEvent::AuthSuccess { token, user }).await;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::AuthError(cloud_error_text(&e))).await;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn login_google(&mut self, cx: &mut Context<Self>) {
+        if self.auth_busy {
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_error = None;
+        let cloud = self.cloud.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            match google_desktop_auth(&cloud).await {
+                Ok(v) => {
+                    let token = s(&v, "token");
+                    let user = v.get("user").cloned().unwrap_or_else(|| json!({}));
+                    if token.is_empty() {
+                        let _ = tx.send(AppEvent::AuthError("Sign-in did not return a session. Try again.".into())).await;
+                    } else {
+                        let _ = tx.send(AppEvent::AuthSuccess { token, user }).await;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::AuthError(e)).await;
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn continue_local(&mut self, cx: &mut Context<Self>) {
+        self.prefs.local_mode = true;
+        self.prefs.save(&self.prefs_path);
+        self.local_mode = true;
+        self.user = None;
+        self.auth_error = None;
+        self.spawn_bootstrap();
+        cx.notify();
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let token = self.prefs.cloud_token.clone();
+        let cloud = self.cloud.clone();
+        let tx = self.tx.clone();
+        if !token.is_empty() {
+            runtime().spawn(async move {
+                let _ = cloud.logout(&token).await;
+                let _ = tx.send(AppEvent::SignedOut).await;
+            });
+        } else {
+            let _ = tx.try_send(AppEvent::SignedOut);
+        }
+        cx.notify();
+    }
+
+    pub fn complete_onboarding(&mut self, skip: bool, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let job = self.onboard_job.clone();
+        runtime().spawn(async move {
+            let res = if skip {
+                api.onboard_skip().await
+            } else {
+                let answers = match job {
+                    Some(j) => json!([{ "key": "job", "question": "What do you do?", "answer": j }]),
+                    None => json!([]),
+                };
+                api.onboard_complete(json!({ "answers": answers, "credential": null, "telemetry_enabled": true })).await
+            };
+            let _ = tx.send(match res {
+                Ok(_) => AppEvent::Onboarded,
+                Err(e) => AppEvent::Toast(format!("Onboarding: {}", api_error_text(&e))),
+            }).await;
+        });
+    }
+
+    // --- settings ---
+
+    pub fn save_provider_key(&mut self, credential: &str, key_entity: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let value = key_entity.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            self.toast("Paste an API key first.");
+            return;
+        }
+        let mut keys = serde_json::Map::new();
+        keys.insert(credential.to_string(), json!(value));
+        self.save_settings_and_models(json!({ "api_keys": keys }), None, cx);
+        key_entity.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub fn save_settings_only(&mut self, patch: Value, note: &str, cx: &mut Context<Self>) {
+        self.save_settings_and_models(patch, Some(note.to_string()), cx);
+    }
+
+    fn save_settings_and_models(&mut self, patch: Value, note: Option<String>, cx: &mut Context<Self>) {
+        self.settings_busy = true;
+        self.settings_error = None;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let put = api.put_settings(patch).await;
+            let (settings, providers) = tokio::join!(api.settings(), api.providers());
+            let settings = match put {
+                Ok(_) => settings.map_err(|e| api_error_text(&e)),
+                Err(e) => Err(api_error_text(&e)),
+            };
+            let providers = providers.map_err(|e| api_error_text(&e));
+            let _ = tx.send(AppEvent::SettingsUpdated { settings, providers, note }).await;
+        });
+        cx.notify();
+    }
+
+    pub fn add_custom_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.cm_name.read(cx).value().trim().to_string();
+        let model_id = self.cm_model_id.read(cx).value().trim().to_string();
+        let credential = self.cm_credential.read(cx).value().trim().to_string();
+        let base_url = self.cm_base_url.read(cx).value().trim().to_string();
+        let api_key = self.cm_api_key.read(cx).value().trim().to_string();
+        if model_id.is_empty() {
+            self.toast("Enter the provider's model ID (e.g. gpt-5-mini).");
+            return;
+        }
+        let credential = if credential.is_empty() { "openai".to_string() } else { credential };
+        let shape = if credential == "anthropic" { "anthropic" } else { "openai" };
+        // Save API key + base URL first if given, then the model.
+        let mut patch = json!({});
+        if !api_key.is_empty() {
+            patch["api_keys"] = json!({ credential.clone(): api_key });
+        }
+        if !base_url.is_empty() {
+            let mut cfg = serde_json::Map::new();
+            cfg.insert("base_url".into(), json!(base_url));
+            let mut pc = serde_json::Map::new();
+            pc.insert(credential.clone(), Value::Object(cfg));
+            patch["provider_config"] = Value::Object(pc);
+        }
+        let body = json!({
+            "name": if name.is_empty() { model_id.clone() } else { name },
+            "shape": shape,
+            "credential": credential,
+            "model_id": model_id,
+            "base_url_override": base_url,
+        });
+        self.settings_busy = true;
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        runtime().spawn(async move {
+            let mut err: Option<String> = None;
+            if patch.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+                if let Err(e) = api.put_settings(patch).await {
+                    err = Some(api_error_text(&e));
+                }
+            }
+            if err.is_none() {
+                if let Err(e) = api.upsert_custom_model(body).await {
+                    err = Some(api_error_text(&e));
+                }
+            }
+            let (settings, providers) = tokio::join!(api.settings(), api.providers());
+            let (settings, providers) = match err {
+                None => (settings.map_err(|e| api_error_text(&e)), providers.map_err(|e| api_error_text(&e))),
+                Some(e) => (Err(e), Err(String::new())),
+            };
+            let note = if settings.is_ok() { Some("Model added".to_string()) } else { None };
+            let _ = tx.send(AppEvent::SettingsUpdated { settings, providers, note }).await;
+        });
+        for ent in [&self.cm_name, &self.cm_model_id, &self.cm_base_url, &self.cm_api_key] {
+            ent.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn delete_custom_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let id = id.to_string();
+        runtime().spawn(async move {
+            let _ = api.delete_custom_model(&id).await;
+            let (settings, providers) = tokio::join!(api.settings(), api.providers());
+            let _ = tx
+                .send(AppEvent::SettingsUpdated {
+                    settings: settings.map_err(|e| api_error_text(&e)),
+                    providers: providers.map_err(|e| api_error_text(&e)),
+                    note: Some("Model removed".into()),
+                })
+                .await;
+        });
+        cx.notify();
+    }
+
+    pub fn open_model_connect(&mut self, cx: &mut Context<Self>) {
+        self.show_model_picker = false;
+        self.preset_menu_open = false;
+        self.mic_menu_open = false;
+        self.effort_menu_open = false;
+        self.model_connect_open = true;
+        cx.notify();
+    }
+
+    pub fn close_model_connect(&mut self, cx: &mut Context<Self>) {
+        self.model_connect_open = false;
+        cx.notify();
+    }
+
+    pub fn set_default_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.model = id.to_string();
+        self.prefs.model = id.to_string();
+        self.prefs.save(&self.prefs_path);
+        self.show_model_picker = false;
+        self.save_settings_only(json!({ "default_model": id }), "Default model updated", cx);
+    }
+}
+
+fn title_from_message(text: &str) -> String {
+    let single = text.lines().next().unwrap_or(text).trim();
+    let mut t: String = single.chars().take(48).collect();
+    if single.chars().count() > 48 {
+        t.push('…');
+    }
+    if t.is_empty() { "New chat".into() } else { t }
+}
+
+fn summary_to_json(c: &ChatSummaryUi) -> Value {
+    json!({
+        "id": c.id, "title": c.title, "updated_at": c.updated_at, "created_at": c.created_at,
+        "message_count": c.message_count, "model": c.model, "project_id": c.project_id,
+        "kind": c.kind, "preview": c.preview,
+    })
+}
+
+/// Sends a finished clip to the local whisper model. If the speech model is
+/// still downloading on the backend (HTTP 409), reports progress under the
+/// composer and retries until it is ready or the download fails.
+async fn transcribe_dictation_when_ready(
+    api: &Api,
+    tx: &async_channel::Sender<AppEvent>,
+    seq: u64,
+    pcm: &[u8],
+) -> Result<String, String> {
+    loop {
+        match api.transcribe_dictation(pcm, "en-US").await {
+            Ok(v) => {
+                if v.get("ok").and_then(Value::as_bool) == Some(true) {
+                    return Ok(v
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string());
+                }
+                let err = v.get("error").and_then(Value::as_str).unwrap_or("").trim();
+                return Err(if err.is_empty() {
+                    "zWork couldn't turn that into text. Try again.".into()
+                } else {
+                    err.to_string()
+                });
+            }
+            Err(ApiError::Status { status: 409, .. }) => {
+                let mut note =
+                    "Getting dictation ready to work offline: downloading the speech model, 190 MB, once.".to_string();
+                if let Ok(st) = api.dictation_status().await {
+                    if let Some(dl) = st.get("download") {
+                        if dl.get("error").and_then(Value::as_str).is_some_and(|e| !e.is_empty()) {
+                            return Err(
+                                "The speech model didn't download. Check your connection, then try the mic again."
+                                    .into(),
+                            );
+                        }
+                        let done = dl.get("done").and_then(Value::as_u64).unwrap_or(0);
+                        let total = dl.get("total").and_then(Value::as_u64).unwrap_or(0);
+                        if total > 0 {
+                            note = format!(
+                                "Getting dictation ready to work offline: downloading the speech model, 190 MB, once. {}% done.",
+                                (done.saturating_mul(100) / total).min(100)
+                            );
+                        }
+                    }
+                }
+                let _ = tx.send(AppEvent::DictationNote { seq, note: Some(note) }).await;
+                tokio::time::sleep(Duration::from_millis(900)).await;
+            }
+            Err(e) => {
+                let msg = api_error_text(&e);
+                if msg.contains("still downloading") {
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    continue;
+                }
+                eprintln!("dictation transcribe failed: {msg}");
+                return Err("zWork couldn't turn that into text. Try again.".into());
+            }
+        }
+    }
+}
+
+pub fn api_error_text(e: &ApiError) -> String {
+    match e {
+        ApiError::Network(_) => "Can't reach the local zWork engine. Is it still starting?".into(),
+        ApiError::Status { status, body } => {
+            let msg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("error").or_else(|| v.get("message")).and_then(Value::as_str).map(str::to_string));
+            match msg {
+                Some(m) => m,
+                None => format!("Request failed (HTTP {status})."),
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn system_prefers_dark() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        // AppsUseLightTheme = 0 means dark.
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(idx) = text.find("REG_DWORD") {
+                let rest = text[idx + "REG_DWORD".len()..].trim();
+                return rest.starts_with("0x0");
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+
