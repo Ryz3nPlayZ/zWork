@@ -403,7 +403,7 @@ impl Root {
             page::list_group(rows, &p, window, cx)
         };
 
-        let mut content = div().flex().flex_col().w_full().gap(px(32.));
+        let mut content = div().flex().flex_col().flex_1().w_full().gap(px(32.));
         if !items.is_empty() {
             let tabs = [(0u8, "Inbox", Some(open.len())), (1u8, "Done", Some(done.len()))];
             content = content.child(div().flex().child(segmented("inbox_tab", &tabs, &tab, &p, cx, |_this, v, _w, cx| {
@@ -417,15 +417,25 @@ impl Root {
             } else if !self.inbox_loaded {
                 page::loading_row("inbox_loading", "Loading your inbox…", &p)
             } else {
-                let go = button("inbox_empty_schedule", "Schedule a task", Kind::Secondary).on(&p, window, cx, |this, window, cx| {
-                    this.open_view(View::Scheduled, window, cx);
-                    this.open_schedule_form(None, window, cx);
-                });
-                page::empty_state(&p, "Nothing here yet", "When a scheduled task finishes, its result arrives here.", Some(go))
+                let go = button("inbox_empty_schedule", "Schedule a task", Kind::Secondary).icon(IconName::CalendarClock).on(&p, window, cx, |this, window, cx| this.open_view(View::Scheduled, window, cx));
+                let logo = if p.is_dark { "brand/zwork-paper.svg" } else { "brand/zwork-ink.svg" };
+                let tile = div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(40.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper)
+                    .child(svg().path(logo).size(px(22.)).text_color(p.ink_muted).opacity(0.6))
+                    .into_any_element();
+                let body = "When a scheduled task finishes, or zWork needs a decision from you, it writes to you here.";
+                self.fill_page(self.empty_state_with(tile, "Nothing new", body, Some(go)))
             });
         } else if tab == 1 {
             content = content.child(if done.is_empty() {
-                page::empty_state(&p, "Nothing done yet", "Messages you have dealt with move here.", None)
+                self.page_empty(IconName::Check, "Nothing done yet", "A message moves here once you approve it, turn it down, open its conversation or mark it done.", None)
             } else {
                 list(done.clone(), window, cx)
             });
@@ -439,7 +449,7 @@ impl Root {
             let (asks, rest): (Vec<&Value>, Vec<&Value>) = shown.iter().partition(|i| request(i));
             let (today, earlier): (Vec<&Value>, Vec<&Value>) = rest.into_iter().partition(|i| is_today_ms(i.get("created_at").and_then(Value::as_i64).unwrap_or(0)));
             if shown.is_empty() {
-                content = content.child(page::empty_state(&p, "All caught up", "What you have dealt with stays under Done.", None));
+                content = content.child(self.page_empty(IconName::CheckCheck, "All caught up", "Everything zWork sent you is handled. It stays under Done if you need it again.", None));
             }
             let count = |rows: &[&Value]| Some(rows.iter().filter(|i| gone(i).is_none()).count());
             if !asks.is_empty() {
@@ -459,7 +469,18 @@ impl Root {
             }
         }
 
-        let mut shell = page::page_shell("inbox_scroll", "Inbox", "Results from scheduled tasks, and steps that need your OK.");
+        let asking = open.iter().filter(|i| asks_ok(i)).count();
+        let unread = open.iter().filter(|i| !is_read(i)).count();
+        let subtitle = if tab == 1 {
+            "What you've handled. Move a message back if it needs another look.".to_string()
+        } else if asking > 0 {
+            if asking == 1 { "One step is waiting for your OK.".to_string() } else { format!("{asking} steps are waiting for your OK.") }
+        } else if unread > 0 {
+            format!("{unread} new {} from zWork.", if unread == 1 { "message" } else { "messages" })
+        } else {
+            "What zWork has to tell you: results from scheduled tasks and steps that need your OK.".to_string()
+        };
+        let mut shell = page::page_shell("inbox_scroll", "Inbox", subtitle);
         if tab == 0 && open.iter().any(|i| !is_read(i)) {
             shell = shell.action(button("inbox_all_read", "Mark all read", Kind::Secondary).on(&p, window, cx, |this, _w, _cx| {
                 this.inbox_action("/api/inbox/all-read".into(), json!({}));

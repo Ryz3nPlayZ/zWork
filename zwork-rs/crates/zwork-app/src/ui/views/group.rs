@@ -140,6 +140,11 @@ impl Root {
         all
     }
 
+    /// Who is answering in this chat right now.
+    pub(crate) fn group_replying(&self, chat_key: &str) -> Vec<String> {
+        with(|s| s.live.get(chat_key).map(|l| l.replying.clone())).unwrap_or_default()
+    }
+
     /// Members who are writing and have no words on screen yet: their name and a bubble of dots.
     pub(crate) fn render_typing(&self, chat_key: &str, chat: &UiChat) -> Vec<AnyElement> {
         let Some(live) = with(|s| s.live.get(chat_key).cloned()) else { return Vec::new() };
@@ -286,11 +291,6 @@ impl Root {
         })
         .detach();
         cx.notify();
-    }
-
-    /// How many people are in this chat, you included. None in a chat that isn't shared.
-    pub(super) fn group_people_count(&self, chat: &UiChat) -> usize {
-        with(|s| chat.server_id.as_ref().and_then(|id| s.rooms.get(id)).map_or(0, |r| room_people(r).len()))
     }
 
     /// The Members menu's first part: who's here, and an invite link to copy.

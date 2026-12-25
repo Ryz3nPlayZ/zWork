@@ -305,18 +305,21 @@ impl Root {
         let meeting = n.get("meeting").filter(|m| !m.is_null());
         let text = pick_str(n, &["excerpt", "preview"]).unwrap_or_default();
         let preview = Some(first_line(&text)).filter(|t| !t.is_empty()).or_else(|| meeting.map(meeting_label)).unwrap_or_default();
-        let menu = self.note_menu(&id, &title, window, cx);
-        let open = id.clone();
+        let (open, note, name) = (id.clone(), id.clone(), title.clone());
+        // As in React: a trash button on hover, which asks first.
+        let delete = page::row_icon(format!("note_del_{id}"), IconName::Trash, "Delete note", format!("note_{id}"), &p, window, cx, move |this, _, cx| this.ask_delete_note(note.clone(), &name, cx));
         let mut row = page::list_row(format!("note_{id}"), title)
-            .second(if preview.is_empty() { "Nothing written yet".to_string() } else { preview })
+            .leading(icon_tile(&p, if meeting.is_some() { IconName::CalendarDays } else { IconName::NotebookPen }, Tone::Neutral, false))
+            .second(if preview.is_empty() { "Empty".to_string() } else { preview })
+            .hover_action(delete)
             .open(move |this, _, _| this.load_note(&open));
         if meeting.is_some() {
             row = row.trailing(badge(&p, "Meeting", Tone::Neutral));
         }
         if updated > 0 {
-            row = row.trailing(page::row_note(&p, rel_time(updated)));
+            row = row.trailing(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(page::time_ago_short(updated)));
         }
-        row.trailing(menu)
+        row
     }
 
     pub(crate) fn render_notes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -347,7 +350,7 @@ impl Root {
             page::loading_row("notes_loading", "Loading your notes…", &p)
         } else if self.notes.is_empty() {
             let new = page::button("notes_empty_new", "New note", page::Kind::Secondary).icon(IconName::Plus).on(&p, window, cx, |this, w, cx| this.new_note(w, cx));
-            page::empty_state(&p, "No notes yet", "Write something down, or let a meeting write it for you.", Some(new))
+            self.page_empty(IconName::NotebookPen, "No notes yet", "Take notes from a meeting on Home, or start one here. zWork reads them when a person or a topic comes up again.", Some(new))
         } else if found.is_empty() {
             page::no_match("notes_clear", &query, &input, &p, window, cx)
         } else {
@@ -355,9 +358,10 @@ impl Root {
             page::list_group(rows, &p, window, cx)
         };
 
-        let search = page::wants_search(self.notes.len(), &query).then(|| page::search_field("notes_search", &input, "Search notes", &p, window, cx));
+        // React always shows it, above the list.
+        let search = self.notes_loaded.then(|| page::search_field("notes_search", &input, "Search notes", &p, window, cx));
         let new = page::button("note_new", "New note", page::Kind::Primary).icon(IconName::Plus).on(&p, window, cx, |this, w, cx| this.new_note(w, cx));
-        page::page_shell("notes_scroll", "Notes", "Yours and the ones from meetings. zWork reads them when a person or topic comes up again.")
+        page::page_shell("notes_scroll", "Notes", "Meeting notes and anything else you want zWork to remember. They stay on this computer.")
             .search(search)
             .action(new)
             .body(self, content, window, cx)

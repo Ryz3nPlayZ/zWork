@@ -207,6 +207,30 @@ pub(crate) fn icon_button(
     done(icon_box(id.into(), icon, label.into(), p, window, cx, f))
 }
 
+/// A row's own small button (React's `RowIconButton` in `actions`): hidden until the pointer is on
+/// the row named by `row` (its `.group`) or the button has keyboard focus, so Tab never lands on
+/// something nobody can see, and typing elsewhere doesn't show every row's buttons.
+pub(crate) fn row_icon(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    row: impl Into<SharedString>,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    let ring = focus_ring(p);
+    done(
+        icon_box(id.into(), icon, label.into(), p, window, cx, f)
+            .size(px(28.))
+            .rounded(px(7.))
+            .opacity(0.)
+            .group_hover(row.into(), |s| s.opacity(1.))
+            .focus_visible(move |s| s.shadow(ring).opacity(1.)),
+    )
+}
+
 /// An icon button with a border, for a toolbar beside text buttons (the week's arrows, Home's refresh).
 pub(crate) fn outline_icon_button(
     id: impl Into<SharedString>,
@@ -295,10 +319,10 @@ impl Page {
 
     pub(crate) fn body(self, root: &Root, content: impl IntoElement, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
         let p = root.palette;
-        let narrow = root.is_narrow(window);
-        let (beside, below) = if narrow { (None, self.search) } else { (self.search, None) };
         let title = self.title.clone();
-        let head = div()
+        // React's PageShell: the title and subtitle on the left, the actions on the right lined
+        // up with the subtitle's foot, and the toolbar (search) on its own row under them.
+        let name = div()
             .flex()
             .items_center()
             .gap(px(8.))
@@ -328,33 +352,45 @@ impl Page {
                     .role(Role::Heading)
                     .aria_label(title.clone())
                     .child(title),
+            );
+        // Sized to its words, like CSS flex-wrap: a subtitle too long to share the row with the
+        // actions pushes them onto a row of their own under it (Crew, Meetings in React).
+        let words = div().flex().flex_col().min_w(px(0.)).max_w_full().child(name).when(!self.subtitle.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt(px(2.))
+                    .w_full()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(p.ink_muted)
+                    .child(self.subtitle.clone()),
             )
-            .children(beside)
-            .children(self.actions);
+        });
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .justify_between()
+            .gap(px(12.))
+            .w_full()
+            .child(words)
+            .when(!self.actions.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap(px(6.)).children(self.actions)));
         let col = div()
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(self.width + 2. * SIDE_PAD))
+            // At least the window's height, so a page-level empty state can fill what's left
+            // (React's `min-h-full` column with `flex-1` content).
+            .min_h_full()
             .px(px(SIDE_PAD))
             .pt(px(30.))
             .pb(px(64.))
             .child(head)
-            .when(!self.subtitle.is_empty(), |d| {
-                d.child(
-                    div()
-                        .mt(px(2.))
-                        .w_full()
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .text_color(p.ink_muted)
-                        .child(self.subtitle.clone()),
-                )
-            })
-            .children(below.map(|s| div().mt(px(12.)).child(s)))
-            .child(div().w_full().mt(px(20.)).child(content));
+            .when_some(self.search, |d, s| d.child(div().mt(px(20.)).mb(px(-4.)).child(s)))
+            .child(div().flex().flex_col().flex_1().w_full().mt(px(20.)).child(content));
         let scroll = window.use_keyed_state(self.id, cx, |_, _| ScrollHandle::new()).read(cx).clone();
         // Tab brings the title row back to the very edge, which would cut its focus ring.
         if (-4. ..0.).contains(&scroll.offset().y.as_f32()) {
@@ -365,7 +401,7 @@ impl Page {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .child(div().w_full().flex().justify_center().child(motion::fade_in(col, SharedString::from(format!("{}_in", self.id)))));
+            .child(div().w_full().min_h_full().flex().justify_center().child(motion::fade_in(col, SharedString::from(format!("{}_in", self.id)))));
         Scrollbar::bind_scroll_parent(area, Rc::new(scroll), ScrollbarAxis::Vertical).into_any_element()
     }
 }
@@ -459,7 +495,7 @@ impl Row {
         self.muted = muted;
         self
     }
-    /// Shown only while the pointer is on the row, before the trailing items (React's `actions`).
+    /// Before the trailing items: a [`row_icon`] named with this row's id (React's `actions`).
     pub(crate) fn hover_action(mut self, el: impl IntoElement) -> Self {
         self.hover.push(el.into_any_element());
         self
@@ -516,8 +552,10 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
         }
         let open_now = row.body.as_ref().map(Option::is_some);
         let weight = if row.strong { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM };
+        let group = row.id.clone();
         let look = |d: Stateful<Div>| {
-            d.flex()
+            d.group(group)
+                .flex()
                 .items_center()
                 .gap(px(12.))
                 .w_full()
@@ -545,8 +583,9 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
                             )
                         }),
                 )
-                // Keeps its room when hidden, so the title doesn't jump on hover.
-                .when(!row.hover.is_empty(), |d| d.child(div().flex().flex_none().items_center().opacity(if fx.hovered { 1. } else { 0. }).children(row.hover)))
+                // Make these with `row_icon`, which shows them on hover or keyboard focus; hidden,
+                // they keep their room, so the title doesn't jump.
+                .children(row.hover)
                 .children(row.trailing)
         };
         card = card.child(match row.open {
@@ -635,6 +674,34 @@ pub(crate) fn friendly_path(folder: &str) -> String {
     match folder.strip_prefix(home.as_str()) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])) => format!("~{rest}"),
         _ => folder.to_string(),
+    }
+}
+
+/// "just now", "4 min ago", "2 h ago", "yesterday", "3 days ago", then the date: React's shared
+/// `timeAgo` (lib/openExternal.ts), which rounds. Takes seconds or milliseconds.
+pub(crate) fn time_ago_short(ts: i64) -> String {
+    time_ago_short_at(ts, chrono::Utc::now().timestamp_millis())
+}
+
+fn time_ago_short_at(ts: i64, now: i64) -> String {
+    let ms = if ts < 1_000_000_000_000 { ts * 1000 } else { ts };
+    let round = |a: i64, b: i64| (a + b / 2) / b;
+    let s = round((now - ms).max(0), 1000);
+    if s < 60 {
+        return "just now".into();
+    }
+    let m = round(s, 60);
+    if m < 60 {
+        return format!("{m} min ago");
+    }
+    let h = round(m, 60);
+    if h < 24 {
+        return format!("{h} h ago");
+    }
+    match round(h, 24) {
+        1 => "yesterday".into(),
+        d if d < 7 => format!("{d} days ago"),
+        _ => chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string()).unwrap_or_default(),
     }
 }
 
@@ -830,11 +897,6 @@ pub(crate) fn text_area(state: &Entity<TextareaState>, height: f32, p: &Palette,
         })
         .child(Textarea::new(state).appearance(false).bordered(false).h(px(height)))
         .into_any_element()
-}
-
-/// Whether a list of this length gets a search field.
-pub(crate) fn wants_search(items: usize, query: &str) -> bool {
-    items > 5 || !query.is_empty()
 }
 
 /// Escape clears it first; see [`Root::clear_focused_search`].
@@ -1505,6 +1567,14 @@ mod tests {
     }
 
     #[test]
+    fn says_how_long_ago_shortly() {
+        let now = 1_766_000_000_000;
+        assert_eq!(time_ago_short_at(now - 150_000, now), "3 min ago");
+        assert_eq!(time_ago_short_at(now - 5 * 3_600_000, now), "5 h ago");
+        assert_eq!(time_ago_short_at(now - 30 * 3_600_000, now), "yesterday");
+    }
+
+    #[test]
     fn says_how_long_ago() {
         let now = 1_766_000_000_000;
         assert_eq!(time_ago_at(now - 30_000, now), "just now");
@@ -1537,12 +1607,5 @@ mod tests {
     fn long_names_are_cut_in_a_question() {
         assert_eq!(quoted("Trip"), "“Trip”");
         assert_eq!(quoted(&"é".repeat(80)), format!("“{}…”", "é".repeat(60)));
-    }
-
-    #[test]
-    fn search_shows_only_when_it_helps() {
-        assert!(!wants_search(5, ""));
-        assert!(wants_search(6, ""));
-        assert!(wants_search(1, "tax"));
     }
 }

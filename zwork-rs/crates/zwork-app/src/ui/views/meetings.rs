@@ -693,7 +693,7 @@ impl Root {
                 let total = list.len();
                 let mut card = list_card(&p);
                 for (i, m) in list.iter().enumerate() {
-                    card = card.child(self.meetings_row(m, i + 1 == total, cx));
+                    card = card.child(self.meetings_row(m, i + 1 == total, window, cx));
                 }
                 col = col.child(card);
             }
@@ -807,14 +807,16 @@ impl Root {
         row.into_any_element()
     }
 
-    fn meetings_row(&self, m: &Value, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn meetings_row(&self, m: &Value, last: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let id = crate::model::s(m, "id");
         let title = Some(crate::model::s(m, "title")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Meeting".into());
         let created = m.get("created_at").and_then(Value::as_i64).unwrap_or(0);
         let meta = Some(crate::model::s(m, "excerpt")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| started_label(created));
         let open_id = id.clone();
+        let group = SharedString::from(format!("meeting_row_{id}"));
         let mut row = div()
+            .group(group.clone())
             .flex()
             .flex_row()
             .items_center()
@@ -837,9 +839,12 @@ impl Root {
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).whitespace_nowrap().text_ellipsis().child(title.clone()))
                     .child(div().text_size(px(12.)).text_color(p.ink_muted).whitespace_nowrap().text_ellipsis().child(meta)),
             );
-        row = row.child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(rel_time(created)));
+        // As in React: the delete button shows on hover or keyboard focus, before the time.
         let question = delete_question(&title, id.clone());
-        row = row.child(row_icon_btn(format!("meetings_del_{id}"), IconName::Trash, &p, cx, move |this, _w, cx| this.ask(question.clone(), cx)));
+        row = row.child(crate::ui::page::row_icon(format!("meetings_del_{id}"), IconName::Trash, "Delete meeting", group, &p, window, cx, move |this, _w, cx| this.ask(question.clone(), cx)));
+        if created > 0 {
+            row = row.child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(crate::ui::page::time_ago_short(created)));
+        }
         row.into_any_element()
     }
 

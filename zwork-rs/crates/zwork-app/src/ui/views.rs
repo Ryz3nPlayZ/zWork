@@ -37,6 +37,7 @@ mod mail;
 mod meetings;
 pub(crate) mod mention;
 pub(crate) mod project_extras;
+pub(crate) mod group_bubbles;
 mod projects;
 mod scheduled;
 mod dashboard;
@@ -700,8 +701,25 @@ impl Root {
 
     /// Dashed EmptyState: icon tile, 13.5px semibold sentence, short body, optional action.
     fn empty_state(&self, icon: IconName, title: &str, body: &str, action: Option<AnyElement>) -> AnyElement {
+        self.empty_state_with(icon_tile(&self.palette, icon, Tone::Neutral, true), title, body, action)
+    }
+
+    /// React's page-level `EmptyState`: it fills the room under the page's header instead of
+    /// sitting as a short box over blank space.
+    pub(crate) fn page_empty(&self, icon: IconName, title: &str, body: &str, action: Option<AnyElement>) -> AnyElement {
+        self.fill_page(self.empty_state(icon, title, body, action))
+    }
+
+    /// Grows into the page's free room (the page column is at least the window's height).
+    pub(crate) fn fill_page(&self, el: AnyElement) -> AnyElement {
+        div().flex().flex_col().flex_1().child(el).into_any_element()
+    }
+
+    /// The same, with any tile at the top (Inbox's zWork mark).
+    fn empty_state_with(&self, tile: AnyElement, title: &str, body: &str, action: Option<AnyElement>) -> AnyElement {
         let p = self.palette;
         div()
+            .flex_1()
             .w_full()
             .flex()
             .flex_col()
@@ -715,7 +733,7 @@ impl Root {
             .border_1()
             .border_dashed()
             .border_color(p.line_strong)
-            .child(icon_tile(&p, icon, Tone::Neutral, true))
+            .child(tile)
             .child(
                 div()
                     .mt(px(8.))
