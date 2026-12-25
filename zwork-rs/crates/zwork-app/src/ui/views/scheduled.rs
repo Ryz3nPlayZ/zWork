@@ -539,7 +539,7 @@ impl Root {
         if is_running(t) {
             row = row.trailing(status_badge(&p, "Started"));
         } else {
-            row = row.hover_action(page::icon_button(format!("sched_play_{id}"), IconName::Play, "Run now", &p, window, cx, move |this, _, _| this.run_task(&run)));
+            row = row.hover_action(page::row_icon(format!("sched_play_{id}"), IconName::Play, "Run now", format!("sched_row_{id}"), &p, window, cx, move |this, _, _| this.run_task(&run)));
         }
         row.trailing(switch).trailing(menu).open(move |this, _, cx| {
             this.show_task(&id, !open);

@@ -719,6 +719,7 @@ def project(s):
     s.key("Escape")
     s.click(320, 89, 1.5)  # "Projects", back
     s.shot("projects")
+    s.key("ctrl+bracketleft")  # the sidebar leaves the project, so nav() finds its rows again
 
 
 def shortcuts(s):
@@ -758,14 +759,12 @@ def appearance(s):
 
 
 def keyboard(s):
-    """Notes without the mouse: Tab to a row's menu, choose Delete, look at the question, keep the note."""
+    """Notes without the mouse: Tab to a row's delete button, look at the question, keep the note."""
     nav(s, "notes")
     s.key("Tab")
     s.shot("keys-1-first")
-    s.key("Tab", "Tab")
-    s.shot("keys-2-row-menu")
-    s.key("Return")
-    s.shot("keys-3-menu")
+    s.key("Tab", "Tab", "Tab")  # past New note and the search, the row, then its delete button
+    s.shot("keys-2-row-delete")
     s.key("Return")
     s.shot("keys-4-question")
     s.key("Escape")
