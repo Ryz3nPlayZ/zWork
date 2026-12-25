@@ -584,6 +584,7 @@ def home(s):
 
 def week(s):
     nav(s, "scheduled")
+    s.scroll(-200, 300, -30)  # back to the top, where the List / Week switch is
     s.click(348, 174)
     s.shot("scheduled-week")
     s.scroll(-200, 300, 30)
@@ -713,10 +714,10 @@ def project(s):
     s.scroll(100, 440, -30)
     s.click(100, 432, 1.5)
     s.shot("project")
-    s.click(-90, 87, 1.5)
+    s.click(330, 161, 1.5)  # the description opens Edit project
     s.shot("edit-project")
     s.key("Escape")
-    s.click(285, 87, 1.5)  # back
+    s.click(320, 89, 1.5)  # "Projects", back
     s.shot("projects")
 
 

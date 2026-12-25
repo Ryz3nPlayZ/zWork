@@ -5,7 +5,7 @@
 use gpui_kit::{Action, KeyBinding};
 
 use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
+    ActionAllChats, ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
     ActionToggleSidebar,
 };
 
@@ -18,6 +18,8 @@ pub const SEARCH: &str = "k";
 pub const SETTINGS: &str = ",";
 pub const SHORTCUTS: &str = "/";
 pub const QUIT: &str = "q";
+/// Back from a project's sidebar to all chats.
+pub const ALL_CHATS: &str = "[";
 
 /// `KeyBinding::new` panics on a key it can't read, so a typo here stops the
 /// app from opening at all (the test below reads every one).
@@ -35,6 +37,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         bind(SETTINGS, ActionOpenSettings),
         bind(SHORTCUTS, ActionShortcuts),
         bind(QUIT, ActionQuit),
+        bind(ALL_CHATS, ActionAllChats),
     ]
 }
 

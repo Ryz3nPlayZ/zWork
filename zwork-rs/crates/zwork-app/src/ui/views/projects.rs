@@ -474,8 +474,9 @@ impl Root {
                         folder_box.into_any_element()
                     }),
             );
-        if let Some(id) = editing.as_deref() {
-            body = body.child(self.render_project_extras(id, window, cx));
+        let editing_proj = editing.as_deref().and_then(|id| self.projects.get("projects").and_then(Value::as_array)?.iter().find(|q| s(q, "id") == id).cloned());
+        if let Some(proj) = &editing_proj {
+            body = body.child(self.render_project_extras(proj, false, window, cx));
         }
         if let Some(err) = self.project_error.clone().filter(|e| !e.is_empty()) {
             body = body.child(
@@ -577,20 +578,9 @@ impl Root {
             .px(px(20.))
             .pt(px(14.))
             .pb(px(18.))
-            .when_some(editing.clone(), |d, id| {
-                // Asks in the shared confirm dialog, like deleting a note.
-                let name = self.project_name_input.read(cx).value().trim().to_string();
-                let del = page::button("project_modal_del", "Delete project…", page::Kind::QuietDanger).disabled(self.project_creating).on(&p, window, cx, move |this, _w, cx| {
-                    let id = id.clone();
-                    let question = page::Confirm {
-                        title: format!("Delete {}?", page::quoted(if name.is_empty() { "this project" } else { &name })).into(),
-                        body: "Its chats move to your main list, and its files stay on your computer.".into(),
-                        keep: "Keep project".into(),
-                        confirm: "Delete project".into(),
-                        action: page::act(move |this, _, cx| this.delete_project(id.clone(), cx)),
-                    };
-                    this.ask(question, cx);
-                });
+            .when_some(editing_proj.clone(), |d, proj| {
+                // Asks in the shared confirm dialog, as the project's own "…" menu does.
+                let del = page::button("project_modal_del", "Delete project…", page::Kind::QuietDanger).disabled(self.project_creating).on(&p, window, cx, move |this, _w, cx| this.ask_delete_project(&proj, cx));
                 d.child(div().mr_auto().child(del))
             })
             .child(cancel)

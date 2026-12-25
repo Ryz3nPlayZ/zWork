@@ -30,7 +30,7 @@ pub const THINKING_REVEAL_MS: u64 = 700;
 
 gpui_kit::actions!(
     zwork,
-    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts]
+    [ActionNewChat, ActionToggleSidebar, ActionFocusComposer, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts, ActionAllChats]
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,6 +393,8 @@ pub struct Root {
     /// scroll container's hitbox from the wheel; rows forward scroll events
     /// here through `forward_sidebar_scroll`.
     pub sidebar_scroll: ScrollHandle,
+    /// The same for the project pane the sidebar slides into.
+    pub sidebar_project_scroll: ScrollHandle,
     pub editing_gate: bool,
 
     // Chat motion / interaction state
@@ -510,6 +512,8 @@ pub struct Root {
     pub(crate) confirm: Option<crate::ui::page::Confirm>,
     /// The open question is a notice to accept, so its yes isn't red.
     pub(crate) confirm_notice: bool,
+    /// The box to tick under the open question, if it has one.
+    pub(crate) confirm_also: Option<SharedString>,
     /// Quick control's bar: its run, lines and windows (ui/pilot.rs).
     pub(crate) pilot: crate::ui::pilot::Pilot,
     pub(crate) pilot_input: Entity<InputState>,
@@ -522,6 +526,8 @@ pub struct Root {
     pub notes_failed: bool,
     /// The project whose page is open; None shows the list of projects.
     pub active_project: Option<String>,
+    /// The project the sidebar has slid into, if any ("All chats" slides back).
+    pub sidebar_project: Option<String>,
     pub palette_open: bool,
     pub palette_index: usize,
     pub palette_input: Entity<InputState>,
@@ -533,6 +539,8 @@ pub struct Root {
     /// The last try to load Home's day failed; what came before stays on screen.
     pub today_failed: bool,
     pub home_ask_input: Entity<InputState>,
+    /// The "Describe a task" box at the top of Scheduled.
+    pub sched_describe_input: Entity<InputState>,
     pub inbox_loaded: bool,
     pub inbox_failed: bool,
     pub schedules_failed: bool,
@@ -751,6 +759,7 @@ impl Root {
         });
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
         let home_ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask zWork anything"));
+        let sched_describe_input = cx.new(|cx| InputState::new(window, cx).placeholder("Describe a task, like listing my unpaid invoices every Monday"));
         let pilot_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask where something is"));
         let pilot_sub = cx.subscribe(&pilot_input, |this: &mut Root, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => this.pilot_start(cx),
@@ -828,6 +837,10 @@ impl Root {
         let chat_question_sub = cx.subscribe_in(&chat_question_input, window, Root::on_chat_question_event);
         let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
         let palette_sub = cx.subscribe_in(&palette_input, window, Root::on_palette_event);
+        let sched_describe_sub = cx.subscribe_in(&sched_describe_input, window, |this: &mut Root, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.describe_task(window, cx),
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        });
         let home_ask_sub = cx.subscribe_in(&home_ask_input, window, |this: &mut Root, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.send_home_ask(window, cx),
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
@@ -876,6 +889,7 @@ impl Root {
                 chat_question_sub,
                 chat_gate_sub,
                 home_ask_sub,
+                sched_describe_sub,
                 project_name_sub,
                 sched_interval_sub,
                 sched_time_sub,
@@ -940,6 +954,7 @@ impl Root {
             scroll: ScrollHandle::default(),
             stream_follow: true,
             sidebar_scroll: ScrollHandle::default(),
+            sidebar_project_scroll: ScrollHandle::default(),
             editing_gate: false,
             landing_exiting: false,
             landing_task: None,
@@ -1004,6 +1019,7 @@ impl Root {
             shortcuts_open: false,
             confirm: None,
             confirm_notice: false,
+            confirm_also: None,
             pilot: Default::default(),
             pilot_input,
             pilot_stop_focus: cx.focus_handle(),
@@ -1011,6 +1027,7 @@ impl Root {
             settings_from: (View::Chat, None),
             notes_failed: false,
             active_project: None,
+            sidebar_project: None,
             palette_open: false,
             palette_index: 0,
             palette_input,
@@ -1021,6 +1038,7 @@ impl Root {
             project_error: None,
             today_failed: false,
             home_ask_input,
+            sched_describe_input,
             inbox_loaded: false,
             inbox_failed: false,
             schedules_failed: false,
@@ -1145,6 +1163,7 @@ impl Root {
                 if root.view == View::Motes && crate::ui::motes::face_tick() {
                     cx.notify();
                 }
+                root.scheduled_tick(cx);
                 if let Some((_, at)) = &root.toast {
                     if at.elapsed() > Duration::from_secs(5) {
                         root.toast = None;
@@ -3391,6 +3410,12 @@ impl Root {
     pub fn open_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_party_stream_on_exit(View::Chat, cx);
         let id = self.resolve_chat_key(id);
+        // The sidebar always shows the chat you open: one from outside its project slides it back home.
+        if let Some(project) = &self.sidebar_project {
+            if self.chat_summaries.iter().any(|c| c.id == id && &c.project_id != project) {
+                self.sidebar_project = None;
+            }
+        }
         // Opening a chat clears its "reply finished" dot.
         self.finished_notices.remove(&id);
         self.swap_draft(id.clone(), cx);
@@ -3576,13 +3601,51 @@ impl Root {
         self.load_project_extras(id.to_string(), cx);
         self.open_view(View::Projects, window, cx);
         self.active_project = Some(id.to_string());
+        self.sidebar_project = Some(id.to_string());
         self.swap_draft(self.draft_key(), cx);
         self.focus_composer(window, cx);
     }
 
     /// Removes the project; its chats move to the main list and the folder is never touched.
-    pub fn delete_project(&mut self, id: String, cx: &mut Context<Self>) {
+    /// Asks before deleting a project, in React's words (`DeleteProjectDialog`), with a box
+    /// to delete its chats too.
+    pub fn ask_delete_project(&mut self, proj: &Value, cx: &mut Context<Self>) {
+        let id = proj.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = proj.get("name").and_then(Value::as_str).unwrap_or_default();
+        let folder = proj.get("folder").and_then(Value::as_str).unwrap_or_default();
+        let chats = self.chat_summaries.iter().filter(|c| c.project_id == id).count();
+        // Projects made before folders keep their files in zWork's own data.
+        let own_files = folder.replace('\\', "/").ends_with(&format!("/projects/{id}/files"));
+        let files = if own_files {
+            "Its files move to your zWork folder and stay on your computer.".to_string()
+        } else if !folder.is_empty() {
+            format!("The folder {} and everything in it stay on your computer.", crate::ui::page::friendly_path(folder))
+        } else {
+            "Files on your computer aren't touched.".to_string()
+        };
+        let moved = if chats > 0 { "Its chats move to your chat list. " } else { "" };
+        let question = crate::ui::page::Confirm {
+            title: format!("Delete {}?", crate::ui::page::quoted(name)).into(),
+            body: format!("Its instructions are removed. {moved}{files}").into(),
+            keep: "Cancel".into(),
+            confirm: "Delete project".into(),
+            action: crate::ui::page::act(move |this, _, cx| {
+                let with_chats = chats > 0 && crate::ui::page::confirm_also_ticked();
+                this.delete_project(id.clone(), with_chats, cx)
+            }),
+        };
+        if chats > 0 {
+            self.ask_with_also(question, if chats == 1 { "Also delete its chat".to_string() } else { format!("Also delete its {chats} chats") }, cx);
+        } else {
+            self.ask(question, cx);
+        }
+    }
+
+    pub fn delete_project(&mut self, id: String, delete_chats: bool, cx: &mut Context<Self>) {
         self.project_creating = true;
+        if self.sidebar_project.as_deref() == Some(id.as_str()) {
+            self.sidebar_project = None;
+        }
         // Leave the deleted project's page now, so nothing reloads it afterwards.
         if self.active_project.as_deref() == Some(id.as_str()) {
             self.active_project = None;
@@ -3590,9 +3653,11 @@ impl Root {
         let api = self.api.clone();
         let tx = self.tx.clone();
         runtime().spawn(async move {
-            let r = match api.delete(&format!("/api/projects/{id}")).await {
+            let query = if delete_chats { "?delete_chats=true" } else { "" };
+            let r = match api.delete(&format!("/api/projects/{id}{query}")).await {
                 Ok(v) => match v.get("error").and_then(Value::as_str) {
                     Some(e) => Err(e.to_string()),
+                    None if delete_chats => Ok("Project and its chats removed.".to_string()),
                     None => Ok("Project removed. Its chats are in your main list.".to_string()),
                 },
                 Err(e) => Err(api_error_text(&e)),

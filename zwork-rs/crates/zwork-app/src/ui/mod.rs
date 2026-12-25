@@ -32,7 +32,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::{
-    ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
+    ActionAllChats, ActionFocusComposer, ActionNewChat, ActionOpenSettings, ActionQuit, ActionSearch, ActionShortcuts,
     ActionToggleSidebar, Root, Screen, View,
 };
 use crate::ui::chat::with_alpha;
@@ -184,7 +184,11 @@ impl Render for Root {
             .key_context("zwork")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ActionNewChat, window, cx| {
-                this.new_chat(cx);
+                // Inside a project's sidebar, a new chat starts in that project, as in React.
+                match this.sidebar_project.clone() {
+                    Some(id) => this.open_project(&id, window, cx),
+                    None => this.new_chat(cx),
+                }
                 this.focus_composer(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ActionToggleSidebar, window, cx| {
@@ -198,6 +202,10 @@ impl Render for Root {
             }))
             .on_action(cx.listener(|this, _: &ActionSearch, window, cx| {
                 this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ActionAllChats, _w, cx| {
+                this.sidebar_project = None;
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ActionShortcuts, _w, cx| {
                 this.shortcuts_open = !this.shortcuts_open && this.screen == Screen::Main;
