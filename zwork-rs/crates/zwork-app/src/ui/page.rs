@@ -415,6 +415,9 @@ pub(crate) struct Row {
     problem: Option<SharedString>,
     body: Option<Option<AnyElement>>,
     instead: Option<AnyElement>,
+    muted: bool,
+    hover: Vec<AnyElement>,
+    body_inset: f32,
 }
 
 pub(crate) fn list_row(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Row {
@@ -429,6 +432,9 @@ pub(crate) fn list_row(id: impl Into<SharedString>, title: impl Into<SharedStrin
         problem: None,
         body: None,
         instead: None,
+        muted: false,
+        hover: Vec::new(),
+        body_inset: 0.,
     }
 }
 
@@ -446,6 +452,21 @@ impl Row {
     /// Shows this in the row's place, such as an [`undo_row`].
     pub(crate) fn instead(mut self, el: AnyElement) -> Self {
         self.instead = Some(el);
+        self
+    }
+    /// Paused or off: the title in the muted ink, as React's `ListRow muted`.
+    pub(crate) fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+    /// Shown only while the pointer is on the row, before the trailing items (React's `actions`).
+    pub(crate) fn hover_action(mut self, el: impl IntoElement) -> Self {
+        self.hover.push(el.into_any_element());
+        self
+    }
+    /// Lines the open row's body up under the title: the leading item's width plus the gap.
+    pub(crate) fn body_inset(mut self, px_: f32) -> Self {
+        self.body_inset = px_;
         self
     }
     pub(crate) fn second(mut self, text: impl Into<SharedString>) -> Self {
@@ -511,7 +532,7 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
                         .flex_col()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(cut_title(row.title.clone(), weight, p.ink))
+                        .child(cut_title(row.title.clone(), if row.muted { FontWeight::NORMAL } else { weight }, if row.muted { p.ink_muted } else { p.ink }))
                         .when(!row.second.is_empty() || row.problem.is_some(), |d| {
                             d.child(
                                 div()
@@ -524,6 +545,8 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
                             )
                         }),
                 )
+                // Keeps its room when hidden, so the title doesn't jump on hover.
+                .when(!row.hover.is_empty(), |d| d.child(div().flex().flex_none().items_center().opacity(if fx.hovered { 1. } else { 0. }).children(row.hover)))
                 .children(row.trailing)
         };
         card = card.child(match row.open {
@@ -536,7 +559,7 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
             None => look(div().id(row.id.clone())).into_any_element(),
         });
         if let Some(body) = row.body.flatten() {
-            card = card.child(motion::fade_in(div().w_full().px(px(12.)).pt(px(4.)).pb(px(12.)).child(body), SharedString::from(format!("{}_body", row.id))));
+            card = card.child(motion::fade_in(div().w_full().px(px(12.)).pl(px(12. + row.body_inset)).pt(px(4.)).pb(px(12.)).child(body), SharedString::from(format!("{}_body", row.id))));
         }
     }
     card.into_any_element()

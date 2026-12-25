@@ -1,68 +1,145 @@
 //! Scheduled tasks: the list, one task's row and the dialog to add or edit one.
 
 use super::*;
+use std::time::Instant;
 
-pub(super) fn schedule_summary(t: &Value) -> String {
-    if let Some(m) = t.get("interval_minutes").and_then(Value::as_u64) {
-        if m >= 1440 && m % 1440 == 0 {
-            let d = m / 1440;
-            return if d == 1 { "Every day".into() } else { format!("Every {d} days") };
-        }
-        if m >= 60 && m % 60 == 0 {
-            let h = m / 60;
-            return if h == 1 { "Every hour".into() } else { format!("Every {h} hours") };
-        }
-        return format!("Every {m} minutes");
+const DAY_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_LONG: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// Starting points under the list, editable before saving: React's `IDEAS`.
+/// (icon, title, blurb, prompt, time, weekdays with 0 = Sunday)
+const IDEAS: [(IconName, &str, &str, &str, &str, &[u64]); 4] = [
+    (
+        IconName::Mail,
+        "Morning email summary",
+        "The emails that need a reply, every weekday before you start",
+        "Look through the emails I got since yesterday morning. List the ones that need a reply or have a deadline: who sent it, what they need, and by when. Skip newsletters and notifications.",
+        "08:00",
+        &[1, 2, 3, 4, 5],
+    ),
+    (
+        IconName::ReceiptText,
+        "Bills and receipts",
+        "A Monday table of what's due and when",
+        "Search my email from the past week for invoices, bills and receipts. Make a table with who it's from, the amount and the due date, and point out anything due in the next 7 days.",
+        "09:00",
+        &[1],
+    ),
+    (
+        IconName::CalendarDays,
+        "Next week at a glance",
+        "Friday afternoon: next week's meetings and clashes",
+        "Look at my calendar for next week. List each day's meetings with the time and who's coming, and point out clashes, back-to-back days and anything I should prepare for.",
+        "16:00",
+        &[5],
+    ),
+    (
+        IconName::ListChecks,
+        "Weekly wrap-up",
+        "What you worked on this week, ready to paste into a status update",
+        "Using my sent emails and calendar from this week, write a short summary of what I worked on and what's still open, as bullet points I could paste into a status update.",
+        "17:00",
+        &[5],
+    ),
+];
+
+fn describe_interval(minutes: u64) -> String {
+    if minutes < 60 {
+        return format!("Every {minutes} minutes");
     }
-    if let Some(time) = t.get("daily_time").and_then(Value::as_str).map(crate::clock::clock_text) {
-        let days = t.get("daily_weekdays").and_then(Value::as_array).map(|a| a.len()).unwrap_or(7);
-        if days >= 7 {
-            return format!("Every day at {time}");
-        }
-        // Backend weekday numbers follow `num_days_from_sunday` (0 = Sunday).
-        let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        let mut picked: Vec<usize> = t
-            .get("daily_weekdays")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|d| d.as_u64()).map(|d| (d as usize) % 7).collect())
-            .unwrap_or_default();
-        picked.sort_by_key(|d| (d + 6) % 7);
-        picked.dedup();
-        if picked.is_empty() {
-            return format!("{days} days a week at {time}");
-        }
-        let labels: Vec<&str> = picked.iter().map(|d| names[*d]).collect();
-        return format!("{} at {time}", labels.join(", "));
+    match (minutes / 60, minutes % 60) {
+        (1, 0) => "Every hour".into(),
+        (h, 0) => format!("Every {h} hours"),
+        (h, m) => format!("Every {h} h {m} min"),
     }
-    if t.get("trigger_type").and_then(Value::as_str) == Some("email") {
-        return "When matching mail arrives".into();
-    }
-    "Manual".into()
 }
 
-/// How often a task runs, without the time: "Every weekday", "Fridays", "Every 6 hours".
-pub(super) fn how_often(t: &Value) -> String {
-    let summary = schedule_summary(t);
-    if s(t, "daily_time").is_empty() || t.get("interval_minutes").is_some_and(|m| !m.is_null()) {
-        return summary;
-    }
-    let mut days: Vec<u64> = t.get("daily_weekdays").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|d| d % 7).collect();
-    days.sort_by_key(|d| (d + 6) % 7);
-    days.dedup();
-    let names = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
-    match days.as_slice() {
+fn describe_days(days: &[u64]) -> String {
+    let mut d: Vec<u64> = days.iter().map(|d| d % 7).collect();
+    d.sort_unstable();
+    d.dedup();
+    match d.as_slice() {
         [] | [_, _, _, _, _, _, _] => "Every day".into(),
-        [1, 2, 3, 4, 5] => "Every weekday".into(),
-        [6, 0] => "Weekends".into(),
-        [d] => names[*d as usize].into(),
-        _ => summary.split(" at ").next().unwrap_or_default().to_string(),
+        [1, 2, 3, 4, 5] => "Weekdays".into(),
+        [0, 6] => "Weekends".into(),
+        [one] => format!("{}s", DAY_LONG[*one as usize]),
+        _ => d.iter().map(|i| DAY_SHORT[*i as usize]).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// "Weekdays at 9:00 AM", "Every 2 hours", "When an email from acme.com arrives": React's `describeSchedule`.
+pub(super) fn schedule_summary(t: &Value) -> String {
+    if t.get("trigger_type").and_then(Value::as_str) == Some("email") {
+        let from = s(t, "email_from");
+        let about = s(t, "email_subject_contains");
+        let from = if from.is_empty() { String::new() } else { format!(" from {from}") };
+        let about = if about.is_empty() { String::new() } else { format!(" about “{about}”") };
+        return format!("When an email{from}{about} arrives");
+    }
+    if let Some(m) = t.get("interval_minutes").and_then(Value::as_u64).filter(|m| *m > 0) {
+        return describe_interval(m);
+    }
+    let time = s(t, "daily_time");
+    if !time.is_empty() {
+        let days: Vec<u64> = t.get("daily_weekdays").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+        return format!("{} at {}", describe_days(&days), crate::clock::clock_text(&time));
+    }
+    "On a schedule".into()
+}
+
+fn clock_of(d: chrono::DateTime<chrono::Local>) -> String {
+    crate::clock::clock_text(&d.format("%H:%M").to_string())
+}
+
+/// When the next run is: "in 12 min", "today at 3:00 PM", "Monday at 9:00 AM": React's `formatNext`.
+fn format_next(ms: i64, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::Datelike;
+    let Some(at) = chrono::DateTime::from_timestamp_millis(ms).filter(|_| ms > 0).map(|d| d.with_timezone(&chrono::Local)) else {
+        return "not set".into();
+    };
+    let diff = ms - now.timestamp_millis();
+    if diff < 60_000 {
+        return "any moment now".into();
+    }
+    if diff < 3_600_000 {
+        return format!("in {} min", (diff + 30_000) / 60_000);
+    }
+    match (at.date_naive() - now.date_naive()).num_days() {
+        0 => format!("today at {}", clock_of(at)),
+        1 => format!("tomorrow at {}", clock_of(at)),
+        d if d < 7 => format!("{} at {}", DAY_LONG[at.weekday().num_days_from_sunday() as usize], clock_of(at)),
+        _ => format!("{} at {}", at.format("%b %-d"), clock_of(at)),
+    }
+}
+
+/// How long ago it ran: "just now", "5 min ago", "an hour ago", "yesterday": React's `formatAgo`.
+fn format_ago(ms: i64, now: chrono::DateTime<chrono::Local>) -> String {
+    let diff = now.timestamp_millis() - ms;
+    if diff < 60_000 {
+        return "just now".into();
+    }
+    if diff < 3_600_000 {
+        return format!("{} min ago", diff / 60_000);
+    }
+    let at = chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local)).unwrap_or(now);
+    match (now.date_naive() - at.date_naive()).num_days() {
+        0 if diff / 3_600_000 == 1 => "an hour ago".into(),
+        0 => format!("{} hours ago", diff / 3_600_000),
+        1 => "yesterday".into(),
+        d if d < 7 => format!("{d} days ago"),
+        _ => at.format("%b %-d").to_string(),
     }
 }
 
 impl Root {
     /// Opens the New / Edit scheduled task dialog; `task` None = a blank new one.
     pub fn open_schedule_form(&mut self, task: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let t = task.cloned().unwrap_or_else(|| json!({}));
+        self.open_schedule_draft(task.cloned().unwrap_or_else(|| json!({})), task.is_some(), window, cx);
+    }
+
+    /// The dialog filled from `t`: a task to edit, or a new one started from a suggestion or the describe box.
+    fn open_schedule_draft(&mut self, t: Value, editing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let task = editing.then_some(&t);
         let timing = schedule::timing_from_task(&t);
         let title = s(&t, "title");
         let prompt = s(&t, "prompt");
@@ -288,6 +365,29 @@ impl Root {
 
     fn run_task(&self, id: &str) {
         self.schedule_action(format!("/api/schedules/{id}/run"), "POST", Some(json!({})));
+        RAN_AT.set(Some(Instant::now()));
+    }
+
+    /// While the page is open, keeps "next …" and "Last ran …" current (React reloads every
+    /// minute), and picks up a run's result a few seconds after Run now, which ends "Started".
+    pub(crate) fn scheduled_tick(&mut self, cx: &mut Context<Self>) {
+        if self.view != View::Scheduled {
+            POLLED_AT.set(None);
+            return;
+        }
+        let ran = RAN_AT.get().is_some_and(|at| at.elapsed() > Duration::from_secs(6));
+        // Opening the page loads it, so the first minute starts now.
+        let stale = POLLED_AT.get().is_some_and(|at| at.elapsed() > Duration::from_secs(60));
+        if POLLED_AT.get().is_none() {
+            POLLED_AT.set(Some(Instant::now()));
+        }
+        if ran {
+            RAN_AT.set(None);
+        }
+        if ran || stale {
+            POLLED_AT.set(Some(Instant::now()));
+            self.spawn_load_view(View::Scheduled, cx);
+        }
     }
 
     /// Opens or closes a task's row; one is open at a time.
@@ -322,162 +422,230 @@ impl Root {
         page::row_menu(format!("sched_more_{id}"), format!("More for {title}"), menu, &self.palette, window, cx)
     }
 
-    /// What an open task shows: its instructions, what you can do, and when it last ran.
-    fn task_body(&self, t: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The describe box's words open the dialog, where the day and time are picked.
+    pub(crate) fn describe_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.sched_describe_input.read(cx).value().trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        self.sched_describe_input.update(cx, |st, cx| st.set_value("", window, cx));
+        self.open_schedule_draft(json!({ "prompt": prompt }), false, window, cx);
+    }
+
+    /// Same shell as the chat's message box, so a prompt box looks the same everywhere.
+    fn describe_box(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let focused = self.sched_describe_input.read(cx).focus_handle(cx).is_focused(window);
+        let filled = !self.sched_describe_input.read(cx).value().trim().is_empty();
+        let send = page::clickable("sched_describe_send", "Set up this task", &p, cx, |this, w, cx| this.describe_task(w, cx))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(32.))
+            .rounded_full()
+            .bg(if filled { p.ink } else { alpha(p.ink, 0.07) })
+            .when(!filled, |d| d.cursor_not_allowed())
+            .child(widgets::icon(IconName::ArrowUp, if filled { p.paper } else { p.ink_faint }, 16.));
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(16.))
+            .bg(p.paper)
+            .border_1()
+            .border_color(if focused { p.line_strong } else { p.line })
+            .child(
+                div()
+                    .px(px(14.))
+                    .pt(px(12.))
+                    .child(gpui_kit::component::input::Input::new(&self.sched_describe_input).appearance(false).bordered(false).focus_bordered(false).aria_label("Describe a task").text_size(px(15.))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .pt(px(4.))
+                    .child(div().pl(px(10.)).truncate().text_size(px(12.)).text_color(p.ink_faint).child("You'll pick the day and time next"))
+                    .child(gpui_kit::base::A11yDisabledExt::a11y_disabled(send, !filled)),
+            )
+            .into_any_element()
+    }
+
+    /// What an open task shows: its instructions, when it last ran, and what you can do.
+    fn task_body(&self, t: &Value, now: chrono::DateTime<chrono::Local>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let id = s(t, "id");
         let running = is_running(t);
         let last = t.get("last_run_at").and_then(Value::as_i64).unwrap_or(0);
-        let ran = match (running, last) {
-            (true, _) => "Running now. The result arrives in your Inbox.".to_string(),
-            (_, 0) => "Hasn't run yet".to_string(),
-            (_, ms) => format!("Last ran {}, {}", day_word(ms), time_of_ms(ms)),
-        };
+        let mut ran = if last > 0 { format!("Last ran {}", format_ago(last, now)) } else { "Hasn't run yet".to_string() };
+        if running {
+            ran.push_str(" · running now, the result will show up in your Inbox");
+        }
         let (run, task) = (id.clone(), t.clone());
-        let mut actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .child(
-                page::button(format!("sched_run_{id}"), "Run now", page::Kind::Secondary)
-                    .icon(IconName::Play)
-                    .disabled(running)
-                    .on(&p, window, cx, move |this, _w, _cx| this.run_task(&run)),
-            )
-            .child(page::button(format!("sched_edit_{id}"), "Edit", page::Kind::Secondary).on(&p, window, cx, move |this, window, cx| {
-                this.open_schedule_form(Some(&task), window, cx)
-            }));
+        let mut actions = div().flex().flex_wrap().gap(px(8.)).mt(px(12.));
         let chat = s(t, "last_chat_id");
         if !chat.is_empty() {
-            actions = actions.child(page::button(format!("sched_result_{id}"), "See last result", page::Kind::Quiet).on(&p, window, cx, move |this, window, cx| {
+            actions = actions.child(page::button(format!("sched_result_{id}"), "See last result", page::Kind::Primary).icon(IconName::ArrowRight).on(&p, window, cx, move |this, window, cx| {
                 clear_hover_state();
                 this.open_chat(&chat, window, cx);
             }));
         }
+        actions = actions
+            .child(page::button(format!("sched_run_{id}"), "Run now", page::Kind::Secondary).icon(IconName::Play).disabled(running).on(&p, window, cx, move |this, _w, _cx| this.run_task(&run)))
+            .child(page::button(format!("sched_edit_{id}"), "Edit", page::Kind::Secondary).icon(IconName::Pencil).on(&p, window, cx, move |this, window, cx| {
+                this.open_schedule_form(Some(&task), window, cx)
+            }));
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
             .w_full()
-            // Under the name; in a narrow window it needs the whole row.
-            .when(!self.is_narrow(window), |d| d.pl(px(WHEN_W + 12.)))
-            .child(div().max_w(px(620.)).text_size(px(13.)).line_height(px(20.)).text_color(p.ink).child(s(t, "prompt")))
-            .child(actions.child(div().ml_auto().child(page::row_note(&p, ran))))
+            .child(div().max_w(px(620.)).text_size(px(13.)).line_height(px(21.)).text_color(p.ink_soft).child(s(t, "prompt")))
+            .child(div().mt(px(8.)).text_size(px(12.)).text_color(p.ink_faint).child(ran))
+            .child(actions)
             .into_any_element()
     }
 
-    fn task_row(&self, t: &Value, window: &mut Window, cx: &mut Context<Self>) -> page::Row {
+    fn task_row(&self, t: &Value, now: chrono::DateTime<chrono::Local>, window: &mut Window, cx: &mut Context<Self>) -> page::Row {
         let p = self.palette;
         let id = s(t, "id");
         let title = pick_str(t, &["title"]).unwrap_or_else(|| "Scheduled task".into());
         let on = week::enabled(t);
-        let next = t.get("next_run_at").and_then(Value::as_i64).unwrap_or(0);
-        let (top, bottom) = if is_running(t) {
-            ("Now".to_string(), "Running".to_string())
-        } else if !on {
-            (String::new(), "Not running".into())
+        let how = schedule_summary(t);
+        let meta = if !on {
+            format!("Paused · {how}")
         } else if week::by_email(t) {
-            ("New email".into(), "Any time".into())
-        } else if next > 0 {
-            (time_of_ms(next), capital(&day_word(next)))
+            how
         } else {
-            ("Soon".into(), String::new())
+            format!("{how} · next {}", format_next(t.get("next_run_at").and_then(Value::as_i64).unwrap_or(0), now))
         };
-        let mut how = how_often(t);
-        if t.get("only_when_changed").and_then(Value::as_bool).unwrap_or(false) {
-            how.push_str(", only when something changes");
-        }
-        let when = if top.is_empty() { div().flex_none().w(px(WHEN_W)).child(page::row_note(&p, bottom)).into_any_element() } else { page::time_col(&p, top, bottom, WHEN_W) };
+        let crew = s(t, "crew_id");
+        let face = self.crew_members.iter().find(|m| !crew.is_empty() && s(m, "id") == crew).map(|m| crate::ui::crew_face::crew_face(&s(m, "avatar"), &s(m, "color"), 34.).into_any_element());
+        let icon = face.unwrap_or_else(|| {
+            let repeats = t.get("interval_minutes").and_then(Value::as_u64).is_some_and(|m| m > 0);
+            icon_tile(&p, if repeats { IconName::Repeat } else { IconName::CalendarDays }, Tone::Neutral, false)
+        });
         let open = ui_expanded(&format!("sched_{id}"));
-        let body = open.then(|| self.task_body(t, window, cx));
-        let (k, name) = (id.clone(), title.clone());
+        let body = open.then(|| self.task_body(t, now, window, cx));
+        let (k, run) = (id.clone(), id.clone());
         let switch = widgets::toggle(format!("sched_toggle_{id}"), on, &p, cx, move |this, on, _w, _cx| {
             this.schedule_action(format!("/api/schedules/{k}"), "PATCH", Some(json!({ "enabled": on })));
         });
-        let menu = self.task_menu(t, &name, window, cx);
-        page::list_row(format!("sched_row_{id}"), title)
-            .second(how)
-            .leading(when)
-            .strong(open)
-            .trailing(switch)
-            .trailing(menu)
-            .body(body)
-            .open(move |this, _, cx| {
-                this.show_task(&id, !open);
-                cx.notify();
-            })
+        let menu = self.task_menu(t, &title, window, cx);
+        let mut row = page::list_row(format!("sched_row_{id}"), title).second(meta).leading(icon).muted(!on).strong(on).body(body).body_inset(44.);
+        if is_running(t) {
+            row = row.trailing(status_badge(&p, "Started"));
+        } else {
+            row = row.hover_action(page::icon_button(format!("sched_play_{id}"), IconName::Play, "Run now", &p, window, cx, move |this, _, _| this.run_task(&run)));
+        }
+        row.trailing(switch).trailing(menu).open(move |this, _, cx| {
+            this.show_task(&id, !open);
+            cx.notify();
+        })
     }
 
     pub(crate) fn render_scheduled(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
+        let now = chrono::Local::now();
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
-        let (on, paused) = in_order(&tasks);
+        let on = tasks.iter().filter(|t| week::enabled(t)).count();
+        let paused = tasks.len() - on;
         let filter = ui_sched_filter();
-        // Both parts are on screen, so choosing one only helps in a long list.
-        let filters = tasks.len() > 5 && !on.is_empty() && !paused.is_empty();
-        let show = |part: u8| !filters || filter == 0 || filter == part;
-        let new = |id: &'static str, kind: page::Kind, window: &mut Window, cx: &mut Context<Self>| {
-            page::button(id, "New task", kind).icon(IconName::Plus).on(&p, window, cx, |this, window, cx| this.open_schedule_form(None, window, cx))
-        };
+        let filters = on > 0 && paused > 0;
+        let week_shown = week::week_shown();
 
-        let mut content = div().flex().flex_col().w_full().gap(px(32.));
         let mut bar = div().flex().flex_wrap().items_center().gap(px(8.)).child(self.week_switch(cx));
-        if filters && !week::week_shown() {
-            let parts = [(0u8, "All", Some(tasks.len())), (1u8, "On", Some(on.len())), (2u8, "Paused", Some(paused.len()))];
+        if filters && !week_shown {
+            let parts = [(0u8, "All", Some(tasks.len())), (1u8, "On", Some(on)), (2u8, "Paused", Some(paused))];
             bar = bar.child(segmented("sched_filter", &parts, &filter, &p, cx, |_this, v, _w, cx| {
                 ui_set_sched_filter(v);
                 cx.notify();
             }));
         }
+        let mut content = div().flex().flex_col().w_full().child(bar.mb(px(16.))).child(self.describe_box(window, cx));
         let failed = tasks.is_empty() && self.schedules_failed;
-        if self.schedules_loaded && !failed {
-            content = content.child(bar);
-        }
         if failed {
-            content = content.child(page::error_note("sched_retry", "zWork couldn't load your scheduled tasks.", &p, window, cx, |this, _, cx| {
+            content = content.child(div().mt(px(32.)).child(page::error_note("sched_retry", "zWork couldn't load your scheduled tasks.", &p, window, cx, |this, _, cx| {
                 this.spawn_load_view(View::Scheduled, cx)
-            }));
+            })));
         } else if !self.schedules_loaded {
-            content = content.child(page::loading_row("sched_loading", "Loading your tasks…", &p));
-        } else if week::week_shown() {
-            content = content.child(self.render_week(None, window, cx));
-        } else if tasks.is_empty() {
-            let new = new("schedule_empty_new", page::Kind::Secondary, window, cx);
-            let why = "Give zWork a job to do at a set time, like a summary of the news every morning.";
-            content = content.child(page::empty_state(&p, "Nothing scheduled", why, Some(new)));
+            content = content.child(div().mt(px(32.)).child(page::loading_row("sched_loading", "Loading your tasks…", &p)));
+        } else if week_shown {
+            content = content.child(div().mt(px(32.)).child(self.render_week(None, window, cx)));
         } else {
-            let any_on = !on.is_empty();
-            for (part, label, list) in [(1u8, "Coming up", on), (2u8, "Paused", paused)] {
-                if list.is_empty() || !show(part) {
-                    continue;
-                }
-                let rows = list.iter().map(|t| self.task_row(t, window, cx)).collect();
-                let mut body = div().flex().flex_col().gap(px(8.)).child(page::list_group(rows, &p, window, cx));
-                if part == 1 && any_on {
-                    body = body.child(page::hint(&p, "Tasks run while zWork is open and your computer is awake."));
-                }
-                content = content.child(page::section(&p, label, Some(list.len()), None, body));
+            if !tasks.is_empty() {
+                let shown = tasks.iter().filter(|t| !filters || filter == 0 || (filter == 1) == week::enabled(t));
+                let rows = shown.map(|t| self.task_row(t, now, window, cx)).collect();
+                // React says this on its "Open zWork when you log in" row, which isn't built here yet.
+                let body = div().flex().flex_col().gap(px(8.)).child(page::list_group(rows, &p, window, cx)).child(page::hint(&p, "Tasks run while zWork is open and your computer is awake."));
+                content = content.child(page::section(&p, "Your tasks", Some(tasks.len()), None, body).mt(px(32.)));
+            }
+            let ideas: Vec<_> = IDEAS.iter().filter(|idea| !tasks.iter().any(|t| s(t, "title") == idea.1)).collect();
+            if !ideas.is_empty() {
+                let rows = ideas
+                    .into_iter()
+                    .map(|&(icon, title, blurb, prompt, time, days)| {
+                        let draft = json!({ "title": title, "prompt": prompt, "daily_time": time, "daily_weekdays": days });
+                        let when = schedule_summary(&draft);
+                        page::list_row(format!("sched_idea_{title}"), title)
+                            .second(blurb)
+                            .leading(icon_tile(&p, icon, Tone::Neutral, false))
+                            .trailing(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(when))
+                            .open(move |this, window, cx| this.open_schedule_draft(draft.clone(), false, window, cx))
+                    })
+                    .collect();
+                let about = "Each one opens ready to edit, so you can change the wording or time first.";
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().mt(px(-6.)).text_size(px(12.5)).line_height(px(20.)).text_color(p.ink_muted).child(about))
+                    .child(page::list_group(rows, &p, window, cx));
+                content = content.child(page::section(&p, "Suggested", None, None, body).mt(px(32.)));
             }
         }
-        let new = new("schedule_new", page::Kind::Primary, window, cx);
-        page::page_shell("scheduled_scroll", "Scheduled", "Tasks zWork does on its own. Results arrive in your Inbox.").action(new).body(self, content, window, cx)
+        let subtitle = if tasks.is_empty() {
+            "Work zWork does on its own, on a schedule. What it finds lands in your Inbox.".to_string()
+        } else if on == 0 {
+            "Everything is paused.".to_string()
+        } else {
+            format!("{on} running on a schedule. What they find lands in your Inbox.")
+        };
+        page::page_shell("scheduled_scroll", "Scheduled", subtitle).body(self, content, window, cx)
     }
 }
 
-/// Room for "Fri, Dec 25".
-const WHEN_W: f32 = 76.;
+thread_local! {
+    static RAN_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static POLLED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
 
 fn is_running(t: &Value) -> bool {
     t.get("running").and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// The tasks that are on, by what runs next (email tasks have no time, so they come last), and the paused ones.
-fn in_order(tasks: &[Value]) -> (Vec<&Value>, Vec<&Value>) {
-    let (mut on, paused): (Vec<&Value>, Vec<&Value>) = tasks.iter().partition(|t| week::enabled(t));
-    on.sort_by_key(|t| if is_running(t) { 0 } else { t.get("next_run_at").and_then(Value::as_i64).filter(|_| !week::by_email(t)).unwrap_or(i64::MAX) });
-    (on, paused)
+/// The "Started" pill from React's `Badge tone="info"`.
+fn status_badge(p: &Palette, label: &'static str) -> AnyElement {
+    div()
+        .flex_none()
+        .px(px(8.))
+        .rounded_full()
+        .border_1()
+        .border_color(alpha(p.info, 0.3))
+        .bg(alpha(p.info, 0.1))
+        .text_size(px(10.5))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.ink)
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(div().size(px(6.)).rounded_full().bg(p.info))
+        .child(label)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -486,24 +654,30 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn says_how_often_in_words() {
-        let on = |days: &[u64]| how_often(&json!({ "daily_time": "09:00", "daily_weekdays": days, "interval_minutes": null }));
-        assert_eq!(on(&[]), "Every day");
-        assert_eq!(on(&[0, 1, 2, 3, 4, 5, 6]), "Every day");
-        assert_eq!(on(&[5, 4, 3, 2, 1]), "Every weekday");
-        assert_eq!(on(&[0, 6]), "Weekends");
-        assert_eq!(on(&[5]), "Fridays");
-        assert_eq!(on(&[3, 1]), "Mon, Wed");
-        assert_eq!(how_often(&json!({ "interval_minutes": 360 })), "Every 6 hours");
+    fn says_when_in_words() {
+        let at = |days: &[u64]| schedule_summary(&json!({ "daily_time": "09:00", "daily_weekdays": days }));
+        let nine = crate::clock::clock_text("09:00");
+        assert_eq!(at(&[]), format!("Every day at {nine}"));
+        assert_eq!(at(&[5, 4, 3, 2, 1]), format!("Weekdays at {nine}"));
+        assert_eq!(at(&[0, 6]), format!("Weekends at {nine}"));
+        assert_eq!(at(&[1]), format!("Mondays at {nine}"));
+        assert_eq!(at(&[3, 1]), format!("Mon, Wed at {nine}"));
+        assert_eq!(schedule_summary(&json!({ "interval_minutes": 120 })), "Every 2 hours");
+        assert_eq!(schedule_summary(&json!({ "interval_minutes": 150 })), "Every 2 h 30 min");
+        assert_eq!(schedule_summary(&json!({ "trigger_type": "email", "email_from": "acme.com" })), "When an email from acme.com arrives");
     }
 
     #[test]
-    fn what_runs_next_comes_first() {
-        let t = |id: &str, next: i64| json!({ "id": id, "next_run_at": next });
-        let tasks = [t("late", 900), t("soon", 500), json!({ "id": "mail", "trigger_type": "email" }), json!({ "id": "off", "enabled": false }), json!({ "id": "now", "next_run_at": 950, "running": true })];
-        let (on, paused) = in_order(&tasks);
-        let ids = |l: &[&Value]| l.iter().map(|t| s(t, "id")).collect::<Vec<_>>();
-        assert_eq!(ids(&on), ["now", "soon", "late", "mail"]);
-        assert_eq!(ids(&paused), ["off"]);
+    fn says_when_it_runs_next_and_last_ran() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
+        let ms = |h: i64| now.timestamp_millis() + h * 60_000;
+        assert_eq!(format_next(ms(0), now), "any moment now");
+        assert_eq!(format_next(ms(12), now), "in 12 min");
+        assert!(format_next(ms(24 * 60), now).starts_with("tomorrow at "));
+        assert!(format_next(ms(3 * 24 * 60), now).starts_with("Thursday at "));
+        assert_eq!(format_ago(ms(-5), now), "5 min ago");
+        assert_eq!(format_ago(ms(-90), now), "an hour ago");
+        assert_eq!(format_ago(ms(-24 * 60), now), "yesterday");
     }
 }

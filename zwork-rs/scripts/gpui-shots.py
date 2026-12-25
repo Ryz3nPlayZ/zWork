@@ -584,6 +584,7 @@ def home(s):
 
 def week(s):
     nav(s, "scheduled")
+    s.scroll(-200, 300, -30)  # back to the top, where the List / Week switch is
     s.click(348, 174)
     s.shot("scheduled-week")
     s.scroll(-200, 300, 30)

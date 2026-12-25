@@ -539,6 +539,8 @@ pub struct Root {
     /// The last try to load Home's day failed; what came before stays on screen.
     pub today_failed: bool,
     pub home_ask_input: Entity<InputState>,
+    /// The "Describe a task" box at the top of Scheduled.
+    pub sched_describe_input: Entity<InputState>,
     pub inbox_loaded: bool,
     pub inbox_failed: bool,
     pub schedules_failed: bool,
@@ -757,6 +759,7 @@ impl Root {
         });
         let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
         let home_ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask zWork anything"));
+        let sched_describe_input = cx.new(|cx| InputState::new(window, cx).placeholder("Describe a task, like listing my unpaid invoices every Monday"));
         let pilot_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask where something is"));
         let pilot_sub = cx.subscribe(&pilot_input, |this: &mut Root, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => this.pilot_start(cx),
@@ -834,6 +837,10 @@ impl Root {
         let chat_question_sub = cx.subscribe_in(&chat_question_input, window, Root::on_chat_question_event);
         let chat_gate_sub = cx.subscribe_in(&chat_gate_input, window, Root::on_chat_gate_event);
         let palette_sub = cx.subscribe_in(&palette_input, window, Root::on_palette_event);
+        let sched_describe_sub = cx.subscribe_in(&sched_describe_input, window, |this: &mut Root, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.describe_task(window, cx),
+            InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        });
         let home_ask_sub = cx.subscribe_in(&home_ask_input, window, |this: &mut Root, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.send_home_ask(window, cx),
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
@@ -882,6 +889,7 @@ impl Root {
                 chat_question_sub,
                 chat_gate_sub,
                 home_ask_sub,
+                sched_describe_sub,
                 project_name_sub,
                 sched_interval_sub,
                 sched_time_sub,
@@ -1030,6 +1038,7 @@ impl Root {
             project_error: None,
             today_failed: false,
             home_ask_input,
+            sched_describe_input,
             inbox_loaded: false,
             inbox_failed: false,
             schedules_failed: false,
@@ -1154,6 +1163,7 @@ impl Root {
                 if root.view == View::Motes && crate::ui::motes::face_tick() {
                     cx.notify();
                 }
+                root.scheduled_tick(cx);
                 if let Some((_, at)) = &root.toast {
                     if at.elapsed() > Duration::from_secs(5) {
                         root.toast = None;
