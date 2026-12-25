@@ -36,7 +36,7 @@ pub(crate) mod group;
 mod mail;
 mod meetings;
 pub(crate) mod mention;
-mod project_extras;
+pub(crate) mod project_extras;
 mod projects;
 mod scheduled;
 mod dashboard;

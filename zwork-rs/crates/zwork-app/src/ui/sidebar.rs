@@ -32,6 +32,13 @@ const LABEL_H: f32 = 24.0;
 const GROUP_H: f32 = 48.0;
 /// The most recent projects; the rest are behind "All projects".
 const HOME_PROJECTS: usize = 5;
+/// One pane of the sidebar; home and a project sit side by side and slide.
+const PANE_W: f32 = 248.0;
+
+thread_local! {
+    /// The project pane keeps showing the last project while it slides home.
+    static SHOWN_PROJECT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 /// Glide highlight slide: 300ms ease-snap (`cubic-bezier(.32,.72,0,1)`).
 const DUR_GLIDE: Duration = Duration::from_millis(300);
 // ---------------------------------------------------------------------------
@@ -419,7 +426,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let delta = ev.delta.pixel_delta(window.line_height());
-        let handle = &self.sidebar_scroll;
+        let handle = if self.sidebar_project.is_some() { &self.sidebar_project_scroll } else { &self.sidebar_scroll };
         let max = handle.max_offset();
         let cur = handle.offset();
         let limit = max.y.max(px(0.0));
@@ -649,7 +656,7 @@ impl Root {
                 IconName::Folder,
                 name.clone(),
                 on_projects && self.active_project.as_deref() == Some(pid),
-                Some(IconName::ChevronRight),
+                Some(widgets::icon(IconName::ChevronRight, p.ink_faint, 14.)),
                 (&glide, i),
                 &p,
                 window,
@@ -816,9 +823,154 @@ impl Root {
             // buttons and the menu keep their clicks and hover on all platforms.
             .child(self.chrome_drag_surface("sidebar_bg_drag", cx))
             .child(brand)
-            .child(nav)
-            .child(scroll)
+            .child(self.pane_track(div().flex().flex_col().size_full().child(nav).child(scroll), &all_projects, window, cx))
             .child(footer)
+            .into_any_element()
+    }
+
+    /// Home and the open project side by side on one track. Opening a project (or
+    /// its tag on a chat) slides into it; "All chats" or Ctrl+[ slides back.
+    fn pane_track(&self, home: Div, projects: &[Value], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(id) = &self.sidebar_project {
+            SHOWN_PROJECT.with(|s| *s.borrow_mut() = Some(id.clone()));
+        }
+        let shown = SHOWN_PROJECT.with(|s| s.borrow().clone()).and_then(|id| projects.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned());
+        let into = self.sidebar_project.is_some() && shown.is_some();
+        // A spring of about 350ms with no bounce, as the React sidebar's.
+        let slide: f32 = window.with_id("sidebar.panes", |window| {
+            motion::tween_value("slide", if into { 1.0_f32 } else { 0.0 }, motion::smooth(Duration::from_millis(350)), window, cx)
+        });
+        let pane = |d: Div| d.flex().flex_col().flex_none().w(px(PANE_W)).h_full().min_h(px(0.));
+        let mut track = div().absolute().top_0().bottom_0().left(px(-slide * PANE_W)).w(px(2. * PANE_W)).flex().child(pane(div()).child(home));
+        if let Some(proj) = shown.filter(|_| slide > 0.001) {
+            track = track.child(pane(div()).child(self.project_pane(&proj, window, cx)));
+        }
+        div().relative().flex_1().min_h(px(0.)).overflow_hidden().child(track).into_any_element()
+    }
+
+    /// The project's own sidebar: back to all chats, its name and folder, new chat,
+    /// instructions and folder, then its chats and a few from elsewhere.
+    fn project_pane(&self, proj: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let id = proj.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = proj.get("name").and_then(Value::as_str).unwrap_or("Project").to_string();
+        let folder = proj.get("folder").and_then(Value::as_str).unwrap_or_default().to_string();
+        let missing = proj.get("folder_missing").and_then(Value::as_bool).unwrap_or(false);
+        let on_page = self.view == View::Projects && self.active_project.as_deref() == Some(id.as_str());
+
+        let back_glide = Glide::new("sidebar.project.back.glide", window, cx);
+        let back_hl = back_glide.highlight(|_| 0., None, |_| ROW_H, &p, window, cx);
+        let back = div().relative().flex().flex_col().px(px(8.)).pt(px(16.)).pb(px(8.)).child(back_hl).child(self.nav_row(
+            "nav_all_chats",
+            "All chats",
+            IconName::ChevronLeft,
+            Some(shortcuts::hint(shortcuts::ALL_CHATS)),
+            false,
+            None,
+            &back_glide,
+            0,
+            NavClick::AllChats,
+            &p,
+            window,
+            cx,
+        ));
+
+        let friendly = crate::ui::page::friendly_path(&folder);
+        let title = div()
+            .px(px(16.))
+            .pt(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(widgets::icon(IconName::FolderOpen, p.ink_muted, 16.))
+                    .child(div().min_w(px(0.)).truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(name.clone())),
+            )
+            .when(!folder.is_empty(), |d| {
+                let path = std::path::PathBuf::from(&folder);
+                d.child(
+                    div()
+                        .id("sidebar_project_folder")
+                        .mt(px(2.))
+                        .pl(px(24.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(if missing { p.error_text() } else { p.ink_faint })
+                        .cursor_pointer()
+                        .hover(move |st| st.text_color(p.ink))
+                        .occlude()
+                        .on_click(move |_, _, _| {
+                            let _ = crate::open::open_path(&path);
+                        })
+                        .child(if missing { "Folder can't be found".to_string() } else { friendly }),
+                )
+            });
+
+        let glide = Glide::new("sidebar.project.glide", window, cx);
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        let open = id.clone();
+        buttons.push(self.project_row("sidebar_project_new", IconName::SquarePen, "New chat here", on_page, None, (&glide, 0), &p, window, cx, move |this, window, cx| {
+            this.open_project(&open, window, cx)
+        }));
+        let (open, edit) = (id.clone(), proj.clone());
+        buttons.push(self.project_row("sidebar_project_instructions", IconName::FileText, "Instructions", false, None, (&glide, 1), &p, window, cx, move |this, window, cx| {
+            this.open_project(&open, window, cx);
+            this.open_edit_project(&edit, window, cx);
+        }));
+        if !folder.is_empty() && !missing {
+            let path = std::path::PathBuf::from(&folder);
+            let count = crate::ui::views::project_extras::file_count(&id).map(|n| div().text_size(px(11.)).text_color(p.ink_faint).child(n.to_string()).into_any_element());
+            buttons.push(self.project_row("sidebar_project_folder_open", IconName::Folder, "Open folder", false, count, (&glide, 2), &p, window, cx, move |_, _, _| {
+                let _ = crate::open::open_path(&path);
+            }));
+        }
+        let hl = glide.highlight(|i| i as f32 * ROW_H, on_page.then_some(0), |_| ROW_H, &p, window, cx);
+        let actions = div().relative().flex().flex_col().px(px(8.)).pt(px(12.)).pb(px(8.)).child(hl).children(buttons);
+
+        let mut own: Vec<ChatSummaryUi> = self.chat_summaries.iter().filter(|c| c.project_id == id).cloned().collect();
+        own.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+        let mut elsewhere: Vec<ChatSummaryUi> = self.chat_summaries.iter().filter(|c| c.project_id != id).cloned().collect();
+        elsewhere.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+        elsewhere.truncate(3);
+        let names: HashMap<String, String> = self
+            .projects
+            .get("projects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|q| Some((q.get("id")?.as_str()?.to_string(), q.get("name").and_then(Value::as_str).unwrap_or("Project").to_string())))
+            .collect();
+        let mut lists = div().flex().flex_col().px(px(8.)).pb(px(12.));
+        for (key, label, items) in [("own", "Chats", own), ("elsewhere", "Recent elsewhere", elsewhere)] {
+            if items.is_empty() && key == "elsewhere" {
+                continue;
+            }
+            let glide = Glide::new(format!("sidebar.project.{key}.glide"), window, cx);
+            let active_idx = items.iter().position(|c| chat_is_active(self, c));
+            let tops: Vec<f32> = items.iter().scan(0., |y, c| { let top = *y; *y += chat_row_h(c); Some(top) }).collect();
+            let hl = glide.highlight(|i| tops.get(i).copied().unwrap_or(0.), active_idx, |i| items.get(i).map_or(CHAT_H, chat_row_h), &p, window, cx);
+            let mut list = div().relative().flex().flex_col().mt(px(4.)).child(hl);
+            // Only chats from elsewhere carry their project's tag.
+            let tags = if key == "own" { HashMap::new() } else { names.clone() };
+            for (idx, c) in items.iter().enumerate() {
+                list = list.child(self.chat_row(c, Some((&glide, idx)), &tags, &p, window, cx));
+            }
+            if items.is_empty() {
+                list = list.child(div().mt(px(4.)).px(px(8.)).text_size(px(12.)).text_color(p.ink_faint).child("No chats in this project yet."));
+            }
+            lists = lists.child(div().flex().flex_col().mt(px(if key == "own" { 4. } else { 16. })).child(section_label_row(label, None, &p)).child(list));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(back)
+            .child(title)
+            .child(actions)
+            .child(div().id("sidebar_project_scroll").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.sidebar_project_scroll).mt(px(4.)).child(lists))
             .into_any_element()
     }
 
@@ -1155,6 +1307,10 @@ impl Root {
                     this.focus_composer(window, cx);
                 }
                 NavClick::View(view) => this.open_view(view, window, cx),
+                NavClick::AllChats => {
+                    this.sidebar_project = None;
+                    cx.notify();
+                }
             }))
             .child(
                 div()
@@ -1251,7 +1407,7 @@ impl Root {
         icon_name: IconName,
         label: impl Into<SharedString>,
         active: bool,
-        trailing: Option<IconName>,
+        trailing: Option<AnyElement>,
         (glide, idx): (&Glide, usize),
         p: &Palette,
         window: &mut Window,
@@ -1314,7 +1470,7 @@ impl Root {
                     .child(label),
             );
         if let Some(t) = trailing {
-            row = row.child(widgets::icon(t, p.ink_faint, 14.));
+            row = row.child(t);
         }
         row.into_any_element()
     }
@@ -1452,8 +1608,15 @@ impl Root {
                 .on_mouse_down(MouseButton::Left, tag_feel.on_down())
                 .on_mouse_up(MouseButton::Left, tag_feel.on_up())
                 .on_mouse_up_out(MouseButton::Left, tag_feel.on_up())
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
-                    this.open_project(&tag_project, window, cx);
+                .on_click(cx.listener(move |this, _ev: &ClickEvent, _window, cx| {
+                    // As in the React sidebar: the tag slides the sidebar into its project.
+                    this.sidebar_project = Some(tag_project.clone());
+                    // The pane counts the folder's files; load them unless a project page owns that state.
+                    let page_open = this.view == View::Projects && this.active_project.is_some();
+                    if !page_open && crate::ui::views::project_extras::file_count(&tag_project).is_none() {
+                        this.load_project_extras(tag_project.clone(), cx);
+                    }
+                    cx.notify();
                 }))
                 .child(proj_name.clone())
                 .into_any_element()
@@ -1602,6 +1765,7 @@ impl Root {
 enum NavClick {
     NewChat,
     View(View),
+    AllChats,
 }
 
 enum AccountAction {

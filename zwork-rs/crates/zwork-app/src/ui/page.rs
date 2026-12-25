@@ -585,6 +585,36 @@ pub(crate) fn open_line(
     done(el)
 }
 
+/// "just now", "4 min ago", "an hour ago", "5 hours ago", "yesterday", "3 days ago", then the
+/// date: the project page's `timeAgo` in React (`ProjectView.tsx`). Takes seconds or milliseconds.
+pub(crate) fn time_ago(ts: i64) -> String {
+    time_ago_at(ts, chrono::Utc::now().timestamp_millis())
+}
+
+fn time_ago_at(ts: i64, now: i64) -> String {
+    let ms = if ts < 1_000_000_000_000 { ts * 1000 } else { ts };
+    let mins = (now - ms).max(0) / 60_000;
+    let hours = mins / 60;
+    match (mins, hours, hours / 24) {
+        (0, ..) => "just now".into(),
+        (m, 0, _) => format!("{m} min ago"),
+        (_, 1, _) => "an hour ago".into(),
+        (_, h, 0) => format!("{h} hours ago"),
+        (.., 1) => "yesterday".into(),
+        (.., d) if d < 7 => format!("{d} days ago"),
+        _ => chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string()).unwrap_or_default(),
+    }
+}
+
+/// A folder under the home folder as "~/…", the way React's `friendlyPath` shows it.
+pub(crate) fn friendly_path(folder: &str) -> String {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    match folder.strip_prefix(home.as_str()) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])) => format!("~{rest}"),
+        _ => folder.to_string(),
+    }
+}
+
 /// "9:10 AM" today, else "Dec 20".
 pub(crate) fn time_or_day(ms: i64) -> String {
     let now = chrono::Local::now().date_naive();
@@ -1306,8 +1336,17 @@ impl Root {
     pub(crate) fn ask(&mut self, spec: Confirm, cx: &mut Context<Self>) {
         just_asked();
         self.confirm_notice = false;
+        self.confirm_also = None;
+        crate::ui::views::ui_set_expanded(CONFIRM_ALSO, false);
         self.confirm = Some(spec);
         cx.notify();
+    }
+
+    /// Like [`Self::ask`] with a box to tick under the question ("Also delete its 3 chats").
+    /// The action reads it with [`confirm_also_ticked`].
+    pub(crate) fn ask_with_also(&mut self, spec: Confirm, also: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.ask(spec, cx);
+        self.confirm_also = Some(also.into());
     }
 
     /// Like [`Self::ask`] for a notice to accept, not something to destroy: the yes isn't red.
@@ -1328,7 +1367,38 @@ impl Root {
             let close = close.clone();
             move |this, w, cx| if !too_soon() { close(this, w, cx) }
         });
-        let body = div().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(c.body.clone());
+        let mut body = div().flex().flex_col().gap(px(12.)).child(div().text_size(px(13.)).line_height(px(20.)).text_color(p.ink_soft).child(c.body.clone()));
+        if let Some(label) = self.confirm_also.clone() {
+            let on = confirm_also_ticked();
+            let tick = div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if on { p.ink } else { p.line_strong })
+                .when(on, |d| d.bg(p.ink).child(widgets::icon(IconName::Check, p.paper, 12.)));
+            body = body.child(done(
+                clickable("confirm_also", label.clone(), &p, cx, |_, _, cx| {
+                    crate::ui::views::ui_set_expanded(CONFIRM_ALSO, !confirm_also_ticked());
+                    cx.notify();
+                })
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_h(px(36.))
+                .px(px(8.))
+                .mx(px(-8.))
+                .rounded(px(8.))
+                .hover(move |st| st.bg(p.overlay_hover))
+                .text_size(px(13.))
+                .text_color(p.ink)
+                .child(tick)
+                .child(label),
+            ));
+        }
         let d = Dialog { id: "confirm", title: c.title.clone(), width: 420., scrim_closes: true, close: click_away, field: None };
         Some(self.dialog(d, body, window, cx, |first, window, cx| {
             let run = c.action.clone();
@@ -1345,6 +1415,13 @@ impl Root {
             ]
         }))
     }
+}
+
+const CONFIRM_ALSO: &str = "confirm_also";
+
+/// Whether the box under the open question is ticked.
+pub(crate) fn confirm_also_ticked() -> bool {
+    crate::ui::views::ui_expanded(CONFIRM_ALSO)
 }
 
 /// A button for something that can't be taken back: it asks in a window first.
@@ -1402,6 +1479,17 @@ mod tests {
 
     fn button_at(x: f32, y: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(32.), px(32.)))
+    }
+
+    #[test]
+    fn says_how_long_ago() {
+        let now = 1_766_000_000_000;
+        assert_eq!(time_ago_at(now - 30_000, now), "just now");
+        assert_eq!(time_ago_at((now - 150_000) / 1000, now), "2 min ago");
+        assert_eq!(time_ago_at(now - 90 * 60_000, now), "an hour ago");
+        assert_eq!(time_ago_at(now - 5 * 3_600_000, now), "5 hours ago");
+        assert_eq!(time_ago_at(now - 30 * 3_600_000, now), "yesterday");
+        assert_eq!(time_ago_at(now - 3 * 86_400_000, now), "3 days ago");
     }
 
     #[test]

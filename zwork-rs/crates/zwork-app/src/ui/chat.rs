@@ -4127,7 +4127,7 @@ impl Root {
             );
         }
         if mic_menu_open {
-            mic_wrap = mic_wrap.child(self.render_mic_menu(false, window, cx));
+            mic_wrap = mic_wrap.child(if self.composer_on_top() { lift_menu(self.render_mic_menu(true, window, cx)) } else { self.render_mic_menu(false, window, cx) });
         }
 
         // "Done" pill shown while listening (replaces the mic button; send circle stays).
@@ -4265,24 +4265,27 @@ impl Root {
             send_btn
         };
 
-        // Menus are anchored absolute to their triggers (no layout push when opened).
+        // Menus are anchored absolute to their triggers (no layout push when opened). On a
+        // project's page the box sits at the top, so its menus open downward.
+        let below = self.composer_on_top();
+        let lift = |m: AnyElement| if below { lift_menu(m) } else { m };
         let preset_menu_el: Option<AnyElement> = if preset_open {
-            Some(self.render_preset_menu(false, window, cx))
+            Some(lift(self.render_preset_menu(below, window, cx)))
         } else {
             None
         };
         let crew_menu_el: Option<AnyElement> = if crew_open {
-            Some(self.render_crew_menu(false, window, cx))
+            Some(lift(self.render_crew_menu(below, window, cx)))
         } else {
             None
         };
         let model_menu_el: Option<AnyElement> = if model_open {
-            Some(self.render_model_picker(false, window, cx))
+            Some(lift(self.render_model_picker(below, window, cx)))
         } else {
             None
         };
         let effort_menu_el: Option<AnyElement> = if effort_open {
-            Some(self.render_effort_menu(false, window, cx))
+            Some(lift(self.render_effort_menu(below, window, cx)))
         } else {
             None
         };
@@ -4558,6 +4561,11 @@ impl Root {
                     ),
             )
             .into_any_element()
+    }
+
+    /// On a project's page the box sits at the top of the page, so its menus open downward.
+    fn composer_on_top(&self) -> bool {
+        self.view == View::Projects && self.active_project.is_some()
     }
 
     fn render_preset_menu(&self, below: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -6371,4 +6379,10 @@ fn format_usage_fields(u: &Value) -> String {
             }
         }
     }
+}
+
+/// A menu that opens downward is painted after the page under it (the chat list), so the
+/// list can't cover it or take its clicks, and the page's scroll area doesn't clip it.
+fn lift_menu(menu: AnyElement) -> AnyElement {
+    deferred(menu).with_priority(1).into_any_element()
 }
