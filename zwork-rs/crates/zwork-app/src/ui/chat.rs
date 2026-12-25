@@ -576,6 +576,51 @@ fn tooltip_pill(anim_key: &'static str, label: &'static str, p: &Palette) -> Any
 
 /// Small message-action icon button (28px, 14px icon): ghost hover fill,
 /// press dip, optional active tint, and a tooltip pill above it while hovered.
+impl Root {
+    /// Beside a group chat bubble, shown on hover (React's bar beside GroupBubble): Edit and the
+    /// time beside yours; Copy, Regenerate (the newest reply), Fork, Bad response and the time
+    /// beside a member's.
+    pub(crate) fn group_bubble_actions(&self, chat_key: &str, chat: &UiChat, idx: usize, live: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let Some(msg) = chat.messages.get(idx) else { return div().into_any_element() };
+        let prefix = format!("gb_{}_{idx}", sanitize_id(chat_key));
+        let key = chat_key.to_string();
+        let mut bar = div().flex().flex_row().items_center().gap(px(2.)).flex_none().whitespace_nowrap();
+        let time = format_time(msg.created_at);
+        if msg.role == Role::User {
+            if !live {
+                bar = bar.child(message_action_button(format!("{prefix}_edit").into(), format!("msgact.{prefix}.edit"), IconName::Pencil, false, "Edit", &p, window, cx, move |this, _ev: &ClickEvent, window, cx| {
+                    this.start_edit(&key, idx, window, cx)
+                }));
+            }
+            return bar.child(div().mx(px(4.)).text_size(px(11.)).text_color(p.ink_faint).child(time)).into_any_element();
+        }
+        let copy_key = format!("msg:{chat_key}:{idx}");
+        let copied = self.copied_key() == Some(copy_key.as_str());
+        let text = msg.text.clone();
+        bar = bar.child(message_action_button(format!("{prefix}_copy").into(), format!("msgact.{prefix}.copy"), if copied { IconName::Check } else { IconName::Copy }, false, if copied { "Copied" } else { "Copy" }, &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            this.copy_feedback(&copy_key, cx);
+        }));
+        if idx + 1 == chat.messages.len() && !live && last_user_text(chat).is_some() {
+            let k = key.clone();
+            bar = bar.child(message_action_button(format!("{prefix}_regen").into(), format!("msgact.{prefix}.regen"), IconName::RefreshCcw, false, "Regenerate", &p, window, cx, move |this, _ev: &ClickEvent, window, cx| {
+                this.regenerate_reply(&k, idx, window, cx)
+            }));
+        }
+        let (k, id) = (key.clone(), msg.id.clone());
+        bar = bar.child(message_action_button(format!("{prefix}_fork").into(), format!("msgact.{prefix}.fork"), IconName::GitFork, false, "Fork from here", &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
+            this.fork_from_message(&k, idx, &id, cx)
+        }));
+        let bad = msg.feedback.as_deref() == Some("bad");
+        let (k, id) = (key, msg.id.clone());
+        bar = bar.child(message_action_button(format!("{prefix}_bad").into(), format!("msgact.{prefix}.bad"), IconName::ThumbsDown, bad, if bad { "Feedback logged" } else { "Bad response" }, &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
+            this.flag_bad_response(&k, idx, &id, cx)
+        }));
+        bar.child(div().mx(px(4.)).text_size(px(11.)).text_color(p.ink_faint).child(time)).into_any_element()
+    }
+}
+
 fn message_action_button(
     id: SharedString,
     feel_key: String,
@@ -1010,6 +1055,11 @@ impl Root {
     fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let title = chat.display_title();
         let mut left = div().flex().flex_row().items_center().min_w(px(0.));
+        // A group chat shows who's in it before its name, as React's header does.
+        let group = crate::ui::views::crew_extras::is_group(chat);
+        if group {
+            left = left.child(self.render_group_faces(chat, cx));
+        }
         if self.chat_renaming {
             let input_wrap = div()
                 .flex()
@@ -1121,6 +1171,9 @@ impl Root {
                 )
                 .child(pencil);
             left = left.child(title_btn);
+        }
+        if group {
+            left = left.child(div().ml(px(6.)).child(self.render_group_members(chat_key, chat, cx)));
         }
 
         // Empty middle strip: initiates the window drag (children opt out by owning the pointer).
@@ -1372,9 +1425,6 @@ impl Root {
         }
         // With the artifact panel open the chat column is narrow: keep just the
         // Export menu and drop the cost caption + Versions pill so the title has room.
-        if crate::ui::views::crew_extras::is_group(chat) {
-            right = right.child(self.render_group_members(chat_key, chat, cx));
-        }
         right = if panel_open {
             right.child(export_wrap)
         } else {
@@ -1445,7 +1495,10 @@ impl Root {
 
         // Message list: mx-auto max-w-[748px] flex-col gap-5 px-6 pt-14 pb-8.
         // The web's 748px column has px-6 inside it: 700px of content, the composer's width.
-        let mut list = div().flex().flex_col().w_full().max_w(px(700.)).gap(px(20.));
+        // A crew group chat is a thread of bubbles that sets its own spacing (React's GroupThread).
+        let bubbles = crate::ui::views::crew_extras::is_group(chat);
+        let group_slots = if bubbles { crate::ui::views::group_bubbles::slots(chat, crate::ui::views::group::is_blank, &self.crew_members, &self.group_replying(chat_key)) } else { Vec::new() };
+        let mut list = div().flex().flex_col().w_full().max_w(px(700.)).gap(px(if bubbles { 0. } else { 20. }));
         if chat.messages.is_empty() {
             list = list.child(
                 div()
@@ -1532,10 +1585,23 @@ impl Root {
                 continue;
             }
             let prefix = format!("md_{}_{}", sanitize_id(chat_key), idx);
+            let slot = group_slots.get(idx).and_then(Option::as_ref);
+            let editing = self.editing_msg.as_ref() == Some(&(chat_key.to_string(), idx));
+            let bubble = slot.filter(|_| !editing).and_then(|slot| self.render_group_bubble(chat_key, chat, idx, slot, streaming_here, &prefix, window, cx));
+            let p = self.palette;
             let row = div()
                 .w_full()
-                .children(self.group_reply_label(chat, idx))
-                .child(match self.render_room_message(chat, idx, &prefix, window, cx) {
+                .when_some(slot, |d, slot| {
+                    // React: 20px above a divider (none over the first message), 14px under it.
+                    match slot.divider.clone() {
+                        Some(label) => d
+                            .child(div().w_full().mt(px(if slot.top { 0. } else { 20. })).text_center().text_size(px(11.5)).line_height(px(16.)).text_color(p.ink_muted).child(label))
+                            .child(div().h(px(14.))),
+                        None => d.pt(px(slot.gap)),
+                    }
+                })
+                .when(bubble.is_none(), |d| d.children(self.group_reply_label(chat, idx)))
+                .child(match bubble.or_else(|| self.render_room_message(chat, idx, &prefix, window, cx)) {
                     Some(theirs) => theirs,
                     None => {
                         let (font, size) = self.prefs.look.reply_style();
@@ -1543,7 +1609,8 @@ impl Root {
                             self.render_message(chat_key, chat, idx, msg, streaming_here, is_last, inline_layout, window, cx)
                         })
                     }
-                });
+                })
+                .when_some(slot.and_then(|slot| slot.seen.clone()), |d, seen| d.child(div().w_full().mt(px(4.)).text_right().text_size(px(11.5)).line_height(px(16.)).text_color(p.ink_muted).child(seen)));
             let row = if let Some(split_idx) = fork_split_idx {
                 if idx <= split_idx {
                     // Kept side lifts slightly toward the new chat.
@@ -1580,7 +1647,7 @@ impl Root {
             };
             list = list.child(row);
         }
-        list = list.children(self.render_typing(chat_key, chat)).child(div().h(px(2.)));
+        list = list.children(self.render_typing(chat_key, chat).into_iter().map(|t| div().when(bubbles, |d| d.mt(px(12.))).child(t))).child(div().h(px(2.)));
 
         let scroll = div()
             .id("messages_scroll")

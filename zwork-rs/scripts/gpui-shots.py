@@ -704,7 +704,7 @@ def finance(s):
 def group(s):
     find_chat(s, "Launch week")
     s.shot("group-chat")
-    s.click(-391, 30)
+    s.click(483, 30)  # Invite, beside the group's name
     s.shot("group-members")
     s.key("Escape")
 

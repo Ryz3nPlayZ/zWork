@@ -385,7 +385,42 @@ impl Root {
         Some(member.map_or_else(|| widgets::person_avatar("?", 28., &self.palette), |m| super::crew_extras::face(m, 28.)))
     }
 
-    /// The header's "Members" button and, when open, the menu to add or take out crew.
+    /// The group's faces before its name in the header, overlapping; a click opens the same menu
+    /// as Invite (who's here, the invite link, adding and taking out crew).
+    pub(crate) fn render_group_faces(&self, chat: &crate::model::UiChat, cx: &mut Context<Self>) -> AnyElement {
+        let chat_id = chat.server_id.clone().unwrap_or_default();
+        let open = self.group_menu_open();
+        let mut faces = div().flex().items_center().pl(px(4.));
+        // React: up to four, 26px, overlapping by 8px, each ringed in the page colour.
+        for (i, id) in chat.crew_ids.iter().take(4).enumerate() {
+            let face = self.crew_members.iter().find(|m| s(m, "id") == *id).map_or_else(|| widgets::person_avatar("?", 22., &self.palette), |m| super::crew_extras::face(m, 22.));
+            faces = faces.child(div().when(i > 0, |d| d.ml(px(-8.))).rounded_full().border_2().border_color(self.palette.paper).bg(self.palette.paper).child(face));
+        }
+        div()
+            .id("group_faces_btn")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(26.))
+            .pr(px(4.))
+            .mr(px(2.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(self.palette.overlay_hover))
+            .occlude()
+            .when(!open, |d| {
+                d.on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                    ui_set_expanded(MENU_KEY, true);
+                    this.group_people_open(&chat_id, cx);
+                    cx.notify();
+                }))
+            })
+            .child(faces)
+            .into_any_element()
+    }
+
+    /// The header's "Invite" button beside the group's name and, when open, the menu to invite
+    /// people and add or take out crew.
     pub(crate) fn render_group_members(&self, chat_key: &str, chat: &crate::model::UiChat, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let open = self.group_menu_open();
@@ -397,10 +432,13 @@ impl Root {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(px(26.))
+            .h(px(22.))
             .px(px(8.))
-            .rounded(px(8.))
-            .text_size(px(12.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.line)
+            .bg(p.paper)
+            .text_size(px(11.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.ink)
             .when(open, |d| d.bg(p.overlay_selected))
@@ -415,8 +453,8 @@ impl Root {
                     cx.notify();
                 }))
             })
-            .child(widgets::icon(IconName::Users, p.ink, 12.))
-            .child(format!("Members ({})", chat.crew_ids.len() + self.group_people_count(chat)));
+            .child(widgets::icon(IconName::UserPlus, p.ink, 12.))
+            .child("Invite");
         let mut wrap = div().relative().flex().flex_none().child(trigger);
         if !open {
             return wrap.into_any_element();
@@ -478,7 +516,7 @@ impl Root {
             .border_color(p.line)
             .bg(p.paper_raised)
             .child(list);
-        wrap = wrap.child(div().absolute().top(relative(1.0)).mt(px(4.)).right(px(-40.)).child(fade_in(div().child(panel), "group_members_in", 180, 2.)));
+        wrap = wrap.child(div().absolute().top(relative(1.0)).mt(px(6.)).left(px(0.)).child(fade_in(div().child(panel), "group_members_in", 180, 2.)));
         wrap.into_any_element()
     }
 
