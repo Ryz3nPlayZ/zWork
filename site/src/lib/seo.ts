@@ -37,4 +37,9 @@ export const PAGES: Record<string, { title: string; description: string }> = {
     description:
       "How to turn bank exports into expense reports, PDF invoices into spreadsheets, chase unpaid invoices and automate weekly reports, by hand or with zWork, plus comparisons with other AI assistants.",
   },
+  "/privacy": {
+    title: "zWork privacy policy",
+    description:
+      "What zWork keeps on your computer, what it sends to AI models and to zWork, who else receives it, how long it is kept and how to have it deleted.",
+  },
 };

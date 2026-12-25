@@ -33,8 +33,21 @@ function guides(): Plugin {
   };
 }
 
+/** legal/PRIVACY.md becomes { title, html }: its "# heading" is the page title. */
+function policy(): Plugin {
+  return {
+    name: "zwork-policy",
+    async transform(src, id) {
+      if (!/\/legal\/PRIVACY\.md$/.test(id)) return;
+      const m = src.replace(/\r\n/g, "\n").match(/^# (.+)\n([\s\S]*)$/);
+      if (!m) return this.error(`${id}: no "# title" on the first line`);
+      return { code: `export default ${JSON.stringify({ title: m[1], html: await marked.parse(m[2]) })};`, map: null };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [guides(), react(), tailwindcss()],
+  plugins: [guides(), policy(), react(), tailwindcss()],
   // The changelog page reads ../CHANGELOG.md at build time.
   server: { fs: { allow: [".."] } },
 });
