@@ -335,23 +335,28 @@ impl Root {
     }
 }
 
-/// "@Orla is it ready?" as ("@Orla", Some(color)), (" is it ready?", None): a member's name after
-/// an @ (full or first name) becomes a chip.
 /// A message that just arrived rises 4px into place over 240ms (React's `animate-bubble-in`); what
 /// was already there when the chat opened doesn't move.
+/// Always wrapped, so the tree never changes shape: what is already there when the chat opens runs
+/// the animation without moving, and a message that turns "fresh" later (say, saved again when its
+/// reply ends) has already finished it, so nothing plays twice.
 fn arrive(el: AnyElement, m: &UiMessage, prefix: &str) -> AnyElement {
     let fresh = m.created_at > 0 && chrono::Utc::now().timestamp_millis() - ms(m.created_at) < 3_000;
-    if fresh {
-        fade_in(div().w_full().child(el), SharedString::from(format!("{prefix}_arrive")), 240, 4.).into_any_element()
-    } else {
-        el
-    }
+    div()
+        .w_full()
+        .child(el)
+        .with_animation(SharedString::from(format!("{prefix}_arrive")), Animation::new(std::time::Duration::from_millis(240)).with_easing(ease_smooth), move |d, t| {
+            if fresh { d.relative().top(px((1. - t) * 4.)).opacity(t) } else { d }
+        })
+        .into_any_element()
 }
 
 fn row_name(prefix: &str) -> SharedString {
     SharedString::from(format!("{prefix}_bubble_row"))
 }
 
+/// "@Orla is it ready?" as ("@Orla", Some(color)), (" is it ready?", None): a member's name after
+/// an @ (full or first name) becomes a chip.
 fn mention_parts(text: &str, members: &[Value]) -> Vec<(String, Option<String>)> {
     let mut names: Vec<(String, String)> = Vec::new();
     for m in members {

@@ -33,7 +33,7 @@ pub struct Entry {
 }
 
 /// (action, label, words that also find it): React's SearchModal list, in its order.
-pub const ACTIONS: [(Action, &str, &str); 9] = [
+const ACTIONS: [(Action, &str, &str); 9] = [
     (Action::NewChat, "New Chat", "new chat start fresh"),
     (Action::Settings, "Open Settings", "settings preferences config"),
     (Action::Models, "Manage Models & API Keys", "models api keys provider anthropic openai"),
@@ -84,8 +84,9 @@ pub fn find_match(text: &str, q: &str) -> Option<(usize, usize)> {
     if lower.len() != text.len() {
         return None;
     }
-    let start = lower.find(&q.to_lowercase())?;
-    Some((start, start + q.len())).filter(|(s, e)| text.is_char_boundary(*s) && text.is_char_boundary(*e))
+    let ql = q.to_lowercase();
+    let start = lower.find(&ql)?;
+    Some((start, start + ql.len())).filter(|(s, e)| text.is_char_boundary(*s) && text.is_char_boundary(*e))
 }
 
 #[cfg(test)]

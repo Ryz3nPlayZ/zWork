@@ -119,16 +119,17 @@ impl Root {
         let now = chrono::Local::now();
         let vh = window.viewport_size().height.as_f32();
         let kbd = |text: String, size: f32| {
-            div().flex_none().px(px(5.)).rounded(px(4.)).border_1().border_color(p.line).bg(p.paper).text_size(px(size)).line_height(px(16.)).text_color(p.ink_faint).child(text)
+            div().flex_none().px(px(5.)).rounded(px(4.)).font_family("Consolas").border_1().border_color(p.line).bg(p.paper).text_size(px(size)).line_height(px(16.)).text_color(p.ink_faint).child(text)
         };
         let heading = |text: &'static str| div().px(px(16.)).pb(px(4.)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink_faint).child(text.to_uppercase());
         // The matched part in the accent, on a light accent wash.
         let marked = |text: &str, size: f32, color: Rgba| -> AnyElement {
             let line = div().flex().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_size(px(size)).text_color(color);
             match crate::palette::find_match(text, &query) {
+                // The words before the match give way first, so a late match stays in sight.
                 Some((a, b)) => line
-                    .child(text[..a].to_string())
-                    .child(div().rounded(px(2.)).bg(alpha(p.accent, 0.2)).text_color(p.accent).child(text[a..b].to_string()))
+                    .child(div().flex_shrink(1.).min_w(px(0.)).truncate().child(text[..a].to_string()))
+                    .child(div().flex_none().rounded(px(2.)).bg(alpha(p.accent, 0.2)).text_color(p.accent).child(text[a..b].to_string()))
                     .child(div().min_w(px(0.)).truncate().child(text[b..].to_string()))
                     .into_any_element(),
                 None => line.child(div().min_w(px(0.)).truncate().child(text.to_string())).into_any_element(),
@@ -171,7 +172,7 @@ impl Root {
                     Action::Projects => (IconName::FolderOpen, None),
                 },
             };
-            let label = if e.label.trim().is_empty() { if chat { "Untitled conversation".to_string() } else { e.label.clone() } } else { e.label.clone() };
+            let label = if chat && e.label.trim().is_empty() { "Untitled conversation".to_string() } else { e.label.clone() };
             let mut words = div().flex().flex_col().flex_1().min_w(px(0.)).child(if chat { marked(&label, 13.5, p.ink) } else { div().truncate().text_size(px(13.5)).text_color(p.ink).child(label).into_any_element() });
             if chat && !e.detail.is_empty() {
                 words = words.child(marked(&e.detail, 11.5, p.ink_faint));
