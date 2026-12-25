@@ -13,7 +13,6 @@ use std::time::Duration;
 use crate::genui::V;
 
 use super::*;
-use super::genui_view;
 
 /// `api.widgetPageUrl`: the page, versioned so an edited widget isn't cached.
 pub(crate) fn widget_page_url(base: &str, id: &str, updated_at: i64, dark: bool) -> String {
@@ -103,109 +102,71 @@ impl Root {
         });
     }
 
-    /// The "Your widgets" section on Home; nothing until there is one. A widget
-    /// drawn from a spec is a card with its content; a page widget is a row that opens it.
-    pub(super) fn render_today_widgets(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let list = WIDGETS.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|l| !l.is_empty())?;
+    /// Each widget as a Home block; None until the first load. A widget drawn from a
+    /// spec shows its content; a page widget is a line that opens it.
+    pub(super) fn home_widget_blocks(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<super::dashboard::Block>> {
+        let list = WIDGETS.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         let p = self.palette;
-        let narrow = self.is_narrow(window);
-        let mut rows = Vec::new();
-        let mut blocks: Vec<AnyElement> = Vec::new();
-        let mut pair: Vec<AnyElement> = Vec::new();
+        let mut blocks = Vec::new();
         for w in &list {
             let id = s(w, "id");
             let title = s(w, "title");
             let updated = w.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
-            let menu = self.widget_menu(&id, &title, window, cx);
-            if let Some(spec) = w.get("ui").and_then(Value::as_str).filter(|u| !u.trim().is_empty()) {
-                let root = spec_root(&id, updated, spec);
-                let wide = genui_view::is_wide(&root);
-                let card = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .w_full()
-                    .min_w(px(0.))
-                    .rounded(px(16.))
-                    .border_1()
-                    .border_color(p.line)
-                    .bg(p.paper_raised)
-                    .pl(px(16.))
-                    .pr(px(8.))
-                    .pt(px(8.))
-                    .pb(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().flex_1().min_w(px(0.)).child(page::cut_title(title.clone(), FontWeight::MEDIUM, p.ink)))
-                            .child(menu),
-                    )
-                    .child(div().pr(px(8.)).min_w(px(0.)).child(self.render_spec_widget(&id, &root, window, cx)))
-                    .into_any_element();
-                // A wide card doesn't break up a half-width one waiting for its partner.
-                if wide || narrow {
-                    blocks.push(card);
-                } else {
-                    pair.push(card);
-                    if pair.len() == 2 {
-                        blocks.push(page::card_grid(std::mem::take(&mut pair), false));
-                    }
+            let prompt = format!("Change my \"{title}\" widget (id {id}): ");
+            let change = {
+                let prompt = prompt.clone();
+                page::icon_button(format!("widget_change_{id}"), IconName::Pencil, format!("Change {title}"), &p, window, cx, move |this, w, cx| this.ask_in_new_chat(&prompt, w, cx))
+            };
+            let body = match w.get("ui").and_then(Value::as_str).filter(|u| !u.trim().is_empty()) {
+                Some(spec) => {
+                    let root = spec_root(&id, updated, spec);
+                    div().px(px(16.)).pb(px(16.)).min_w(px(0.)).child(self.render_spec_widget(&id, &root, window, cx)).into_any_element()
                 }
-                continue;
-            }
-            let tile = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(32.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(p.line)
-                .bg(p.paper)
-                .child(widgets::icon(IconName::LayoutDashboard, p.ink_soft, 16.));
-            let mut row = page::list_row(format!("widget_{id}"), title.clone()).leading(tile.into_any_element());
-            if updated > 0 {
-                row = row.second(format!("Updated {}", page::time_or_day(updated)));
-            }
-            let url = widget_page_url(self.api.base(), &id, updated, p.is_dark);
-            row = row.trailing(page::button(format!("widget_open_{id}"), "Open", page::Kind::Secondary).small().on(&p, window, cx, move |_, _, _| {
-                let _ = crate::open::open_url(&url);
-            }));
-            rows.push(row.trailing(menu));
+                None => {
+                    let url = widget_page_url(self.api.base(), &id, updated, p.is_dark);
+                    let when = if updated > 0 { format!("Updated {}", page::time_or_day(updated)) } else { String::new() };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(14.))
+                        .pb(px(14.))
+                        .child(div().flex_1().min_w(px(0.)).text_size(px(12.5)).text_color(p.ink_soft).child(when))
+                        .child(page::button(format!("widget_open_{id}"), "Open", page::Kind::Secondary).small().on(&p, window, cx, move |_, _, _| {
+                            let _ = crate::open::open_url(&url);
+                        }))
+                        .into_any_element()
+                }
+            };
+            blocks.push(super::dashboard::Block {
+                id: format!("widget:{id}"),
+                title: title.clone().into(),
+                meta: None,
+                actions: vec![change],
+                menu: self.widget_menu_items(&id, &title, &prompt),
+                ink: false,
+                body,
+            });
         }
-        // A last half-width card on its own takes the whole row instead of leaving a hole.
-        if !pair.is_empty() {
-            blocks.push(page::card_grid(pair, true));
-        }
-        let count = list.len();
-        let mut body = div().flex().flex_col().gap(px(12.)).w_full().children(blocks);
-        if !rows.is_empty() {
-            body = body.child(page::list_group(rows, &p, window, cx));
-        }
-        Some(page::section(&p, "Your widgets", Some(count), None, body).into_any_element())
+        Some(blocks)
     }
 
-    /// Change (in a new chat) and Remove, for one widget.
-    fn widget_menu(&self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette;
-        let prompt = format!("Change my \"{title}\" widget (id {id}): ");
-        let change = page::menu_item("Change", IconName::SquarePen, move |this, window, cx| this.ask_in_new_chat(&prompt, window, cx));
+    fn widget_menu_items(&self, id: &str, title: &str, prompt: &str) -> Vec<page::MenuItem> {
+        let prompt = prompt.to_string();
+        let change = page::menu_item("Change in chat", IconName::Pencil, move |this, window, cx| this.ask_in_new_chat(&prompt, window, cx));
         let (rid, name) = (id.to_string(), title.to_string());
-        let remove = page::danger_item("Remove from Home…", IconName::Trash, move |this, _, cx| {
+        let remove = page::danger_item("Remove widget", IconName::Trash, move |this, _, cx| {
             let id = rid.clone();
             let question = page::Confirm {
-                title: format!("Remove {} from Home?", page::quoted(&name)).into(),
-                body: "zWork deletes this widget. You can ask for it again in a chat.".into(),
+                title: format!("Remove {}?", page::quoted(&name)).into(),
+                body: "It goes away for good. You can ask zWork to make it again.".into(),
                 keep: "Keep it".into(),
                 confirm: "Remove".into(),
                 action: page::act(move |this, _, cx| this.widget_remove(id.clone(), cx)),
             };
             this.ask(question, cx);
         });
-        page::row_menu(format!("widget_more_{id}"), format!("More for {title}"), vec![change, remove], &p, window, cx).into_any_element()
+        vec![change, remove]
     }
 }
 
