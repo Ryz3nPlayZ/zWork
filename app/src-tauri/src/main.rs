@@ -149,9 +149,36 @@ fn zwork_data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("ZWORK_HOME") {
         return PathBuf::from(v);
     }
+    // Windows hides a Store app's AppData writes from other programs, so Chrome
+    // and Word could not open what zWork puts there.
+    if is_store_install() {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(".zwork");
+        }
+    }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("zWork")
+}
+
+/// Installed from the Microsoft Store (MSIX): the Store updates it, and login
+/// start goes through the package's startup task.
+#[tauri::command]
+fn is_store_install() -> bool {
+    cfg!(windows)
+        && std::env::current_exe().is_ok_and(|p| p.components().any(|c| c.as_os_str() == "WindowsApps"))
+}
+
+/// The package's startup task; the id matches windows/AppxManifest.xml.
+#[cfg(windows)]
+fn store_startup_task() -> windows::core::Result<windows::ApplicationModel::StartupTask> {
+    windows::ApplicationModel::StartupTask::GetAsync(&"zWorkStartup".into())?.get()
+}
+
+#[cfg(windows)]
+fn store_startup_on(state: windows::ApplicationModel::StartupTaskState) -> bool {
+    use windows::ApplicationModel::StartupTaskState as S;
+    state == S::Enabled || state == S::EnabledByPolicy
 }
 
 fn zwork_sidecar_home() -> PathBuf {
@@ -1036,12 +1063,26 @@ fn request_screen_capture() -> bool {
 }
 
 #[tauri::command]
-fn get_launch_at_login(app: tauri::AppHandle) -> bool {
+async fn get_launch_at_login(app: tauri::AppHandle) -> bool {
+    #[cfg(windows)]
+    if is_store_install() {
+        return store_startup_task().and_then(|t| t.State()).is_ok_and(store_startup_on);
+    }
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
 #[tauri::command]
-fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+async fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    if is_store_install() {
+        let task = store_startup_task().map_err(|e| e.to_string())?;
+        if !enabled {
+            return task.Disable().map_err(|e| e.to_string());
+        }
+        let state = task.RequestEnableAsync().and_then(|op| op.get()).map_err(|e| e.to_string())?;
+        // Turned off in Task Manager: only the person can turn it back on.
+        return if store_startup_on(state) { Ok(()) } else { Err("Windows has this turned off".into()) };
+    }
     let auto = app.autolaunch();
     if enabled { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string())
 }
@@ -1051,11 +1092,28 @@ fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
 #[tauri::command]
 fn notify(app: tauri::AppHandle, title: String, body: String, sound: Option<bool>) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
+    // The plugin sends toasts under the installer's app id, which a Store
+    // install doesn't have, so Windows would drop them.
+    #[cfg(windows)]
+    if is_store_install() {
+        return store_notify(&title, &body).map_err(|e| e.to_string());
+    }
     let mut n = app.notification().builder().title(title).body(body);
     if sound.unwrap_or(false) {
         n = n.sound("Default");
     }
     n.show().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn store_notify(title: &str, body: &str) -> windows::core::Result<()> {
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastTemplateType};
+    let xml = ToastNotificationManager::GetTemplateContent(ToastTemplateType::ToastText02)?;
+    let lines = xml.GetElementsByTagName(&"text".into())?;
+    for (i, line) in [title, body].into_iter().enumerate() {
+        lines.Item(i as u32)?.AppendChild(&xml.CreateTextNode(&line.into())?)?;
+    }
+    ToastNotificationManager::CreateToastNotifier()?.Show(&ToastNotification::CreateToastNotification(&xml)?)
 }
 
 /// The system's "choose a folder" window, for a project's folder. None when cancelled.
@@ -1838,6 +1896,7 @@ fn main() {
             register_overlay_shortcut,
             get_overlay_shortcut,
             get_sidecar_token,
+            is_store_install,
             get_launch_at_login,
             set_launch_at_login,
             dictation_start,
