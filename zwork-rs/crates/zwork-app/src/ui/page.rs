@@ -207,6 +207,19 @@ pub(crate) fn icon_button(
     done(icon_box(id.into(), icon, label.into(), p, window, cx, f))
 }
 
+/// An icon button with a border, for a toolbar beside text buttons (the week's arrows, Home's refresh).
+pub(crate) fn outline_icon_button(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> AnyElement {
+    done(icon_box(id.into(), icon, label.into(), p, window, cx, f).border_1().border_color(p.line))
+}
+
 thread_local! {
     /// Whether a "…" menu is on screen, for tooltips, which can't read `Root`.
     static MENU_IS_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -939,11 +952,20 @@ pub(crate) struct MenuItem {
     label: SharedString,
     icon: IconName,
     danger: bool,
+    /// A line above this item, to start a new group.
+    divider: bool,
     action: Act,
 }
 
 pub(crate) fn menu_item(label: impl Into<SharedString>, icon: IconName, f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static) -> MenuItem {
-    MenuItem { label: label.into(), icon, danger: false, action: act(f) }
+    MenuItem { label: label.into(), icon, danger: false, divider: false, action: act(f) }
+}
+
+impl MenuItem {
+    pub(crate) fn divider_above(mut self, on: bool) -> Self {
+        self.divider = on;
+        self
+    }
 }
 
 /// Deletes or disconnects: goes last, and asks first through [`Root::ask`].
@@ -970,25 +992,20 @@ pub(crate) fn row_menu(
 ) -> AnyElement {
     let at = Rc::new(Cell::new(Bounds::default()));
     let seen = at.clone();
-    let el = icon_box(id.into(), IconName::Ellipsis, label.into(), p, window, cx, move |this, window, cx| {
-        this.open_menu = Some(Menu {
-            anchor: at.get(),
-            items: items.iter().map(|i| (i.clone(), cx.focus_handle().tab_stop(true))).collect(),
-            trap: cx.focus_handle(),
-            opener: window.focused(cx),
-        });
-        cx.defer_in(window, |this, window, cx| {
-            if let Some((_, first)) = this.open_menu.as_ref().and_then(|m| m.items.first()) {
-                window.focus(first, cx);
-            }
-        });
-        cx.notify();
-    });
+    let el = icon_box(id.into(), IconName::Ellipsis, label.into(), p, window, cx, move |this, window, cx| this.open_menu_at(at.get(), &items, window, cx));
     done(el.child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().size_full()))
 }
 
-fn menu_height(items: usize, divider: bool) -> f32 {
-    items as f32 * MENU_ROW + if divider { 9. } else { 0. } + 10.
+/// A text button that opens a menu under it (Home's "Add to Home").
+pub(crate) fn button_menu(btn: Btn, items: Vec<MenuItem>, p: &Palette, window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
+    let at = Rc::new(Cell::new(Bounds::default()));
+    let seen = at.clone();
+    let el = btn.on(p, window, cx, move |this, window, cx| this.open_menu_at(at.get(), &items, window, cx));
+    div().relative().flex_none().child(el).child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+}
+
+fn menu_height(items: usize, dividers: usize) -> f32 {
+    items as f32 * MENU_ROW + dividers as f32 * 9. + 10.
 }
 
 /// Top-left corner and height of a menu: its right edge under the button's, above it
@@ -1004,6 +1021,21 @@ fn menu_place(anchor: Bounds<Pixels>, height: f32, window: Size<Pixels>) -> (f32
 }
 
 impl Root {
+    fn open_menu_at(&mut self, anchor: Bounds<Pixels>, items: &[MenuItem], window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = Some(Menu {
+            anchor,
+            items: items.iter().map(|i| (i.clone(), cx.focus_handle().tab_stop(true))).collect(),
+            trap: cx.focus_handle(),
+            opener: window.focused(cx),
+        });
+        cx.defer_in(window, |this, window, cx| {
+            if let Some((_, first)) = this.open_menu.as_ref().and_then(|m| m.items.first()) {
+                window.focus(first, cx);
+            }
+        });
+        cx.notify();
+    }
+
     /// Closes the menu and gives the focus back to the button that opened it.
     pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(opener) = self.open_menu.take().and_then(|m| m.opener) {
@@ -1016,8 +1048,10 @@ impl Root {
         MENU_IS_OPEN.set(self.open_menu.is_some());
         let menu = self.open_menu.as_ref()?;
         let p = self.palette;
-        let divider_at = menu.items.iter().position(|(i, _)| i.danger).filter(|i| *i > 0);
-        let (left, top, height) = menu_place(menu.anchor, menu_height(menu.items.len(), divider_at.is_some()), window.viewport_size());
+        let danger_at = menu.items.iter().position(|(i, _)| i.danger).filter(|i| *i > 0);
+        let line_above = |i: usize| i > 0 && (menu.items[i].0.divider || danger_at == Some(i));
+        let dividers = (0..menu.items.len()).filter(|i| line_above(*i)).count();
+        let (left, top, height) = menu_place(menu.anchor, menu_height(menu.items.len(), dividers), window.viewport_size());
         let mut list = div().id("page_menu_list").size_full().p(px(4.)).overflow_y_scroll();
         for (i, (item, focus)) in menu.items.iter().enumerate() {
             let feel = Feel::new(motion::key("page.menu", item.label.clone()), window, cx);
@@ -1025,7 +1059,7 @@ impl Root {
             let fg = if item.danger { p.error_text() } else { p.ink };
             let run = item.action.clone();
             let ring = focus_ring_inside(&p);
-            if divider_at == Some(i) {
+            if line_above(i) {
                 list = list.child(div().my(px(4.)).mx(px(8.)).h(px(1.)).bg(p.line));
             }
             let el = clickable(SharedString::from(format!("page_menu_{i}")), item.label.clone(), &p, cx, move |this, window, cx| {
@@ -1373,7 +1407,7 @@ mod tests {
     #[test]
     fn a_menu_stays_inside_the_window() {
         let window = size(px(860.), px(560.));
-        let h = menu_height(3, true);
+        let h = menu_height(3, 1);
         for y in [0., 40., 250., 400., 528.] {
             for x in [0., 400., 828.] {
                 let (left, top, height) = menu_place(button_at(x, y), h, window);

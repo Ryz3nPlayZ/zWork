@@ -442,7 +442,7 @@ impl Root {
         } else if !self.schedules_loaded {
             content = content.child(page::loading_row("sched_loading", "Loading your tasks…", &p));
         } else if week::week_shown() {
-            content = content.child(self.render_week(window, cx));
+            content = content.child(self.render_week(None, window, cx));
         } else if tasks.is_empty() {
             let new = new("schedule_empty_new", page::Kind::Secondary, window, cx);
             let why = "Give zWork a job to do at a set time, like a summary of the news every morning.";

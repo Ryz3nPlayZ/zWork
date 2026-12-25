@@ -10,15 +10,6 @@ use crate::ui_blocks::ChartType;
 /// Deeper than this draws nothing; `genui` already caps what it reads.
 const MAX_DRAW_DEPTH: usize = 32;
 
-/// A table or chart needs the full width of Home, not half.
-pub(super) fn is_wide(v: &V) -> bool {
-    match v {
-        V::List(l) => l.iter().any(is_wide),
-        V::Call { name, args } => matches!(name.as_str(), "Table" | "BarChart" | "LineChart") || args.iter().any(is_wide),
-        _ => false,
-    }
-}
-
 impl Root {
     /// The widget's body; `id` keeps its buttons apart from other widgets'.
     pub(super) fn render_spec_widget(&self, id: &str, root: &V, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -211,19 +202,5 @@ impl Root {
             }
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn tables_and_charts_take_the_full_width() {
-        let wide = genui::resolve(&genui::parse("root = Stack([a])\na = Stack([Table([\"x\"], [[1]])])"));
-        assert!(is_wide(&wide));
-        let narrow = genui::resolve(&genui::parse("root = Stack([Metric(\"Days\", 11), Progress(\"Done\", 3, 5)])"));
-        assert!(!is_wide(&narrow));
     }
 }

@@ -242,8 +242,9 @@ struct State {
     /// Events saved in zWork; None until the first answer.
     events: Option<Vec<Value>>,
     failed: bool,
-    /// Weeks away from this one.
+    /// Weeks away from this one, on Scheduled and on Home.
     offset: i64,
+    home_offset: i64,
     polling: bool,
 }
 
@@ -262,7 +263,7 @@ pub(super) fn week_shown() -> bool {
 
 /// A page opens on this week, and Scheduled on its list.
 pub(crate) fn week_reset() {
-    with(|s| s.offset = 0);
+    with(|s| (s.offset, s.home_offset) = (0, 0));
     ui_set_expanded(VIEW_KEY, false);
 }
 
@@ -340,16 +341,35 @@ impl Root {
         })
     }
 
-    pub(super) fn render_week(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Meetings and jobs on each day of the week `offset` weeks from this one, for Home's week at a glance.
+    pub(super) fn week_counts(&self, offset: i64) -> Vec<(usize, usize)> {
+        let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut events = with(|s| s.events.clone()).unwrap_or_default();
+        events.extend(google_events(&self.today));
+        let now = Local::now();
+        let week = add_days(start_of_week(now.date_naive()), 7 * offset);
+        week_items(&Local, &tasks, &events, week, now.timestamp_millis())
+            .iter()
+            .map(|day| {
+                let meetings = day.iter().filter(|x| x.kind == Kind::Meeting).count();
+                (meetings, day.len() - meetings)
+            })
+            .collect()
+    }
+
+    /// The week calendar. `embedded` is the width it has inside a Home block: there it
+    /// has a "Plan my week" button and no empty page of its own.
+    pub(super) fn render_week(&self, embedded: Option<f32>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let tasks = self.schedules.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
-        let (saved, failed, offset) = with(|s| (s.events.clone(), s.failed, s.offset));
+        let home = embedded.is_some();
+        let (saved, failed, offset) = with(|s| (s.events.clone(), s.failed, if home { s.home_offset } else { s.offset }));
         if !(self.schedules_loaded && (saved.is_some() || failed)) {
             return page::loading_row("week_loading", "Loading your week…", &p);
         }
         let mut events = saved.unwrap_or_default();
         events.extend(google_events(&self.today));
-        if !failed && events.is_empty() && !tasks.iter().any(on_the_clock) {
+        if embedded.is_none() && !failed && events.is_empty() && !tasks.iter().any(on_the_clock) {
             let chat = page::button("week_empty_chat", "Start a chat", page::Kind::Secondary).on(&p, window, cx, |this, window, cx| {
                 this.new_chat(cx);
                 this.open_view(View::Chat, window, cx);
@@ -363,22 +383,27 @@ impl Root {
         let week = add_days(start_of_week(today), 7 * offset);
         let days = week_items(&Local, &tasks, &events, week, now.timestamp_millis());
         let mut notes = notes(&tasks);
-        if days.iter().all(Vec::is_empty) {
+        if embedded.is_some() && days.iter().all(Vec::is_empty) {
             notes.push(if offset == 0 { "Nothing planned this week yet." } else { "Nothing planned that week yet." }.into());
         }
 
         let move_to = |to: Option<i64>| {
             move |_this: &mut Root, _w: &mut Window, cx: &mut Context<Root>| {
-                with(|s| s.offset = to.map_or(0, |d| s.offset + d));
+                with(|s| {
+                    let at = if home { &mut s.home_offset } else { &mut s.offset };
+                    *at = to.map_or(0, |d| *at + d);
+                });
                 cx.notify();
             }
         };
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(6.));
-        let this_week = start_of_week(today);
-        let prompt = plan_prompt(&week_items(&Local, &tasks, &events, this_week, now.timestamp_millis()), this_week);
-        buttons = buttons.child(page::button("week_plan", "Plan my week", page::Kind::Secondary).on(&p, window, cx, move |this, window, cx| {
-            this.ask_in_new_chat(&prompt, window, cx);
-        }));
+        if embedded.is_some() {
+            let this_week = start_of_week(today);
+            let prompt = plan_prompt(&week_items(&Local, &tasks, &events, this_week, now.timestamp_millis()), this_week);
+            buttons = buttons.child(page::button("week_plan", "Plan my week", page::Kind::Secondary).icon(IconName::CalendarRange).on(&p, window, cx, move |this, window, cx| {
+                this.ask_in_new_chat(&prompt, window, cx);
+            }));
+        }
         let toolbar = div()
             .flex()
             .flex_wrap()
@@ -388,13 +413,14 @@ impl Root {
             .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(range_label(week)))
             .child(
                 buttons
-                    .child(page::button("week_today", "This week", page::Kind::Secondary).disabled(offset == 0).on(&p, window, cx, move_to(None)))
-                    .child(page::icon_button("week_prev", IconName::ChevronLeft, "Previous week", &p, window, cx, move_to(Some(-1))))
-                    .child(page::icon_button("week_next", IconName::ChevronRight, "Next week", &p, window, cx, move_to(Some(1)))),
+                    .child(page::button("week_today", "Today", page::Kind::Secondary).disabled(offset == 0).on(&p, window, cx, move_to(None)))
+                    .child(page::outline_icon_button("week_prev", IconName::ChevronLeft, "Previous week", &p, window, cx, move_to(Some(-1))))
+                    .child(page::outline_icon_button("week_next", IconName::ChevronRight, "Next week", &p, window, cx, move_to(Some(1)))),
             );
 
-        let wide = self.page_width(page::PAGE_W + 48., window) >= GRID_MIN_WIDTH;
-        let mut grid = div().flex().w_full().rounded(px(16.)).border_1().border_color(p.line).bg(p.paper).overflow_hidden().when(!wide, |d| d.flex_col());
+        let wide = embedded.unwrap_or_else(|| self.page_width(page::PAGE_W + 48., window)) >= GRID_MIN_WIDTH;
+        let (radius, edge, tall) = if embedded.is_some() { (12., p.line_soft, 132.) } else { (16., p.line, 220.) };
+        let mut grid = div().flex().w_full().rounded(px(radius)).border_1().border_color(edge).bg(p.paper).overflow_hidden().when(!wide, |d| d.flex_col());
         for (i, items) in days.iter().enumerate() {
             let day = add_days(week, i as i64);
             let is_today = day == today;
@@ -421,7 +447,7 @@ impl Root {
                 .child(day_label(&p, day, is_today, wide))
                 .child(list);
             grid = grid.child(if wide {
-                col.flex_col().flex_1().px(px(6.)).pt(px(10.)).pb(px(8.)).gap(px(8.)).min_h(px(220.)).when(i > 0, |d| d.border_l_1())
+                col.flex_col().flex_1().px(px(6.)).pt(px(10.)).pb(px(8.)).gap(px(8.)).min_h(px(tall)).when(i > 0, |d| d.border_l_1())
             } else {
                 col.w_full().gap(px(12.)).px(px(12.)).py(px(10.)).when(i > 0, |d| d.border_t_1())
             });

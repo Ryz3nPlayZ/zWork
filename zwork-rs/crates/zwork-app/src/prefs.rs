@@ -64,6 +64,9 @@ pub struct Prefs {
     /// Finance in the sidebar: None = shown once a Finance chat exists (React's default).
     #[serde(default)]
     pub show_finance: Option<bool>,
+    /// Home's built-in blocks taken off the page ("pulse", "week", …).
+    #[serde(default)]
+    pub home_hidden: Vec<String>,
     /// The saved file is there but couldn't be read, so nothing may be saved over it.
     #[serde(skip)]
     pub unreadable: bool,
@@ -109,6 +112,7 @@ impl Default for Prefs {
             pilot_mode: String::new(),
             notifications: true,
             show_finance: None,
+            home_hidden: Vec::new(),
             unreadable: false,
         }
     }

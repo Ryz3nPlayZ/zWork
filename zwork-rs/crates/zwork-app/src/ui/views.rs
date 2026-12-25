@@ -39,6 +39,7 @@ pub(crate) mod mention;
 mod project_extras;
 mod projects;
 mod scheduled;
+mod dashboard;
 mod today_widgets;
 pub(crate) mod week;
 
