@@ -377,7 +377,7 @@ fn icon_box(name: IconName, color: Rgba, size: f32) -> Div {
 }
 
 /// A Lucide `ChevronDown` SVG rotated by `angle` radians (for 180° open/close rotation).
-fn chevron_svg(color: Rgba, size: f32, angle: f32) -> Div {
+pub(crate) fn chevron_svg(color: Rgba, size: f32, angle: f32) -> Div {
     div()
         .flex()
         .flex_none()
@@ -2826,12 +2826,9 @@ impl Root {
                             .child(time),
                     )
                 });
-                // bubble-in 240ms cubic-bezier(0.22,1,0.36,1): fade + translateY 4px + scale .985.
-                let animated = inner.with_animation(
-                    SharedString::from(format!("bubble_{prefix}")),
-                    Animation::new(Duration::from_millis(240)).with_easing(ease_smooth()),
-                    |d: Div, t| d.opacity(t).relative().top(px(4.0 * (1.0 - t))),
-                );
+                // No enter motion: the web app's solo chat doesn't animate your message either
+                // (only a group chat's bubbles arrive with `bubble-in`).
+                let animated = inner;
                 if self.editing_msg.as_ref() == Some(&(chat_key.to_string(), idx)) {
                     let buttons = div()
                         .flex()

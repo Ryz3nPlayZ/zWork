@@ -269,11 +269,19 @@ impl Root {
         placed.sort_by_key(|((b, _), _)| held.as_deref() == Some(b.id.as_str()));
         for ((b, (cs, rs)), (r, c)) in placed {
             let lifted = held.as_deref() == Some(b.id.as_str());
+            // Blocks glide to a new place over 320ms (React's layout="position" tween). The cell is
+            // what glides, so resizing the window moves them with it instead of trailing behind.
+            let (left, top) = window.with_id(SharedString::from(format!("home.pos.{}", b.id)), |window| {
+                let glide = crate::ui::motion::smooth(std::time::Duration::from_millis(320));
+                let col: f32 = crate::ui::motion::tween_value("col", c as f32, glide.clone(), window, cx);
+                let row: f32 = crate::ui::motion::tween_value("row", r as f32, glide, window, cx);
+                (col * (col_w + GAP), row * (ROW + GAP))
+            });
             grid = grid.child(
                 self.block(b, cs, rs, lifted, window, cx)
                     .absolute()
-                    .left(px(c as f32 * (col_w + GAP)))
-                    .top(px(r as f32 * (ROW + GAP)))
+                    .left(px(left))
+                    .top(px(top))
                     .w(px(cs as f32 * col_w + (cs - 1) as f32 * GAP))
                     .h(px(tall(rs))),
             );

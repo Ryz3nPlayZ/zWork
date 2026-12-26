@@ -870,7 +870,7 @@ fn dialog_overlay(
         .with_animation(
             SharedString::from(format!("{id}_card_in")),
             Animation::new(Duration::from_millis(180)).with_easing(ease_smooth),
-            |d: Div, t| d.opacity(t).relative().top(px(8.0 * (1.0 - t))),
+            |d: Div, t| d.relative().top(px(2.0 * (1.0 - t))),
         );
     div()
         .id(SharedString::from(format!("{id}_overlay")))
@@ -896,6 +896,8 @@ fn dialog_overlay(
                 .justify_center()
                 .child(card),
         )
+        // The dim and the card fade in together (React's `animate-fade-in` on the overlay).
+        .with_animation(SharedString::from(format!("{id}_fade")), Animation::new(Duration::from_millis(180)).with_easing(ease_smooth), |d, t| d.opacity(t))
         .into_any_element()
 }
 

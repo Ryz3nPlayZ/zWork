@@ -175,7 +175,7 @@ impl Root {
                         .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(p.ink_muted).child(name))
                         .child(bubble),
                 );
-                Some(fade_in(row, SharedString::from(format!("typing_in_{id}")), 200, 4.).into_any_element())
+                Some(fade_in(row, SharedString::from(format!("typing_in_{id}")), 240, 4.).into_any_element())
             })
             .collect()
     }

@@ -1146,16 +1146,11 @@ impl Root {
             cx,
             AccountAction::SignOut,
         ));
+        // React's `animate-fade-in`: 180ms, rising 2px into place.
         menu.with_animation(
             "sidebar.account.menu_in",
-            Animation::new(motion::DUR_MENU).with_easing(motion::ease_snap),
-            |el, d| {
-                let grow = 1.0 - d;
-                el.opacity(d)
-                    .left(px(8.0 + 3.5 * grow))
-                    .bottom(px(44.0 - 2.0 * grow))
-                    .w(px(MENU_W - 7.0 * grow))
-            },
+            Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth),
+            |el, d| el.opacity(d).bottom(px(44.0 - 2.0 * (1.0 - d))),
         )
         .into_any_element()
     }

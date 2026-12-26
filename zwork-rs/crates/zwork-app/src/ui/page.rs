@@ -789,7 +789,8 @@ pub(crate) fn hint(p: &Palette, text: impl Into<SharedString>) -> AnyElement {
     div().text_size(px(12.)).line_height(px(18.)).text_color(p.ink_soft).child(text.into()).into_any_element()
 }
 
-/// A line that shows or hides what is under it.
+/// A line that shows or hides what is under it (React's project `History`): its name, and a
+/// chevron on the right that turns over as it opens.
 pub(crate) fn fold(
     id: impl Into<SharedString>,
     title: impl Into<SharedString>,
@@ -802,20 +803,25 @@ pub(crate) fn fold(
     let (id, title) = (id.into(), title.into());
     let feel = Feel::new(motion::key("page.fold", id.clone()), window, cx);
     let fx = feel.sample(window, cx);
-    let fg = motion::mix_rgb(p.ink_soft, p.ink, fx.hover);
+    let fg = motion::mix_rgb(p.ink_muted, p.ink, fx.hover);
+    let turn: f32 = window.with_id(motion::key("page.fold.turn", id.clone()), |window| {
+        motion::tween_value("angle", if open { std::f32::consts::PI } else { 0. }, motion::smooth(Duration::from_millis(150)), window, cx)
+    });
     done(
         feel_on(clickable(id, title.clone(), p, cx, f), &feel)
             .aria_expanded(open)
             .flex()
             .items_center()
-            .gap(px(6.))
-            .h(px(32.))
-            .rounded(px(8.))
-            .text_size(px(12.5))
+            .justify_between()
+            .py(px(4.))
+            .px(px(4.))
+            .mx(px(-4.))
+            .rounded(px(6.))
+            .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
-            .child(widgets::icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, fg, 14.))
-            .child(title),
+            .child(title)
+            .child(crate::ui::chat::chevron_svg(fg, 14., turn)),
     )
 }
 
@@ -1229,7 +1235,7 @@ impl Root {
             }))
             .child(list)
             .focus_trap("page_menu", &menu.trap)
-            .with_animation("page_menu_in", Animation::new(motion::DUR_FADE).with_easing(motion::ease_snap), move |el, t| {
+            .with_animation("page_menu_in", Animation::new(motion::DUR_MENU).with_easing(motion::ease_snap), move |el, t| {
                 el.opacity(t).top(px(top - 4. * (1. - t)))
             });
         Some(
@@ -1380,8 +1386,9 @@ impl Root {
                     .children(buttons),
             )
             .focus_trap(d.id, &trap)
+            // The card rises 2px while the whole overlay fades (React's `animate-fade-in` on it).
             .with_animation(SharedString::from(format!("{}_in", d.id)), Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |el, t| {
-                el.opacity(t)
+                el.relative().top(px(2. * (1. - t)))
             });
         let (close, scrim_closes) = (d.close, d.scrim_closes);
         div()
@@ -1414,6 +1421,7 @@ impl Root {
                     .justify_center()
                     .child(card),
             )
+            .with_animation(SharedString::from(format!("{}_fade", d.id)), Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |el, t| el.opacity(t))
             .into_any_element()
     }
 

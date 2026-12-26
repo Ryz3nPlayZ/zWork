@@ -605,6 +605,8 @@ def home_drag(s):
         for i in range(1, 11):
             s.x("mousemove", "--window", s.win, x0 + (x1 - x0) * i // 10, y0 + (y1 - y0) * i // 10)
             time.sleep(0.05)
+        time.sleep(0.1)
+        s.shot(mid + "-early")  # mid-glide, when a swap just happened
         time.sleep(0.5)
         s.shot(mid)
         s.x("mouseup", 1)

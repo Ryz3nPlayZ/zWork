@@ -310,8 +310,10 @@ impl Root {
             .child(card.with_animation(
                 "file_drop_overlay_in",
                 Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth),
-                |d: Div, t| d.opacity(t).relative().top(px(6.0 * (1.0 - t))),
+                |d: Div, t| d.relative().top(px(2.0 * (1.0 - t))),
             ))
+            // The whole layer fades, its tint included (React's `animate-fade-in` on it).
+            .with_animation("file_drop_overlay_fade", Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |d, t| d.opacity(t))
             .into_any_element()
     }
 
