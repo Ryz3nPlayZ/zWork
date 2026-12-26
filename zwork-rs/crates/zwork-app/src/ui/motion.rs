@@ -287,17 +287,19 @@ struct GlideState {
 /// `bg-state-selected`, so the highlight steps aside while one is hovered.
 #[derive(Clone)]
 pub(crate) struct Glide {
+    name: SharedString,
     scope: ElementId,
     state: Entity<GlideState>,
 }
 
 impl Glide {
     pub(crate) fn new(name: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Self {
-        let scope = ElementId::Name(name.into());
+        let name: SharedString = name.into();
+        let scope = ElementId::Name(name.clone());
         let state = window.with_id(scope.clone(), |window| {
             window.use_keyed_state("glide.state", cx, |_, _| GlideState::default())
         });
-        Self { scope, state }
+        Self { name, scope, state }
     }
 
     /// Hover callback for row `idx` (forwarded through `Feel::on_hover_with`).
@@ -359,10 +361,11 @@ impl Glide {
         let visible = s.hovered.is_some() && s.hovered != active;
         let at = s.hovered.unwrap_or(s.last);
         let (target_top, height) = (top_of(at), height_of(at));
-        let (top, op) = window.with_id(self.scope.clone(), |window| {
+        let (top, op, height) = window.with_id(self.scope.clone(), |window| {
             // The first placement after being hidden jumps; after that it slides.
             let slide = if s.fresh { Duration::ZERO } else { DUR_GLIDE };
             let top: f32 = tween_value("glide.top", target_top, snap(slide), window, cx);
+            let height: f32 = tween_value("glide.height", height, snap(slide), window, cx);
             let op: f32 = tween_value(
                 "glide.opacity",
                 if visible { 1.0_f32 } else { 0.0 },
@@ -370,8 +373,9 @@ impl Glide {
                 window,
                 cx,
             );
-            (top, op)
+            (top, op, height)
         });
+        let (top, op, height) = (top, op, height);
         if s.fresh {
             self.state.update(cx, |st, _| st.fresh = false);
         }
@@ -385,4 +389,36 @@ impl Glide {
             .bg(p.overlay_hover)
             .opacity(op)
     }
+
+    /// For rows whose height isn't fixed (text that wraps): put [`Glide::probe`] in each row
+    /// (the row `relative`) and [`Glide::probe_root`] in the menu, then pass
+    /// `|i| glide.measured(i).0` and `|i| glide.measured(i).1` to [`Glide::highlight`].
+    pub(crate) fn probe(&self, idx: usize) -> impl IntoElement {
+        self.probe_at(Some(idx))
+    }
+
+    pub(crate) fn probe_root(&self) -> impl IntoElement {
+        self.probe_at(None)
+    }
+
+    fn probe_at(&self, idx: Option<usize>) -> impl IntoElement {
+        let key = (self.name.clone(), idx);
+        canvas(move |b, _, _| GLIDE_BOXES.with(|m| m.borrow_mut().insert(key, (b.origin.y.as_f32(), b.size.height.as_f32()))), |_, _, _, _| {})
+            .absolute()
+            .size_full()
+    }
+
+    /// Row `idx`'s top inside the menu and its height, from the last paint (0 until then).
+    pub(crate) fn measured(&self, idx: usize) -> (f32, f32) {
+        GLIDE_BOXES.with(|m| {
+            let m = m.borrow();
+            let root = m.get(&(self.name.clone(), None)).map_or(0., |r| r.0);
+            m.get(&(self.name.clone(), Some(idx))).map_or((0., 0.), |r| (r.0 - root, r.1))
+        })
+    }
+}
+
+thread_local! {
+    /// Where measured glide rows and their menus were in the last paint (window y, height).
+    static GLIDE_BOXES: std::cell::RefCell<std::collections::HashMap<(SharedString, Option<usize>), (f32, f32)>> = Default::default();
 }

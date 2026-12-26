@@ -804,6 +804,12 @@ def menus(s):
     time.sleep(0.6)
     hover(470, 320, "menu-card")
     s.key("Escape")
+    find_chat(s, LONG_TITLE[:20])
+    s.click(497, 708)  # the composer's mode menu, opening above
+    s.x("mousemove", "--window", s.win, 520, 480)
+    time.sleep(0.6)
+    hover(520, 590, "menu-mode")
+    s.key("Escape")
 
 
 def models(s):
