@@ -626,6 +626,8 @@ impl Root {
                 .flex_row()
                 .items_center()
                 .gap(px(2.))
+                // A recording shows here while the sidebar, which has its own, is closed.
+                .children((!self.sidebar_open && !in_settings).then(|| self.meetings_indicator(true, window, cx)).flatten())
                 .child(self.window_icon_button("win_search", IconName::Search, window, cx, |this, _w, cx| {
                     this.open_palette(_w, cx);
                 }))

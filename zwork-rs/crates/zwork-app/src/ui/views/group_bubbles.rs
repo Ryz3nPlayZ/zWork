@@ -119,7 +119,7 @@ pub(crate) fn split_bubbles(text: &str) -> Vec<String> {
 
 /// CSS `color-mix(in srgb, b t, a)`: a straight mix of the channels. (The motion helper mixes
 /// in HSL, which walks the hue through yellow on the way from cream to teal.)
-fn srgb_mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+pub(crate) fn srgb_mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let m = |x: f32, y: f32| x + (y - x) * t;
     Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
 }
@@ -136,7 +136,7 @@ fn contrast(a: Rgba, b: Rgba) -> f32 {
 
 /// A member's colour as text on `ground`: their own hue, moved toward `ink` until it reads at
 /// 4.5:1 (React's `memberInk`).
-fn member_ink(color: Rgba, ground: Rgba, ink: Rgba) -> Rgba {
+pub(crate) fn member_ink(color: Rgba, ground: Rgba, ink: Rgba) -> Rgba {
     (0..=10).map(|i| srgb_mix(color, ink, i as f32 / 10.)).find(|c| contrast(*c, ground) >= 4.5).unwrap_or(ink)
 }
 

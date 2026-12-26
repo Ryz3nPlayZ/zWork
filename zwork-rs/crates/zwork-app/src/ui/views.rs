@@ -83,6 +83,17 @@ pub(crate) fn fade_in(el: Div, id: impl Into<ElementId>, ms: u64, rise: f32) -> 
     )
 }
 
+/// React's `animate-typing`: a soft breath, opacity .3 → 1 at 40% → .3, every 1.2s, eased in
+/// and out. For the recording light and a busy recording's icon.
+pub(crate) fn breathe<E: IntoElement + Styled + 'static>(el: E, id: impl Into<ElementId>) -> impl IntoElement {
+    let ease = |x: f32| x * x * (3. - 2. * x);
+    // A slow breath needs few frames; capped so a long meeting doesn't keep the window busy.
+    el.with_animation(id, Animation::new(Duration::from_millis(1200)).repeat().with_easing(|t| t).with_max_fps(15.0), move |el, t| {
+        let up = if t < 0.4 { ease(t / 0.4) } else { 1. - ease((t - 0.4) / 0.6) };
+        el.opacity(0.3 + 0.7 * up)
+    })
+}
+
 thread_local! {
     /// Per-row hover state: (generation, 0 idle | 1 hovered | 2 left).
     static HOVER_STATE: RefCell<HashMap<String, (u32, u8)>> = RefCell::new(HashMap::new());
@@ -188,6 +199,11 @@ fn tone_color(tone: Tone, p: &Palette) -> Rgba {
 
 /// 32px (md) or 40px (lg) icon tile: neutral paper chip, or a soft status tint.
 pub(crate) fn icon_tile(p: &Palette, icon: IconName, tone: Tone, large: bool) -> AnyElement {
+    icon_tile_with(p, icon, tone, large, None)
+}
+
+/// [`icon_tile`] whose icon breathes (keyed by `breath`) while something works.
+pub(crate) fn icon_tile_with(p: &Palette, icon: IconName, tone: Tone, large: bool, breath: Option<SharedString>) -> AnyElement {
     let (size, radius, isize) = if large { (40.0, 12.0, 18.0) } else { (32.0, 9.0, 16.0) };
     let (bg, border, fg) = match tone {
         Tone::Neutral => (p.paper, p.line, p.ink_muted),
@@ -206,7 +222,10 @@ pub(crate) fn icon_tile(p: &Palette, icon: IconName, tone: Tone, large: bool) ->
         .border_1()
         .border_color(border)
         .bg(bg)
-        .child(widgets::icon(icon, fg, isize))
+        .child(match breath {
+            Some(id) => breathe(div().child(widgets::icon(icon, fg, isize)), id).into_any_element(),
+            None => widgets::icon(icon, fg, isize).into_any_element(),
+        })
         .into_any_element()
 }
 

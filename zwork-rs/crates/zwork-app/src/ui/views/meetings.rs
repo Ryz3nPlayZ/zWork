@@ -14,6 +14,7 @@ use gpui_kit::component::input::TextareaState;
 use super::*;
 use crate::ui::page::{act, ask_button, quoted, Confirm};
 use crate::dictation::MicTap;
+use crate::ui::motion::{self, Feel};
 
 const MB: f64 = 1_000_000.0;
 /// How often captured microphone audio is sent to the backend.
@@ -269,14 +270,16 @@ impl Root {
                         let busy = rec || starting || stopping || root.meeting_recorder.is_some();
                         if root.view != View::Meetings && !busy {
                             root.meetings_poll = None;
+                            // Paint the end of the recording: the sidebar pill goes.
+                            cx.notify();
                             return false;
                         }
                         if moving && tick.is_multiple_of(2) {
                             fetch_status(root.api.clone(), String::new());
                         }
                         let dirty = std::mem::take(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()).dirty);
-                        // The recording clock ticks while this page is open.
-                        if dirty || (rec && root.view == View::Meetings) {
+                        // The recording clock ticks on every page: the sidebar shows it too.
+                        if dirty || rec {
                             cx.notify();
                         }
                         true
@@ -341,7 +344,7 @@ impl Root {
     }
 
     fn meetings_stop(&mut self, cx: &mut Context<Self>) {
-        let Some(rec) = read(|s| s.rec.clone()) else { return };
+        let Some(rec) = read(|s| s.rec.clone()).filter(|_| !read(|s| s.stopping)) else { return };
         with(|s| s.stopping = true);
         if self.meeting_recorder.take().is_none() {
             // No microphone here (zWork reopened mid-meeting): just stop it.
@@ -641,7 +644,10 @@ impl Root {
                                 .h(px(6.))
                                 .rounded_full()
                                 .bg(p.line)
-                                .child(div().h_full().rounded_full().bg(p.accent).w(relative(frac))),
+                                // The bar moves over 500ms (React's `transition-[width] duration-500 ease-smooth`).
+                                .child(div().h_full().rounded_full().bg(p.accent).w(relative(window.with_id("meetings.model_bar", |window| {
+                                    motion::tween_value("w", frac as f32, motion::smooth(Duration::from_millis(500)), window, cx)
+                                })))),
                         ),
                 );
             } else if !ready && !recording {
@@ -733,7 +739,7 @@ impl Root {
             .border_1()
             .border_color(alpha(p.error, 0.30))
             .bg(alpha(p.error, 0.10))
-            .child(div().flex_none().size(px(12.)).rounded_full().bg(p.error))
+            .child(breathe(div().flex_none().size(px(12.)).rounded_full().bg(p.error), "meetings_live_dot"))
             .child(
                 div()
                     .flex()
@@ -761,7 +767,69 @@ impl Root {
             .child(vbtn("meetings_stop", Some(IconName::Square), "Stop and write notes", VBtn::Danger, stopping, &p, cx, |this, _w, cx| {
                 this.meetings_stop(cx)
             }))
+            .with_animation("meetings_live_in", Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |d, t| d.opacity(t).relative().top(px(2. * (1. - t))))
             .into_any_element()
+    }
+
+    /// While a meeting records, on every page (React's `RecordingIndicator`): the light, how long,
+    /// a click to open Meetings, and Stop. In the sidebar; `compact` beside the window's search
+    /// button while the sidebar is closed (just the light, the time and a Stop icon).
+    pub(crate) fn meetings_indicator(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (rec, stopping) = read(|s| (s.rec.clone(), s.stopping));
+        let rec = rec?;
+        let p = self.palette;
+        let elapsed = elapsed_label((now_ms() - rec.started_at) / 1000);
+        let label = if stopping { "Stopping the recording".to_string() } else { format!("Recording a meeting, {elapsed}") };
+        let open = page::clickable(if compact { "rec_open_compact" } else { "rec_open" }, label.clone(), &p, cx, |this, window, cx| this.open_view(View::Meetings, window, cx))
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(6.))
+            .gap(px(if compact { 4. } else { 8. }))
+            .child(breathe(div().flex_none().size(px(8.)).rounded_full().bg(p.error), if compact { "rec_dot_compact" } else { "rec_dot" }))
+            .when(!compact, |d| d.child(div().min_w(px(0.)).truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(if stopping { "Stopping…" } else { "Recording" })))
+            .child(div().ml_auto().flex_none().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(elapsed));
+        let feel = Feel::new(motion::key("rec", "stop"), window, cx);
+        let fx = feel.sample(window, cx);
+        let stop = page::clickable(if compact { "rec_stop_compact" } else { "rec_stop" }, "Stop recording", &p, cx, |this, _w, cx| this.meetings_stop(cx))
+            .on_hover(feel.on_hover())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .justify_center()
+            .when(compact, |d| d.size(px(24.)).rounded(px(6.)))
+            // The pill's 8px less the 4px around the button.
+            .when(!compact, |d| d.h(px(28.)).px(px(8.)).rounded(px(4.)))
+            .bg(fx.mix(motion::clear(alpha(p.error, 0.15)), alpha(p.error, 0.15)))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(stopping, |d| d.opacity(0.4).cursor_default())
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Stop recording").build(window, cx))
+            .child(div().size(px(9.)).rounded(px(2.)).bg(p.error))
+            .when(!compact, |d| d.child("Stop"));
+        Some(
+            div()
+                .id(if compact { "rec_pill_compact" } else { "rec_pill" })
+                .role(Role::Status)
+                .aria_label(label)
+                .flex()
+                .items_center()
+                .when(compact, |d| d.gap(px(4.)).h(px(28.)).pl(px(8.)).pr(px(2.)))
+                .when(!compact, |d| d.gap(px(8.)).h(px(36.)).pl(px(10.)).pr(px(4.)))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(alpha(p.error, 0.30))
+                .bg(alpha(p.error, 0.10))
+                // The red, darkened until it reads at 4.5:1 on its tint (React's plain red doesn't).
+                .text_color(super::group_bubbles::member_ink(p.error, super::group_bubbles::srgb_mix(if compact { p.paper } else { p.paper_sidebar }, p.error, 0.10), p.ink))
+                .child(open)
+                .child(stop)
+                .with_animation(if compact { "rec_indicator_in_compact" } else { "rec_indicator_in" }, Animation::new(motion::DUR_FADE).with_easing(motion::ease_smooth), |d, t| d.opacity(t).relative().top(px(2. * (1. - t))))
+                .into_any_element(),
+        )
     }
 
     fn meetings_pending_row(&self, pm: &Value, last: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -778,7 +846,7 @@ impl Root {
             .px(px(14.))
             .py(px(10.))
             .when(!last, |d| d.border_b_1().border_color(p.line_soft))
-            .child(icon_tile(&p, IconName::AudioLines, if busy { Tone::Neutral } else { Tone::Warning }, false))
+            .child(icon_tile_with(&p, IconName::AudioLines, if busy { Tone::Neutral } else { Tone::Warning }, false, busy.then(|| SharedString::from(format!("pending_breath_{id}")))))
             .child(
                 div()
                     .flex()

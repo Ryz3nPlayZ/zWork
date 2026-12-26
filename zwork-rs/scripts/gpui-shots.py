@@ -662,6 +662,22 @@ def steps(s):
     s.shot("steps-chat")
 
 
+def recording(s):
+    """A meeting recording, started outside the app: the pill in the sidebar on any page, and the live card."""
+    rec = call(s.port, "POST", "/api/meetings/start", {})
+    mid = rec.get("id") or rec["meeting"]["id"]
+    nav(s, "meetings")  # the app picks up a recording it didn't start when Meetings loads
+    s.shot("recording-meetings")
+    nav(s, "notes")
+    time.sleep(1.5)
+    s.shot("recording-sidebar")
+    s.key("ctrl+shift+b")  # sidebar closed: the pill sits by the window's search button
+    time.sleep(1)
+    s.shot("recording-compact")
+    s.key("ctrl+shift+b")
+    call(s.port, "POST", f"/api/meetings/{mid}/stop", {})
+
+
 def quiet(s):
     """An AI service that stops halfway: the chat says so, then goes on by itself, also with a message waiting.
     Start with ZWORK_TEST_STALL_MINUTE_MS=5200, or it takes minutes."""
@@ -830,7 +846,7 @@ def keyboard(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording}
 
 
 def main():

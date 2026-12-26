@@ -593,7 +593,15 @@ impl Root {
                 id, label, icon, shortcut, active, badge, &nav_glide, idx, click, &p, window, cx,
             ));
         }
-        let nav = div().flex().flex_none().flex_col().px(px(8.)).pt(px(16.)).pb(px(8.)).child(nav_list);
+        let nav = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .px(px(8.))
+            .pt(px(16.))
+            .pb(px(8.))
+            .child(nav_list)
+            .children(self.sidebar_open.then(|| self.meetings_indicator(false, window, cx)).flatten().map(|i| div().pt(px(6.)).child(i)));
 
         // ---- Scrollable area: Projects + chat buckets ----
 
