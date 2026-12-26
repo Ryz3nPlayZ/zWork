@@ -777,6 +777,35 @@ def chat_menu(s):
     s.scroll(100, 440, -30)
 
 
+def menus(s):
+    """The sliding hover highlight in menus: the chat row menu, the account menu, a card's menu."""
+    def hover(x, y, name):
+        s.x("mousemove", "--window", s.win, x, y)
+        time.sleep(0.08)
+        s.shot(name + "-moving")
+        time.sleep(0.6)
+        s.shot(name)
+
+    nav(s, "home")
+    s.scroll(100, 440, -30)
+    s.click(221, 606)  # a chat's "..." menu; it opens above the row
+    s.x("mousemove", "--window", s.win, 120, 448)
+    time.sleep(0.6)
+    hover(120, 524, "menu-chat")  # down to Export to PDF: the highlight slides
+    s.click(-300, 90)
+    s.click(60, -24)  # the account menu
+    s.x("mousemove", "--window", s.win, 80, s.size[1] - 270)
+    time.sleep(0.6)
+    hover(80, s.size[1] - 160, "menu-account")
+    s.click(-300, 90)
+    nav(s, "crew")
+    s.click(534, 216)  # the first member card's menu
+    s.x("mousemove", "--window", s.win, 470, 250)
+    time.sleep(0.6)
+    hover(470, 320, "menu-card")
+    s.key("Escape")
+
+
 def models(s):
     """The model menu, and the notice a team model asks for on its first pick."""
     find_chat(s, LONG_TITLE[:20])
@@ -875,7 +904,7 @@ def keyboard(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus}
 
 
 def main():
