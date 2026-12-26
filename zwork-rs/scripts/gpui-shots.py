@@ -358,6 +358,11 @@ def seed(port, home):
             (LONG_TITLE, "Where does the offsite budget stand after this week's invoices?", {})):
         chat = post("/api/chats", {"title": title, "model": "test", **extra})
         post("/api/chat/stream", {"chat_id": chat["id"], "message": text, "model": "test", **extra})
+    # Earlier versions for the Versions menu: ask again, then rewind before it (an edited message parks the rest).
+    for text in ("Shorter, please", "Now as a table", "Add last month too"):
+        post("/api/chat/stream", {"chat_id": chat["id"], "message": text, "model": "test"})
+        last = [m for m in call(port, "GET", f"/api/chats/{chat['id']}")["messages"] if m["role"] == "user"][-1]
+        post(f"/api/chats/{chat['id']}/messages/{last['id']}/rewind", {})
     post("/api/chat/stream", {"chat_id": chat["id"], "message": "Yes, write to the venue. Keep it short.", "model": "test"})
 
     group = post("/api/chats", {"title": "Launch week", "crew_ids": crew, "model": "test"})["id"]
@@ -778,7 +783,8 @@ def chat_menu(s):
 
 
 def menus(s):
-    """The sliding hover highlight in menus: the chat row menu, the account menu, a card's menu."""
+    """The sliding hover highlight in menus: the chat row menu, the account menu, a card's menu,
+    and the chat's own: mode, crew, microphone, model, Versions and Export."""
     def hover(x, y, name):
         s.x("mousemove", "--window", s.win, x, y)
         time.sleep(0.08)
@@ -810,6 +816,17 @@ def menus(s):
     time.sleep(0.6)
     hover(520, 590, "menu-mode")
     s.key("Escape")
+    # (menu, its button, the x to hover at, the first row's y, a row two below); negative counts from the right or bottom.
+    # The crew rows assume the three seeded crew members, and Versions the three seeded earlier versions.
+    for name, button, x, first, second in (("crew", (633, -52), 700, -270, -190), ("mic", (-172, -52), -330, -144, -100),
+                                           ("model", (-385, -52), -480, -388, -260), ("versions", (-290, 30), -420, 75, 175),
+                                           ("export", (-200, 30), -250, 68, 99)):
+        at = lambda v, size: v if v >= 0 else size + v
+        s.click(*button)
+        s.x("mousemove", "--window", s.win, at(x, s.size[0]), at(first, s.size[1]))
+        time.sleep(0.6)
+        hover(at(x, s.size[0]), at(second, s.size[1]), "menu-" + name)
+        s.click(*button)  # the button closes its own menu
 
 
 def models(s):
