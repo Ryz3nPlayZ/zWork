@@ -387,8 +387,7 @@ impl Root {
             .justify_end()
             .p(px(4.))
             .cursor(CursorStyle::ResizeUpLeftDownRight)
-            .opacity(0.)
-            .group_hover(group.clone(), |s| s.opacity(1.))
+            .opacity(page::row_reveal(group.clone(), window, cx))
             .on_drag(Sizing { id: id.clone(), w, span, rows }, move |_, _, window, cx| {
                 HELD.with(|h| *h.borrow_mut() = Some(sized.clone()));
                 SIZE_FROM.with(|f| *f.borrow_mut() = window.mouse_position());
@@ -397,7 +396,7 @@ impl Root {
             .child(corner_marks(if b.ink { alpha(p.paper, 0.6) } else { p.ink_faint }));
         div()
             .id(SharedString::from(format!("home_card_{id}")))
-            .group(group)
+            .on_hover(page::row_feel(group.clone(), window, cx).on_hover())
             .flex()
             .flex_col()
             .rounded(px(16.))

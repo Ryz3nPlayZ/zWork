@@ -221,14 +221,28 @@ pub(crate) fn row_icon(
     f: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> AnyElement {
     let ring = focus_ring(p);
+    let shown = row_reveal(row, window, cx);
     done(
         icon_box(id.into(), icon, label.into(), p, window, cx, f)
             .size(px(28.))
             .rounded(px(7.))
-            .opacity(0.)
-            .group_hover(row.into(), |s| s.opacity(1.))
+            .opacity(shown)
             .focus_visible(move |s| s.shadow(ring).opacity(1.)),
     )
+}
+
+/// Hover state of the row named `row`. The row puts `.on_hover(row_feel(..).on_hover())` on itself
+/// (GPUI's `group_hover` can't animate), so what it reveals can fade.
+pub(crate) fn row_feel(row: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Feel {
+    Feel::new(motion::key("page.row", row.into()), window, cx)
+}
+
+/// 0→1 as the pointer comes onto the row named `row`: React's `opacity-0 group-hover:opacity-100
+/// transition-opacity duration-150`.
+pub(crate) fn row_reveal(row: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> f32 {
+    let feel = row_feel(row, window, cx);
+    let on = feel.sample(window, cx).hovered;
+    feel.tween("reveal", if on { 1. } else { 0. }, Duration::from_millis(150), window, cx)
 }
 
 /// An icon button with a border, for a toolbar beside text buttons (the week's arrows, Home's refresh).
@@ -533,7 +547,7 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
     let feels: Vec<_> = rows
         .iter()
         .map(|r| {
-            let feel = Feel::new(motion::key("page.row", r.id.clone()), window, cx);
+            let feel = row_feel(r.id.clone(), window, cx);
             let fx = feel.sample(window, cx);
             (feel, fx)
         })
@@ -552,10 +566,8 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
         }
         let open_now = row.body.as_ref().map(Option::is_some);
         let weight = if row.strong { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM };
-        let group = row.id.clone();
         let look = |d: Stateful<Div>| {
-            d.group(group)
-                .flex()
+            d.flex()
                 .items_center()
                 .gap(px(12.))
                 .w_full()
@@ -595,7 +607,7 @@ pub(crate) fn list_group(rows: Vec<Row>, p: &Palette, window: &mut Window, cx: &
                     .when_some(open_now, |d, open| d.aria_expanded(open));
                 done(look(feel_on(el, feel)).bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover)).focus_visible(move |s| s.shadow(ring)))
             }
-            None => look(div().id(row.id.clone())).into_any_element(),
+            None => look(div().id(row.id.clone()).on_hover(feel.on_hover())).into_any_element(),
         });
         if let Some(body) = row.body.flatten() {
             card = card.child(motion::fade_in(div().w_full().px(px(12.)).pl(px(12. + row.body_inset)).pt(px(4.)).pb(px(12.)).child(body), SharedString::from(format!("{}_body", row.id))));
