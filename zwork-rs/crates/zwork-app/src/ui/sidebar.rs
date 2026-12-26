@@ -38,6 +38,39 @@ const PANE_W: f32 = 248.0;
 thread_local! {
     /// The project pane keeps showing the last project while it slides home.
     static SHOWN_PROJECT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static SWIPE: std::cell::RefCell<Swipe> = std::cell::RefCell::new(Swipe::default());
+}
+
+/// How far the fingers travel sideways before the panes switch.
+const SWIPE_PX: f32 = 40.0;
+
+/// A two-finger sideways swipe on the sidebar (Sidebar.tsx `PaneTrack`): fingers to the left
+/// bring the project pane in, to the right go back to all chats. One switch per gesture; the
+/// scroll events that keep coming after the fingers lift belong to the same gesture.
+#[derive(Default)]
+struct Swipe {
+    x: f32,
+    y: f32,
+    last: Option<std::time::Instant>,
+    spent: bool,
+}
+
+impl Swipe {
+    /// `dx`, `dy`: how far the fingers moved (left and up are negative). `Some(true)` asks for the
+    /// project pane, `Some(false)` for all chats.
+    fn feed(&mut self, dx: f32, dy: f32, now: std::time::Instant, started: bool) -> Option<bool> {
+        if started || self.last.is_none_or(|t| now.duration_since(t) > Duration::from_millis(150)) {
+            *self = Swipe::default();
+        }
+        self.last = Some(now);
+        self.x += dx;
+        self.y += dy.abs();
+        if self.spent || self.x.abs() < SWIPE_PX || self.x.abs() < self.y {
+            return None;
+        }
+        self.spent = true;
+        Some(self.x < 0.0)
+    }
 }
 // ---------------------------------------------------------------------------
 // Chat row menu (window-level overlay; state lives in GPUI keyed state)
@@ -360,6 +393,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sidebar_swipe(ev, window, cx);
         let delta = ev.delta.pixel_delta(window.line_height());
         let handle = if self.sidebar_project.is_some() { &self.sidebar_project_scroll } else { &self.sidebar_scroll };
         let max = handle.max_offset();
@@ -370,6 +404,26 @@ impl Root {
             handle.set_offset(point(cur.x, next_y));
             cx.notify();
         }
+    }
+
+    /// A two-finger sideways swipe anywhere on the sidebar switches between all chats and the
+    /// project last shown, as in the main app.
+    fn sidebar_swipe(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let d = ev.delta.pixel_delta(window.line_height());
+        let started = ev.touch_phase == TouchPhase::Started;
+        let Some(to_project) = SWIPE.with_borrow_mut(|s| s.feed(f32::from(d.x), f32::from(d.y), std::time::Instant::now(), started)) else {
+            return;
+        };
+        let known = |id: &String| {
+            let list = self.projects.get("projects").and_then(Value::as_array);
+            list.is_some_and(|l| l.iter().any(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str())))
+        };
+        let target = if to_project { SHOWN_PROJECT.with(|s| s.borrow().clone()).filter(known) } else { None };
+        if to_project && target.is_none() || target == self.sidebar_project {
+            return;
+        }
+        self.sidebar_project = target;
+        cx.notify();
     }
 
     pub(crate) fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -680,6 +734,7 @@ impl Root {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.sidebar_scroll)
             .child(projects_section)
             .child(chats_section);
@@ -788,7 +843,15 @@ impl Root {
         if let Some(proj) = shown.filter(|_| slide > 0.001) {
             track = track.child(pane(div()).child(self.project_pane(&proj, window, cx)));
         }
-        div().relative().flex_1().min_h(px(0.)).overflow_hidden().child(track).into_any_element()
+        div()
+            .id("sidebar_panes")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| this.sidebar_swipe(ev, window, cx)))
+            .child(track)
+            .into_any_element()
     }
 
     /// The project's own sidebar: back to all chats, its name and folder, new chat,
@@ -844,6 +907,7 @@ impl Root {
                         .cursor_pointer()
                         .hover(move |st| st.text_color(p.ink))
                         .occlude()
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| this.sidebar_swipe(ev, window, cx)))
                         .on_click(move |_, _, _| {
                             let _ = crate::open::open_path(&path);
                         })
@@ -913,7 +977,7 @@ impl Root {
             .child(back)
             .child(title)
             .child(actions)
-            .child(div().id("sidebar_project_scroll").flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&self.sidebar_project_scroll).mt(px(4.)).child(lists))
+            .child(div().id("sidebar_project_scroll").flex_1().min_h(px(0.)).overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.sidebar_project_scroll).mt(px(4.)).child(lists))
             .into_any_element()
     }
 
@@ -1246,6 +1310,8 @@ impl Root {
             .opacity(fx.press_opacity())
             .cursor_pointer()
             .occlude()
+            // Occluded, so the sidebar's own swipe listener can't see scrolls here.
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| this.sidebar_swipe(ev, window, cx)))
             .on_hover(on_hover)
             .on_mouse_down(MouseButton::Left, feel.on_down())
             .on_mouse_up(MouseButton::Left, feel.on_up())
@@ -1906,5 +1972,27 @@ mod tests {
         assert_eq!((chat_menu_h(false), chat_menu_h(true)), (164.0, 198.0));
         // The line that says there are no projects takes one row; a long list stops at 220.
         assert_eq!((project_picker_h(0), project_picker_h(2), project_picker_h(50)), (72.0, 106.0, 230.0));
+    }
+}
+
+#[cfg(test)]
+mod swipe_tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_sideways_swipe_switches_once_and_a_scroll_does_not() {
+        let t = Instant::now();
+        let mut s = Swipe::default();
+        assert_eq!(s.feed(-20.0, 2.0, t, true), None);
+        assert_eq!(s.feed(-30.0, 2.0, t, false), Some(true));
+        // The rest of the same gesture, and its momentum, switch nothing more.
+        assert_eq!(s.feed(-80.0, 0.0, t + Duration::from_millis(100), false), None);
+        // A new gesture to the right goes home.
+        assert_eq!(s.feed(60.0, 0.0, t + Duration::from_millis(400), false), Some(false));
+        // A mostly vertical scroll never switches.
+        let mut v = Swipe::default();
+        assert_eq!(v.feed(-45.0, 90.0, t, true), None);
     }
 }
