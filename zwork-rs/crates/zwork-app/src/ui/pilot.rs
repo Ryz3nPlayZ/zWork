@@ -281,7 +281,7 @@ struct PointerWindow {
 
 impl Render for PointerWindow {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.p;
+        let (p, above) = (self.p, self.above);
         let edge = if self.asking { p.warning_text() } else { p.ink };
         let arrow = widgets::icon(if self.above { IconName::ArrowDown } else { IconName::ArrowUp }, edge, 14.);
         let pill = div()
@@ -303,6 +303,12 @@ impl Render for PointerWindow {
             .text_ellipsis()
             .child(arrow)
             .child(self.label.clone());
+        // The label settles onto its place, like the ring in PilotPointer.tsx (ring-in, 380ms).
+        let pill = pill.with_animation(
+            "pilot_pointer_in",
+            Animation::new(std::time::Duration::from_millis(380)).with_easing(crate::ui::motion::ease_smooth),
+            move |d, t| d.opacity(t).relative().top(px(if above { -4.0 } else { 4.0 } * (1.0 - t))),
+        );
         div().size_full().flex().items_center().justify_center().bg(p.paper).child(pill)
     }
 }
@@ -691,7 +697,12 @@ impl Root {
                     div().flex().flex_row().items_center().gap(px(8.)).text_size(px(13.)).text_color(p.ink_muted).child(widgets::icon(IconName::LoaderCircle, p.ink_muted, 14.)).child(self.pilot.status.clone()),
                 );
             }
-            card = card.child(list);
+            // Steps fold in when the list first appears in the bar (PilotBar.tsx animate-fold-in).
+            card = card.child(list.with_animation(
+                "pilot_list_in",
+                Animation::new(std::time::Duration::from_millis(300)).with_easing(crate::ui::motion::ease_smooth),
+                |d, t| d.opacity(t),
+            ));
         }
         card.into_any_element()
     }

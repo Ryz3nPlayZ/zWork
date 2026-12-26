@@ -569,6 +569,12 @@ class Stage:
         subprocess.run(["import", "-window", self.win, str(Path(self.args.out) / f"{name}-{tag}.png")], env=self.env, check=True)
         print(f"{name}-{tag}.png", flush=True)
 
+    def shot_screen(self, name):
+        """The whole screen, for windows outside the app's (quick control and its pointer)."""
+        tag = f"{self.size[0]}x{self.size[1]}{'-dark' if self.args.dark else ''}"
+        subprocess.run(["import", "-window", "root", str(Path(self.args.out) / f"{name}-{tag}.png")], env=self.env, check=True)
+        print(f"{name}-{tag}.png", flush=True)
+
     def stop(self):
         # The app's backend is its own child, so end each whole process group.
         for p in reversed(self.procs):
@@ -723,6 +729,18 @@ def live(s):
     s.shot("live-chart-wait")
     time.sleep(4)
     s.shot("live-done")
+
+
+def pilot(s):
+    """Quick control from its shortcut: the steps fold in, then the pointer's label settles on its place."""
+    s.key("ctrl+shift+space")
+    time.sleep(1.5)
+    s.x("type", "--delay", 15, "where is send")
+    s.x("key", "Return")
+    for i in range(10):  # a burst, to catch the folds
+        s.shot_screen(f"pilot-{i:02d}")
+    time.sleep(2)
+    s.shot_screen("pilot-done")
 
 
 def banners(s):
@@ -1020,7 +1038,7 @@ def fades(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot}
 
 
 def main():
