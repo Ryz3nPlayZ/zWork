@@ -304,9 +304,11 @@ impl Root {
                     .child(card.with_animation(
                         "palette_in",
                         Animation::new(super::motion::DUR_FADE).with_easing(super::motion::ease_smooth),
-                        |el, t| el.opacity(t),
+                        |el, t| el.relative().top(px(2. * (1. - t))),
                     )),
             )
+            // The dim and the card fade in together, as the web app's search does.
+            .with_animation("palette_fade", Animation::new(super::motion::DUR_FADE).with_easing(super::motion::ease_smooth), |el, t| el.opacity(t))
             .into_any_element()
     }
 }

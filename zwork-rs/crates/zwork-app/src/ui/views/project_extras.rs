@@ -469,19 +469,23 @@ impl Root {
             }
             if !timeline.trim().is_empty() {
                 let open = ui_expanded("project_history");
-                notes = notes.child(page::fold("project_history", "History", open, &p, window, cx, |_this, _w, cx| {
+                let mut history = div().mt(px(12.)).pt(px(8.)).border_t_1().border_color(p.line).child(page::fold("project_history", "History", open, &p, window, cx, |_this, _w, cx| {
                     ui_toggle("project_history");
                     cx.notify();
                 }));
                 if open {
-                    notes = notes.child(
+                    history = history.child(
                         div()
                             .id("project_timeline")
+                            .mt(px(4.))
                             .max_h(px(240.))
                             .overflow_y_scroll()
+                            .text_size(px(12.))
+                            .text_color(p.ink_soft)
                             .child(crate::ui::markdown_view::render_markdown(&timeline, &p, "project_timeline_md", None, window, cx)),
                     );
                 }
+                notes = notes.child(history);
             }
             col = col.child(div().h(px(1.)).bg(p.line)).child(panel("What zWork remembers", None, None, notes.into_any_element()));
         }

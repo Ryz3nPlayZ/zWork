@@ -244,7 +244,10 @@ impl Root {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .child(fade_in(panel, "mention_menu_in", 160, 4.))
+                // React's `menu-in`: 260ms on the snap curve (it can't scale here, so it rises 4px).
+                .child(panel.with_animation("mention_menu_in", Animation::new(crate::ui::motion::DUR_MENU).with_easing(crate::ui::motion::ease_snap), |el, t| {
+                    el.relative().top(px(4. * (1. - t))).opacity(t)
+                }))
                 .into_any_element(),
         )
     }
