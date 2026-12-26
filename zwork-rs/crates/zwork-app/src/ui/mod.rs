@@ -664,6 +664,9 @@ impl Root {
         if self.palette_open {
             layer = layer.child(self.render_palette(pane_left, seam, window, cx));
         }
+        if let Some(lb) = self.lightbox.clone() {
+            layer = layer.child(self.render_lightbox(&lb, window, cx));
+        }
 
         // New project dialog: window-level so it sits above captions and sidebar.
         if self.project_modal_open {

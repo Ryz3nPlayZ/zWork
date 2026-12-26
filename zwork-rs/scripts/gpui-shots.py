@@ -709,6 +709,9 @@ def attach(s):
     s.key("Return")
     time.sleep(3)
     s.shot("attach-2-sent")
+    s.click(1006, 320)  # the sent picture opens full size
+    s.shot("attach-2-lightbox")
+    s.key("Escape")
     s.click(-560, -110)
     s.x("type", "--delay", 15, "And who made it?")
     s.key("Return")

@@ -327,16 +327,18 @@ impl Root {
         let mut col = div().flex().flex_col().items_start().gap(px(8.)).w_full().mt(px(8.));
         for (i, path) in names.iter().enumerate() {
             let Some(Pic::Ready(file)) = self.files.pic(path).filter(|_| is_shown_image(path)) else { continue };
-            let open = path.clone();
+            // A made picture is captioned with what it was made from (React's ImageCard).
+            let prompt = msg.tools.iter().find(|t| generated_image_path(t).as_deref() == Some(path.as_str())).and_then(|t| t.input.as_ref()?.get("prompt")?.as_str().map(str::to_string));
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+            let shown = file.clone();
             col = col.child(
-                div()
-                    .id(SharedString::from(format!("{prefix}_pic_{i}")))
-                    .cursor_pointer()
+                crate::ui::page::clickable(SharedString::from(format!("{prefix}_pic_{i}")), format!("View {name}"), p, cx, move |this, window, cx| {
+                    this.open_lightbox(shown.clone(), name.clone(), prompt.clone(), window, cx)
+                })
                     .rounded(px(12.))
                     .border_1()
                     .border_color(p.line)
                     .overflow_hidden()
-                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| this.open_file(&open, false, cx)))
                     .child(img(file).w(px(420.)).max_h(px(360.)).object_fit(ObjectFit::Contain)),
             );
         }

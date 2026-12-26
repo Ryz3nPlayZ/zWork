@@ -508,6 +508,8 @@ pub struct Root {
     pub project_modal_open: bool,
     /// The keyboard shortcuts window (Ctrl+/ or the account menu).
     pub shortcuts_open: bool,
+    /// A picture open full size over the app.
+    pub(crate) lightbox: Option<crate::ui::views::lightbox::Lightbox>,
     /// The question on screen before something that can't be taken back.
     pub(crate) confirm: Option<crate::ui::page::Confirm>,
     /// The open question is a notice to accept, so its yes isn't red.
@@ -1017,6 +1019,7 @@ impl Root {
             projects: Value::Null,
             project_modal_open: false,
             shortcuts_open: false,
+            lightbox: None,
             confirm: None,
             confirm_notice: false,
             confirm_also: None,
@@ -2541,7 +2544,9 @@ impl Root {
     /// Escape: closes what is on top (a question, a menu, a dialog), and with nothing left
     /// to close it leaves Settings.
     pub(crate) fn close_on_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.take().is_some() {
+        if self.lightbox.is_some() {
+            self.close_lightbox(window, cx);
+        } else if self.confirm.take().is_some() {
             cx.notify();
         } else if self.open_menu.is_some() {
             self.close_menu(window, cx);
