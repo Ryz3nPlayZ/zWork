@@ -883,8 +883,10 @@ impl Root {
         let meta = Some(crate::model::s(m, "excerpt")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| started_label(created));
         let open_id = id.clone();
         let group = SharedString::from(format!("meeting_row_{id}"));
+        let hover = crate::ui::page::row_feel(group.clone(), window, cx).on_hover();
         let mut row = div()
-            .group(group.clone())
+            .id(group.clone())
+            .on_hover(hover)
             .flex()
             .flex_row()
             .items_center()

@@ -925,9 +925,41 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
+def fades(s):
+    """Row buttons fading in on hover (mid-fade, settled, fading out), Home's resize corner, and a
+    step's detail opening and closing in a chat."""
+    def hover(x, y, name):
+        s.x("mousemove", "--window", s.win, x, y)
+        time.sleep(0.06)
+        s.shot(name + "-mid")
+        time.sleep(0.4)
+        s.shot(name)
+
+    for screen, y in (("notes", 228), ("meetings", 272)):
+        nav(s, screen)
+        hover(700, y, "fade-" + screen)
+        hover(700, 600, "fade-" + screen + "-out")
+    nav(s, "home")
+    hover(490, 500, "fade-home-corner")
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "Save the packing list file")
+    s.key("Return")
+    time.sleep(10)
+    s.click(440, 445)  # "1 step"
+    s.shot("fade-tool")
+    # Where the step's row sits at 1180x760 (read off fade-tool); TOOL_XY moves it for other sizes.
+    x, y = map(int, os.environ.get("TOOL_XY", "700,487").split(","))
+    for name in ("open", "close"):
+        s.click(x, y, 0.08)
+        s.shot(f"fade-tool-{name}-mid")
+        time.sleep(0.5)
+        s.shot(f"fade-tool-{name}")
+
+
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades}
 
 
 def main():

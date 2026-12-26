@@ -3506,6 +3506,12 @@ impl Root {
         } else {
             None
         };
+        // How far the detail is open: 300ms ease-smooth both ways, as React's max-height + opacity.
+        // Closing keeps the detail mounted until this reaches 0.
+        let fold_id: SharedString = format!("tool_fold_{sid}_{msg_idx}_{tool_idx}").into();
+        let open_t: f32 = window.with_id(fold_id, |w| {
+            crate::ui::motion::tween_value("t", if tool.expanded && clickable { 1. } else { 0. }, crate::ui::motion::smooth(Duration::from_millis(300)), w, cx)
+        });
 
         // press flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[13px]
         let id: SharedString = format!("tool_{sid}_{msg_idx}_{tool_idx}").into();
@@ -3562,7 +3568,7 @@ impl Root {
 
         let mut row = div().flex().flex_col().w_full().child(head);
 
-        if tool.expanded && clickable {
+        if open_t > 0. && clickable {
             let mut detail = div().flex().flex_col().gap(px(8.)).w_full().mt(px(4.)).text_size(px(12.));
             if has_gate {
                 detail = detail.child(
@@ -3626,14 +3632,8 @@ impl Root {
                         }),
                 );
             }
-            // 300ms ease-smooth reveal (height-to-auto is not available on GPUI boxes → opacity + rise).
-            let fold_id: SharedString = format!("tool_fold_{sid}_{msg_idx}_{tool_idx}").into();
-            let detail = detail.with_animation(
-                fold_id,
-                Animation::new(Duration::from_millis(300)).with_easing(ease_smooth()),
-                |d: Div, t| d.opacity(t).relative().top(px(-4.0 * (1.0 - t))),
-            );
-            row = row.child(detail);
+            // Height-to-auto is not available on GPUI boxes → opacity + a 4px rise.
+            row = row.child(detail.opacity(open_t).relative().top(px(-4.0 * (1.0 - open_t))));
         }
         row.into_any_element()
     }
