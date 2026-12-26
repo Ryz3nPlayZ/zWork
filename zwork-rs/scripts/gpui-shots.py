@@ -743,6 +743,20 @@ def pilot(s):
     s.shot_screen("pilot-done")
 
 
+def swipe(s):
+    """Two fingers sideways on the sidebar: right goes back to all chats, left brings the project back."""
+    nav(s, "home")
+    s.scroll(100, 440, -30)
+    s.click(100, 432, 1.5)  # a project: the sidebar slides into it
+    s.shot("swipe-project")
+    for button, name in (("6", "swipe-home"), ("7", "swipe-back")):  # 6 and 7: fingers right and left
+        s.x("mousemove", "--window", s.win, 120, 400)
+        s.x("click", "--repeat", 4, "--delay", 20, button)
+        time.sleep(0.8)
+        s.shot(name)
+    s.key("ctrl+bracketleft")
+
+
 def banners(s):
     """A send stopped by the spend limit, then one with no model set up."""
     find_chat(s, LONG_TITLE[:20])
@@ -1038,7 +1052,7 @@ def fades(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot, "swipe": swipe}
 
 
 def main():
