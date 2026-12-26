@@ -2906,7 +2906,6 @@ impl Root {
             Role::Assistant => {
                 let has_process = !msg.thinking.trim().is_empty() || !msg.tools.is_empty() || !msg.subagents.is_empty();
                 let text_trimmed = msg.text.trim();
-                let auto_open = msg.streaming && text_trimmed.is_empty() && has_process;
                 let working_placeholder = msg.streaming && text_trimmed.is_empty() && !has_process;
                 // While `create_artifact` is streaming its arguments the reply
                 // shows a live-building canvas instead of the thinking label /
@@ -3023,143 +3022,7 @@ impl Root {
 
                 // Process panel: collapsed summary (mb-2.5) above the message; auto-expanded while working.
                 if has_process && building.is_none() {
-                    let process_expanded = if msg.tools_manual { msg.tools_open } else { auto_open };
-                    let steps = msg.tools.len();
-                    let has_thinking = !msg.thinking.trim().is_empty();
-                    let latest_tool_running = msg.tools.last().is_some_and(|t| !t.done);
-                    // Live while the newest process entry is still growing and no answer text exists yet.
-                    let is_active = msg.streaming
-                        && text_trimmed.is_empty()
-                        && (latest_tool_running || (msg.tools.is_empty() && has_thinking));
-
-                    let summary = if is_active {
-                        if latest_tool_running {
-                            let t = msg.tools.last().expect("running tool");
-                            let l = if t.label.trim().is_empty() { t.name.trim() } else { t.label.trim() };
-                            format!("{l}…")
-                        } else {
-                            "Thinking…".to_string()
-                        }
-                    } else {
-                        let mut bits: Vec<String> = Vec::new();
-                        if has_thinking {
-                            bits.push("Thought".to_string());
-                        }
-                        if steps > 0 {
-                            bits.push(format!("{steps} step{}", if steps == 1 { "" } else { "s" }));
-                        }
-                        if !msg.subagents.is_empty() {
-                            let n = msg.subagents.len();
-                            bits.push(format!("{n} sub-agent{}", if n == 1 { "" } else { "s" }));
-                        }
-                        if bits.is_empty() {
-                            "Process".to_string()
-                        } else {
-                            bits.join(" · ")
-                        }
-                    };
-
-                    let proc_id: SharedString = format!("proc_{}_{}", sanitize_id(chat_key), idx).into();
-                    let key_owned = chat_key.to_string();
-                    let chev = rotating_chevron(
-                        SharedString::from(format!("proc_chev_{}_{}", sanitize_id(chat_key), idx)),
-                        process_expanded,
-                        p.ink_faint,
-                        12.,
-                        window,
-                        cx,
-                    );
-                    let label_text = div()
-                        .min_w(px(0.))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .whitespace_nowrap()
-                        .text_ellipsis();
-                    let label_el: AnyElement = if is_active {
-                        label_text
-                            .child(summary)
-                            .with_animation(
-                                SharedString::from(format!("proc_shimmer_{prefix}")),
-                                Animation::new(Duration::from_millis(2400))
-                                    .repeat_synced()
-                                    .with_easing(|d| d)
-                                    .with_max_fps(24.0),
-                                move |d: Div, t| d.text_color(shimmer_color(&p, t)),
-                            )
-                            .into_any_element()
-                    } else {
-                        label_text.child(summary).into_any_element()
-                    };
-
-                    // press flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px]
-                    // font-medium text-ink-faint hover:text-ink-muted hover:bg-state-hover
-                    let toggle = div()
-                        .id(proc_id)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .max_w(relative(1.0))
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(p.ink_faint)
-                        .active(move |s| s.opacity(0.75))
-                        .hover(move |s| s.bg(p.overlay_hover).text_color(p.ink_muted))
-                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
-                            this.toggle_process(&key_owned, idx, cx);
-                        }))
-                        .child(chev)
-                        .child(label_el);
-                    let mut panel_col = div().flex().flex_col().items_start().w_full().mb(px(10.)).child(toggle);
-
-                    if process_expanded {
-                        // Expanded list: mt-1.5 space-y-1.5.
-                        let mut proc = div().flex().flex_col().w_full().gap(px(6.)).mt(px(6.));
-                        if has_thinking {
-                            // Thinking block (no nested accordion): border-l-2 border-line pl-3
-                            // text-[13px] italic leading-[1.6] text-ink-faint.
-                            let tbody = div()
-                                .pl(px(12.))
-                                .border_l_2()
-                                .border_color(p.line)
-                                .text_size(px(13.))
-                                .line_height(px(20.8))
-                                .italic()
-                                .text_color(p.ink_faint)
-                                .whitespace_normal()
-                                .child(msg.thinking.trim().to_string());
-                            if is_active && msg.tools.is_empty() {
-                                proc = proc.child(
-                                    tbody
-                                        .with_animation(
-                                            SharedString::from(format!("think_shimmer_{prefix}")),
-                                            Animation::new(Duration::from_millis(2400))
-                                                .repeat_synced()
-                                                .with_easing(|d| d)
-                                                .with_max_fps(24.0),
-                                            move |d: Div, t| d.text_color(shimmer_color(&p, t)),
-                                        )
-                                        .into_any_element(),
-                                );
-                            } else {
-                                proc = proc.child(tbody);
-                            }
-                        }
-                        for (ti, tool) in msg.tools.iter().enumerate() {
-                            proc = proc.child(self.render_tool(chat_key, idx, ti, tool, window, cx));
-                        }
-                        // fold-in 300ms cubic-bezier(0.22,1,0.36,1)
-                        let fold_id: SharedString = format!("proc_fold_{}_{}_open", sanitize_id(chat_key), idx).into();
-                        let proc = proc.with_animation(
-                            fold_id,
-                            Animation::new(Duration::from_millis(300)).with_easing(ease_smooth()),
-                            |d: Div, t| d.opacity(t).relative().top(px(-5.0 * (1.0 - t))),
-                        );
-                        panel_col = panel_col.child(proc);
-                    }
-                    body = body.child(panel_col);
+                    body = body.child(self.render_process_panel(chat_key, idx, msg, &prefix, None, window, cx).mb(px(10.)));
                 }
 
                 // Sub-agent board: live status, steps and output for every
@@ -3409,6 +3272,153 @@ impl Root {
         }
     }
 
+    /// The reply's thinking and steps behind a "Thought · 3 steps" toggle, open while it works.
+    /// `group` is whether a group member is still writing it: those stay folded and only the
+    /// toggle's status shimmers (React's `compact`); a group reply is never marked streaming.
+    pub(crate) fn render_process_panel(&self, chat_key: &str, idx: usize, msg: &UiMessage, prefix: &str, group: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let text_trimmed = msg.text.trim();
+        let streaming = group.unwrap_or(msg.streaming);
+        let auto_open = group.is_none() && streaming && text_trimmed.is_empty();
+        let process_expanded = if msg.tools_manual { msg.tools_open } else { auto_open };
+        let steps = msg.tools.len();
+        let has_thinking = !msg.thinking.trim().is_empty();
+        let latest_tool_running = msg.tools.last().is_some_and(|t| !t.done);
+        // Live while the newest process entry is still growing and no answer text exists yet.
+        let is_active = streaming
+            && text_trimmed.is_empty()
+            && (latest_tool_running || (msg.tools.is_empty() && has_thinking));
+
+        let summary = if is_active {
+            if latest_tool_running {
+                let t = msg.tools.last().expect("running tool");
+                let l = if t.label.trim().is_empty() { t.name.trim() } else { t.label.trim() };
+                format!("{l}…")
+            } else {
+                "Thinking…".to_string()
+            }
+        } else {
+            let mut bits: Vec<String> = Vec::new();
+            if has_thinking {
+                bits.push("Thought".to_string());
+            }
+            if steps > 0 {
+                bits.push(format!("{steps} step{}", if steps == 1 { "" } else { "s" }));
+            }
+            if !msg.subagents.is_empty() {
+                let n = msg.subagents.len();
+                bits.push(format!("{n} sub-agent{}", if n == 1 { "" } else { "s" }));
+            }
+            if bits.is_empty() {
+                "Process".to_string()
+            } else {
+                bits.join(" · ")
+            }
+        };
+
+        let proc_id: SharedString = format!("proc_{}_{}", sanitize_id(chat_key), idx).into();
+        let key_owned = chat_key.to_string();
+        let chev = rotating_chevron(
+            SharedString::from(format!("proc_chev_{}_{}", sanitize_id(chat_key), idx)),
+            process_expanded,
+            p.ink_faint,
+            12.,
+            window,
+            cx,
+        );
+        let label_text = div()
+            .min_w(px(0.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .text_ellipsis();
+        let label_el: AnyElement = if is_active {
+            label_text
+                .child(summary)
+                .with_animation(
+                    SharedString::from(format!("proc_shimmer_{prefix}")),
+                    Animation::new(Duration::from_millis(2400))
+                        .repeat_synced()
+                        .with_easing(|d| d)
+                        .with_max_fps(24.0),
+                    move |d: Div, t| d.text_color(shimmer_color(&p, t)),
+                )
+                .into_any_element()
+        } else {
+            label_text.child(summary).into_any_element()
+        };
+
+        // press flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px]
+        // font-medium text-ink-faint hover:text-ink-muted hover:bg-state-hover
+        let toggle = div()
+            .id(proc_id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .max_w(relative(1.0))
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_color(p.ink_faint)
+            .active(move |s| s.opacity(0.75))
+            .hover(move |s| s.bg(p.overlay_hover).text_color(p.ink_muted))
+            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                this.toggle_process(&key_owned, idx, cx);
+            }))
+            .child(chev)
+            .child(label_el);
+        let mut panel_col = div().flex().flex_col().items_start().w_full().child(toggle);
+
+        if process_expanded {
+            // Expanded list: mt-1.5 space-y-1.5.
+            let mut proc = div().flex().flex_col().w_full().gap(px(6.)).mt(px(6.));
+            if has_thinking {
+                // Thinking block (no nested accordion): border-l-2 border-line pl-3
+                // text-[13px] italic leading-[1.6] text-ink-faint.
+                let tbody = div()
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(p.line)
+                    .text_size(px(13.))
+                    .line_height(px(20.8))
+                    .italic()
+                    .text_color(p.ink_faint)
+                    .whitespace_normal()
+                    .child(msg.thinking.trim().to_string());
+                if is_active && msg.tools.is_empty() {
+                    proc = proc.child(
+                        tbody
+                            .with_animation(
+                                SharedString::from(format!("think_shimmer_{prefix}")),
+                                Animation::new(Duration::from_millis(2400))
+                                    .repeat_synced()
+                                    .with_easing(|d| d)
+                                    .with_max_fps(24.0),
+                                move |d: Div, t| d.text_color(shimmer_color(&p, t)),
+                            )
+                            .into_any_element(),
+                    );
+                } else {
+                    proc = proc.child(tbody);
+                }
+            }
+            for (ti, tool) in msg.tools.iter().enumerate() {
+                proc = proc.child(self.render_tool(chat_key, idx, ti, tool, window, cx));
+            }
+            // fold-in 300ms cubic-bezier(0.22,1,0.36,1)
+            let fold_id: SharedString = format!("proc_fold_{}_{}_open", sanitize_id(chat_key), idx).into();
+            let proc = proc.with_animation(
+                fold_id,
+                Animation::new(Duration::from_millis(300)).with_easing(ease_smooth()),
+                |d: Div, t| d.opacity(t).relative().top(px(-5.0 * (1.0 - t))),
+            );
+            panel_col = panel_col.child(proc);
+        }
+        panel_col
+    }
+
     /// Tool-call accordion (upstream ToolCallAccordion): compact bordered row with state
     /// colours (default / permission gate / error), status icon, rotating chevron, and a
     /// 300ms ease-smooth revealed body with INPUT / OUTPUT pre blocks and an optional action card.
@@ -3605,7 +3615,7 @@ impl Root {
 
     /// One attached file, as in AttachmentChip.tsx: a picture shows as a thumbnail,
     /// any other file as its name, type and size. In the composer it has an X on hover.
-    fn render_attachment_chip(&self, att: &UiAttachment, key: &str, composer: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_attachment_chip(&self, att: &UiAttachment, key: &str, composer: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let busy = att.path.is_empty();
         let group = SharedString::from(format!("att_{key}"));

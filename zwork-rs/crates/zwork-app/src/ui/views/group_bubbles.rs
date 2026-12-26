@@ -222,7 +222,7 @@ pub(crate) fn slots(chat: &UiChat, hidden: impl Fn(&UiMessage) -> bool, members:
 
 impl Root {
     /// A message of a crew group chat as bubbles, or None when the chat's usual message draws it
-    /// better (a reply that shows its steps or is still being written, or an error).
+    /// better: a reply with an error, a page being built or helpers at work, or someone else's.
     pub(crate) fn render_group_bubble(&self, chat_key: &str, chat: &UiChat, idx: usize, slot: &Slot, live: bool, prefix: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette;
         let m = chat.messages.get(idx)?;
@@ -274,7 +274,7 @@ impl Root {
         };
 
         if m.role == Role::User {
-            if who(m) != "me" || !m.attachments.is_empty() {
+            if who(m) != "me" {
                 return None;
             }
             // Mentions of members show as a chip in their colour, made to read on the ink bubble.
@@ -295,13 +295,22 @@ impl Root {
             let b = bubble(format!("{prefix}_me"), true, slot.first, slot.last, None).child(line);
             // Two caps, as React's max-w-[min(66%,520px)]: one style call would replace the other.
             let col = div().flex().justify_end().max_w(relative(0.66)).child(div().relative().max_w(px(520.)).child(b).child(bar));
+            // Attached files sit above the bubble, on the right (React's chips, up to 78% wide).
+            let files = (!m.attachments.is_empty()).then(|| {
+                let mut row = div().flex().flex_wrap().justify_end().gap(px(8.)).mb(px(4.)).max_w(relative(0.78));
+                for (ai, att) in m.attachments.iter().enumerate() {
+                    row = row.child(self.render_attachment_chip(att, &format!("{prefix}_att{ai}"), false, cx));
+                }
+                row
+            });
+            let col = div().flex().flex_col().items_end().w_full().children(files).child(col);
             return Some(arrive(div().id(row).group(row_name(prefix)).flex().justify_end().w_full().child(col).into_any_element(), m, prefix));
         }
 
-        // A reply that is still coming in stays a bubble (React's too); one that shows its steps
-        // keeps the chat's usual layout, which has the step list.
-        let busy = !m.tools.is_empty() || !m.thinking.trim().is_empty() || m.error.is_some() || m.artifact_build.is_some() || !m.subagents.is_empty();
-        if busy || m.speaker.is_none() {
+        // A reply with an error, a page being built or helpers at work keeps the chat's usual layout,
+        // which shows those; thinking and steps sit above the bubbles, as in React.
+        let other = m.error.is_some() || m.artifact_build.is_some() || !m.subagents.is_empty();
+        if other || m.speaker.is_none() {
             return None;
         }
         let member = self.crew_members.iter().find(|c| m.speaker.as_deref() == Some(s(c, "id").as_str()));
@@ -314,12 +323,22 @@ impl Root {
             Some(head) if head.to_lowercase() == label.to_lowercase() => text[label.len()..].trim_start(),
             _ => text,
         };
+        // Nothing written yet (only steps so far) means no bubble, as in React.
         let chunks = split_bubbles(text);
+        let chunks: &[String] = if chunks.iter().all(|c| c.trim().is_empty()) { &[] } else { &chunks };
         let n = chunks.len();
         let mut col = div().relative().flex().flex_col().items_start().gap(px(2.)).min_w(px(0.)).max_w(px(520.));
         if slot.first {
             let ink = tint.map_or(p.ink_muted, |c| member_ink(c, p.paper, p.ink));
             col = col.child(div().mb(px(2.)).truncate().text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(name));
+        }
+        if !m.tools.is_empty() || !m.thinking.trim().is_empty() {
+            // Still working while its member is replying and it is their newest reply (messages
+            // you send meanwhile come after it).
+            let working = m.speaker.as_ref().is_some_and(|sp| {
+                self.group_replying(chat_key).contains(sp) && chat.messages.iter().rposition(|x| x.role == Role::Assistant && x.speaker.as_ref() == Some(sp)) == Some(idx)
+            });
+            col = col.child(self.render_process_panel(chat_key, idx, m, prefix, Some(working), window, cx).mb(px(4.)));
         }
         for (k, chunk) in chunks.iter().enumerate() {
             let md = crate::ui::markdown_view::render_markdown(chunk, &p, &format!("{prefix}_b{k}"), None, window, cx);

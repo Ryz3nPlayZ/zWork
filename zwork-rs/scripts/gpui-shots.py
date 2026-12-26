@@ -121,6 +121,8 @@ class Model(BaseHTTPRequestHandler):
                     "function": {"name": "write", "arguments": json.dumps({"path": "packing-list.md", "content": "- Badges\n- Adapters\n"})}}
             steps = (({"role": "assistant", "tool_calls": [call]}, None), ({}, "tool_calls"))
         else:
+            if "slowly" in last and msgs and msgs[-1]["role"] == "tool":
+                time.sleep(6)  # time to see the step before the answer
             text = ARTIFACTS if "money loop" in last else "Saved it as packing-list.md." if msgs and msgs[-1]["role"] == "tool" else answer(last)
             steps = (({"role": "assistant", "content": text}, None), ({}, "stop"))
         for delta, end in steps:
@@ -359,7 +361,8 @@ def seed(port, home):
     post("/api/chat/stream", {"chat_id": chat["id"], "message": "Yes, write to the venue. Keep it short.", "model": "test"})
 
     group = post("/api/chats", {"title": "Launch week", "crew_ids": crew, "model": "test"})["id"]
-    for text in ("Can we move the launch to Friday?", "@Orla is the launch page ready?"):
+    # The last one makes Orla use a tool, so a member's reply shows its steps above the bubble.
+    for text in ("Can we move the launch to Friday?", "@Orla is the launch page ready?", "@Orla save the packing list file too"):
         post(f"/api/chats/{group}/group/send", {"message": text, "model": "test"})
         for _ in range(120):
             if not call(port, "GET", f"/api/chats/{group}").get("group_busy"):
@@ -639,6 +642,24 @@ def chat(s):
     s.shot("chat")
 
 
+def steps(s):
+    """A reply that used a tool, while it works: in a group chat the step sits above the member's bubble."""
+    find_chat(s, "Launch week")
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "@Orla save the packing list file slowly")
+    s.key("Return")
+    time.sleep(3)
+    s.shot("steps-group")
+    time.sleep(8)
+    s.shot("steps-group-done")
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "Save the packing list file slowly")
+    s.key("Return")
+    time.sleep(3)
+    s.shot("steps-chat")
+
+
 def quiet(s):
     """An AI service that stops halfway: the chat says so, then goes on by itself, also with a message waiting.
     Start with ZWORK_TEST_STALL_MINUTE_MS=5200, or it takes minutes."""
@@ -807,7 +828,7 @@ def keyboard(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps}
 
 
 def main():
