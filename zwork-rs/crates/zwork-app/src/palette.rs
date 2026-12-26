@@ -7,10 +7,12 @@ use crate::model::ChatSummaryUi;
 pub enum Action {
     NewChat,
     Settings,
-    Today,
-    Inbox,
-    Notes,
-    Scheduled,
+    Models,
+    Memory,
+    Usage,
+    Connectors,
+    Skills,
+    Plan,
     Projects,
 }
 
@@ -26,17 +28,21 @@ pub struct Entry {
     pub label: String,
     /// Chat preview line; empty for actions.
     pub detail: String,
+    /// A chat's last change, for "Today" / "This week" / "Earlier"; 0 for actions.
+    pub updated_at: i64,
 }
 
-/// (action, label, words that also find it)
-const ACTIONS: [(Action, &str, &str); 7] = [
-    (Action::NewChat, "New chat", "start fresh"),
-    (Action::Settings, "Open settings", "preferences models api keys"),
-    (Action::Today, "Today", "home"),
-    (Action::Inbox, "Inbox", "mail email"),
-    (Action::Notes, "Notes", ""),
-    (Action::Scheduled, "Scheduled tasks", "recurring automations"),
-    (Action::Projects, "Projects", "folders"),
+/// (action, label, words that also find it): React's SearchModal list, in its order.
+const ACTIONS: [(Action, &str, &str); 9] = [
+    (Action::NewChat, "New Chat", "new chat start fresh"),
+    (Action::Settings, "Open Settings", "settings preferences config"),
+    (Action::Models, "Manage Models & API Keys", "models api keys provider anthropic openai"),
+    (Action::Memory, "See what zWork remembers", "memory memories remember forget personalization"),
+    (Action::Usage, "View usage", "analytics usage stats"),
+    (Action::Connectors, "Connectors & Integrations", "connectors integrations mcp composio"),
+    (Action::Skills, "Skills", "skills store add teach skills.sh"),
+    (Action::Plan, "Upgrade Plan", "plan upgrade billing"),
+    (Action::Projects, "Projects", "projects folders"),
 ];
 
 const MAX_CHATS: usize = 60;
@@ -47,14 +53,40 @@ pub fn results(chats: &[ChatSummaryUi], query: &str) -> Vec<Entry> {
     let has = |s: &str| s.to_lowercase().contains(&q);
     let actions = ACTIONS
         .iter()
-        .filter(|(_, label, words)| q.is_empty() || has(label) || has(words))
-        .map(|(a, label, _)| Entry { target: Target::Action(*a), label: (*label).into(), detail: String::new() });
+        .filter(|(_, label, words)| q.is_empty() || has(label) || words.contains(&q))
+        .map(|(a, label, _)| Entry { target: Target::Action(*a), label: (*label).into(), detail: String::new(), updated_at: 0 });
     let found = chats
         .iter()
         .filter(|c| q.is_empty() || has(&c.title) || has(&c.preview))
         .take(MAX_CHATS)
-        .map(|c| Entry { target: Target::Chat(c.id.clone()), label: c.title.clone(), detail: c.preview.clone() });
+        .map(|c| Entry { target: Target::Chat(c.id.clone()), label: c.title.clone(), detail: c.preview.clone(), updated_at: c.updated_at });
     actions.chain(found).collect()
+}
+
+/// "Today", "This week" or "Earlier", as React's `bucketFor`. Takes seconds or milliseconds.
+pub fn bucket(ts: i64, now: chrono::DateTime<chrono::Local>) -> &'static str {
+    let ms = if ts < 1_000_000_000_000 { ts * 1000 } else { ts };
+    match chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local)) {
+        Some(d) if d.date_naive() == now.date_naive() => "Today",
+        Some(_) if ms > now.timestamp_millis() - 7 * 86_400_000 => "This week",
+        _ => "Earlier",
+    }
+}
+
+/// Where the first case-blind match of `q` sits in `text`, as byte offsets, for highlighting.
+pub fn find_match(text: &str, q: &str) -> Option<(usize, usize)> {
+    let q = q.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    // Lowercasing can change byte lengths outside ASCII; only highlight when it doesn't.
+    if lower.len() != text.len() {
+        return None;
+    }
+    let ql = q.to_lowercase();
+    let start = lower.find(&ql)?;
+    Some((start, start + ql.len())).filter(|(s, e)| text.is_char_boundary(*s) && text.is_char_boundary(*e))
 }
 
 #[cfg(test)]
@@ -87,8 +119,19 @@ mod tests {
     fn actions_match_label_or_keywords() {
         let r = results(&[], "api keys");
         assert_eq!(r.len(), 1);
-        assert_eq!(r[0].target, Target::Action(Action::Settings));
+        assert_eq!(r[0].target, Target::Action(Action::Models));
         assert!(results(&[], "zzz").is_empty());
+    }
+
+    #[test]
+    fn says_when_and_where_it_matched() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
+        assert_eq!(bucket(now.timestamp_millis() - 3_600_000, now), "Today");
+        assert_eq!(bucket(now.timestamp_millis() - 3 * 86_400_000, now), "This week");
+        assert_eq!(bucket(now.timestamp_millis() - 30 * 86_400_000, now), "Earlier");
+        assert_eq!(find_match("Venue quotes", "QUO"), Some((6, 9)));
+        assert_eq!(find_match("Venue", ""), None);
     }
 
     #[test]

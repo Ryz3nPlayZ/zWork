@@ -564,6 +564,15 @@ def find_chat(s, title):
     time.sleep(1.5)
 
 
+def new_chat(s):
+    """The empty new chat, and quick search over it, to set beside the main app's."""
+    nav(s, "new")
+    s.shot("new-chat")
+    s.key("ctrl+k")
+    s.shot("search")
+    s.key("Escape")
+
+
 def page(name):
     def walk(s):
         nav(s, name)
@@ -771,7 +780,7 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"new-chat": new_chat, "home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 

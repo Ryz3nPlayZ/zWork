@@ -295,7 +295,7 @@ impl Root {
             let b = bubble(format!("{prefix}_me"), true, slot.first, slot.last, None).child(line);
             // Two caps, as React's max-w-[min(66%,520px)]: one style call would replace the other.
             let col = div().flex().justify_end().max_w(relative(0.66)).child(div().relative().max_w(px(520.)).child(b).child(bar));
-            return Some(div().id(row).group(row_name(prefix)).flex().justify_end().w_full().child(col).into_any_element());
+            return Some(arrive(div().id(row).group(row_name(prefix)).flex().justify_end().w_full().child(col).into_any_element(), m, prefix));
         }
 
         // A reply that is still coming in stays a bubble (React's too); one that shows its steps
@@ -331,16 +331,32 @@ impl Root {
             div().size(px(28.)).into_any_element()
         };
         let side = div().flex().min_w(px(0.)).max_w(relative(0.66)).child(col.child(div().absolute().top(px(if slot.first { 18. } else { 0. })).left(relative(1.)).child(bar)));
-        Some(div().id(row).group(row_name(prefix)).flex().items_start().gap(px(10.)).w_full().child(div().flex_none().mt(px(2.)).child(face)).child(side).into_any_element())
+        Some(arrive(div().id(row).group(row_name(prefix)).flex().items_start().gap(px(10.)).w_full().child(div().flex_none().mt(px(2.)).child(face)).child(side).into_any_element(), m, prefix))
     }
 }
 
-/// "@Orla is it ready?" as ("@Orla", Some(color)), (" is it ready?", None): a member's name after
-/// an @ (full or first name) becomes a chip.
+/// A message that just arrived rises 4px into place over 240ms (React's `animate-bubble-in`); what
+/// was already there when the chat opened doesn't move.
+/// Always wrapped, so the tree never changes shape: what is already there when the chat opens runs
+/// the animation without moving, and a message that turns "fresh" later (say, saved again when its
+/// reply ends) has already finished it, so nothing plays twice.
+fn arrive(el: AnyElement, m: &UiMessage, prefix: &str) -> AnyElement {
+    let fresh = m.created_at > 0 && chrono::Utc::now().timestamp_millis() - ms(m.created_at) < 3_000;
+    div()
+        .w_full()
+        .child(el)
+        .with_animation(SharedString::from(format!("{prefix}_arrive")), Animation::new(std::time::Duration::from_millis(240)).with_easing(ease_smooth), move |d, t| {
+            if fresh { d.relative().top(px((1. - t) * 4.)).opacity(t) } else { d }
+        })
+        .into_any_element()
+}
+
 fn row_name(prefix: &str) -> SharedString {
     SharedString::from(format!("{prefix}_bubble_row"))
 }
 
+/// "@Orla is it ready?" as ("@Orla", Some(color)), (" is it ready?", None): a member's name after
+/// an @ (full or first name) becomes a chip.
 fn mention_parts(text: &str, members: &[Value]) -> Vec<(String, Option<String>)> {
     let mut names: Vec<(String, String)> = Vec::new();
     for m in members {

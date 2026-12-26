@@ -757,7 +757,7 @@ impl Root {
                 .placeholder("Decisions, follow-ups, who said what…")
                 .auto_grow(6, 40)
         });
-        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats and pages…"));
+        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats or run a command…"));
         let home_ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask zWork anything"));
         let sched_describe_input = cx.new(|cx| InputState::new(window, cx).placeholder("Describe a task, like listing my unpaid invoices every Monday"));
         let pilot_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask where something is"));
