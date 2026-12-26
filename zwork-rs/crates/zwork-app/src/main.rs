@@ -18,6 +18,7 @@ mod open;
 mod palette;
 mod plain;
 mod prefs;
+mod reduce_motion;
 mod runtime;
 mod schedule;
 mod shortcuts;
@@ -72,6 +73,12 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
             load_fonts(cx);
+            // Less motion when the system asks for it, read off the main thread.
+            cx.spawn(async move |cx| {
+                let less = cx.background_spawn(async { reduce_motion::system_wants_less() }).await;
+                let _ = cx.update(|cx| cx.set_reduce_motion(less));
+            })
+            .detach();
             cx.bind_keys(shortcuts::bindings());
             let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
             let options = WindowOptions {
