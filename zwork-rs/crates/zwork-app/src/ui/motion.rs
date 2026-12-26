@@ -375,7 +375,6 @@ impl Glide {
             );
             (top, op, height)
         });
-        let (top, op, height) = (top, op, height);
         if s.fresh {
             self.state.update(cx, |st, _| st.fresh = false);
         }

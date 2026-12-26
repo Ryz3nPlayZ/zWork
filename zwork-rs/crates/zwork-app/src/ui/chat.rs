@@ -1058,7 +1058,7 @@ impl Root {
         chat_w < 660.0
     }
 
-    fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat_header(&self, chat_key: &str, chat: &UiChat, p: &Palette, panel_open: bool, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let title = chat.display_title();
         let mut left = div().flex().flex_row().items_center().min_w(px(0.));
         // A group chat shows who's in it before its name, as React's header does.
@@ -1230,6 +1230,8 @@ impl Root {
         .when(compact, |d| d.tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Versions").build(window, cx)));
         let mut versions_wrap = div().relative().flex().flex_none().child(versions_btn);
         if versions_open {
+            // One highlight slides between the versions (React's GlideGroup); rows are measured.
+            let glide = crate::ui::motion::Glide::new("chat.versions.glide", window, cx);
             let note = |text: String| {
                 div()
                     .px(px(10.))
@@ -1250,7 +1252,8 @@ impl Root {
                 Some((_, Ok(list))) => list
                     .iter()
                     .rev()
-                    .map(|b| {
+                    .enumerate()
+                    .map(|(i, b)| {
                         let id = b.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
                         let n = b.get("message_count").and_then(Value::as_u64).unwrap_or(0);
                         let preview = b.get("preview").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).unwrap_or("(empty)");
@@ -1263,6 +1266,10 @@ impl Root {
                         let restore_id = id.clone();
                         let delete_id = id.clone();
                         div()
+                            .id(SharedString::from(format!("chat_branch_row_{id}")))
+                            .relative()
+                            .child(glide.probe(i))
+                            .on_hover({ let enter = glide.enter(i); move |h: &bool, w: &mut Window, cx: &mut App| enter(*h, w, cx) })
                             .flex()
                             .flex_row()
                             .items_center()
@@ -1280,7 +1287,6 @@ impl Root {
                                     .px(px(10.))
                                     .py(px(6.))
                                     .cursor_pointer()
-                                    .hover(move |s| s.bg(p.overlay_hover))
                                     .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                                         this.chat_branch_action(restore_id.clone(), true, cx);
                                     }))
@@ -1306,8 +1312,13 @@ impl Root {
                     })
                     .collect(),
             };
+            let hl = glide.highlight(|i| glide.measured(i).0, None, |i| glide.measured(i).1, p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
             let panel = div()
                 .id("chat_versions_panel")
+                .relative()
+                .on_hover(glide.leave())
+                .child(glide.probe_root())
+                .child(hl)
                 .flex()
                 .flex_col()
                 .w(px(320.))
@@ -1359,8 +1370,13 @@ impl Root {
         if export_open {
             let export_md = chat_to_markdown(chat);
             let export_json = chat_to_json(chat);
+            // One highlight slides between the two items (React's GlideGroup); both are one line tall.
+            let glide = crate::ui::motion::Glide::new("chat.export.glide", window, cx);
             let md_item = div()
                 .id("chat_export_md")
+                .relative()
+                .child(glide.probe(0))
+                .on_hover({ let enter = glide.enter(0); move |h: &bool, w: &mut Window, cx: &mut App| enter(*h, w, cx) })
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1375,7 +1391,6 @@ impl Root {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .active(move |s| s.opacity(0.8))
-                .hover(move |s| s.bg(p.overlay_hover))
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(export_md.clone()));
                     this.chat_export_open = false;
@@ -1385,6 +1400,9 @@ impl Root {
                 .child("Export as Markdown (.md)");
             let json_item = div()
                 .id("chat_export_json")
+                .relative()
+                .child(glide.probe(1))
+                .on_hover({ let enter = glide.enter(1); move |h: &bool, w: &mut Window, cx: &mut App| enter(*h, w, cx) })
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1399,7 +1417,6 @@ impl Root {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .active(move |s| s.opacity(0.8))
-                .hover(move |s| s.bg(p.overlay_hover))
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(export_json.clone()));
                     this.chat_export_open = false;
@@ -1407,10 +1424,17 @@ impl Root {
                     cx.notify();
                 }))
                 .child("Export as JSON (.json)");
+            let hl = glide.highlight(|i| glide.measured(i).0, None, |i| glide.measured(i).1, p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
             let panel = div()
+                .id("chat_export_panel")
+                .relative()
+                .on_hover(glide.leave())
+                .child(glide.probe_root())
+                .child(hl)
                 .flex()
                 .flex_col()
-                .w(px(170.))
+                // React's 170px, growing for the longer label (native text runs a little wider).
+                .min_w(px(170.))
                 .p(px(4.))
                 .rounded(px(12.))
                 .border_1()
@@ -1424,7 +1448,7 @@ impl Root {
                     panel.with_animation(
                         "chat_export_panel_in",
                         Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()),
-                        |d: Div, t| d.opacity(t).relative().top(px(2.0 * (1.0 - t))),
+                        |d: Stateful<Div>, t| d.opacity(t).relative().top(px(2.0 * (1.0 - t))),
                     ),
                 ),
             );
@@ -1717,7 +1741,7 @@ impl Root {
 
         // Floating gradient header over the message list.
         let compact = self.chat_compact(window, open_artifact.is_some());
-        let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), compact, cx);
+        let header = self.render_chat_header(chat_key, chat, &p, open_artifact.is_some(), compact, window, cx);
 
         // Bottom floating stack: todo panel, notice, error, inline cards, composer.
         let mut bottom_col = div().w_full().max_w(px(700.)).flex().flex_col().gap(px(8.));
@@ -4767,7 +4791,15 @@ impl Root {
         let p = self.palette;
         let selected_id = self.crew_selected_id.clone().filter(|s| !s.is_empty());
         let members = self.crew_members.clone();
+        // One highlight slides between the rows (React's GlideGroup); rows are measured.
+        let glide = crate::ui::motion::Glide::new("composer.crew.glide", window, cx);
+        let hl = glide.highlight(|i| glide.measured(i).0, None, |i| glide.measured(i).1, &p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
         let mut panel = div()
+            .id("crew_menu_panel")
+            .relative()
+            .on_hover(glide.leave())
+            .child(glide.probe_root())
+            .child(hl)
             .flex()
             .flex_col()
             .w(px(256.))
@@ -4782,9 +4814,10 @@ impl Root {
         let none_selected = selected_id.is_none();
         let feel = RowFeel::new("crew.row.none", window, cx);
         let fx = feel.sample(window, cx);
-        let bg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), fx);
         let mut none_row = div()
             .id("crew_opt_none")
+            .relative()
+            .child(glide.probe(0))
             .flex()
             .flex_row()
             .items_center()
@@ -4794,13 +4827,12 @@ impl Root {
             .rounded(px(8.))
             .px(px(8.))
             .py(px(6.))
-            .bg(bg)
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.ink)
             .opacity(fx.press_opacity())
             .cursor_pointer()
-            .on_hover(feel.on_hover())
+            .on_hover(feel.on_hover_with(glide.enter(0)))
             .on_mouse_down(MouseButton::Left, feel.on_down())
             .on_mouse_up(MouseButton::Left, feel.on_up())
             .on_mouse_up_out(MouseButton::Left, feel.on_up())
@@ -4818,7 +4850,6 @@ impl Root {
             let is_sel = selected_id.as_deref() == Some(id_s.as_str());
             let feel = RowFeel::new(format!("crew.row.{i}"), window, cx);
             let fx = feel.sample(window, cx);
-            let bg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), fx);
             let initial = name
                 .chars()
                 .next()
@@ -4827,6 +4858,8 @@ impl Root {
             let choose = id_s.clone();
             let mut row = div()
                 .id(SharedString::from(format!("crew_opt_{i}")))
+                .relative()
+                .child(glide.probe(i + 1))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4836,13 +4869,12 @@ impl Root {
                 .rounded(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .bg(bg)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.ink)
                 .opacity(fx.press_opacity())
                 .cursor_pointer()
-                .on_hover(feel.on_hover())
+                .on_hover(feel.on_hover_with(glide.enter(i + 1)))
                 .on_mouse_down(MouseButton::Left, feel.on_down())
                 .on_mouse_up(MouseButton::Left, feel.on_up())
                 .on_mouse_up_out(MouseButton::Left, feel.on_up())
@@ -4887,10 +4919,12 @@ impl Root {
 
         let mfeel = RowFeel::new("crew.row.manage", window, cx);
         let mfx = mfeel.sample(window, cx);
-        let mbg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), mfx);
+        let mi = members.len() + 1;
         panel = panel.child(
             div()
                 .id("crew_manage")
+                .relative()
+                .child(glide.probe(mi))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4899,13 +4933,12 @@ impl Root {
                 .rounded(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .bg(mbg)
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.ink)
                 .opacity(mfx.press_opacity())
                 .cursor_pointer()
-                .on_hover(mfeel.on_hover())
+                .on_hover(mfeel.on_hover_with(glide.enter(mi)))
                 .on_mouse_down(MouseButton::Left, mfeel.on_down())
                 .on_mouse_up(MouseButton::Left, mfeel.on_up())
                 .on_mouse_up_out(MouseButton::Left, mfeel.on_up())
@@ -4927,7 +4960,7 @@ impl Root {
         wrap.child(panel.with_animation(
             "crew_menu_in",
             Animation::new(Duration::from_millis(260)).with_easing(ease_snap()),
-            move |d: Div, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
+            move |d: Stateful<Div>, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
         ))
         .into_any_element()
     }
@@ -4935,7 +4968,15 @@ impl Root {
     fn render_mic_menu(&self, below: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let selected = self.prefs.microphone.clone();
+        // One highlight slides between the rows (React's GlideGroup); rows are measured.
+        let glide = crate::ui::motion::Glide::new("composer.mic.glide", window, cx);
+        let hl = glide.highlight(|i| glide.measured(i).0, None, |i| glide.measured(i).1, &p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
         let mut panel = div()
+            .id("mic_menu_panel")
+            .relative()
+            .on_hover(glide.leave())
+            .child(glide.probe_root())
+            .child(hl)
             .flex()
             .flex_col()
             .w(px(300.))
@@ -4978,10 +5019,11 @@ impl Root {
         for (i, entry) in rows.into_iter().enumerate() {
             let feel = RowFeel::new(format!("mic.row.{i}"), window, cx);
             let fx = feel.sample(window, cx);
-            let bg = row_bg(with_alpha(p.ink, 0.0), p.overlay_hover.into(), fx);
             let choose = entry.value.clone();
             let mut row = div()
                 .id(SharedString::from(format!("mic_opt_{i}")))
+                .relative()
+                .child(glide.probe(i))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4991,10 +5033,9 @@ impl Root {
                 .rounded(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .bg(bg)
                 .opacity(fx.press_opacity())
                 .cursor_pointer()
-                .on_hover(feel.on_hover())
+                .on_hover(feel.on_hover_with(glide.enter(i)))
                 .on_mouse_down(MouseButton::Left, feel.on_down())
                 .on_mouse_up(MouseButton::Left, feel.on_up())
                 .on_mouse_up_out(MouseButton::Left, feel.on_up())
@@ -5064,7 +5105,7 @@ impl Root {
         wrap.child(panel.with_animation(
             "mic_menu_in",
             Animation::new(Duration::from_millis(260)).with_easing(ease_snap()),
-            move |d: Div, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
+            move |d: Stateful<Div>, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
         ))
         .into_any_element()
     }
@@ -6059,8 +6100,17 @@ impl Root {
         let panel_max_h = (vh - 170.0).clamp(180.0, 360.0);
         let list_max_h = (panel_max_h - 54.0).max(96.0);
 
+        // One highlight slides between the rows (React's GlideGroup). It lives inside the
+        // scroll container so it scrolls with them; subtitles wrap, so rows are measured.
+        let glide = crate::ui::motion::Glide::new("composer.model.glide", window, cx);
+        let active = rows.iter().position(|r| r.selected);
+        let hl = glide.highlight(|i| glide.measured(i).0, active, |i| glide.measured(i).1, &p, window, cx).rounded(px(8.));
         let mut list = div()
             .id("model_picker_scroll")
+            .relative()
+            .on_hover(glide.leave())
+            .child(glide.probe_root())
+            .child(hl)
             .flex()
             .flex_col()
             .w_full()
@@ -6068,20 +6118,17 @@ impl Root {
             .overflow_y_scroll()
             .flex_none();
         let any_brand = rows.iter().any(|r| r.brand.is_some());
-        for spec in rows {
+        for (i, spec) in rows.into_iter().enumerate() {
             let feel = RowFeel::new(format!("model.row.{}", spec.key), window, cx);
             let fx = feel.sample(window, cx);
-            let base: Hsla = if spec.selected { with_alpha(p.ink, 0.05) } else { with_alpha(p.ink, 0.0) };
-            let hover: Hsla = if spec.selected {
-                with_alpha(p.ink, 0.06)
-            } else {
-                p.overlay_hover.into()
-            };
-            let bg = row_bg(base, hover, fx);
+            // The sliding highlight shows the hover; the chosen row keeps its own tint.
+            let bg: Hsla = if spec.selected { with_alpha(p.ink, 0.05) } else { with_alpha(p.ink, 0.0) };
             // The alert or lock icon marks a row that can't be used; dimming it too made it unreadable.
             let row_opacity = fx.press_opacity();
             let mut row = div()
                 .id(SharedString::from(format!("pick_model_{}", spec.key)))
+                .relative()
+                .child(glide.probe(i))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -6092,7 +6139,7 @@ impl Root {
                 .py(px(8.))
                 .bg(bg)
                 .opacity(row_opacity)
-                .on_hover(feel.on_hover())
+                .on_hover(feel.on_hover_with(glide.enter(i)))
                 .on_mouse_down(MouseButton::Left, feel.on_down())
                 .on_mouse_up(MouseButton::Left, feel.on_up())
                 .on_mouse_up_out(MouseButton::Left, feel.on_up());
