@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::Root;
-use crate::markdown::{parse_markdown, Inline, ListItem, MdBlock};
+use crate::markdown::{open_fence, parse_markdown, Inline, ListItem, MdBlock};
 use crate::theme::Palette;
 use crate::ui::selectable_text::SelectableRichText;
 use crate::ui::ui_blocks_view::{render_chart, render_ui_parts};
@@ -138,6 +138,89 @@ pub fn render_markdown(
     render_blocks(blocks, p, prefix, copied_key, window, cx).into_any_element()
 }
 
+/// A reply that is still arriving, drawn as markdown like the finished one (Message.tsx
+/// renders markdown while it streams). A ```ui block that hasn't closed draws line by line,
+/// each part folding in; an open ```chart shows a placeholder until it is whole.
+pub fn render_markdown_live(
+    src: &str,
+    p: &Palette,
+    prefix: &str,
+    copied_key: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let Some((at, lang)) = open_fence(src) else {
+        // Not cached: the text changes with every token.
+        return render_blocks(parse_markdown(src), p, prefix, copied_key, window, cx).into_any_element();
+    };
+    let head = &src[..at];
+    // The head doesn't change while the block streams, so it can come from the cache.
+    let head_el = (!head.trim().is_empty()).then(|| render_blocks(parse_cached(head), p, prefix, copied_key, window, cx));
+    let Some(code) = src[at..].split_once('\n').map(|(_, code)| code) else {
+        // The fence's language is still arriving: draw nothing for it yet.
+        return head_el.unwrap_or_else(|| div()).into_any_element();
+    };
+    let block = match lang.as_str() {
+        "chart" => Some(visual_placeholder(p)),
+        "ui" => {
+            // The last line may be cut off mid-way; it is skipped until it arrives whole.
+            let parts = crate::ui_blocks::parse_ui(code);
+            let ui_path = format!("{prefix}_open");
+            let cell = |t: String| vec![Inline { text: t, spans: Vec::new() }];
+            (!parts.is_empty()).then(|| {
+                render_ui_parts(
+                    parts,
+                    p,
+                    &ui_path,
+                    true,
+                    true,
+                    |columns, rows, pi, cx| {
+                        let headers = columns.into_iter().map(cell).collect();
+                        let rows = rows.into_iter().map(|r| r.into_iter().map(cell).collect()).collect();
+                        render_block(MdBlock::Table { headers, rows }, p, &ui_path, pi, true, copied_key, window, cx)
+                    },
+                    cx,
+                )
+            })
+        }
+        _ => None,
+    };
+    let Some(block) = block else {
+        // Any other code block draws as it does when finished.
+        return render_blocks(parse_markdown(src), p, prefix, copied_key, window, cx).into_any_element();
+    };
+    // The head's last block keeps its bottom margin, as it will once the block has closed.
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .when_some(head_el, |d, h| d.child(h.mb(px(16.))))
+        .child(block)
+        .into_any_element()
+}
+
+/// "Drawing the chart…" while a ```chart block streams in (Visuals.tsx `VisualPlaceholder`).
+fn visual_placeholder(p: &Palette) -> AnyElement {
+    div()
+        .my(px(12.))
+        .h(px(96.))
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(px(12.))
+        .border_1()
+        .border_dashed()
+        .border_color(p.line)
+        .text_size(px(12.5))
+        .text_color(p.ink_muted)
+        .child(crate::ui::page::svg_spinner(p.ink_muted))
+        .child("Drawing the chart…")
+        .into_any_element()
+}
+
 /// Renders a list of sibling blocks; the last one drops bottom margins (p last:mb-0).
 fn render_blocks(
     blocks: Vec<MdBlock>,
@@ -256,6 +339,7 @@ fn render_block(
                 p,
                 &ui_path,
                 last,
+                false,
                 |columns, rows, pi, cx| {
                     // Same look as a markdown table in the reply.
                     let headers = columns.into_iter().map(cell).collect();

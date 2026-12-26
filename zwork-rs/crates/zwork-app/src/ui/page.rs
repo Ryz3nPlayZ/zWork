@@ -1022,7 +1022,7 @@ pub(crate) fn loading_row(id: &'static str, text: impl Into<SharedString>, p: &P
         .into_any_element()
 }
 
-fn svg_spinner(color: Rgba) -> AnyElement {
+pub(crate) fn svg_spinner(color: Rgba) -> AnyElement {
     gpui_kit::component::spinner::Spinner::new().icon(IconName::LoaderCircle).with_size(px(14.)).color(color.into()).into_any_element()
 }
 

@@ -68,6 +68,25 @@ pub enum MdBlock {
 /// can nest thousands: that used to end the app, again on every start.
 const MAX_LIST_DEPTH: usize = 8;
 
+/// Where a code fence that hasn't closed yet starts (byte offset), and its language:
+/// the reply is still streaming it (Message.tsx `openFenceStart`). Fences follow CommonMark,
+/// as the markdown parser does, so splitting the text here agrees with how it is drawn.
+pub fn open_fence(md: &str) -> Option<(usize, String)> {
+    use crate::artifacts::{is_fence_close, parse_fence_open};
+    let mut open: Option<(usize, char, usize, String)> = None;
+    let mut at = 0;
+    for line in md.split('\n') {
+        let l = line.trim_end_matches('\r');
+        match &open {
+            None => open = parse_fence_open(l).map(|(ch, len, info)| (at, ch, len, info)),
+            Some((_, ch, len, _)) if is_fence_close(l, *ch, *len) => open = None,
+            Some(_) => {}
+        }
+        at += line.len() + 1;
+    }
+    open.map(|(at, _, _, info)| (at, info.split_whitespace().next().unwrap_or("").to_string()))
+}
+
 pub fn parse_markdown(src: &str) -> Vec<MdBlock> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -433,6 +452,16 @@ mod tests {
         assert!(matches!(&blocks[1], MdBlock::Chart(_)));
         assert!(matches!(&blocks[2], MdBlock::Code { lang, code } if lang == "ui" && code == "not json"));
         assert!(matches!(&blocks[3], MdBlock::Code { lang, .. } if lang == "chart"));
+    }
+
+    #[test]
+    fn finds_the_fence_still_streaming() {
+        assert_eq!(open_fence("Hi\n```ui\ncard: A"), Some((3, "ui".into())));
+        assert_eq!(open_fence("```chart\n{}\n```\nDone"), None);
+        assert_eq!(open_fence("    ```ui\nindented code, not a fence"), None);
+        assert_eq!(open_fence("~~~\n```ui\ncard\n~~~\nmore"), None);
+        assert_eq!(open_fence("Hi\r\n```chart\r\n{"), Some((4, "chart".into())));
+        assert_eq!(open_fence("````ui\n```\nstill open"), Some((0, "ui".into())));
     }
 
     fn depth(blocks: &[MdBlock]) -> usize {

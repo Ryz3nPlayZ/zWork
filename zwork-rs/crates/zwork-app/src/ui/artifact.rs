@@ -23,7 +23,8 @@ use crate::open::open_path;
 use crate::model::ArtifactBuildDraft;
 use crate::runtime::runtime;
 use crate::theme::Palette;
-use crate::ui::chat::{render_streaming_text, with_alpha};
+use crate::ui::chat::with_alpha;
+use crate::ui::markdown_view::render_markdown_live;
 use crate::ui::diagram::{self, Drawing};
 use crate::ui::markdown_view::render_markdown;
 use crate::ui::motion;
@@ -147,7 +148,7 @@ pub fn render_message_body(
         let (segments, pending) = artifacts::split_streaming(text);
         let has_artifacts = segments.iter().any(|s| matches!(s, MessageSegment::Artifact { .. }));
         if !has_artifacts && pending.is_none() {
-            return render_streaming_text(text, p, prefix);
+            return render_markdown_live(text, p, prefix, root.copied_key(), window, cx);
         }
         let last_seg = segments.len();
         let mut col = div().flex().flex_col().w_full();
@@ -155,7 +156,7 @@ pub fn render_message_body(
             let is_last = si + 1 == last_seg && pending.is_none();
             match seg {
                 MessageSegment::Markdown(md) => {
-                    let el = render_streaming_text(&md, p, &format!("{prefix}_s{si}"));
+                    let el = render_markdown_live(&md, p, &format!("{prefix}_s{si}"), root.copied_key(), window, cx);
                     col = col.child(if is_last {
                         el
                     } else {

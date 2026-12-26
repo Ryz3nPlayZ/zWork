@@ -2,6 +2,7 @@
 //! React app's `UiBlock.tsx` and `ChartBlock.tsx` do, with theme colours.
 
 use std::cell::Cell;
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -26,11 +27,13 @@ fn raised_box(p: &Palette, radius: f32) -> Div {
 }
 
 /// The parts of a ```ui block, stacked 8px apart. `table` renders a GFM table from markdown cells.
+/// `fold_in`: the block is still streaming, so each part fades in as it arrives (UiBlock.tsx).
 pub fn render_ui_parts(
     parts: Vec<UiPart>,
     p: &Palette,
     path: &str,
     last: bool,
+    fold_in: bool,
     mut table: impl FnMut(Vec<String>, Vec<Vec<String>>, usize, &mut Context<Root>) -> AnyElement,
     cx: &mut Context<Root>,
 ) -> AnyElement {
@@ -122,7 +125,19 @@ pub fn render_ui_parts(
                 row.into_any_element()
             }
         };
-        col = col.child(el);
+        col = col.child(if fold_in {
+            div()
+                .w_full()
+                .child(el)
+                .with_animation(
+                    SharedString::from(format!("ui_fold_{safe}_{pi}")),
+                    Animation::new(Duration::from_millis(300)).with_easing(crate::ui::motion::ease_smooth),
+                    |d, t| d.opacity(t).relative().top(px(2.0 * (1.0 - t))),
+                )
+                .into_any_element()
+        } else {
+            el
+        });
     }
     col.into_any_element()
 }

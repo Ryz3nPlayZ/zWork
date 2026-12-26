@@ -6400,52 +6400,6 @@ impl Root {
 // Free helpers
 // ---------------------------------------------------------------------------
 
-/// Streaming plain-text renderer with a 2px blinking caret (1s step-end) at the end
-/// of the last line. Keeps fast token streams smooth by skipping markdown parsing
-/// until the reply settles, like upstream's TypewriterText → AssistantMarkdown swap.
-pub(crate) fn render_streaming_text(text: &str, p: &Palette, prefix: &str) -> AnyElement {
-    let trimmed = text.trim();
-    let mut lines: Vec<&str> = trimmed.split('\n').collect();
-    if lines.is_empty() {
-        lines.push("");
-    }
-    let last_idx = lines.len() - 1;
-    let line = body_px() * 26.0 / 15.0;
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .font_family(crate::ui::markdown_view::reply_font())
-        .text_size(px(body_px()))
-        .line_height(px(line))
-        .text_color(p.ink);
-    for (i, text) in lines.iter().enumerate() {
-        if i == last_idx {
-            let ink = p.ink;
-            let row = div().w_full().min_h(px(line)).pr(px(6.)).whitespace_normal().child(
-                SelectableRichText::new(ElementId::Name(format!("chat_sel_stream_{prefix}_{i}").into()), text.to_string()).with_animation(
-                    SharedString::from(format!("{prefix}_caret_blink")),
-                    Animation::new(Duration::from_secs(1)).repeat().with_steps(2),
-                    move |el: SelectableRichText, t| if t < 0.25 { el.caret(ink.into()) } else { el },
-                ),
-            );
-            col = col.child(row);
-        } else {
-            col = col.child(
-                div()
-                    .w_full()
-                    .min_h(px(line))
-                    .whitespace_normal()
-                    .child(SelectableRichText::new(
-                        ElementId::Name(format!("chat_sel_stream_{prefix}_{i}").into()),
-                        text.to_string(),
-                    )),
-            );
-        }
-    }
-    col.into_any_element()
-}
-
 /// Tool accordion "INPUT" / "OUTPUT" block: uppercase 11px medium faint label + a
 /// rounded-md border-line bg-paper-sunken px-2.5 py-1.5 12px/20px mono pre.
 /// `scroll_key` = Some → input (scrolls horizontally, nowrap); None → output (wraps, max-h 72).
