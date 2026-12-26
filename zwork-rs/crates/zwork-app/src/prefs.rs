@@ -67,6 +67,13 @@ pub struct Prefs {
     /// Home's built-in blocks taken off the page ("pulse", "week", …).
     #[serde(default)]
     pub home_hidden: Vec<String>,
+    /// Home's blocks in the order the person dragged them into (React's `layout.order`).
+    #[serde(default)]
+    pub home_order: Vec<String>,
+    /// Blocks the person resized: width in columns of 6, and height in rows when set
+    /// (React's `layout.size`). A block not here keeps its default width and fits its content.
+    #[serde(default)]
+    pub home_size: std::collections::HashMap<String, HomeSize>,
     /// The saved file is there but couldn't be read, so nothing may be saved over it.
     #[serde(skip)]
     pub unreadable: bool,
@@ -113,9 +120,18 @@ impl Default for Prefs {
             notifications: true,
             show_finance: None,
             home_hidden: Vec::new(),
+            home_order: Vec::new(),
+            home_size: Default::default(),
             unreadable: false,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomeSize {
+    pub w: usize,
+    #[serde(default)]
+    pub h: Option<usize>,
 }
 
 impl Prefs {

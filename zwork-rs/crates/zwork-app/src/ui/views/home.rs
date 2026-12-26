@@ -339,12 +339,12 @@ impl Root {
             let today = day == now.date_naive();
             let h = 90.;
             let seg = |n: usize| n as f32 / top * h;
-            let mut bar = div().flex().flex_col().justify_end().h(px(h)).w(relative(0.78)).mx_auto();
+            let mut bar = div().flex().flex_col().justify_end().h(px(h)).w(relative(0.56)).mx_auto();
             if *j > 0 {
                 bar = bar.child(div().h(px(seg(*j))).rounded_t(px(4.)).bg(p.chart_2).when(*m > 0, |d| d.border_b_2().border_color(p.paper_raised)));
             }
             if *m > 0 {
-                bar = bar.child(div().h(px(seg(*m))).bg(p.chart_1).when(*j == 0, |d| d.rounded_t(px(4.))));
+                bar = bar.child(div().h(px(seg(*m))).bg(p.chart_1));
             }
             bars = bars.child(
                 div().relative().flex_1().flex().flex_col().items_center().justify_end().h_full().child(bar).child(
@@ -702,14 +702,14 @@ impl Root {
                 menu: vec![self.hide_item("overnight")],
                 ..block("overnight", &label, self.overnight(window, cx))
             });
-            let week = div().px(px(16.)).pb(px(16.)).child(self.render_week(Some(super::dashboard::block_width("week", width) - 32.), window, cx)).into_any_element();
+            let week = div().px(px(16.)).pb(px(16.)).child(self.render_week(Some(super::dashboard::block_width("week", width, &self.prefs) - 32.), window, cx)).into_any_element();
             blocks.push(Block { menu: vec![self.hide_item("week")], ..block("week", "This week", week) });
             let long = pick("home_chats_long");
             let span = segmented("home_chats", &[(false, "3 mo", None), (true, "6 mo", None)], &long, &p, cx, |_, v, _, cx| {
                 ui_set_expanded("home_chats_long", v);
                 cx.notify();
             });
-            let tile = super::dashboard::block_width("activity", width);
+            let tile = super::dashboard::block_width("activity", width, &self.prefs);
             blocks.push(Block { actions: vec![span], menu: vec![self.hide_item("activity")], ..block("activity", "Your chats", self.chat_heatmap(now, long, tile - 32.)) });
         }
         let widgets = self.home_widget_blocks(window, cx);

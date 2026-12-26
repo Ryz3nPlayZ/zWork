@@ -591,6 +591,31 @@ def home(s):
         s.shot(f"home-{i}")
 
 
+def home_drag(s):
+    """Move a Home block by its header, then resize one from its corner."""
+    nav(s, "home")
+    s.scroll(-200, 300, -40)  # back to the top, after the Home walk
+
+    def drag(x0, y0, x1, y1, mid):
+        s.x("mousemove", "--window", s.win, x0, y0)
+        s.x("mousedown", 1)
+        for i in range(1, 11):
+            s.x("mousemove", "--window", s.win, x0 + (x1 - x0) * i // 10, y0 + (y1 - y0) * i // 10)
+            time.sleep(0.05)
+        time.sleep(0.5)
+        s.shot(mid)
+        s.x("mouseup", 1)
+        time.sleep(1)
+
+    drag(500, 469, 500, 200, "home-drag-moving")  # Overnight's header up over Today
+    s.shot("home-drag-moved")
+    s.x("mousemove", "--window", s.win, 900, 300)
+    time.sleep(0.5)
+    s.shot("home-drag-hover")  # the corner shows on hover
+    drag(704, 254, 1120, 300, "home-drag-sizing")  # Overnight's corner, out to the full width and a little taller
+    s.shot("home-drag-sized")
+
+
 def week(s):
     nav(s, "scheduled")
     s.scroll(-200, 300, -30)  # back to the top, where the List / Week switch is
@@ -780,7 +805,7 @@ def keyboard(s):
     s.shot("keys-5-back")
 
 
-SCREENS = {"new-chat": new_chat, "home": home, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
+SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic}
 
