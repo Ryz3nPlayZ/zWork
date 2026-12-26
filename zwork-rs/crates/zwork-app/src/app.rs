@@ -2557,6 +2557,7 @@ impl Root {
             self.close_schedule_form(cx);
         } else if self.project_modal_open {
             self.close_new_project(cx);
+        } else if self.crew_stage_escape(cx) {
         } else if self.mote_menu_open {
             // Before, Esc left Motes' menu and sheets up and the next click only dismissed them.
             self.mote_menu_open = false;

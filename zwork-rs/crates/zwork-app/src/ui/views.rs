@@ -28,6 +28,7 @@ use crate::ui::widgets::{self, BtnKind};
 
 pub(crate) mod crew;
 pub(crate) mod crew_extras;
+mod crew_stage;
 mod finance;
 mod genui_view;
 mod home;
