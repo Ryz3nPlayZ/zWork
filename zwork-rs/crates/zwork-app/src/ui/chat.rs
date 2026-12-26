@@ -3619,11 +3619,25 @@ impl Root {
         let mut wrap = div().relative().flex_none().group(group.clone());
         if att.kind == "image" && std::path::Path::new(&att.path).is_file() {
             let picture = img(PathBuf::from(&att.path)).object_fit(ObjectFit::Cover);
+            // In a message a click shows it full size (React's AttachmentChip opens the Lightbox).
+            let (path, name) = (PathBuf::from(&att.path), att.name.clone());
             wrap = wrap.child(
-                div().rounded(px(12.)).border_1().border_color(p.line).bg(p.paper_sunken).overflow_hidden().child(
-                    // The picture clips its own corners: a parent only clips to a rectangle.
-                    if composer { picture.size(px(56.)) } else { picture.h(px(112.)).min_w(px(56.)).max_w(px(220.)) }.rounded(px(11.)),
-                ),
+                (if composer {
+                    div().id(SharedString::from(format!("att_pic_{key}")))
+                } else {
+                    crate::ui::page::clickable(SharedString::from(format!("att_pic_{key}")), format!("View {name}"), &p, cx, move |this, window, cx| {
+                        this.open_lightbox(path.clone(), name.clone(), Some(name.clone()), window, cx)
+                    })
+                })
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_sunken)
+                    .overflow_hidden()
+                    .child(
+                        // The picture clips its own corners: a parent only clips to a rectangle.
+                        if composer { picture.size(px(56.)) } else { picture.h(px(112.)).min_w(px(56.)).max_w(px(220.)) }.rounded(px(11.)),
+                    ),
             );
         } else {
             let ext = att.name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();

@@ -38,6 +38,7 @@ mod meetings;
 pub(crate) mod mention;
 pub(crate) mod project_extras;
 pub(crate) mod group_bubbles;
+pub(crate) mod lightbox;
 mod projects;
 mod scheduled;
 mod dashboard;
