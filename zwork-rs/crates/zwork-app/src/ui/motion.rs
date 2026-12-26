@@ -263,3 +263,162 @@ where
         el.opacity(d).top(px(2.0 * (1.0 - d)))
     })
 }
+
+// ---------------------------------------------------------------------------
+// Glide: one sliding hover highlight per list group or menu (Glide.tsx)
+// ---------------------------------------------------------------------------
+
+/// Glide highlight slide: 300ms ease-snap (`cubic-bezier(.32,.72,0,1)`).
+const DUR_GLIDE: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy, Default)]
+struct GlideState {
+    hovered: Option<usize>,
+    /// Last hovered index; the highlight rests here while it fades out, so the
+    /// next group entry fades in place instead of flying in from elsewhere.
+    last: usize,
+    /// Shown again after being hidden: jump to the row, then fade in (Glide.tsx's `fresh`).
+    fresh: bool,
+}
+
+/// A sliding hover highlight shared by the rows of one list group. Rows have
+/// fixed heights, so the highlight's top is `idx * pitch`; it glides between
+/// rows over 300ms ease-snap and fades over 140ms. Active rows keep their own
+/// `bg-state-selected`, so the highlight steps aside while one is hovered.
+#[derive(Clone)]
+pub(crate) struct Glide {
+    name: SharedString,
+    scope: ElementId,
+    state: Entity<GlideState>,
+}
+
+impl Glide {
+    pub(crate) fn new(name: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Self {
+        let name: SharedString = name.into();
+        let scope = ElementId::Name(name.clone());
+        let state = window.with_id(scope.clone(), |window| {
+            window.use_keyed_state("glide.state", cx, |_, _| GlideState::default())
+        });
+        Self { name, scope, state }
+    }
+
+    /// Hover callback for row `idx` (forwarded through `Feel::on_hover_with`).
+    pub(crate) fn listener(&self, idx: usize) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+        self.row(idx, true)
+    }
+
+    /// For a menu: leaving a row keeps the highlight, so it doesn't dim over dividers and
+    /// padding; the menu's own [`Glide::leave`] hides it, as Glide.tsx's group does.
+    pub(crate) fn enter(&self, idx: usize) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+        self.row(idx, false)
+    }
+
+    /// The menu's hover listener: hides the highlight when the pointer leaves the menu.
+    pub(crate) fn leave(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        move |inside: &bool, _w: &mut Window, cx: &mut App| {
+            if !*inside {
+                state.update(cx, |s, cx| {
+                    if s.hovered.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }
+        }
+    }
+
+    fn row(&self, idx: usize, leave_hides: bool) -> impl Fn(bool, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        move |is_hovered: bool, _w: &mut Window, cx: &mut App| {
+            state.update(cx, |s, cx| {
+                if is_hovered {
+                    if s.hovered != Some(idx) || s.last != idx {
+                        s.fresh |= s.hovered.is_none();
+                        s.hovered = Some(idx);
+                        s.last = idx;
+                        cx.notify();
+                    }
+                } else if leave_hides && s.hovered == Some(idx) {
+                    s.hovered = None;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// Absolute highlight layer for the group. `top_of` maps a row index to
+    /// its offset inside the group's (unpadded) relative container.
+    pub(crate) fn highlight(
+        &self,
+        top_of: impl Fn(usize) -> f32,
+        active: Option<usize>,
+        height_of: impl Fn(usize) -> f32,
+        p: &crate::theme::Palette,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let s = *self.state.read(cx);
+        let visible = s.hovered.is_some() && s.hovered != active;
+        let at = s.hovered.unwrap_or(s.last);
+        let (target_top, height) = (top_of(at), height_of(at));
+        let (top, op, height) = window.with_id(self.scope.clone(), |window| {
+            // The first placement after being hidden jumps; after that it slides.
+            let slide = if s.fresh { Duration::ZERO } else { DUR_GLIDE };
+            let top: f32 = tween_value("glide.top", target_top, snap(slide), window, cx);
+            let height: f32 = tween_value("glide.height", height, snap(slide), window, cx);
+            let op: f32 = tween_value(
+                "glide.opacity",
+                if visible { 1.0_f32 } else { 0.0 },
+                smooth(DUR_HOVER),
+                window,
+                cx,
+            );
+            (top, op, height)
+        });
+        let (top, op, height) = (top, op, height);
+        if s.fresh {
+            self.state.update(cx, |st, _| st.fresh = false);
+        }
+        div()
+            .absolute()
+            .left(px(0.))
+            .right(px(0.))
+            .top(px(top))
+            .h(px(height))
+            .rounded(px(6.))
+            .bg(p.overlay_hover)
+            .opacity(op)
+    }
+
+    /// For rows whose height isn't fixed (text that wraps): put [`Glide::probe`] in each row
+    /// (the row `relative`) and [`Glide::probe_root`] in the menu, then pass
+    /// `|i| glide.measured(i).0` and `|i| glide.measured(i).1` to [`Glide::highlight`].
+    pub(crate) fn probe(&self, idx: usize) -> impl IntoElement {
+        self.probe_at(Some(idx))
+    }
+
+    pub(crate) fn probe_root(&self) -> impl IntoElement {
+        self.probe_at(None)
+    }
+
+    fn probe_at(&self, idx: Option<usize>) -> impl IntoElement {
+        let key = (self.name.clone(), idx);
+        canvas(move |b, _, _| GLIDE_BOXES.with(|m| m.borrow_mut().insert(key, (b.origin.y.as_f32(), b.size.height.as_f32()))), |_, _, _, _| {})
+            .absolute()
+            .size_full()
+    }
+
+    /// Row `idx`'s top inside the menu and its height, from the last paint (0 until then).
+    pub(crate) fn measured(&self, idx: usize) -> (f32, f32) {
+        GLIDE_BOXES.with(|m| {
+            let m = m.borrow();
+            let root = m.get(&(self.name.clone(), None)).map_or(0., |r| r.0);
+            m.get(&(self.name.clone(), Some(idx))).map_or((0., 0.), |r| (r.0 - root, r.1))
+        })
+    }
+}
+
+thread_local! {
+    /// Where measured glide rows and their menus were in the last paint (window y, height).
+    static GLIDE_BOXES: std::cell::RefCell<std::collections::HashMap<(SharedString, Option<usize>), (f32, f32)>> = Default::default();
+}

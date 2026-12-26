@@ -1173,7 +1173,11 @@ impl Root {
         let line_above = |i: usize| i > 0 && (menu.items[i].0.divider || danger_at == Some(i));
         let dividers = (0..menu.items.len()).filter(|i| line_above(*i)).count();
         let (left, top, height) = menu_place(menu.anchor, menu_height(menu.items.len(), dividers), window.viewport_size());
-        let mut list = div().id("page_menu_list").size_full().p(px(4.)).overflow_y_scroll();
+        // One highlight slides between the rows under the pointer (React's GlideGroup).
+        let glide = motion::Glide::new("page.menu.glide", window, cx);
+        let top_of = |i: usize| 4. + i as f32 * MENU_ROW + (1..=i).filter(|k| line_above(*k)).count() as f32 * 9.;
+        let hl = glide.highlight(top_of, None, |_| MENU_ROW, &p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
+        let mut list = div().id("page_menu_list").relative().size_full().p(px(4.)).overflow_y_scroll().on_hover(glide.leave()).child(hl);
         for (i, (item, focus)) in menu.items.iter().enumerate() {
             let feel = Feel::new(motion::key("page.menu", item.label.clone()), window, cx);
             let fx = feel.sample(window, cx);
@@ -1187,8 +1191,13 @@ impl Root {
                 this.close_menu(window, cx);
                 run(this, window, cx);
             });
+            let slide = glide.enter(i);
             list = list.child(done(
-                feel_on(el, &feel)
+                // `feel_on` with the hover also moving the highlight (GPUI takes one hover listener).
+                el.on_hover(feel.on_hover_with(slide))
+                    .on_mouse_down(MouseButton::Left, feel.on_down())
+                    .on_mouse_up(MouseButton::Left, feel.on_up())
+                    .on_mouse_up_out(MouseButton::Left, feel.on_up())
                     .role(Role::MenuItem)
                     .track_focus(focus)
                     .focus_visible(move |s| s.shadow(ring))
@@ -1198,7 +1207,7 @@ impl Root {
                     .h(px(MENU_ROW))
                     .px(px(8.))
                     .rounded(px(8.))
-                    .bg(fx.mix(motion::clear(p.overlay_hover), p.overlay_hover))
+                    .opacity(fx.press_opacity())
                     .text_size(px(13.))
                     .text_color(fg)
                     .child(widgets::icon(item.icon, if item.danger { fg } else { p.ink_muted }, 16.))

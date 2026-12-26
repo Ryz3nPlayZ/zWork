@@ -473,9 +473,15 @@ impl RowFeel {
     }
 
     fn on_hover(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        self.on_hover_with(|_, _, _| {})
+    }
+
+    /// [`RowFeel::on_hover`] that also tells a menu's sliding highlight (one hover listener each).
+    fn on_hover_with(&self, extra: impl Fn(bool, &mut Window, &mut App) + 'static) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let hovered = self.hovered.clone();
         let pressed = self.pressed.clone();
-        move |is_hovered: &bool, _window: &mut Window, cx: &mut App| {
+        move |is_hovered: &bool, window: &mut Window, cx: &mut App| {
+            extra(*is_hovered, window, cx);
             let h = *is_hovered;
             if *hovered.read(cx) != h {
                 hovered.update(cx, |v, cx| {
@@ -4665,7 +4671,15 @@ impl Root {
             ("full", IconName::ShieldAlert, "Full access", "Never asks, even before deleting. Use with care."),
         ];
         let current = self.prefs.mode();
+        // One highlight slides between the rows (React's GlideGroup); the rows wrap, so they're measured.
+        let glide = crate::ui::motion::Glide::new("composer.preset.glide", window, cx);
+        let hl = glide.highlight(|i| glide.measured(i).0, None, |i| glide.measured(i).1, &p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
         let mut panel = div()
+            .id("preset_menu_panel")
+            .relative()
+            .on_hover(glide.leave())
+            .child(glide.probe_root())
+            .child(hl)
             .flex()
             .flex_col()
             .w(px(256.))
@@ -4675,14 +4689,13 @@ impl Root {
             .border_color(p.line)
             .bg(p.paper_raised)
             .shadow(shadow_pop(&p));
-        for (key, icon, label, desc) in items {
+        for (i, (key, icon, label, desc)) in items.into_iter().enumerate() {
             let active = key == current;
             let choose = key.to_string();
             let feel = RowFeel::new(format!("preset.row.{key}"), window, cx);
             let fx = feel.sample(window, cx);
-            let base: Hsla = if active { with_alpha(p.ink, 0.05) } else { with_alpha(p.ink, 0.0) };
-            let hover: Hsla = if active { with_alpha(p.ink, 0.06) } else { p.overlay_hover.into() };
-            let bg = row_bg(base, hover, fx);
+            // The sliding highlight shows the hover; the chosen row keeps its own tint.
+            let bg: Hsla = if active { with_alpha(p.ink, 0.05) } else { with_alpha(p.ink, 0.0) };
             let fg: Hsla = if active {
                 p.ink.into()
             } else {
@@ -4691,6 +4704,8 @@ impl Root {
             panel = panel.child(
                 div()
                     .id(SharedString::from(format!("preset_opt_{key}")))
+                    .relative()
+                    .child(glide.probe(i))
                     .flex()
                     .flex_row()
                     .items_start()
@@ -4703,7 +4718,7 @@ impl Root {
                     .text_color(fg)
                     .opacity(fx.press_opacity())
                     .cursor_pointer()
-                    .on_hover(feel.on_hover())
+                    .on_hover(feel.on_hover_with(glide.enter(i)))
                     .on_mouse_down(MouseButton::Left, feel.on_down())
                     .on_mouse_up(MouseButton::Left, feel.on_up())
                     .on_mouse_up_out(MouseButton::Left, feel.on_up())
@@ -4743,7 +4758,7 @@ impl Root {
         wrap.child(panel.with_animation(
             "preset_menu_in",
             Animation::new(Duration::from_millis(260)).with_easing(ease_snap()),
-            move |d: Div, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
+            move |d, t| d.opacity(t).relative().top(px(dy * (1.0 - t))),
         ))
         .into_any_element()
     }

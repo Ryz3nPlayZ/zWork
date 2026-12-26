@@ -16,7 +16,7 @@ use crate::model::ChatSummaryUi;
 use crate::shortcuts;
 use crate::theme::Palette;
 use crate::ui::chat_export::ExportFormat;
-use crate::ui::motion::{self, Feel};
+use crate::ui::motion::{self, Feel, Glide};
 use crate::ui::page::{act, quoted, Confirm};
 use crate::ui::widgets;
 
@@ -39,8 +39,6 @@ thread_local! {
     /// The project pane keeps showing the last project while it slides home.
     static SHOWN_PROJECT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
-/// Glide highlight slide: 300ms ease-snap (`cubic-bezier(.32,.72,0,1)`).
-const DUR_GLIDE: Duration = Duration::from_millis(300);
 // ---------------------------------------------------------------------------
 // Chat row menu (window-level overlay; state lives in GPUI keyed state)
 // ---------------------------------------------------------------------------
@@ -156,11 +154,23 @@ impl Root {
                 },
             );
 
-        let mut item = |id: String, label: String, icon: IconName, color: Rgba, action: ChatMenuAction| {
-            chat_menu_item(menu, &entity, id, label, icon, color, action, p, window, cx)
+        // One highlight slides between the rows under the pointer (React's GlideGroup).
+        let glide = Glide::new("shell.chat_menu.glide", window, cx);
+        // Where each row starts: 4px padding, rows, and 9px for each divider (1px + 4px either side).
+        let h = CHAT_MENU_ITEM_H;
+        let mut tops = vec![4.];
+        if in_name.is_some() {
+            tops.push(4. + h);
+        }
+        let below = tops.last().copied().unwrap_or(4.) + h + 9.;
+        tops.extend([below, below + h, below + 2. * h + 9.]);
+        let hl = glide.highlight(|i| tops.get(i).copied().unwrap_or(4.), None, |_| h, p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.));
+        let mut item = |id: String, label: String, icon: IconName, color: Rgba, action: ChatMenuAction, slot: Option<usize>| {
+            chat_menu_item(menu, &entity, id, label, icon, color, action, slot.map(|i| (&glide, i)), p, window, cx)
         };
         let panel = div()
             .id("shell_chat_menu")
+            .on_hover(glide.leave())
             .absolute()
             .left(px(left))
             .top(px(top))
@@ -189,7 +199,7 @@ impl Root {
             let empty = others.is_empty();
             let rows: Vec<_> = others
                 .into_iter()
-                .map(|(id, name)| item(format!("shell_chat_menu_to_{id}"), name, IconName::Folder, p.ink, ChatMenuAction::Move(id)))
+                .map(|(id, name)| item(format!("shell_chat_menu_to_{id}"), name, IconName::Folder, p.ink, ChatMenuAction::Move(id), None))
                 .collect();
             panel.child(
                 div()
@@ -212,18 +222,20 @@ impl Root {
                     .children(rows),
             )
         } else {
-            let mut item = |id: &str, label: &str, icon, color, action| item(format!("shell_chat_menu_{id}"), label.to_string(), icon, color, action);
+            let n = if in_name.is_some() { 5 } else { 4 };
+            let mut item = |id: &str, label: &str, icon, color, action, at| item(format!("shell_chat_menu_{id}"), label.to_string(), icon, color, action, Some(at));
             panel
-                .child(item("move", "Move to project", IconName::FolderInput, p.ink, ChatMenuAction::PickProject))
+                .child(hl)
+                .child(item("move", "Move to project", IconName::FolderInput, p.ink, ChatMenuAction::PickProject, 0))
                 .children(in_name.map(|name| {
-                    item("remove", &format!("Remove from {name}"), IconName::FolderMinus, p.ink, ChatMenuAction::Move(String::new()))
+                    item("remove", &format!("Remove from {name}"), IconName::FolderMinus, p.ink, ChatMenuAction::Move(String::new()), 1)
                 }))
                 .child(div().flex_none().h(px(1.)).bg(p.line).my(px(4.)))
-                .child(item("word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word)))
-                .child(item("pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf)))
+                .child(item("word", "Export to Word", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Word), n - 3))
+                .child(item("pdf", "Export to PDF", IconName::FileText, p.ink, ChatMenuAction::Export(ExportFormat::Pdf), n - 2))
                 // Set apart, so the one destructive entry isn't one more export.
                 .child(div().flex_none().h(px(1.)).bg(p.line).my(px(4.)))
-                .child(item("delete", "Delete chat", IconName::Trash, p.error_text(), ChatMenuAction::Delete))
+                .child(item("delete", "Delete chat", IconName::Trash, p.error_text(), ChatMenuAction::Delete, n - 1))
         };
         // Upstream row menu uses `animate-fade-in` (180ms ease-out, opacity +
         // 2px rise), unlike the account menu's 260ms `menu-in`.
@@ -254,17 +266,20 @@ fn chat_menu_item(
     icon: IconName,
     color: Rgba,
     action: ChatMenuAction,
+    glide: Option<(&Glide, usize)>,
     p: &Palette,
     window: &mut Window,
     cx: &mut Context<Root>,
 ) -> AnyElement {
     let feel = Feel::new(motion::key("shell.chat_menu", id.clone()), window, cx);
     let fx = feel.sample(window, cx);
-    let bg = motion::mix(
-        motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover),
-        p.overlay_selected,
-        fx.press,
-    );
+    // With a sliding highlight under the rows, a row draws no colour of its own (its press dips it).
+    let bg = if glide.is_some() {
+        Hsla::from(motion::clear(p.overlay_hover))
+    } else {
+        motion::mix(motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover), p.overlay_selected, fx.press)
+    };
+    let slide = glide.map(|(g, i)| g.enter(i));
     let entity = entity.clone();
     let chat_id = menu.chat_id.clone();
     let pick = matches!(action, ChatMenuAction::PickProject);
@@ -285,7 +300,11 @@ fn chat_menu_item(
         .line_height(px(18.))
         .text_color(color)
         .cursor_pointer()
-        .on_hover(feel.on_hover())
+        .on_hover(feel.on_hover_with(move |h, w, cx| {
+            if let Some(slide) = &slide {
+                slide(h, w, cx)
+            }
+        }))
         .on_mouse_down(MouseButton::Left, feel.on_down())
         .on_mouse_up(MouseButton::Left, feel.on_up())
         .on_mouse_up_out(MouseButton::Left, feel.on_up())
@@ -324,90 +343,6 @@ fn chat_menu_item(
 // ---------------------------------------------------------------------------
 // Glide: one sliding highlight per sidebar list group (Glide.tsx)
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Default)]
-struct GlideState {
-    hovered: Option<usize>,
-    /// Last hovered index; the highlight rests here while it fades out, so the
-    /// next group entry fades in place instead of flying in from elsewhere.
-    last: usize,
-}
-
-/// A sliding hover highlight shared by the rows of one list group. Rows have
-/// fixed heights, so the highlight's top is `idx * pitch`; it glides between
-/// rows over 300ms ease-snap and fades over 140ms. Active rows keep their own
-/// `bg-state-selected`, so the highlight steps aside while one is hovered.
-#[derive(Clone)]
-struct Glide {
-    scope: ElementId,
-    state: Entity<GlideState>,
-}
-
-impl Glide {
-    fn new(name: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Self {
-        let scope = ElementId::Name(name.into());
-        let state = window.with_id(scope.clone(), |window| {
-            window.use_keyed_state("glide.state", cx, |_, _| GlideState::default())
-        });
-        Self { scope, state }
-    }
-
-    /// Hover callback for row `idx` (forwarded through `Feel::on_hover_with`).
-    fn listener(&self, idx: usize) -> impl Fn(bool, &mut Window, &mut App) + 'static {
-        let state = self.state.clone();
-        move |is_hovered: bool, _w: &mut Window, cx: &mut App| {
-            state.update(cx, |s, cx| {
-                if is_hovered {
-                    if s.hovered != Some(idx) || s.last != idx {
-                        s.hovered = Some(idx);
-                        s.last = idx;
-                        cx.notify();
-                    }
-                } else if s.hovered == Some(idx) {
-                    s.hovered = None;
-                    cx.notify();
-                }
-            });
-        }
-    }
-
-    /// Absolute highlight layer for the group. `top_of` maps a row index to
-    /// its offset inside the group's (unpadded) relative container.
-    fn highlight(
-        &self,
-        top_of: impl Fn(usize) -> f32,
-        active: Option<usize>,
-        height_of: impl Fn(usize) -> f32,
-        p: &Palette,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Div {
-        let s = *self.state.read(cx);
-        let visible = s.hovered.is_some() && s.hovered != active;
-        let at = s.hovered.unwrap_or(s.last);
-        let (target_top, height) = (top_of(at), height_of(at));
-        let (top, op) = window.with_id(self.scope.clone(), |window| {
-            let top: f32 = motion::tween_value("glide.top", target_top, motion::snap(DUR_GLIDE), window, cx);
-            let op: f32 = motion::tween_value(
-                "glide.opacity",
-                if visible { 1.0_f32 } else { 0.0 },
-                motion::smooth(motion::DUR_HOVER),
-                window,
-                cx,
-            );
-            (top, op)
-        });
-        div()
-            .absolute()
-            .left(px(0.))
-            .right(px(0.))
-            .top(px(top))
-            .h(px(height))
-            .rounded(px(6.))
-            .bg(p.overlay_hover)
-            .opacity(op)
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Sidebar
@@ -1054,7 +989,10 @@ impl Root {
             .and_then(Value::as_str)
             .map(|t| t == "pro" || t == "max")
             .unwrap_or(false);
+        let leave = Glide::new("sidebar.account.glide", window, cx).leave();
         let mut menu = div()
+            .id("shell_account_menu")
+            .on_hover(leave)
             .absolute()
             .left(px(8.))
             .bottom(px(44.))
@@ -1070,12 +1008,15 @@ impl Root {
             // Panel chrome (4px padding) must not fall through to the sidebar
             // background drag surface underneath while the menu is open.
             .occlude()
+            // One highlight slides between the rows (React's GlideGroup): five rows, a divider, Sign out.
+            .child(Glide::new("sidebar.account.glide", window, cx).highlight(|i| 4. + i as f32 * 34. + if i == 5 { 9. } else { 0. }, None, |_| 34., p, window, cx).left(px(4.)).right(px(4.)).rounded(px(8.)))
             .child(self.menu_item(
                 "acct_settings",
                 IconName::Settings,
                 p.ink_muted,
                 "Settings",
                 Some(shortcuts::hint(shortcuts::SETTINGS)),
+                0,
                 p,
                 window,
                 cx,
@@ -1088,6 +1029,7 @@ impl Root {
                 p.ink_muted,
                 "Plan & billing",
                 None,
+                1,
                 p,
                 window,
                 cx,
@@ -1100,6 +1042,7 @@ impl Root {
                 p.accent,
                 "Upgrade plan",
                 None,
+                1,
                 p,
                 window,
                 cx,
@@ -1113,6 +1056,7 @@ impl Root {
                 p.ink_muted,
                 "Usage",
                 None,
+                2,
                 p,
                 window,
                 cx,
@@ -1124,6 +1068,7 @@ impl Root {
                 p.ink_muted,
                 "Keyboard shortcuts",
                 Some(shortcuts::hint(shortcuts::SHORTCUTS)),
+                3,
                 p,
                 window,
                 cx,
@@ -1135,6 +1080,7 @@ impl Root {
                 p.ink_muted,
                 "Help & about",
                 None,
+                4,
                 p,
                 window,
                 cx,
@@ -1149,6 +1095,7 @@ impl Root {
             p.ink_muted,
             if signed { "Sign out" } else { "Sign in" },
             None,
+            5,
             p,
             window,
             cx,
@@ -1173,6 +1120,7 @@ impl Root {
         icon_color: Rgba,
         label: &'static str,
         shortcut: Option<String>,
+        at: usize,
         p: &Palette,
         window: &mut Window,
         cx: &mut Context<Root>,
@@ -1180,11 +1128,9 @@ impl Root {
     ) -> AnyElement {
         let feel = Feel::new(motion::key("sidebar.menu", id), window, cx);
         let fx = feel.sample(window, cx);
-        let bg = motion::mix(
-            motion::mix(motion::clear(p.overlay_hover), p.overlay_hover, fx.hover),
-            p.overlay_selected,
-            fx.press,
-        );
+        // The menu's sliding highlight shows the hover; a row draws no colour of its own.
+        let bg = motion::clear(p.overlay_hover);
+        let slide = Glide::new("sidebar.account.glide", window, cx).enter(at);
         let mut el = div()
             .id(id)
             .flex()
@@ -1202,7 +1148,7 @@ impl Root {
             .text_color(p.ink)
             .cursor_pointer()
             .occlude()
-            .on_hover(feel.on_hover())
+            .on_hover(feel.on_hover_with(slide))
             .on_mouse_down(MouseButton::Left, feel.on_down())
             .on_mouse_up(MouseButton::Left, feel.on_up())
             .on_mouse_up_out(MouseButton::Left, feel.on_up())
