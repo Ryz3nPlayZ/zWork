@@ -16,6 +16,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::Sizable;
 use gpui_kit::base::slider::{SliderIndicator, SliderThumb, SliderTrack};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -3961,10 +3962,12 @@ impl Root {
         // Textarea: text 15px / leading 25px, placeholder ink-faint, px-5 pt-4 pb-2.
         // The wrapper takes Up/Down/Enter/Tab/Esc while the slash or @name menu
         // is open (before the textarea handles them) and anchors the menu above.
+        // The text box's smallest size keeps its own inner padding to 4px across and none
+        // down, so the box lands where the main app's does: 20px in, 16px from the top.
         let mut textarea_box = crate::ui::views::mention::composer_menu_keys(div(), cx)
             .relative()
             .w_full()
-            .px(px(20.))
+            .px(px(16.))
             .pt(px(16.))
             .pb(px(8.))
             .child(
@@ -3979,6 +3982,7 @@ impl Root {
                     })
                     .bordered(false)
                     .appearance(false)
+                    .with_size(gpui_kit::component::Size::XSmall)
                     .text_size(px(15.))
                     .line_height(px(25.))
                     .p(px(0.))

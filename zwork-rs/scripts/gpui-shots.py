@@ -757,6 +757,22 @@ def swipe(s):
     s.key("ctrl+bracketleft")
 
 
+def grow(s):
+    """The message box grows a line at a time as text is typed."""
+    nav(s, "new")
+    for i, line in enumerate(("First line", "Second line", "Third line")):
+        if i:
+            s.x("key", "shift+Return")
+        s.x("type", "--delay", 10, line)
+    time.sleep(0.6)
+    s.shot("grow")
+    for i in range(10):  # past the 10-line cap, where it starts to scroll
+        s.x("key", "shift+Return")
+        s.x("type", "--delay", 5, f"A longer line that runs on and on to reach the edge of the box, number {i}")
+    time.sleep(0.6)
+    s.shot("grow-full")
+
+
 def banners(s):
     """A send stopped by the spend limit, then one with no model set up."""
     find_chat(s, LONG_TITLE[:20])
@@ -1052,7 +1068,7 @@ def fades(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot, "swipe": swipe}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot, "swipe": swipe, "grow": grow}
 
 
 def main():

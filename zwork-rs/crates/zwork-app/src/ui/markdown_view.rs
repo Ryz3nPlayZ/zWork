@@ -350,7 +350,7 @@ fn render_block(
             )
         }
         MdBlock::Table { headers, rows } => {
-            // table text-[0.8667em]; th bg-ink/5 px-3 py-1.5 semibold; td px-3 py-1.5; border-line
+            // table text-[0.8667em] at the reply's 1.7 leading (13px and 22px at the default size), in ink; th bg-ink/5 px-3 py-1.5 semibold; td px-3 py-1.5; border-line
             let cols = headers
                 .len()
                 .max(rows.iter().map(Vec::len).max().unwrap_or(0))
@@ -447,8 +447,8 @@ fn render_block(
                             inline,
                             p,
                             p.ink,
-                            13.0,
-                            19.0,
+                            body_px() * 0.8667,
+                            body_px() * 1.7,
                             Some(FontWeight::SEMIBOLD),
                             false,
                         ));
@@ -474,9 +474,9 @@ fn render_block(
                             &format!("{path}_t{idx}_r{ri}_c{ci}"),
                             inline,
                             p,
-                            p.ink_soft,
-                            13.0,
-                            19.0,
+                            p.ink,
+                            body_px() * 0.8667,
+                            body_px() * 1.7,
                             None,
                             false,
                         ));
@@ -488,9 +488,9 @@ fn render_block(
             div()
                 .id(SharedString::from(format!("md_tbl_scroll_{path}_{idx}")))
                 .w_full()
-                .mt(px(4.))
-                .when(!last, |d| d.mb(px(16.)))
-                .rounded(px(8.))
+                // The block above keeps its 16px; the main app's my-2 collapses into it.
+                .when(!last, |d| d.mb(px(8.)))
+                // Square corners, as the main app's border-collapse table has.
                 .border_1()
                 .border_color(p.line)
                 .overflow_x_scroll()
