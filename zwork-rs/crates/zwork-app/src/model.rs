@@ -313,6 +313,10 @@ pub struct UiChat {
     pub status: Option<String>,
     pub error: Option<String>,
     pub notice: Option<String>,
+    /// The spend limit stopped this send: the card says why, with a way to raise it.
+    pub limit: Option<String>,
+    /// No model is set up yet (the backend's reason): the chat offers Open Settings and Retry.
+    pub needs_setup: Option<String>,
     pub pending_question: Option<PendingQuestion>,
     /// Steps waiting for Allow / Don't allow, oldest first. The first one is on screen.
     pub pending_gates: Vec<PendingGate>,
@@ -343,6 +347,8 @@ impl UiChat {
             status: None,
             error: None,
             notice: None,
+            limit: None,
+            needs_setup: None,
             pending_question: None,
             pending_gates: Vec::new(),
             todos: Vec::new(),
@@ -378,6 +384,8 @@ impl UiChat {
             status: None,
             error: None,
             notice: None,
+            limit: None,
+            needs_setup: None,
             pending_question: None,
             pending_gates: v
                 .get("gates")
@@ -410,6 +418,8 @@ impl UiChat {
         }
         self.last_user_message = Some(text.to_string());
         self.error = None;
+        self.limit = None;
+        self.needs_setup = None;
         self.notice = None;
     }
 
@@ -450,6 +460,8 @@ impl UiChat {
         }
         self.messages.truncate(idx);
         self.error = None;
+        self.limit = None;
+        self.needs_setup = None;
         true
     }
 
@@ -464,6 +476,8 @@ impl UiChat {
         let (id, text) = (self.messages[u].id.clone(), self.messages[u].text.clone());
         self.messages.truncate(idx);
         self.error = None;
+        self.limit = None;
+        self.needs_setup = None;
         Some((u, id, text))
     }
 
@@ -548,13 +562,20 @@ impl UiChat {
                     msg.meta = Some(l);
                 }
             }
-            "backup_model" | "notice" | "spend_warning" | "spend_limit" => {
+            "spend_limit" => {
+                // Nothing ran: drop the empty reply and say why, with a way to raise the limit.
+                if self.messages.last().is_some_and(|m| m.role == Role::Assistant && m.text.is_empty() && m.tools.is_empty()) {
+                    self.messages.pop();
+                }
+                let text = s(ev, "text");
+                self.limit = Some(if text.is_empty() { "You've reached your spend limit.".into() } else { text });
+                self.streaming = false;
+                self.status = None;
+            }
+            "backup_model" | "notice" | "spend_warning" => {
                 let text = s(ev, "text");
                 if !text.is_empty() {
                     self.notice = Some(text);
-                }
-                if ty == "spend_limit" {
-                    self.error = Some(self.notice.clone().unwrap_or_default());
                 }
             }
             "tool_use" | "tool_start" => {
@@ -878,7 +899,7 @@ impl UiChat {
                 }
             }
             "needs_setup" => {
-                self.error = Some("Add a model in Settings first: paste an API key or connect zWork Router.".into());
+                self.needs_setup = Some(s(ev, "message")).filter(|m| !m.is_empty()).or_else(|| Some("Add a model in Settings first: paste an API key or connect zWork Router.".into()));
                 self.streaming = false;
                 self.status = None;
                 if let Some(msg) = self.messages.last_mut() {
@@ -948,6 +969,8 @@ impl UiChat {
         }
         self.messages.pop();
         self.error = None;
+        self.limit = None;
+        self.needs_setup = None;
     }
 
     /// A chat that is on screen while its messages are still being fetched.
@@ -1290,6 +1313,23 @@ mod tests {
             c.messages.push(UiMessage { id: format!("id_{t}"), role: r, text: t.into(), ..Default::default() });
         }
         c
+    }
+
+    #[test]
+    fn spend_limit_and_setup_stop_a_send_without_an_empty_reply() {
+        let mut c = convo();
+        c.push_assistant_placeholder();
+        c.streaming = true;
+        c.apply_event(&serde_json::json!({"type": "spend_limit", "text": "Limit hit"}));
+        assert_eq!(c.limit.as_deref(), Some("Limit hit"));
+        assert!(!c.streaming);
+        assert_eq!(c.messages.last().map(|m| m.text.as_str()), Some("B"));
+
+        c.push_assistant_placeholder();
+        c.apply_event(&serde_json::json!({"type": "needs_setup", "message": "Add a key"}));
+        c.apply_event(&serde_json::json!({"type": "done"}));
+        assert_eq!(c.needs_setup.as_deref(), Some("Add a key"));
+        assert_eq!(c.messages.last().map(|m| m.text.as_str()), Some("B"));
     }
 
     #[test]

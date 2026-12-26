@@ -253,6 +253,8 @@ def front(real_port):
             body = self.rfile.read(int(self.headers.get("content-length") or 0)) or None
             if self.path == "/api/pilot/run" and b"send" in (body or b"").lower():
                 return self.fake_pilot(body)
+            if self.path == "/api/chat/stream" and (b"over my limit" in (body or b"") or b"no model yet" in (body or b"")):
+                return self.fake_stop(body)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
             req = urllib.request.Request(f"http://127.0.0.1:{real_port}{self.path}", body, headers, method=self.command)
             try:
@@ -291,6 +293,19 @@ def front(real_port):
                 time.sleep(0.3)
             if act:
                 time.sleep(20)  # the question waits; Stop or the 1.5 s stop timer ends it in the app
+
+        def fake_stop(self, body):
+            """A send the backend turns away before it runs: the spend limit, or no model set up."""
+            if b"over my limit" in body:
+                events = [{"type": "spend_limit", "text": "You've reached your $20.00 monthly limit for your own keys. Raise it in Usage to keep chatting."}]
+            else:
+                events = [{"type": "needs_setup", "message": "No model credentials are configured. Add an API key in Settings to start chatting."}, {"type": "done"}]
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for e in events + [{"type": "end"}]:
+                self.wfile.write(f"data: {json.dumps(e)}\n\n".encode())
+                self.wfile.flush()
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = forward
 
@@ -675,6 +690,17 @@ def chat(s):
     s.shot("chat")
 
 
+def banners(s):
+    """A send stopped by the spend limit, then one with no model set up."""
+    find_chat(s, LONG_TITLE[:20])
+    for text, name in (("I'm over my limit", "banner-limit"), ("no model yet", "banner-setup")):
+        s.click(-560, -110)
+        s.x("type", "--delay", 15, text)
+        s.key("Return")
+        time.sleep(2)
+        s.shot(name)
+
+
 def steps(s):
     """A reply that used a tool, while it works: in a group chat the step sits above the member's bubble."""
     find_chat(s, "Launch week")
@@ -959,7 +985,7 @@ def fades(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners}
 
 
 def main():
