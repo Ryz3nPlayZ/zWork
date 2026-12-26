@@ -115,6 +115,18 @@ class Model(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 time.sleep(600)
                 return
+        if "trip summary" in last and req.get("stream"):
+            # A reply that arrives piece by piece: markdown, a ```ui block, then a ```chart.
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for piece in LIVE:
+                chunk = {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": piece}, "finish_reason": None}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(1.5)
+            self.wfile.write(f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})}\n\n".encode())
+            return self.wfile.write(b"data: [DONE]\n\n")
         if "packing list file" in last and msgs and msgs[-1]["role"] != "tool":
             # A tool call, so the run shows a tool row and (when asked first) an approval.
             call = {"index": 0, "id": "call_1", "type": "function",
@@ -129,6 +141,14 @@ class Model(BaseHTTPRequestHandler):
             chunk = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": end}]}
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
+
+
+LIVE = [
+    "Here's **where the trip stands**:\n\n- Flights booked\n- Hotel on hold\n\n```ui\n",
+    '{"type":"card","title":"Hotel","text":"Holding the room until Friday"}\n',
+    '{"type":"stat","label":"Nights","value":3}\n{"type":"stat","label":"Total","value":"$540"}\n```\n\n```chart\n',
+    '{"type":"bar","x":"day","series":["cost"],"data":[{"day":"Fri","cost":180},{"day":"Sat","cost":200},{"day":"Sun","cost":160}]}\n```\n\nShould I confirm the hotel?',
+]
 
 
 # A diagram with many connections and a small web page, as the model writes them.
@@ -690,6 +710,21 @@ def chat(s):
     s.shot("chat")
 
 
+def live(s):
+    """A reply drawn as markdown while it streams: a ```ui card folds in, an open chart waits."""
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "Give me the trip summary")
+    s.key("Return")
+    time.sleep(0.3)
+    for i in range(16):  # a burst, to catch the card folding in
+        s.shot(f"live-{i:02d}")
+    time.sleep(2.5)
+    s.shot("live-chart-wait")
+    time.sleep(4)
+    s.shot("live-done")
+
+
 def banners(s):
     """A send stopped by the spend limit, then one with no model set up."""
     find_chat(s, LONG_TITLE[:20])
@@ -985,7 +1020,7 @@ def fades(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live}
 
 
 def main():

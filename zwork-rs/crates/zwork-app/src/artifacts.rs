@@ -319,7 +319,7 @@ fn is_fence_char(b: u8) -> bool {
 }
 
 /// `(fence_char, fence_len, info_string)` for an opening fence line.
-fn parse_fence_open(line: &str) -> Option<(char, usize, String)> {
+pub(crate) fn parse_fence_open(line: &str) -> Option<(char, usize, String)> {
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() && i < 4 && bytes[i] == b' ' {
@@ -345,7 +345,7 @@ fn parse_fence_open(line: &str) -> Option<(char, usize, String)> {
     Some((ch, len, rest.to_string()))
 }
 
-fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
+pub(crate) fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() && i < 4 && bytes[i] == b' ' {
