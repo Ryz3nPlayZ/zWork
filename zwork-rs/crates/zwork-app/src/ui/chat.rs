@@ -1557,6 +1557,8 @@ impl Root {
         let bottom_pad = 204.0
             + todo_pad
             + if chat.error.is_some() { 56.0 } else { 0.0 }
+            + if chat.limit.is_some() { 80.0 } else { 0.0 }
+            + if chat.needs_setup.is_some() { 68.0 } else { 0.0 }
             + if !chat.pending_gates.is_empty() { 220.0 } else { 0.0 }
             + if chat.pending_question.is_some() { 190.0 } else { 0.0 };
 
@@ -1827,6 +1829,108 @@ impl Root {
                 Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()),
                 |d: Div, t| d.opacity(t).relative().top(px(2.0 * (1.0 - t))),
             ));
+        }
+
+        // Spend limit and missing setup: the main app's cards under the last message (ChatView.tsx).
+        let small_button = move |id: &'static str, icon: Option<IconName>, label: &'static str, radius: f32| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(radius))
+                .border_1()
+                .border_color(p.line)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.ink)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .active(move |s| s.opacity(0.8))
+                .hover(move |s| s.bg(p.overlay_hover))
+                .when_some(icon, |d, i| d.child(widgets::icon(i, p.ink, 14.)))
+                .child(label)
+        };
+        let fade_in = |d: Div, t: f32| d.opacity(t).relative().top(px(2.0 * (1.0 - t)));
+        if let Some(limit) = &chat.limit {
+            bottom_col = bottom_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(12.))
+                    .gap_y(px(8.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_raised)
+                    .child(widgets::icon(IconName::Gauge, p.ink_muted, 16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(p.ink)
+                            .whitespace_normal()
+                            .child(limit.clone()),
+                    )
+                    .child(small_button("chat_open_usage", None, "Open Usage", 8.).on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.open_view(View::Settings, window, cx);
+                            this.open_settings_tab(SettingsTab::Usage, cx);
+                        },
+                    )))
+                    .with_animation("chat_limit_in", Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()), fade_in),
+            );
+        }
+        if let (Some(reason), false) = (&chat.needs_setup, streaming_here) {
+            let last = chat.last_user_message.clone().or_else(|| last_user_text(chat));
+            bottom_col = bottom_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(p.line)
+                    .bg(p.paper_sunken)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .text_size(px(12.5))
+                            .line_height(px(18.))
+                            .text_color(p.ink_muted)
+                            .whitespace_normal()
+                            .child(reason.clone()),
+                    )
+                    .child(small_button("chat_setup_settings", Some(IconName::Settings), "Open Settings", 6.).on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.open_view(View::Settings, window, cx);
+                            this.open_settings_tab(SettingsTab::Models, cx);
+                        },
+                    )))
+                    .when_some(last, |d, last| {
+                        d.child(small_button("chat_setup_retry", Some(IconName::RefreshCcw), "Retry", 6.).on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| this.retry_reply(&last, window, cx),
+                        )))
+                    })
+                    .with_animation("chat_setup_in", Animation::new(Duration::from_millis(180)).with_easing(ease_out_soft()), fade_in),
+            );
         }
 
         // The composer slot morphs into the inline question / permission card (same 700px footprint),

@@ -4879,6 +4879,8 @@ impl Root {
                 chat.project_id = project;
             }
             chat.error = None;
+            chat.limit = None;
+            chat.needs_setup = None;
             chat.last_send = Some((text.clone(), atts.clone()));
             chat.updated_at = chrono::Utc::now().timestamp_millis();
         }
@@ -5167,6 +5169,8 @@ impl Root {
         let (text, atts) = crate::attach::retry_parts(chat.last_send.as_ref(), text);
         // The error goes at once, so a second click can't send twice.
         let error = chat.error.take();
+        chat.limit = None;
+        let setup = chat.needs_setup.take();
         let failed = chat.messages.iter().rposition(|m| m.role == crate::model::Role::User).map(|u| {
             let m = &chat.messages[u];
             (m.id.clone(), m.text.clone(), chat.user_index_at(u))
@@ -5213,6 +5217,7 @@ impl Root {
                 } else {
                     // Another chat is open now: sending would put the message there.
                     chat.error = error;
+                    chat.needs_setup = setup;
                 }
                 cx.notify();
             });
@@ -5225,6 +5230,8 @@ impl Root {
     fn attach_stream(&mut self, key: &str, chat_id: String, after: i64) {
         if let Some(chat) = self.chats.get_mut(key) {
             chat.error = None;
+            chat.limit = None;
+            chat.needs_setup = None;
             chat.streaming = true;
             if let Some(msg) = chat.messages.last_mut().filter(|m| m.role == crate::model::Role::Assistant) {
                 msg.error = None;
