@@ -631,12 +631,38 @@ def week(s):
 
 
 def crew_forms(s):
-    for name, x in ("join", -367), ("member", -86):
-        nav(s, "crew")
-        s.click(x, 87)
-        s.shot("crew-" + name)
-        s.scroll(-200, 300, 30)
-        s.shot(f"crew-{name}-end")
+    nav(s, "crew")
+    s.click(-367, 87)
+    s.shot("crew-join")
+    s.scroll(-200, 300, 30)
+    s.shot("crew-join-end")
+    # New member: the full-window stage, one picture per step, then the arrival after Add.
+    nav(s, "crew")
+    s.scroll(-200, 300, -30)  # back to the top, where the buttons are
+    s.click(751, 156)  # New member, in the row under the title
+    s.shot("crew-member")
+    s.x("type", "--delay", 15, "Juno")
+    s.key("Right")  # in the name field, so the look stays
+    s.click(140, -160)  # off the name field: Left/Right change the look now
+    s.key("Right")
+    s.shot("crew-member-look")
+    s.click(-420 + 24 + 50 + 4 + 21, 68)  # Job pill
+    s.shot("crew-member-job")
+    s.x("type", "--delay", 5, "Each morning, read my new email and list what needs a reply today.")
+    s.click(-54, -32)  # Next
+    s.shot("crew-member-apps")
+    s.click(-210, 300)  # Only the apps I pick
+    s.shot("crew-member-apps-pick")
+    s.click(-210, 230)  # Every connected app
+    s.click(-60, -32, 0.35)  # Add Juno
+    s.shot("crew-member-arriving")
+    time.sleep(0.6)
+    s.shot("crew-member-arrived")
+    time.sleep(2)
+    s.shot("crew-member-done")
+    s.click(400, 290)  # the first member's card opens the stage to edit them
+    s.shot("crew-edit")
+    s.key("Escape")
 
 
 def chat(s):

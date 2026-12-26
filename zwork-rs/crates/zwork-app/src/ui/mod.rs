@@ -213,6 +213,9 @@ impl Render for Root {
             }))
             // Text fields and the quick search see Escape first and stop it when they use it.
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if this.crew_stage_key(&ev.keystroke.key, window, cx) {
+                    return;
+                }
                 if ev.keystroke.key != "escape" {
                     return;
                 }
@@ -641,6 +644,9 @@ impl Root {
                     ))
                 }),
         );
+
+        // Crew member editor: a stage over the whole window, under the window's own buttons.
+        layer = layer.children(self.render_crew_stage(window, cx));
 
         // Windows caption buttons, floating over the pane's top-right corner.
         // Added after the pane so their hitboxes paint last and always win the

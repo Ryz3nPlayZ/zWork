@@ -95,6 +95,12 @@ struct State {
     /// Crew editor: `Some(None)` adds a member, `Some(Some(id))` edits one.
     editing: Option<Option<String>>,
     saving: bool,
+    /// The editor's step: Look, Job, Apps.
+    step: usize,
+    /// A new member was saved: the stage shows them arriving, then closes.
+    arrived: bool,
+    /// Goes up each time the editor opens, so its entrance plays again.
+    opened: u64,
     error: Option<String>,
     /// New group chat dialog: the members picked so far.
     picking: Option<Vec<String>>,
@@ -148,6 +154,38 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::defaul
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// What the crew editor shows, for `crew_stage`.
+pub(super) struct Editor {
+    pub id: Option<String>,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub step: usize,
+    pub arrived: bool,
+    pub opened: u64,
+}
+
+pub(super) fn editor() -> Option<Editor> {
+    with(|s| {
+        let id = s.editing.clone()?;
+        Some(Editor { id, saving: s.saving, error: s.error.clone(), step: s.step, arrived: s.arrived, opened: s.opened })
+    })
+}
+
+pub(super) fn set_step(step: usize) {
+    with(|s| s.step = step);
+}
+
+pub(super) fn close_editor() {
+    with(|s| {
+        s.editing = None;
+        s.arrived = false;
+    });
+}
+
+pub(super) fn editors() -> Option<(Entity<InputState>, Entity<TextareaState>)> {
+    EDITORS.with(|e| e.borrow().clone())
 }
 
 thread_local! {
@@ -540,30 +578,78 @@ impl Root {
         let (name, instr) = EDITORS.with(|e| {
             e.borrow_mut()
                 .get_or_insert_with(|| {
+                    use gpui_kit::component::input::InputEvent;
                     let n = cx.new(|cx| InputState::new(window, cx).placeholder("Name them"));
                     let t = cx.new(|cx| {
                         TextareaState::new(window, cx)
                             .placeholder("Find reliable sources on the topic I give you,\ncompare what they say, and give me a short\nsummary with links.")
-                            .auto_grow(4, 14)
+                            .auto_grow(7, 14)
                     });
+                    // Next and Save turn on as the name and job are typed; Enter in the name goes on to the job.
+                    let job = t.clone();
+                    cx.subscribe_in(&n, window, move |_this, n, ev: &InputEvent, window, cx| {
+                        if matches!(ev, InputEvent::PressEnter { .. }) && with(|s| s.step == 0) && !n.read(cx).value().trim().is_empty() {
+                            set_step(1);
+                            job.update(cx, |st, cx| st.focus(window, cx));
+                        }
+                        cx.notify();
+                    })
+                    .detach();
+                    cx.subscribe_in(&t, window, |_this, _t, _ev: &InputEvent, _w, cx| cx.notify()).detach();
                     (n, t)
                 })
                 .clone()
         });
         let start = member.as_ref().map(super::crew_extras::draft_of).or(draft).unwrap_or_default();
         super::crew_extras::edit(id.is_none(), &start);
-        name.update(cx, |st, cx| st.set_value(start.name, window, cx));
+        let new = id.is_none();
+        name.update(cx, |st, cx| {
+            st.set_value(start.name, window, cx);
+            if new {
+                st.focus(window, cx);
+            }
+        });
         instr.update(cx, |st, cx| st.set_value(start.instructions, window, cx));
         with(|s| {
             s.editing = Some(id);
             s.picking = None;
             s.error = None;
+            s.saving = false;
+            s.step = 0;
+            s.arrived = false;
+            s.opened += 1;
         });
         cx.notify();
     }
 
-    fn crew_save(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = with(|s| s.editing.clone()) else { return };
+    /// Left and Right change the look on the first step, unless a text field has the keys.
+    pub(crate) fn crew_stage_key(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) -> bool {
+        let delta = match key {
+            "left" => -1,
+            "right" => 1,
+            _ => return false,
+        };
+        let open = self.view == View::Crew && with(|s| s.editing.is_some() && s.step == 0 && !s.arrived);
+        if !open || window.context_stack().iter().any(|c| c.contains("Input")) {
+            return false;
+        }
+        super::crew_extras::cycle_look(delta);
+        cx.notify();
+        true
+    }
+
+    /// Escape closes the editor, unless it is saving.
+    pub(crate) fn crew_stage_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.view != View::Crew || with(|s| s.editing.is_none() || s.saving || s.arrived) {
+            return false;
+        }
+        close_editor();
+        cx.notify();
+        true
+    }
+
+    pub(super) fn crew_save(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = with(|s| s.editing.clone().filter(|_| !s.saving && !s.arrived)) else { return };
         let Some((n, t)) = EDITORS.with(|e| e.borrow().clone()) else { return };
         let name = n.read(cx).value().trim().to_string();
         let instructions = t.read(cx).value().trim().to_string();
@@ -585,6 +671,8 @@ impl Root {
             s.error = None;
         });
         let (api, tx) = (self.api.clone(), self.tx.clone());
+        let (new, opened) = (id.is_none(), with(|s| s.opened));
+        let (done_tx, done_rx) = async_channel::bounded::<bool>(1);
         runtime().spawn(async move {
             let r = match &id {
                 Some(id) => api.patch(&format!("/api/crew/{id}"), body).await,
@@ -594,15 +682,35 @@ impl Root {
                 Ok(v) => answer_error(&v),
                 Err(e) => Some(api_error_text(&e)),
             };
+            // Only the opening that saved hears the answer: one closed and reopened meanwhile stays as it is.
+            let ok = err.is_none() && with(|s| s.opened == opened);
             with(|s| {
+                if s.opened != opened {
+                    return;
+                }
                 s.saving = false;
                 match err {
                     Some(e) => s.error = Some(e),
+                    // A new member arrives on the stage first; an edit closes at once.
+                    None if new => s.arrived = true,
                     None => s.editing = None,
                 }
             });
+            let _ = done_tx.send(ok).await;
             reload_crew(api, tx);
         });
+        cx.spawn(async move |this: WeakEntity<Root>, cx: &mut AsyncApp| {
+            let Ok(ok) = done_rx.recv().await else { return };
+            let _ = this.update(cx, |_, cx| cx.notify());
+            if ok && new {
+                cx.background_executor().timer(Duration::from_millis(1700)).await;
+                if with(|s| s.opened == opened && s.arrived) {
+                    close_editor();
+                }
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -664,10 +772,10 @@ impl Root {
 
     pub(crate) fn render_crew(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let (editing, saving, error, picking, starting) =
-            with(|s| (s.editing.clone(), s.saving, s.error.clone(), s.picking.clone(), s.starting));
+        let (error, picking, starting) = with(|s| (s.error.clone(), s.picking.clone(), s.starting));
         let crew = &self.crew_members;
-        let busy_form = editing.is_some() || picking.is_some() || super::crew_extras::joining();
+        // The member editor is a stage over the whole window (`crew_stage`), so the page stays as it is under it.
+        let busy_form = picking.is_some() || super::crew_extras::joining();
         let actions = (!busy_form).then(|| {
             div()
                 .flex()
@@ -690,34 +798,6 @@ impl Root {
         });
 
         let mut col = div().flex().flex_col().gap(px(16.)).w_full().children(self.render_crew_error()).children(self.render_join(cx));
-        if let Some(id) = &editing {
-            if let Some((n, t)) = EDITORS.with(|e| e.borrow().clone()) {
-                let title = if id.is_some() { "Edit member" } else { "New crew member" };
-                let form = widgets::card(&p)
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(section_heading(&p, title, None, Some("Give them a name and a clear job. Pick them from the crew button in any chat.")))
-                    .child(widgets::input_box(&p, &n))
-                    .child(widgets::textarea_box(&p, &t, true))
-                    .child(self.render_look(cx))
-                    .when_some(error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(p.error).child(e)))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(widgets::button("crew_cancel", "Cancel", BtnKind::Ghost, &p, false, cx, |_this, _w, cx| {
-                                with(|s| s.editing = None);
-                                cx.notify();
-                            }))
-                            .child(widgets::button("crew_save", if saving { "Saving…" } else { "Save" }, BtnKind::Primary, &p, saving, cx, |this, _w, cx| {
-                                this.crew_save(cx)
-                            })),
-                    );
-                col = col.child(form);
-            }
-        }
         if let Some(picked) = &picking {
             let mut rows = div().flex().flex_col().gap(px(2.));
             for (i, m) in crew.iter().enumerate() {
@@ -784,27 +864,25 @@ impl Root {
         }
 
         if crew.is_empty() {
-            if editing.is_none() {
-                col = col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(6.))
-                        .py(px(40.))
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(p.line)
-                        .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child("No crew members yet"))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(p.ink_muted)
-                                .child("Add a member with a clear job, then choose them in a chat or scheduled task."),
-                        ),
-                );
-            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .py(px(40.))
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(p.line)
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child("No crew members yet"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(p.ink_muted)
+                            .child("Add a member with a clear job, then choose them in a chat or scheduled task."),
+                    ),
+            );
         } else {
             let mut cards = Vec::new();
             for m in crew.iter() {

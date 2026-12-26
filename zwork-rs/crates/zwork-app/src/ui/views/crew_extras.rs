@@ -275,6 +275,28 @@ pub(super) fn edit(new: bool, draft: &Draft) {
     });
 }
 
+/// "clover" -> "Clover".
+pub(super) fn title(face: &str) -> String {
+    let mut name = face.to_string();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    name
+}
+
+/// The open editor's face and colour, and whether its app limit has nothing picked.
+pub(super) fn look_now() -> (String, String, bool) {
+    with(|s| (s.look.avatar.clone(), s.look.color.clone(), s.look.limit && s.look.split_apps(&s.apps).0.is_empty()))
+}
+
+/// The next or previous face (the stage's arrows and Left/Right).
+pub(super) fn cycle_look(delta: isize) {
+    with(|s| {
+        let at = FACES.iter().position(|f| *f == s.look.avatar).unwrap_or(0) as isize;
+        s.look.avatar = FACES[(at + delta).rem_euclid(FACES.len() as isize) as usize].into();
+    });
+}
+
 pub(super) fn draft_of(m: &Value) -> Draft {
     Draft::of_member(m)
 }
@@ -538,52 +560,57 @@ impl Root {
         )
     }
 
-    /// Face, color and apps, under the name and job in the editor.
-    pub(super) fn render_look(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Look step: every face, then the colours (React's 6-column grid and swatches).
+    pub(super) fn render_look_step(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let (look, known) = with(|s| (s.look.clone(), s.apps.clone()));
-        let label = |text: &'static str| div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(text);
-
-        let mut faces = div().flex().flex_wrap().gap(px(6.));
-        for face in FACES {
-            let on = look.avatar == face || (look.avatar.is_empty() && face == FACES[0]);
-            let mut name = face.to_string();
-            name[..1].make_ascii_uppercase();
-            faces = faces.child(
-                div()
-                    .id(SharedString::from(format!("crew_face_{face}")))
-                    .role(gpui_kit::gpui::Role::RadioButton)
-                    .aria_label(name.clone())
-                    .aria_selected(on)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(52.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(if on { p.ink_faint } else { crate::ui::motion::clear(p.ink_faint) })
-                    .when(on, |d| d.bg(p.overlay_selected))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(if on { p.overlay_selected } else { p.overlay_hover }))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx))
-                    .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
-                        with(|s| s.look.avatar = face.into());
-                        cx.notify();
-                    }))
-                    .child(crew_face(face, &look.color, 30.)),
-            );
+        let look = with(|s| s.look.clone());
+        let mut grid = div().flex().flex_col().gap(px(6.)).w_full();
+        for row in FACES.chunks(6) {
+            let mut line = div().flex().gap(px(6.)).w_full();
+            for &face in row {
+                let on = look.avatar == face;
+                let name = title(face);
+                line = line.child(
+                    div()
+                        .id(SharedString::from(format!("crew_face_{face}")))
+                        .role(gpui_kit::gpui::Role::RadioButton)
+                        .aria_label(name.clone())
+                        .aria_selected(on)
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .h(px(56.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(if on { p.ink.opacity(0.3) } else { crate::ui::motion::clear(p.ink) })
+                        .when(on, |d| d.bg(p.overlay_selected))
+                        .cursor_pointer()
+                        .when(!on, |d| d.hover(move |s| s.bg(p.overlay_hover)))
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx))
+                        .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                            with(|s| s.look.avatar = face.into());
+                            cx.notify();
+                        }))
+                        .child(crew_face(face, &look.color, 30.)),
+                );
+            }
+            grid = grid.child(line);
         }
-        let mut colors = div().flex().flex_wrap().gap(px(8.));
+        let mut colors = div().mt(px(20.)).flex().flex_wrap().gap(px(8.));
         for c in COLORS {
             let on = look.color.eq_ignore_ascii_case(c);
             colors = colors.child(
                 div()
                     .id(SharedString::from(format!("crew_color_{c}")))
+                    .role(gpui_kit::gpui::Role::RadioButton)
+                    .aria_label(format!("Colour {c}"))
+                    .aria_selected(on)
                     .size(px(32.))
                     .p(px(3.))
                     .rounded_full()
                     .border_2()
-                    .border_color(if on { p.ink } else { p.paper_raised })
+                    .border_color(if on { p.ink } else { crate::ui::motion::clear(p.ink) })
                     .cursor_pointer()
                     .when(!on, |d| d.hover(move |s| s.border_color(p.line_strong)))
                     .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
@@ -593,74 +620,99 @@ impl Root {
                     .child(div().size_full().rounded_full().bg(hex_color(c).unwrap_or(p.line_strong))),
             );
         }
+        div().mt(px(20.)).child(grid).child(colors).into_any_element()
+    }
 
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(label("Look"))
-            .child(faces)
-            .child(div().mt(px(4.)).child(label("Color")))
-            .child(colors)
-            .child(div().mt(px(4.)).child(label("What can they use?")))
-            .child(div().flex().child(segmented(
-                "crew_limit",
-                &[(false, "Every connected app", None), (true, "Only the apps I pick", None)],
-                &look.limit,
-                &p,
-                cx,
-                |_this, v, _w, cx| {
-                    with(|s| s.look.limit = v);
-                    cx.notify();
-                },
-            )))
-            .child(div().text_size(px(12.)).text_color(p.ink_muted).child(if look.limit {
-                "Everything else stays off for them."
-            } else {
-                "Including apps you connect later."
-            }));
-        if look.limit {
-            let (_, left_out) = look.split_apps(&known);
-            if !left_out.is_empty() {
-                let text = format!("zWork doesn't have these apps, so they're left out: {}.", left_out.join(", "));
-                col = col.child(div().text_size(px(12.)).text_color(p.ink_muted).child(text));
-            }
-            let mut chips = div().flex().flex_wrap().gap(px(6.));
-            // An app the member already has but this list doesn't know still shows, so it can be taken off.
-            let extra = look.apps.iter().filter(|a| !look.new && !known.iter().any(|(id, _)| id == *a)).map(|a| (a.clone(), a.clone()));
-            for (id, name) in known.iter().cloned().chain(extra) {
-                let on = look.apps.contains(&id);
-                chips = chips.child(
-                    div()
-                        .id(SharedString::from(format!("crew_app_{id}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if on { p.ink } else { p.line })
-                        .bg(if on { p.paper.blend(p.overlay_selected) } else { p.paper })
-                        .text_size(px(12.5))
-                        .text_color(if on { p.ink } else { p.ink_soft })
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(p.paper.blend(p.overlay_hover)))
-                        .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
-                            with(|s| {
-                                if !s.look.apps.remove(&id) {
-                                    s.look.apps.insert(id.clone());
-                                }
-                            });
-                            cx.notify();
-                        }))
-                        .when(on, |d| d.child(widgets::icon(IconName::Check, p.ink, 12.)))
-                        .child(name),
-                );
-            }
-            col = col.child(chips);
+    /// The Apps step: every connected app, or only the ones picked (React's two radio cards and checklist).
+    pub(super) fn render_apps_step(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let (look, known) = with(|s| (s.look.clone(), s.apps.clone()));
+        let mut col = div().mt(px(20.)).flex().flex_col().gap(px(8.));
+        for (limit, label, body) in [(false, "Every connected app", "Including apps you connect later."), (true, "Only the apps I pick", "Everything else stays off for them.")] {
+            let on = look.limit == limit;
+            col = col.child(
+                div()
+                    .id(SharedString::from(format!("crew_limit_{limit}")))
+                    .role(gpui_kit::gpui::Role::RadioButton)
+                    .aria_label(label)
+                    .aria_selected(on)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if on { p.ink.opacity(0.4) } else { p.line })
+                    .when(on, |d| d.bg(p.overlay_selected))
+                    .cursor_pointer()
+                    .when(!on, |d| d.hover(move |s| s.bg(p.overlay_hover)))
+                    .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                        with(|s| s.look.limit = limit);
+                        cx.notify();
+                    }))
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink).child(label))
+                    .child(div().text_size(px(12.5)).text_color(p.ink_muted).child(body)),
+            );
         }
-        col.into_any_element()
+        if !look.limit {
+            return col.into_any_element();
+        }
+        let (picked, left_out) = look.split_apps(&known);
+        let mut list = div().mt(px(4.)).flex().flex_col().gap(px(4.));
+        if !left_out.is_empty() {
+            let text = format!("zWork doesn't have these apps, so they're left out: {}.", left_out.join(", "));
+            list = list.child(div().mb(px(4.)).text_size(px(12.)).text_color(p.ink_muted).child(text));
+        }
+        // An app the member already has but this list doesn't know still shows, so it can be taken off.
+        let extra: Vec<(String, String)> = look.apps.iter().filter(|a| !look.new && !known.iter().any(|(id, _)| id == *a)).map(|a| (a.clone(), a.clone())).collect();
+        if known.is_empty() && extra.is_empty() {
+            list = list.child(div().text_size(px(12.5)).text_color(p.ink_muted).child("No apps connected yet. Connect one in Connectors, then come back."));
+        }
+        for (id, name) in known.iter().cloned().chain(extra) {
+            let on = look.apps.contains(&id);
+            let check = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if on { p.ink } else { p.line_strong })
+                .when(on, |d| d.bg(p.ink).child(widgets::icon(IconName::Check, p.paper, 12.)));
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("crew_app_{id}")))
+                    .role(gpui_kit::gpui::Role::CheckBox)
+                    .aria_label(name.clone())
+                    .aria_selected(on)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(36.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .text_size(px(13.))
+                    .text_color(p.ink)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.overlay_hover))
+                    .on_click(cx.listener(move |_this, _ev: &ClickEvent, _w, cx| {
+                        with(|s| {
+                            if !s.look.apps.remove(&id) {
+                                s.look.apps.insert(id.clone());
+                            }
+                        });
+                        cx.notify();
+                    }))
+                    .child(check)
+                    .child(name),
+            );
+        }
+        if picked.is_empty() && !known.is_empty() {
+            list = list.child(div().mt(px(4.)).text_size(px(12.)).text_color(p.error_text()).child("Pick at least one app, or allow every connected app."));
+        }
+        col.child(list).into_any_element()
     }
 
     /// Three cards to a row, two in a small window.
@@ -783,6 +835,16 @@ mod tests {
     use core::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn the_stage_arrows_wrap_round_the_faces() {
+        edit(true, &Draft { avatar: "clover".into(), ..Draft::default() });
+        cycle_look(-1);
+        assert_eq!(look_now().0, FACES[FACES.len() - 1]);
+        cycle_look(2);
+        assert_eq!(look_now().0, FACES[1]);
+        assert_eq!(title("clover"), "Clover");
+    }
 
     fn draft() -> Draft {
         Draft {
