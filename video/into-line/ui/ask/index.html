@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1920, height=1080" />
+<title>Into Line, shots 4 and 5: the report, then the question</title>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+<script src="assets/icons.js"></script>
+<style>
+@font-face { font-family: "Inter"; src: url("assets/fonts/inter-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Instrument Serif"; src: url("assets/fonts/instrument-serif-regular.woff2") format("woff2"); }
+:root {
+  --paper:#F2F0E8; --side:#ECEAE2; --raised:#EAE8E0; --sunken:#F6F4EC; --line:#DAD6CA; --line-soft:#E4E0D4; --strong:#C8C4B8;
+  --ink:#302E28; --soft:#504C44; --muted:#6E6A60; --faint:#9B968A; --neat:#E3E0D5; --green:#10B981;
+  --night:#161618; --n-raised:#1F1F22; --n-line:#36363B; --cream:#ECECEA; --n-muted:#A0A09D;
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { width:1920px; height:1080px; overflow:hidden; background:#E3E0D5; }
+#root { position:relative; width:1920px; height:1080px; overflow:hidden; background:#E3E0D5; font-family:"Inter"; color:var(--ink); -webkit-font-smoothing:antialiased; }
+.scene { position:absolute; inset:0; overflow:hidden; }
+.abs { position:absolute; }
+svg.i { width:1em; height:1em; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; display:block; flex:none; }
+
+/* the app, drawn at its real size in points: 1440 x 900 */
+#day { background:#DDD9CC; }
+#world { position:absolute; left:0; top:0; width:1440px; height:900px; transform-origin:0 0; }
+#win { position:absolute; inset:0; background:var(--side); border-radius:12px; box-shadow:0 0 0 .5px rgba(48,46,40,.25), 0 22px 60px rgba(48,46,40,.22); overflow:hidden; }
+#main { position:absolute; left:253px; top:5px; width:1182px; height:890px; background:var(--paper); border-radius:14px; box-shadow:0 0 0 .6px var(--line), 0 1px 4px rgba(48,46,40,.12); overflow:hidden; }
+.nav { left:18px; font-size:14px; color:var(--soft); display:flex; align-items:center; gap:13px; height:20px; }
+.nav svg { font-size:16px; }
+.pill { position:absolute; height:27px; border:.6px solid var(--line); border-radius:8px; font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:6px; padding:0 10px; background:var(--paper); white-space:nowrap; }
+.p { position:absolute; font-size:15px; line-height:24.2px; white-space:nowrap; }
+.rep { position:absolute; left:863px; width:483px; font-size:13.4px; }
+.row { position:absolute; left:863px; width:483px; height:41px; font-size:13.4px; line-height:40px; border-bottom:.6px solid var(--line); }
+.row b, .row span { position:absolute; top:0; white-space:nowrap; font-feature-settings:"tnum"; }
+.row b { font-weight:600; }
+.c1 { left:0; } .c2 { right:170px; } .c3 { right:60px; } .c4 { right:0; }
+#slab { position:absolute; background:var(--neat); }
+#sum { position:absolute; left:1205px; top:253px; height:20px; font-size:13.4px; line-height:20px; font-weight:500; display:flex; white-space:nowrap; font-feature-settings:"tnum"; }
+#sum .d { position:relative; display:block; overflow:hidden; height:20px; }
+#sum .d i { position:absolute; left:0; top:0; font-style:normal; display:block; height:20px; }
+#sum .d u { visibility:hidden; text-decoration:none; }
+#comp { position:absolute; left:276px; top:780px; width:474px; height:96px; border:.6px solid var(--line); border-radius:17px; background:var(--paper); box-shadow:0 1px 5px rgba(48,46,40,.06); }
+#send { position:absolute; right:11px; bottom:11px; width:32px; height:32px; border-radius:16px; display:flex; align-items:center; justify-content:center; font-size:17px; border:.6px solid var(--line); }
+#bubble { position:absolute; right:690px; top:700px; height:42px; padding:0 17px; border-radius:15px; background:var(--raised); border:.6px solid var(--line-soft); font-size:15px; line-height:41px; white-space:nowrap; transform-origin:100% 100%; }
+.file { position:absolute; display:flex; align-items:center; }
+#art { left:317px; top:569px; width:432px; height:66px; border-radius:15px; background:#E9E7DF; border:.6px solid var(--line); }
+#art .ic { width:36px; height:36px; margin-left:15px; border-radius:10px; background:var(--paper); border:.6px solid var(--line); display:flex; align-items:center; justify-content:center; font-size:16px; color:var(--soft); }
+#art .tx { margin-left:12px; font-size:13.4px; font-weight:500; line-height:20px; }
+#art .tx small { display:block; font-size:12px; font-weight:400; color:var(--muted); }
+#hole { position:absolute; left:317px; top:569px; width:432px; height:66px; border-radius:15px; border:.8px dashed var(--strong); }
+
+/* the question */
+#night { background:var(--night); color:var(--cream); }
+#stage { position:absolute; inset:0; transform-origin:0 0; }
+#line { position:absolute; left:112px; top:206px; font-family:"Instrument Serif"; font-size:176px; line-height:166px; letter-spacing:-.018em; }
+#line div { overflow:hidden; height:190px; margin-bottom:-24px; padding-left:6px; }
+#line span { display:block; }
+#gate { position:absolute; left:1012px; top:288px; width:780px; height:506px; border-radius:36px; background:var(--n-raised); border:2px solid var(--n-line); }
+#gate .in { position:absolute; left:38px; right:38px; }
+#ttl { top:38px; display:flex; align-items:center; gap:18px; font-size:34px; font-weight:500; }
+#ttl svg { color:#F59E0B; font-size:38px; }
+#why { top:96px; left:94px !important; font-size:28px; color:var(--n-muted); white-space:nowrap; }
+.btn { height:88px; border-radius:26px; border:2px solid; display:flex; align-items:center; padding:0 28px; gap:18px; font-size:31px; font-weight:500; }
+.btn svg { font-size:34px; }
+.btn b { flex:none; }
+#allow { top:170px; border-color:rgba(16,185,129,.34); background:rgba(16,185,129,.11); }
+#deny { top:274px; border-color:rgba(239,68,68,.30); background:rgba(239,68,68,.06); }
+#free { top:378px; }
+#free .f { flex:1; font-size:28px; color:var(--n-muted); font-weight:400; }
+#free { border-color:var(--n-line); background:#18181A; height:88px; }
+#free .s { background:var(--cream); color:#1B1B1D; font-size:26px; border-radius:16px; height:56px; line-height:56px; padding:0 24px; margin-right:-14px; }
+#chip { left:238px; top:640px; width:750px; height:132px; border-radius:32px; background:#29292D; border:2px solid #3B3B41; transform-origin:100% 50%; }
+#chip .ic { width:76px; height:76px; margin-left:28px; border-radius:20px; background:#1B1B1D; border:2px solid #3B3B41; display:flex; align-items:center; justify-content:center; font-size:36px; color:var(--cream); }
+#chip .tx { margin-left:24px; font-size:35px; font-weight:500; }
+#cur { position:absolute; left:0; top:0; width:96px; height:128px; transform-origin:8px 6px; }
+#flood { position:absolute; background:var(--green); }
+#said { border-color:transparent; color:#06281D; }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="ask" data-start="0" data-duration="8" data-width="1920" data-height="1080"
+     data-motion-blur="on" data-motion-blur-events="on" data-motion-blur-shutter="180">
+
+  <section id="day" class="scene clip" data-start="0" data-duration="4" data-track-index="0">
+    <div id="world">
+      <div id="win">
+        <div class="abs" data-i="search" style="left:91px;top:13px;font-size:14px;color:var(--muted)"></div>
+        <div class="abs" data-i="panel" style="left:121px;top:13px;font-size:14px;color:var(--muted)"></div>
+        <svg class="abs" viewBox="0 0 40 40" style="left:17px;top:47px;width:26px;height:26px" fill="#302E28"><path id="mark"/></svg>
+        <div class="abs" style="left:54px;top:50px;font-size:15px;font-weight:600">zWork</div>
+        <div class="abs nav" style="top:105px"><b data-i="edit"></b>New chat</div>
+        <div class="abs nav" style="top:139px"><b data-i="clock"></b>Scheduled</div>
+        <div class="abs nav" style="top:173px"><b data-i="inbox"></b>Inbox</div>
+        <div class="abs nav" style="top:207px"><b data-i="folder"></b>Projects</div>
+        <div class="abs" style="left:16px;top:259px;font-size:11px;font-weight:600;letter-spacing:.05em;color:var(--faint)">TODAY</div>
+        <div class="abs" style="left:8px;top:278px;width:232px;height:31px;border-radius:7px;background:#E0DDD1;font-size:13px;font-weight:500;line-height:31px;padding-left:8px">Here's our Q3 bank export. It'…</div>
+        <div class="abs nav" style="top:828px"><b data-i="gear"></b>Settings</div>
+        <div id="main"></div>
+        <div class="abs" style="left:773px;top:5px;width:.6px;height:890px;background:var(--line)"></div>
+
+        <!-- chat -->
+        <div class="p" style="left:279px;top:17px;font-size:13.6px;font-weight:500">Here's our Q3 bank export. It's a mess. Cl…</div>
+        <div class="p" style="left:317px;top:86px">Done. Cleaned 87 raw rows down to 86 (one duplicate<br>removed), normalized 3 date formats + 17 vendor-name<br>variants, categorized everything, and built the deliverables.</div>
+        <div class="p" style="left:317px;top:172px;font-weight:600">Files:</div>
+        <div class="p" style="left:338px;top:210px">outputs/q3_expenses_cleaned.xlsx, 3 sheets:<br><i>Cleaned Transactions</i> (86 rows with<br>Date/Vendor/Category/Amount/Card), <i>Summary</i><br>(category + monthly totals), <i>Duplicates Removed</i> (the<br>$51.38 Blue Bottle charge)</div>
+        <div class="p" style="left:338px;top:340px">outputs/q3_expenses_cleaned.csv, same clean data,<br>flat</div>
+        <div class="p" style="left:317px;top:445px"><b style="font-weight:600">Headline numbers:</b> $43,687.78 total · Advertising $15.3k<br>(35%) + Contractors $12.8k (29%) = 64% of spend · July<br>$18.4k → Aug $12.9k → Sep $12.4k.</div>
+        <div class="p" style="left:317px;top:531px">The full report is below in the sidebar.</div>
+        <div id="hole"></div>
+        <div id="bubble">Email it to Priya.</div>
+        <div id="comp">
+          <div id="ph" class="p" style="left:20px;top:17px;color:var(--faint)">Reply to zWork</div>
+          <div id="typed" class="p" style="left:20px;top:17px"></div>
+          <div id="caret" class="abs" style="top:20px;width:1.4px;height:18px;background:var(--ink)"></div>
+          <div class="abs" data-i="plus" style="left:18px;bottom:18px;font-size:17px;color:var(--soft)"></div>
+          <div class="abs" data-i="file" style="left:56px;bottom:18px;font-size:16px;color:var(--soft)"></div>
+          <div class="pill" style="left:86px;bottom:11px;height:32px;border-radius:9px;font-size:12.6px;font-weight:500;color:var(--soft)"><b data-i="hand" style="font-size:15px"></b>Ask before changes<b data-i="down" style="font-size:12px"></b></div>
+          <div id="send" data-i="up"></div>
+        </div>
+
+        <!-- report -->
+        <div class="p" style="left:790px;top:17px;font-size:13.6px;font-weight:500">Q3 2026 Spending Report</div>
+        <div class="abs" data-i="close" style="left:1401px;top:21px;font-size:15px;color:var(--muted)"></div>
+        <div class="abs" style="left:774px;top:52px;width:661px;height:41px;background:#EEECE4;border-top:.6px solid var(--line);border-bottom:.6px solid var(--line)"></div>
+        <div class="pill" style="left:782px;top:59px;width:131px"></div>
+        <div class="pill" style="left:785px;top:62px;height:21px;border:0;background:#E3E0D7;color:var(--ink);font-weight:500;padding:0 8px"><b data-i="eye"></b>Preview</div>
+        <div class="pill" style="left:856px;top:62px;height:21px;border:0"><b data-i="pen"></b>Edit</div>
+        <div class="pill" style="right:69px;top:59px"><b data-i="dl"></b>Export Word</div>
+        <div class="pill" style="right:178px;top:59px"><b data-i="dl"></b>Export PDF</div>
+        <div class="pill" style="right:285px;top:59px"><b data-i="copy"></b>Copy</div>
+        <div class="abs" style="left:774px;top:93px;width:661px;height:774px;background:var(--sunken)"></div>
+        <div class="abs" style="left:806px;top:125px;width:597px;height:760px;border-radius:12px 12px 0 0;background:#F1F0E8;border:.6px solid var(--line);box-shadow:0 4px 18px rgba(48,46,40,.07)"></div>
+        <div class="rep" style="top:208px;font-size:18px;font-weight:600;line-height:24px">Q3 2026 Spending Report</div>
+        <div class="abs" style="left:863px;top:240px;width:483px;height:.6px;background:var(--line)"></div>
+        <div id="slab"></div>
+        <div class="rep" style="top:253px;line-height:20px;white-space:nowrap"><b style="font-weight:600">Period:</b> July 1 – September 30, 2026</div>
+        <div class="rep" style="top:253px;line-height:20px;white-space:nowrap;left:1112px;width:auto"><b style="font-weight:600">Total spend:</b></div>
+        <div class="rep" style="top:281px;line-height:20px">86 transactions</div>
+        <div id="sum"></div>
+        <div class="abs" style="left:863px;top:325px;width:483px;height:.6px;background:var(--line)"></div>
+        <div class="rep" style="top:350px;font-size:15.4px;font-weight:600;line-height:20px">1. Totals by category</div>
+        <div id="rows"></div>
+        <div class="abs" style="left:774px;top:866px;width:661px;height:29px;background:#EEECE4;border-top:.6px solid var(--line);font-size:10.8px;line-height:29px;color:var(--faint);padding-left:12px">Press Enter for new block · Backspace to delete empty block</div>
+      </div>
+      <div id="art" class="file"><div class="ic" data-i="file"></div><div class="tx">Q3 2026 Spending Report<small>Click to open in the sidebar</small></div></div>
+    </div>
+  </section>
+
+  <section id="night" class="scene clip" data-start="4" data-duration="4" data-track-index="0">
+    <div id="stage">
+      <div id="line"><div><span id="l1">It asks before</span></div><div><span id="l2">it sends.</span></div></div>
+      <div id="chip" class="file"><div class="ic" data-i="file"></div><div class="tx">Q3 2026 Spending Report</div></div>
+      <div id="gate">
+        <div id="ttl" class="in"><b data-i="shield"></b>zWork needs your OK</div>
+        <div id="why" class="in">Email this report to Priya?</div>
+        <div id="allow" class="in btn"><b data-i="check" style="color:var(--green)"></b><span>Allow</span></div>
+        <div id="deny" class="in btn"><b data-i="x" style="color:#EF4444"></b>Don't allow</div>
+        <div id="free" class="in btn"><span class="f">Tell zWork what to do instead…</span><span class="s">Send</span></div>
+      </div>
+      <div id="flood"><div id="said" class="btn"><b data-i="check"></b><span>Allow</span></div></div>
+      <svg id="cur" viewBox="0 0 24 32"><path d="M2 1.5 L2 24.2 L7.6 19 L11.2 27.6 L15.1 26 L11.5 17.6 L19 17.6 Z" fill="#161618" stroke="#ECECEA" stroke-width="1.7" stroke-linejoin="round"/></svg>
+    </div>
+  </section>
+</div>
+<script src="shot.js"></script>
+</body>
+</html>
