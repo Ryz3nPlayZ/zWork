@@ -6,3 +6,4 @@ qa/
 *.mov
 draft*.mp4
 __pycache__/
+film/*.json
