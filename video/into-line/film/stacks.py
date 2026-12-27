@@ -112,7 +112,7 @@ for i in order:
 
 # ---- the human voice, in the room the piles leave ----
 for k, (words, t, y) in enumerate((("Every dollar", 102, 268), ("in its place.", 114, 444))):
-    L(text(f"cap{k}", words, f"{SERIF} 190", INK, 880, y, span=f"{t}f-{PLUNGE+13}f", check=OK, mblur=True, style={"tracking": -18},
+    L(text(f"cap{k}", words, f"{SERIF} 190", INK, 940, y, span=f"{t}f-{PLUNGE+13}f", check=OK, mblur=True, style={"tracking": -18},
            anim={"y": bake(lambda f: y + 90 * (1 - spring(f - t, 16, 0.08)) - 900 * inn((f - PLUNGE - 1) / 12, 2.4), t, PLUNGE + 13), "opacity": [[t, 0, "linear"], [t + 6, 1]]}))
 
 if __name__ == "__main__":
