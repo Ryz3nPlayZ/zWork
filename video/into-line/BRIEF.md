@@ -63,5 +63,6 @@ Needs `nakkash`, `ffmpeg`, Python with numpy and scipy, and Node for hyperframes
 1. `python pile.py film`, then `same.py`, `stacks.py`, `weeks.py`. One at a time, each uses every fast core.
 2. Render `ui/ask` with hyperframes to `renders/ask.mp4`.
 3. `python ../audio/score.py` writes the mix. `python ../audio/measure.py` checks loudness and timing.
-4. `sh ../assemble.sh draft` for a small copy, `sh ../assemble.sh` for `deliver/zwork-into-line.mp4`.
+4. `sh ../assemble.sh draft` for a small copy. `sh ../assemble.sh` for `renders/master.mp4` (68 MB, not in git)
+   and `deliver/zwork-into-line.mp4` (24 MB, the one to share).
 5. `python ../verify.py <film> <storyboard.png>` counts frames and looks for glitches and dead time.

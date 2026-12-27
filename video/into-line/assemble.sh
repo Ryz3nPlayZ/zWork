@@ -11,5 +11,7 @@ if [ "$1" = draft ]; then
 else
   mkdir -p deliver
   ffmpeg -v error -y $IN -filter_complex "$J,noise=c0s=3:c0f=t,format=yuv420p[v]" -map "[v]" -map 5:a -r 60 -c:v libx264 -preset medium -crf 15 -profile:v high \
-    -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a aac -b:a 256k -ar 48000 -movflags +faststart deliver/zwork-into-line.mp4
+    -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a aac -b:a 256k -ar 48000 -movflags +faststart $R/master.mp4 &&
+  ffmpeg -v error -y -i $R/master.mp4 -map 0:v -map 0:a -c:v libx264 -preset medium -crf 20 -profile:v high \
+    -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a copy -movflags +faststart deliver/zwork-into-line.mp4
 fi
