@@ -1,0 +1,8 @@
+node_modules/
+frames/
+renders/
+qa/
+*.wav
+*.mov
+draft*.mp4
+__pycache__/
