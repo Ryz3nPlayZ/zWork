@@ -168,7 +168,7 @@ def name_k(f):
 def name_at(f):
     m = mark_at(f)
     return [m[0] + 236 * name_k(f), m[1]]
-L({"id": "nm", "pivot": True, "position": name_at(NAME), "span": f"{NAME}f-{DUR}f", "anim": {"position": bake(name_at, NAME, DOCK + 32), "scale": bake(name_k, NAME, DOCK + 32, nd=4)}})
+L({"id": "nm", "pivot": True, "mblur": True, "position": name_at(NAME), "span": f"{NAME}f-{DUR}f", "anim": {"position": bake(name_at, NAME, DOCK + 32), "scale": bake(name_k, NAME, DOCK + 32, nd=4)}})
 L(slab("nmbox", 1100, 420, 0, "#FFFFFF", parent="nm", position=[550, 0], hidden=True, span=f"{NAME}f-{DUR}f", check=OK))
 L(text("nmt", "zWork", inter(290, 600), INK, 0, 104, parent="nm", matte="nmbox alpha", span=f"{NAME}f-{DUR}f", mblur=True, check=OK, style={"tracking": -45},
        anim={"x": bake(lambda f: -880 * (1 - out((f - NAME) / 26, 4)), NAME, NAME + 28)}))
@@ -188,9 +188,11 @@ L({"id": "flood", "shapes": [g, {"fill": GREEN}], "position": [CX, CY], "span": 
 fly = lambda f: lerp(-700, 2700, clamp((f - 2) / 15) ** 1.15)
 L({"id": "wipe", "rect": "3000x1400", "position": [-1500, 540], "fill": "#FFFFFF", "hidden": True, "span": f"0f-{SHRINK + 40}f", "check": OK, "anim": {"x": bake(lambda f: fly(f) - 1500, 0, 20)}})
 L({"id": "ride", "pivot": True, "position": [CX, CY], "span": f"0f-{SHRINK + 40}f",
-   "anim": {"x": bake(lambda f: green(f)[3], SHRINK, SHRINK + 30), "scale": bake(lambda f: green(f)[1] / 1260, SHRINK, SHRINK + 30, nd=4)}})
+   "anim": {"x": bake(lambda f: green(f)[3], SHRINK, SHRINK + 30), "scale": bake(lambda f: green(f)[1] / 1260 * lerp(1, 1.05, clamp(f / SHRINK)), 0, SHRINK + 30, nd=4)}})
 L(text("sent", "Sent.", f"{SERIF} 640", DARK, 0, 200, parent="ride", span=f"0f-{SHRINK + 36}f", matte="wipe alpha", mblur=True, check=OK, style={"tracking": -26, "align": "center"},
        anim={"opacity": [[SHRINK + 28, 1, "linear"], [SHRINK + 35, 0]]}))
 L(slab("file", 620, 110, 30, PAPER, position=[-700, 540], span="0f-20f", mblur=True, check=OK, anim={"x": bake(lambda f: fly(f) + 40, 0, 20)}))
+
+cues("weeks", {"tick": [round(passed(i), 2) for i in range(N)]})
 
 cli("weeks", scene(DUR, layers))

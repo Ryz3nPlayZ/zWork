@@ -97,6 +97,12 @@ def write(name, d):
     return p
 
 
+def cues(name, d):
+    """Picture times, in this shot's own frames, for the sound to follow."""
+    with open(os.path.join(HERE, "..", "audio", f"cues_{name}.json"), "w") as f:
+        json.dump(d, f)
+
+
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:

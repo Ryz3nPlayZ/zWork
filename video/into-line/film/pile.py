@@ -205,5 +205,9 @@ def cur(f):
 layers.append({"id": "cursor", "shapes": [{"path": CUR}, {"stroke": PAPER, "width": 7, "join": "round"}, {"fill": INK}], "position": cur(414), "span": "414f-478f", "mblur": True, "check": OK,
                "anim": {"position": bake(cur, 414, 478), "scale": bake(lambda f: lerp(1, press(f), 0.8), 440, 470, nd=3)}})
 
+cues("pile", {"land": [[land[i] + 5, pose[i][0], i in slam_ids] for i in land],
+              "line": [[next(f for f in range(DROP, DROP + 80) if reach(f) >= 35 * k), k] for k in range(15)],
+              "words": [t for _, t in words]})
+
 if __name__ == "__main__":
     cli("pile", scene(DUR, layers))

@@ -5,9 +5,9 @@ from data import rows
 DUR = 240
 NEAT = "#E3E0D5"
 OK = {"offscreen": "intended", "unsafe": "intended"}
-X0, W, H = 120, 2500, 232           # the big slats run off the right edge
-YS = [158, 406, 654]
-BASE = 968
+X0, W, H = 120, 2500, 224           # the big slats run off the right edge
+YS = [166, 406, 646]
+BASE = 982
 A, B, C = 0, 75, 150
 ROWS = rows()
 hero = next(i for i, o in enumerate(ROWS) if o.get("hero") and not o.get("dup"))
@@ -28,12 +28,12 @@ L({"id": "cap", "pivot": True, "position": [0, 0], "anim": {"y": bake(lambda f: 
 def word(id, s, x, t, end, first=False):
     L(text(id, s, f"{SERIF} 236", INK, x, BASE, parent="cap", span=f"{t}f-{end}f", check=OK, mblur=True, style={"tracking": -20},
            anim={"y": bake(lambda f: BASE + 120 * (1 - spring(f - t, 13, 0.08)), t, t + 18), "opacity": [[t, 0, "linear"], [t + 4, 1]]}))
-SAME = 484
+SAME = 450
 word("same", "Same", X0 - 6, 3, 222)
 word("n-date", "date.", X0 + SAME, 40, B)
 word("n-shop", "shop.", X0 + SAME, B + 36, C)
 word("n-charge", "charge.", X0 + SAME, C + 8, 222)
-word("n-twice", "Twice.", X0 + SAME + 654, C + 26, 222)
+word("n-twice", "Twice.", X0 + SAME + 622, C + 26, 222)
 
 # ---- the big stack ----
 def big(id, y, words, size, fill, ink, span, tilt=None, t0=0, **kw):

@@ -115,5 +115,7 @@ for k, (words, t, y) in enumerate((("Every dollar", 102, 268), ("in its place.",
     L(text(f"cap{k}", words, f"{SERIF} 190", INK, 940, y, span=f"{t}f-{PLUNGE+13}f", check=OK, mblur=True, style={"tracking": -18},
            anim={"y": bake(lambda f: y + 90 * (1 - spring(f - t, 16, 0.08)) - 900 * inn((f - PLUNGE - 1) / 12, 2.4), t, PLUNGE + 13), "opacity": [[t, 0, "linear"], [t + 6, 1]]}))
 
+cues("stacks", {"land": [[round(fly[i]["t"] + LAND, 2), fly[i]["c"], SHEET[i]["cents"]] for i in fly], "done": done})
+
 if __name__ == "__main__":
     cli("stacks", scene(DUR, layers))

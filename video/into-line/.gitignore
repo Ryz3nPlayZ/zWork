@@ -7,3 +7,4 @@ qa/
 draft*.mp4
 __pycache__/
 film/*.json
+audio/cues_*.json

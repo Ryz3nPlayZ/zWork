@@ -1,11 +1,11 @@
 # Into Line
 
-zWork launch film. 36 seconds, 1920x1080, 60 fps, 120 BPM (a beat is 30 frames, a bar is 2 seconds).
+zWork launch film. 38 seconds, 1920x1080, 60 fps, 120 BPM (a beat is 30 frames, a bar is 2 seconds).
 
-**The idea in one line:** a messy pile falls into line, and nothing leaves until you say so.
+**The idea in one line:** a messy pile falls into line, and nothing is sent until you say so.
 
-**One shape.** Everything on screen is the same slat: a bank row, the box you type in, a chart bar, a
-button, a week of the year, one of the six bars in the zWork mark. The film never needs a second motif.
+**One shape.** Everything on screen is the same slat: a bank row, the box you type in, a chart block, a
+button, a week of the year, one of the six bars in the zWork mark.
 
 **One rule.** A straight line passes through, and whatever it crosses lines up. We show it on one pile,
 then on dates and names, then on a whole year.
@@ -16,30 +16,31 @@ then on dates and names, then on a whole year.
 **Colour is held back.** Ink and parchment only, until the viewer sees Allow. Green arrives with
 permission and fills the frame.
 
-**Light tells the feeling.** Parchment, buried in ink, swept back to light, lights out for the ask,
-green, parchment again.
+**The music has the same story.** While the pile falls, the notes land off the grid. At the drop the same
+notes line up on the beat. The chords stay unresolved until the word "done."
 
 ## Beats
 
-| Bar | Time | Picture | Words on screen | Cut out |
+| Time | Shot | Picture | Words on screen | How it hands over |
 |---|---|---|---|---|
-| 1 | 0-2 | Bank rows slam down, huge, crooked, faster each time | the rows themselves | camera falls back |
-| 2-3 | 2-6 | 87 rows rain onto the desk and bury the headline | Someone has to sort this out. | pile splits open |
-| 4 | 6-8 | The message box shoves the pile apart. Send is pressed | Clean up our Q3 bank export. | box thins to a line |
-| 5 | 8-10 | DROP. The line opens outward. Every row it crosses snaps straight | (rows) | hard cut on the beat |
-| 6-7 | 10-14 | Three close-ups: three date styles, three spellings, one double charge | the values, 87 to 86 | camera tilts |
-| 8-9 | 14-18 | The sheet lies down as a floor. Ten categories rise in true proportion | category names, amounts | snap to the total |
-| 10 | 18-20 | The total is a line in the real report, in the real app | Email it to Priya. | file rushes off |
-| 11-12 | 20-24 | It stops dead. Music out. Lights out. The real ask card | It asks before it sends. | zoom through Allow |
-| 13 | 24-26 | Green floods the frame, then shrinks to a single slat | Sent. | the slat is week one |
-| 14-15 | 26-30 | 52 weeks turn like a clock, then gather into the mark | Expenses, Invoices, Receipts, Reports, Reminders | match cut |
-| 16-18 | 30-36 | The mark settles. Still for two seconds | zWork. Your weekly paperwork, done. $12 a month | end |
+| 0-6 | pile | Bank rows slam down, crooked, faster each time, and bury the headline | Someone has to sort this out. | the pile splits open |
+| 6-8 | pile | The message box shoves the pile apart. Send is pressed | Clean up our Q3 bank export. | the box thins to a line |
+| 8-10 | pile | DROP. The line opens outward. Every row it crosses snaps straight | (rows) | hard cut on the beat |
+| 10-14 | same | Three close-ups: three date styles, three spellings, one charge billed twice | Same date. Same shop. Same charge. Twice. | match cuts, then the camera pulls out |
+| 14-18 | stacks | The sheet lies down as a floor. Ten categories rise in true proportion | Every dollar in its place. | plunge into one block top |
+| 18-22 | ask | The total rolls up and turns out to be a line in the real report | (the report) | the file rushes off |
+| 22-26 | ask | Dead stop. Music out. Lights out. The real ask card | It asks before it sends. | smash into green on Allow |
+| 26-28 | weeks | Green floods the frame, then shrinks to a single slat | Sent. | the slat is week one |
+| 28-32 | weeks | Weeks tick past on the beat, the camera pulls back to a ring of 52 | Every week. All year. | the ring gathers into the mark |
+| 32-38 | weeks | The mark settles, the name slides out, the line lands. Two second hold | zWork. Your weekly paperwork, done. $12 a month | end |
 
 ## Who does what
 
-- **cinetic**: the method. One idea, words that do a job, a hand-over at every cut, a still ending.
-- **nakkash**: every graphic shot. Python writes the scene files, nakkash draws them with true motion blur.
-- **hyperframes**: the two shots with real product screens, built from the app's own colours and type.
+- **cinetic**: the method. One idea, words that do a job, a hand-over at every cut, a still ending, and
+  the pace and sound checks.
+- **nakkash**: every graphic shot (`pile`, `same`, `stacks`, `weeks`). Python works out the motion and
+  writes the scene files, nakkash draws them with true motion blur.
+- **hyperframes**: the shot with real product screens (`ui/ask`), built from the app's own colours and type.
 
 ## True and invented
 
@@ -52,5 +53,15 @@ green, parchment again.
 
 1. No web address on the end card, because the public one is not confirmed.
 2. No comparison with other products, and no "nothing leaves your computer".
-3. Green is saved for Allow. The mark stays ink.
+3. Green is saved for Allow and the weeks after it. The mark stays ink.
 4. Original music and effects, made in code, so there is nothing to license.
+
+## Build it again
+
+Needs `nakkash`, `ffmpeg`, Python with numpy and scipy, and Node for hyperframes. From `film/`:
+
+1. `python pile.py film`, then `same.py`, `stacks.py`, `weeks.py`. One at a time, each uses every fast core.
+2. Render `ui/ask` with hyperframes to `renders/ask.mp4`.
+3. `python ../audio/score.py` writes the mix. `python ../audio/measure.py` checks loudness and timing.
+4. `sh ../assemble.sh draft` for a small copy, `sh ../assemble.sh` for `deliver/zwork-into-line.mp4`.
+5. `python ../verify.py <film> <storyboard.png>` counts frames and looks for glitches and dead time.
