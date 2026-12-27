@@ -26,7 +26,7 @@ export const PAGES: Record<string, { title: string; description: string }> = {
   "/download": {
     title: "Download zWork for Mac, Windows and Linux (free)",
     description:
-      "Download the zWork desktop app for macOS (Apple silicon and Intel), Windows x64 or Linux x86_64, or install it with one command. Free, no account needed with your own AI key.",
+      "Download the zWork desktop app for macOS (Apple silicon and Intel), Windows (from the Microsoft Store) or Linux. Free, no account needed with your own AI key.",
   },
   "/changelog": {
     title: "zWork changelog: what's new in each release",

@@ -16,6 +16,9 @@ export const DEMO_URL = "https://app.tryzwork.app";
 /** Opens the web app on its Plan page (after sign-in): upgrade, invoices, cancel. */
 export const PLAN_URL = `${DEMO_URL}/plan`;
 
+/** zWork in the Microsoft Store: what Windows visitors are offered first. */
+export const STORE_URL = "https://apps.microsoft.com/detail/9NKZGCKSFV97";
+
 export type Platform = "Mac" | "Windows" | "Linux";
 export const PLATFORMS: Platform[] = ["Mac", "Windows", "Linux"];
 
@@ -28,7 +31,7 @@ const ASSET: Record<Platform, string> = {
 
 export const ASSET_LABEL: Record<Platform, string> = {
   Mac: ".dmg, Apple silicon and Intel",
-  Windows: ".exe installer, x64",
+  Windows: "Free, for 64-bit (x64) PCs",
   Linux: ".AppImage, x86_64",
 };
 
@@ -45,9 +48,22 @@ export const INSTALL: Record<Platform, { shell: string; command: string }> = {
   },
 };
 
-/** The installer for this platform, or the release page when we can't tell. */
+const assetUrl = (platform: Platform) => `${DOWNLOAD_URL}/download/${ASSET[platform]}`;
+
+/** The plain Windows installer, for anyone who can't or won't use the Store. */
+export const WINDOWS_EXE_URL = assetUrl("Windows");
+
+/** The Store on Windows, the installer on Mac and Linux, or the release page
+ *  when we can't tell. */
 export function downloadUrl(platform: Platform | null): string {
-  return platform ? `${DOWNLOAD_URL}/download/${ASSET[platform]}` : DOWNLOAD_URL;
+  if (platform === "Windows") return STORE_URL;
+  return platform ? assetUrl(platform) : DOWNLOAD_URL;
+}
+
+/** What the button that goes to `downloadUrl` says. */
+export function downloadLabel(platform: Platform | null): string {
+  if (platform === "Windows") return "Get it from Microsoft Store";
+  return platform ? `Download for ${platform === "Mac" ? "macOS" : platform}` : "Download zWork";
 }
 
 /** Best guess at the visitor's desktop OS, for the download label. Phones

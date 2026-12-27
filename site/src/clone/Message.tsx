@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import { cn } from "../lib/cn";
-import { detectPlatform, downloadUrl } from "../lib/site";
+import { detectPlatform, downloadLabel, downloadUrl } from "../lib/site";
 import { useHit, useLive } from "./live";
 import { Logo } from "./Logo";
 import type { AssistantMsg, ArtifactKind, Step, ToolIcon, UserMsg } from "./types";
@@ -181,7 +181,7 @@ function GetTheApp({ id }: { id: string }) {
         className="press inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-full bg-ink px-4 text-[13.5px] font-medium text-paper hover:bg-ink/90"
       >
         <Download className="h-4 w-4" />
-        {platform ? `Download for ${platform === "Mac" ? "macOS" : platform}` : "Download zWork"}
+        {downloadLabel(platform)}
       </a>
       <button
         data-live
