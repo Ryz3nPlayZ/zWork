@@ -11,6 +11,7 @@ first. Then read the files it points to, in the order given.
 | The skill | `~/.claude/skills/product-launch-motion/` (`SKILL.md`, `references/prompts.md`, `references/technique.md`) | The creative rules and the core technique. Load it with the Skill tool before anything else |
 | A worked brief | [launch/BRIEF.md](launch/BRIEF.md) | The prompt written before any code: role, takeaway, audience, look, a beat-by-beat structure, real vs invented data, build rules |
 | A worked film | [launch/film.html](launch/film.html) | One HTML page with a pure `seek(t)`: springs, camera, cursors, blur swaps, cue list |
+| Studying other films | [study/README.md](study/README.md) | How to measure and privately rebuild moments from a launch video we admire, then reuse the ideas in our own |
 | The pipeline | [launch/render.mjs](launch/render.mjs), [launch/audio.py](launch/audio.py), [launch/verify.sh](launch/verify.sh) | Render, sound and checks. Copy them; don't rewrite them |
 
 If the skill is missing, install it:
@@ -91,7 +92,7 @@ Keep each film's `.gitignore` (node_modules, chunks, wav, drafts). Commit only t
 
 - **Chromium for Playwright:** `npx playwright install chromium` can hang. If it does, unzip the
   downloaded archive by hand into `~/Library/Caches/ms-playwright/chromium-<build>/` and launch with
-  `channel: 'chromium'`.
+  `channel: 'chromium'`. Or use a build that is already there: `CHROMIUM=<path to chrome-headless-shell> node render.mjs ...`.
 - **zsh doesn't word-split `$VAR`.** A list of times arrives as one argument. Pipe it instead:
   `echo 1.0 2.0 | xargs node snap.mjs qa/out 0.5`.
 - **Single-line code:** never put a `//` comment in the middle of a line in `film.html`. It silently

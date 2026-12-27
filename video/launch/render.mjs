@@ -33,7 +33,7 @@ function ffmpeg(path) {
 }
 const write = (s, buf) => new Promise(ok => s.write(buf) ? ok() : s.once('drain', ok));
 
-const browser = await chromium.launch({ channel: 'chromium', args: ['--allow-file-access-from-files', '--force-color-profile=srgb'] });
+const browser = await chromium.launch({ ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: 'chromium' }), args: ['--allow-file-access-from-files', '--force-color-profile=srgb'] });
 const per = Math.ceil((F1 - F0) / W), chunks = [], t0 = Date.now();
 let shot = 0; const total = (F1 - F0) * sub;
 const tick = setInterval(() => process.stdout.write(`\r${shot}/${total} subframes  ${((Date.now() - t0) / 1000).toFixed(0)} s`), 2000);

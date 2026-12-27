@@ -1,0 +1,9 @@
+# other people's films and everything measured from them stay on this Mac
+refs/
+.venv/
+chunks/
+__pycache__/
+*.mp4
+*.mov
+*.webm
+*.png

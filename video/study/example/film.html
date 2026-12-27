@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Study copy: the switch flip, zWork intro 28.6 to 29.3 s</title>
+<style>
+@font-face { font-family: Inter; src: url("../../launch/fonts/inter-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; }
+* { margin: 0; box-sizing: border-box; }
+body { width: 1920px; height: 1080px; overflow: hidden; background: #f2f0e7; font-family: Inter; -webkit-font-smoothing: antialiased; }
+#stage, #cam { position: absolute; inset: 0; }
+#stage { background: radial-gradient(700px 520px at 510px 300px, #fbf9f3, #fbf9f300 100%), radial-gradient(900px 620px at 1600px 880px, #eae6d8, #eae6d800 100%), #f2f0e7; }
+#dots { position: absolute; inset: 0; background: radial-gradient(circle at 11px 11px, #dedbd2 0 .9px, #dedbd200 1.5px) 176px 417.8px / 22px 22px; opacity: .55; }
+#cam { transform-origin: 960px 540px; }
+.a { position: absolute; }
+#card { left: 206px; top: 424px; width: 1508px; height: 232px; border-radius: 41px; background: #f5f4eb; border: 1.45px solid #d7d5cc; box-shadow: 0 26px 58px rgba(48, 46, 40, .11), 0 3px 9px rgba(48, 46, 40, .04); }
+.ink { white-space: pre; line-height: 1; transform-origin: 0 0; }
+</style>
+<div id="stage"><div id="dots"></div><div id="cam">
+  <div id="card" class="a"></div>
+  <div class="a" style="left:264px;top:482px;width:116px;height:116px;border-radius:50%;background:#e9e7df"></div>
+  <svg class="a" style="left:293.7px;top:511.7px" width="56.6" height="56.6" viewBox="0 0 24 24" fill="none" stroke="#302f28" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+  <div id="title" class="a ink">Every Friday at 4:00 PM</div>
+  <div id="sub" class="a ink">Expense report, sent to Priya</div>
+  <div id="sw" class="a" style="left:1482px;top:493.6px;width:162.4px;height:92.8px;border-radius:46.4px">
+    <div id="knob" class="a" style="top:8.7px;height:75.4px;border-radius:37.7px;background:#fcf9f6;box-shadow:0 3px 9px rgba(48,46,40,.22)"></div>
+  </div>
+  <div id="ring" class="a" style="border-radius:50%;border:2.4px solid #302f28"></div>
+</div>
+  <div id="you" class="a"><svg id="youA" class="a" width="40" height="50" viewBox="0 0 40 50" style="overflow:visible"><path d="M0 0 25 19.6 14.2 20.6 20.2 34.6 14.8 37 8.6 23 .1 30.6Z" fill="#302f28" stroke="#fcf9f6" stroke-width="4.4" stroke-linejoin="round" paint-order="stroke"/></svg>
+    <div id="youL" class="a" style="width:75px;height:44px;border-radius:22px;background:#fcfaf6;box-shadow:0 0 0 1px rgba(48,46,40,.07),0 4px 12px rgba(48,46,40,.13)"><div class="a ink" id="youT">You</div></div></div>
+  <div id="zw" class="a"><svg id="zwA" class="a" width="40" height="50" viewBox="0 0 40 50" style="overflow:visible"><path d="M0 0 25 19.6 14.2 20.6 20.2 34.6 14.8 37 8.6 23 .1 30.6Z" fill="#302f28" stroke="#fcf9f6" stroke-width="4.4" stroke-linejoin="round" paint-order="stroke"/></svg>
+    <div id="zwL" class="a" style="width:141px;height:45px;border-radius:22.5px;background:#302f28;box-shadow:0 4px 12px rgba(48,46,40,.18)">
+      <svg class="a" style="left:18.5px;top:10.5px" width="24" height="24" viewBox="-12 -12 24 24" stroke="#fcf9f6" stroke-width="3.2" stroke-linecap="butt"><g id="rays"></g></svg>
+      <div class="a ink" id="zwT">zWork</div></div></div>
+</div>
+<script>
+// The numbers below were read out of the MP4 with ../measure.py. Not a blind test: whoever rebuilt this had seen the original's code.
+const AT = 28.6                                                       // where this copy starts in the original
+const S = (t, w, z) => { t = Math.max(t, 0); if (z >= .999) return 1 - Math.exp(-w * t) * (1 + w * t); const d = w * Math.sqrt(1 - z * z); return 1 - Math.exp(-z * w * t) * (Math.cos(d * t) + z * w / d * Math.sin(d * t)) }
+const $ = id => document.getElementById(id), mix = (a, b, u) => a + (b - a) * u
+const move = (t, at, w, z, a, b) => mix(a, b, S(t - at, w, z))
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), rgb = (a, b, u) => `rgb(${hex(a).map((v, i) => mix(v, hex(b)[i], Math.min(1, Math.max(0, u)))).join()})`
+
+// Put a line of type exactly on its measured ink box: cap height gives the size, letter spacing the width.
+function setInk(id, { size, weight, colour, x0, x1, bottom }) {
+  const e = $(id), c = document.createElement('canvas').getContext('2d'), s = e.textContent; c.font = `${weight} ${size}px Inter`
+  const m = c.measureText(s), track = (x1 - x0 - (m.actualBoundingBoxRight + m.actualBoundingBoxLeft)) / (s.length - 1)
+  const asc = m.fontBoundingBoxAscent, h = asc + m.fontBoundingBoxDescent
+  e.style.cssText = `font:${weight} ${size}px/${h}px Inter;letter-spacing:${track}px;color:${colour};left:${x0 + m.actualBoundingBoxLeft}px;top:${bottom - m.actualBoundingBoxDescent - asc}px`
+}
+document.fonts.load('600 58px Inter').then(() => {
+  setInk('title', { size: 58, weight: 650, colour: '#302f28', x0: 427.6, x1: 1074.1, bottom: 545.0 })
+  setInk('sub', { size: 34.2, weight: 400, colour: '#6d6a62', x0: 426.8, x1: 916.1, bottom: 594.9 })
+  setInk('youT', { size: 22.6, weight: 600, colour: '#302f28', x0: 18, x1: 57.7, bottom: 30 })
+  setInk('zwT', { size: 21.8, weight: 600, colour: '#fcf9f6', x0: 53, x1: 124, bottom: 31 })
+  $('rays').innerHTML = [12, 72, 132, 192, 252, 312].map(a => `<path d="M0 -5.6V-12" transform="rotate(${a})"/>`).join('')
+  window.READY = true
+})
+
+// the click squeezes the switch and the arrow about 7%, then lets go
+const PRESS = t => 1 - .108 * (S(t - 28.674, 34.9, 1) - S(t - 28.749, 43.8, 1))
+// Both cursors: the arrow and its name pill each settle on their own curve, the pill a touch behind.
+// The big start values are where the curve would have begun, far off screen and before this copy starts.
+const PATH = {
+  youA: t => [move(t, 27.825, 10.6, 1, -4000, 1573.1), move(t, 28.596, 23.2, 1, 565.6, 556.5)],
+  youL: t => [move(t, 28.570, 16.4, 1, 1583.4, 1601.9), move(t, 28.468, 13.7, 1, 615.3, 592)],
+  zwA: t => [move(t, 27.800, 4.3, 1, 497.6, 4.1), move(t, 28.162, 4.8, 1, 628.7, 602.7)],
+  zwL: t => [move(t, 28.094, 4.9, 1, 289.8, 32.4), move(t, 27.800, 4.5, 1, 714.8, 637.1)],
+}
+
+window.seek = local => {
+  const t = local + AT
+  $('cam').style.transform = `scale(${move(t, 28.2, 7.2, 1, 1.0128, 1)})`
+  const L = move(t, 28.778, 18.2, .89, 1491.7, 1560.9) - 1482, R = move(t, 28.780, 34.1, .88, 1566, 1636.3) - 1482
+  $('knob').style.left = L + 'px'; $('knob').style.width = R - L + 'px'
+  $('sw').style.background = rgb('#dad6ca', '#302f28', S(t - 28.803, 20.8, .97))
+  $('sw').style.transform = `scale(${PRESS(t)})`
+  const u = Math.min(1, Math.max(0, (t - 28.715) / .44)), r = 55.5 * (1 - (1 - u) ** 3)
+  Object.assign($('ring').style, { left: 1569.6 - r + 'px', top: 553.3 - r + 'px', width: 2 * r + 'px', height: 2 * r + 'px', opacity: u > 0 ? .42 * (1 - u) : 0 })
+  for (const id in PATH) $(id).style.transform = `translate(${PATH[id](t).map(v => v + 'px')})${id === 'youA' ? ` scale(${PRESS(t)})` : ''}`
+}
+</script>
