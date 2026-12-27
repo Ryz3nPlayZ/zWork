@@ -62,6 +62,9 @@ def cam(f):
     s *= 1 + kick
     if f > DROP:
         s *= 1 + 0.035 * out((f - DROP) / 170, 2)
+        b = inn((f - 572) / 28, 3)                   # dives at the two matching rows; the cut lands mid-dive
+        s *= math.exp(1.15 * b)
+        cx, cy = lerp(cx, slot(heroes[0])[0], b), lerp(cy, slot(heroes[0])[1] + PITCH / 2, b)
     return [960 - cx * s, 540 - cy * s], s
 
 # ---- the shove, when the message box opens ----
