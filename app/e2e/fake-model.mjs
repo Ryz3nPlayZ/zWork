@@ -27,6 +27,7 @@
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:stall]  the first time: half an answer, then silence with the line still
 //                open; asked again, it answers in full
+//   [e2e:step-then-quiet]  runs one command, then waits 6 s before answering
 //   [e2e:pause]  waits 2.5 s before its first word, then a one-line answer
 //   [e2e:card-settings]  puts a card under its reply to open Settings, Models
 //   [e2e:card-connect]   puts a card under its reply to connect Gmail; once the
@@ -296,6 +297,12 @@ function plan(req) {
     return done
       ? { text: REPLIES.toolDone }
       : { text: "Running it now.", tool: { name: "bash", args: { command: "echo e2e-tool-ok" } } };
+  }
+  // A step, then several quiet seconds before the answer.
+  if (hasTools && text.includes("[e2e:step-then-quiet]")) {
+    return done
+      ? { text: REPLIES.toolDone, firstMs: 6000 }
+      : { text: "", tool: { name: "bash", args: { command: "echo e2e-tool-ok" } } };
   }
   if (hasTools && text.includes("[e2e:file]")) {
     return done

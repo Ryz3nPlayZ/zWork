@@ -572,23 +572,18 @@ function ProcessPanel({
   if (processEntries.length === 0) return null;
 
   const latest = processEntries[processEntries.length - 1];
-  // The process is "live" only while its newest entry is still growing. Once
-  // the trailing part is answer text (or the stream ended), the panel settles
-  // into its summary state.
+  // The process is "live" until answer text follows it or the stream ends. A
+  // finished step counts too: the model is reading its result, and a quiet
+  // panel there looks like zWork stopped.
   const trailingIsAnswer = parts[lastPartIdx]?.kind === "text";
-  const isActive =
-    streaming &&
-    !trailingIsAnswer &&
-    (latest.kind === "thinking" ||
-      latest.kind === "narration" ||
-      (latest.kind === "tool" && !latest.part.done));
+  const isActive = streaming && !trailingIsAnswer;
 
   const thoughtCount = processEntries.filter((e) => e.kind === "thinking").length;
   const narrationCount = processEntries.filter((e) => e.kind === "narration").length;
   const toolCount = processEntries.filter((e) => e.kind === "tool").length;
 
   let summary: string;
-  if (isActive && latest.kind === "thinking") {
+  if (isActive && (latest.kind === "thinking" || (latest.kind === "tool" && latest.part.done))) {
     summary = "Thinking…";
   } else if (isActive && latest.kind === "narration") {
     const words = latest.part.text.trim().split(/\s+/).slice(0, 8).join(" ");
@@ -939,7 +934,8 @@ function MessageView({
           ))}
         </div>
 
-        <div className={cn(
+        {/* Only under a finished reply: while it's being written they read as "done". */}
+        {!streaming && <div className={cn(
           "mt-1 flex items-center gap-0.5 transition-opacity",
           message.resolvedModel ? "opacity-100" : "opacity-0 group-hover:opacity-100",
         )}>
@@ -982,7 +978,7 @@ function MessageView({
               <UsageCaption usage={message.usage} />
             </span>
           )}
-        </div>
+        </div>}
       </div>
     </div>
   );
