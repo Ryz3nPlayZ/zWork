@@ -6,7 +6,7 @@ import { ArrowRight, Download } from "lucide-react";
 import { Logo } from "../clone/Logo";
 import { cn } from "../lib/cn";
 import { Link } from "../lib/router";
-import { ASSET_LABEL, PLATFORMS, REPO_URL, detectPlatform, downloadUrl, type Platform } from "../lib/site";
+import { ASSET_LABEL, PLATFORMS, REPO_URL, WINDOWS_EXE_URL, detectPlatform, downloadLabel, downloadUrl, type Platform } from "../lib/site";
 import { GithubIcon } from "./ui";
 
 gsap.registerPlugin(ScrollTrigger, useGSAP);
@@ -125,7 +125,7 @@ export function Outro() {
               className="press inline-flex h-12 items-center gap-2.5 rounded-full bg-paper px-7 text-[15px] font-medium text-ink hover:bg-paper/90"
             >
               <Download className="h-4 w-4" />
-              Download for {platform === "Mac" ? "macOS" : platform}
+              {downloadLabel(platform)}
             </a>
             <div className="flex gap-3">
               <Link
@@ -144,7 +144,18 @@ export function Outro() {
               </a>
             </div>
           </div>
-          <p className="outro-in mt-4 text-[12.5px] text-paper/45">{ASSET_LABEL[platform]}</p>
+          <p className="outro-in mt-4 text-[12.5px] text-paper/60">
+            {ASSET_LABEL[platform]}
+            {platform === "Windows" && (
+              <>
+                {". Or get the "}
+                <a href={WINDOWS_EXE_URL} className="text-paper underline decoration-paper/40 underline-offset-4 hover:decoration-paper">
+                  .exe installer
+                </a>
+                .
+              </>
+            )}
+          </p>
         </div>
       </div>
     </section>

@@ -8,7 +8,7 @@ import { LogoParticles } from "./LogoParticles";
 import { cn } from "../lib/cn";
 import { onReveal } from "../lib/intro";
 import { Link, usePath } from "../lib/router";
-import { DEMO_URL, PLAN_URL, REPO_URL, detectPlatform, downloadUrl, useRepoStats } from "../lib/site";
+import { DEMO_URL, PLAN_URL, REPO_URL, detectPlatform, downloadLabel, downloadUrl, useRepoStats } from "../lib/site";
 import { DotFillButton, Glide, SlideArrowButton, SparkleButton } from "./buttons";
 
 gsap.registerPlugin(ScrollTrigger, useGSAP);
@@ -270,7 +270,7 @@ export function Hero() {
           </p>
           <div className="hero-cta mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <SlideArrowButton href={downloadUrl(platform)} icon={<Download />}>
-              {platform ? `Download for ${platform}` : "Download zWork"}
+              {downloadLabel(platform)}
             </SlideArrowButton>
             <DotFillButton href={DEMO_URL} label="Try it in your browser" reveal="Open the web app" />
           </div>

@@ -21,7 +21,9 @@ import {
   RELEASES_URL,
   REPO_URL,
   TERMS_URL,
+  WINDOWS_EXE_URL,
   detectPlatform,
+  downloadLabel,
   downloadUrl,
   useRepoStats,
   type Platform,
@@ -433,9 +435,20 @@ export function FinalCta({ heading }: { heading?: "h1" } = {}) {
           </div>
           <div data-reveal className="mt-6 flex flex-col items-center gap-2">
             <SlideArrowButton href={downloadUrl(platform)} icon={<Download />} className="px-7">
-              Download for {platform}
+              {downloadLabel(platform)}
             </SlideArrowButton>
-            <span className="text-[12.5px] text-ink-faint">{ASSET_LABEL[platform]}</span>
+            <span className="text-[12.5px] text-ink-muted">
+              {ASSET_LABEL[platform]}
+              {platform === "Windows" && (
+                <>
+                  {". Or get the "}
+                  <a href={WINDOWS_EXE_URL} className="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">
+                    .exe installer
+                  </a>
+                  .
+                </>
+              )}
+            </span>
           </div>
           <div data-reveal className="mx-auto mt-8 max-w-[560px] text-left">
             <p className="mb-2 text-center text-[12.5px] text-ink-faint">Or from {INSTALL[platform].shell}</p>
