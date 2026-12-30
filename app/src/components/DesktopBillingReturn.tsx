@@ -4,11 +4,11 @@ import type { BillingReturn } from "../lib/billingReturn";
 const COPY: Record<BillingReturn, { title: string; body: string }> = {
   success: {
     title: "You're all set",
-    body: "Payment went through. Head back to the zWork app; your new plan shows up there within a few seconds.",
+    body: "Head back to the zWork app; your new plan shows up there within a few seconds.",
   },
   cancel: {
-    title: "Checkout cancelled",
-    body: "Nothing was charged. You can pick a plan again from the zWork app whenever you like.",
+    title: "Nothing changed",
+    body: "Your plan stays as it is and nothing was charged. You can pick a plan again from the zWork app whenever you like.",
   },
   portal: {
     title: "Billing updated",

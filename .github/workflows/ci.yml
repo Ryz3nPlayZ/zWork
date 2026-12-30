@@ -302,6 +302,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: api_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Setup Rust
@@ -319,6 +327,13 @@ jobs:
       - name: cargo test
         working-directory: ./cloud-src/api
         run: cargo test
+      - name: Payments against a stand-in Stripe
+        working-directory: ./cloud-src/api
+        env:
+          DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/api_test
+        run: |
+          cargo build
+          python3 payment-check.py target/debug/zwork-api
 
   cloud-auth-check:
     name: Sign-in server tests
