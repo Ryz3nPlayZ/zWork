@@ -79,6 +79,20 @@ HOOK_PATCH
     echo "Patched AppRun hook"
 fi
 
+# Every program inside must start on Ubuntu 24.04 (glibc 2.39). 0.8.7 was
+# built on a newer machine, and there its engine never started.
+MAX_GLIBC=2.39
+too_new=0
+while IFS= read -r -d '' f; do
+    [ "$(head -c 4 "$f" | tr -d '\0')" = $'\x7fELF' ] || continue
+    needs="$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1 || true)"
+    if [ -n "$needs" ] && [ "$(printf '%s\n' "$MAX_GLIBC" "$needs" | sort -V | tail -1)" != "$MAX_GLIBC" ]; then
+        echo "${f#"$SQFS"/} needs glibc $needs, newer than $MAX_GLIBC. Build on an older system." >&2
+        too_new=1
+    fi
+done < <(find "$SQFS" -type f -print0)
+[ "$too_new" = 0 ] || exit 1
+
 # Repack
 "$TOOL" "$SQFS" "$APPIMAGE"
 echo "Repacked AppImage: $APPIMAGE"
