@@ -9,6 +9,7 @@ All notable changes to zWork are documented in this file.
 - **Meetings know your calendar.** A recording made during a calendar meeting is tied to it, so its notes know the meeting's name and who was invited. Start one with the Record button on Home, or from the zWork icon in your menu bar or tray.
 - **Fix meeting notes.** Edit a meeting's title and notes after zWork writes them.
 - **Report a reply.** If a reply is harmful or wrong, press the thumbs-down under it to tell the zWork team. Only that reply and your note are sent.
+- **Report a problem.** In Settings, Help you can now write what went wrong. Your note goes to the zWork team with the error logs, and your messages, files and keys are left out. The guides are one click away there too.
 - **Words as you speak.** Dictation with the speech model on your computer now shows your words while you talk.
 - **Places, products and people as cards.** Ask for hotels or a gift and you get pictures, prices and links side by side instead of a table.
 - **Routine emails without asking each time.** When a scheduled job wants to send an email, you can choose "Approve and don't ask again" for that same job. The job's page shows what it does without asking, and you can take it back there.
