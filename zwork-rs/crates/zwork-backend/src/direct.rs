@@ -1,11 +1,10 @@
-//! Direct connections to the tools people already pay for.
+//! Claude Code and Codex on this computer, run as they are (OpenCode has its
+//! own way in: `acp.rs`).
 //!
-//! Like T3 Code, zWork can drive the official local CLIs the user is already
-//! signed in to (Claude Code, Codex) instead of asking for another key, and it
-//! can pick up an OpenCode Go / Zen sign-in from OpenCode's own credential
-//! store for OpenCode's hosted models. Credentials stay in each tool's own
-//! storage; Claude and Codex are driven through their CLIs, never by lifting
-//! their session tokens into zWork's own HTTP calls.
+//! Like T3 Code, zWork starts the official program and reads what it prints.
+//! The program signs in and pays with its own account. zWork never opens its
+//! sign-in files, not even to see whether someone is signed in: the program
+//! says so itself. Each one starts switched off in Settings → Models.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -18,6 +17,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::harness::privacy_mask::{Mask, Unmasker};
+use crate::settings::Settings;
 use crate::sync_util::Unpoison;
 
 pub const CLAUDE_ID: &str = "direct:claude";
@@ -52,133 +52,65 @@ fn find_exe(name: &str) -> Option<PathBuf> {
         extra.push(user_home.join(".local/bin/claude"));
     } else if name == "codex" {
         extra.push(user_home.join("AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"));
-    } else if name == "opencode" {
-        extra.push(user_home.join("AppData/Roaming/npm/node_modules/@opencode/cli/bin/opencode.exe"));
     }
     extra.into_iter().find(|p| p.is_file())
 }
 
-fn read_json(path: &PathBuf) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+/// (id in settings, name, model id)
+const APPS: [(&str, &str, &str); 2] = [("claude", "Claude Code", CLAUDE_ID), ("codex", "Codex", CODEX_ID)];
+
+pub fn is_app(id: &str) -> bool {
+    APPS.iter().any(|(a, _, _)| *a == id)
 }
 
-fn nonempty(v: Option<&Value>) -> bool {
-    v.and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+fn on(id: &str, s: &Settings) -> bool {
+    s.other_apps.get(id).is_some_and(|c| c.on)
 }
 
-/// Claude Code sign-in on this computer (its own credential file — presence only).
-pub fn claude_installed() -> bool {
-    find_exe("claude").is_some()
+/// Rows for Settings → Models, next to the ones in `acp.rs`.
+pub fn rows(s: &Settings) -> Vec<Value> {
+    APPS.iter()
+        .map(|(id, name, _)| json!({ "id": id, "name": name, "installed": find_exe(id).is_some(), "on": on(id, s), "model": "" }))
+        .collect()
 }
 
-pub fn claude_connected() -> bool {
-    if !claude_installed() {
-        return false;
+/// Entries for the model menu: switched on and installed.
+pub fn menu_entries(s: &Settings) -> Vec<Value> {
+    APPS.iter()
+        .filter(|(id, _, _)| on(id, s) && find_exe(id).is_some())
+        .map(|(id, name, model)| {
+            json!({
+                "id": model,
+                "name": name,
+                "subtitle": format!("Runs on your own {name} account"),
+                "shape": if *id == "claude" { "anthropic" } else { "openai" },
+                "credential": format!("direct_{id}"),
+                "model_id": id,
+                "configured": true,
+                "synthesized": true,
+            })
+        })
+        .collect()
+}
+
+/// The program to start, or why it can't answer, in words for the person.
+fn program(model_id: &str, s: &Settings) -> Result<PathBuf, String> {
+    let (id, name, _) = APPS.iter().find(|(_, _, m)| *m == model_id).ok_or("Pick another model.")?;
+    if !on(id, s) {
+        return Err(format!("{name} is switched off in Settings → Models. Switch it on there, or pick another model."));
     }
-    let Some(home) = dirs::home_dir() else { return false };
-    let creds = home.join(".claude").join(".credentials.json");
-    if let Some(v) = read_json(&creds) {
-        if let Some(oauth) = v.get("claudeAiOauth") {
-            if nonempty(oauth.get("accessToken")) || nonempty(oauth.get("refreshToken")) {
-                return true;
-            }
-        }
-    }
-    if let Some(v) = read_json(&home.join(".claude.json")) {
-        if v.get("oauthAccount").is_some() {
-            return true;
-        }
-    }
-    false
+    find_exe(id).ok_or_else(|| format!("zWork can't find {name} on this computer. Install it, or pick another model."))
 }
 
-/// Codex CLI sign-in on this computer.
-pub fn codex_installed() -> bool {
-    find_exe("codex").is_some()
-}
-
-pub fn codex_connected() -> bool {
-    if !codex_installed() {
-        return false;
+/// What the program said when it isn't signed in, as one plain sentence.
+/// Claude Code: "Not logged in · Please run /login" or an authentication
+/// error; Codex: "Not logged in. Run `codex login`…" or a 401.
+fn plain_error(name: &str, said: String) -> String {
+    let low = said.to_lowercase();
+    if ["not logged in", "failed to authenticate", "authentication_failed", "401 unauthorized"].iter().any(|t| low.contains(t)) {
+        return format!("{name} isn't signed in. Open {name}, sign in there, then send your message.");
     }
-    let Some(home) = dirs::home_dir() else { return false };
-    let Some(v) = read_json(&home.join(".codex").join("auth.json")) else { return false };
-    if nonempty(v.get("OPENAI_API_KEY")) {
-        return true;
-    }
-    v.get("tokens").is_some_and(|t| nonempty(t.get("access_token")) || nonempty(t.get("refresh_token")) || nonempty(t.get("id_token")))
-}
-
-/// OpenCode's own credential store (`~/.local/share/opencode/auth.json`).
-/// Only API-key style entries are used; returns (provider id, key).
-fn opencode_store_key() -> Option<(String, String)> {
-    let home = dirs::home_dir()?;
-    let path = home.join(".local").join("share").join("opencode").join("auth.json");
-    let v = read_json(&path)?;
-    for pid in ["opencode-go", "opencode"] {
-        if let Some(entry) = v.get(pid) {
-            // Tolerate { type: "api", key: "..." } and plain { key: "..." }.
-            if let Some(k) = entry.get("key").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()) {
-                return Some((pid.to_string(), k.to_string()));
-            }
-        }
-    }
-    None
-}
-
-/// API key fallback for the OpenCode providers when not set in Settings/env.
-pub fn catalog_key(credential: &str) -> Option<String> {
-    if credential == "opencode-go" || credential == "opencode" {
-        return opencode_store_key().and_then(|(pid, key)| (pid == credential).then_some(key));
-    }
-    None
-}
-
-pub fn opencode_connected() -> bool {
-    opencode_store_key().is_some() || std::env::var("OPENCODE_API_KEY").ok().is_some_and(|k| !k.trim().is_empty())
-}
-
-pub fn opencode_credential() -> Option<&'static str> {
-    if opencode_store_key().is_some_and(|(pid, _)| pid == "opencode-go") {
-        Some("opencode-go")
-    } else if opencode_store_key().is_some_and(|(pid, _)| pid == "opencode") {
-        Some("opencode")
-    } else if std::env::var("OPENCODE_API_KEY").ok().is_some_and(|k| !k.trim().is_empty()) {
-        Some("opencode-go")
-    } else {
-        None
-    }
-}
-
-pub fn status() -> Value {
-    let opencode_models = opencode_credential()
-        .and_then(|cred| crate::harness::providers::catalog::global().provider(cred).map(|p| p.models.len()))
-        .unwrap_or(0);
-    json!({
-        "claude": {
-            "label": "Claude Code",
-            "installed": claude_installed(),
-            "connected": claude_connected(),
-            "hint": "claude auth login",
-            "model": CLAUDE_ID,
-        },
-        "codex": {
-            "label": "Codex",
-            "installed": codex_installed(),
-            "connected": codex_connected(),
-            "hint": "codex login",
-            "model": CODEX_ID,
-        },
-        "opencode": {
-            "label": "OpenCode",
-            "installed": find_exe("opencode").is_some(),
-            "connected": opencode_connected(),
-            "hint": "opencode auth login",
-            "credentials": opencode_credential(),
-            "models": opencode_models,
-        },
-    })
+    said
 }
 
 // ---------------------------------------------------------------------------
@@ -422,13 +354,13 @@ pub fn stream_turn(
     access: Access,
     has_files: bool,
 ) -> ReceiverStream<Value> {
-    let exe = find_exe(if model_id == CLAUDE_ID { "claude" } else { "codex" });
+    let exe = program(&model_id, &crate::settings::load());
     stream_turn_with(exe, crate::harness::privacy_mask::enabled(), chat_id, model_id, user_message, project_id, heads, access, has_files)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn stream_turn_with(
-    exe: Option<PathBuf>,
+    exe: Result<PathBuf, String>,
     hiding: bool,
     chat_id: String,
     model_id: String,
@@ -506,14 +438,14 @@ fn stream_turn_with(
         live().lock_unpoisoned().insert(chat.id.clone());
         let mut reply = Reply { tx: tx.clone(), chat_id: chat.id.clone(), message_id: assistant_id, full: String::new(), unmask };
         let (usage, error) = match exe {
-            Some(exe) => run_cli_turn(&mut reply, &exe, model_id == CLAUDE_ID, &prompt, &cwd, access, hiding).await,
-            None => (None, Some(format!("{provider} isn't installed on this computer. Install it and sign in, then try again."))),
+            Ok(exe) => run_cli_turn(&mut reply, &exe, model_id == CLAUDE_ID, &prompt, &cwd, access, hiding).await,
+            Err(why) => (None, Some(why)),
         };
         reply.finish().await;
         if let Some(u) = usage {
             let _ = tx.send(u).await;
         }
-        if let Some(err) = error {
+        if let Some(err) = error.map(|e| plain_error(provider, e)) {
             if reply.full.trim().is_empty() {
                 let _ = tx.send(json!({ "type": "error", "text": err })).await;
             } else {
@@ -733,6 +665,44 @@ mod tests {
         assert_eq!(Access::of(false, false), Access::Ask);
     }
 
+    /// Being signed in to Claude Code or Codex switches nothing on by itself.
+    #[test]
+    fn off_until_switched_on_and_the_reason_is_plain() {
+        let mut s = Settings::default();
+        assert!(menu_entries(&s).is_empty());
+        assert!(rows(&s).iter().all(|r| r["on"] == false));
+        for (id, name, model) in APPS {
+            assert_eq!(program(model, &s).unwrap_err(), format!("{name} is switched off in Settings → Models. Switch it on there, or pick another model."));
+            s.other_apps.insert(id.into(), crate::acp::AppChoice { on: true, model: String::new() });
+            assert_eq!(program(model, &s).is_ok(), find_exe(id).is_some());
+            assert_eq!(menu_entries(&s).iter().any(|m| m["id"] == model), find_exe(id).is_some());
+        }
+    }
+
+    #[test]
+    fn a_signed_out_program_gets_one_plain_sentence() {
+        let out = "isn't signed in. Open";
+        assert!(plain_error("Claude Code", "Failed to authenticate. API Error: 401 Invalid bearer token".into()).contains(out));
+        assert!(plain_error("Claude Code", "Not logged in · Please run /login".into()).contains(out));
+        assert!(plain_error("Codex", "Codex: Error: Not logged in. Run `codex login` or set CODEX_API_KEY.".into()).contains(out));
+        assert_eq!(plain_error("Codex", "Codex exited with 2".into()), "Codex exited with 2");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_switched_off_app_says_so_and_the_message_is_kept() {
+        let _env = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (home, _exe) = Home::with_claude("touch started\n");
+        let chat = crate::chatstore::create("t", CLAUDE_ID, "");
+        let events: Vec<Value> =
+            stream_turn(chat.id.clone(), CLAUDE_ID.into(), "hello".into(), String::new(), vec![], Access::Ask, false).collect().await;
+        let error = events.iter().find(|e| e["type"] == "error").expect("an error");
+        assert!(error["text"].as_str().unwrap().contains("switched off in Settings"), "{error}");
+        assert!(!home.0.join("started").exists());
+        assert_eq!(crate::chatstore::get(&chat.id).unwrap().messages[0].content, json!("hello"));
+    }
+
     #[cfg(unix)]
     struct Home(PathBuf, Option<std::ffi::OsString>);
     #[cfg(unix)]
@@ -773,7 +743,7 @@ mod tests {
         let chat = crate::chatstore::create("t", CLAUDE_ID, "");
         let msg = "my card is 4111 1111 1111 1111".to_string();
         let events: Vec<Value> =
-            stream_turn_with(Some(exe), true, chat.id.clone(), CLAUDE_ID.into(), msg, String::new(), vec![], Access::Full, false).collect().await;
+            stream_turn_with(Ok(exe), true, chat.id.clone(), CLAUDE_ID.into(), msg, String::new(), vec![], Access::Full, false).collect().await;
         let prompt = std::fs::read_to_string(home.0.join("prompt.txt")).unwrap();
         assert!(prompt.contains("my card is [[card-1]]") && !prompt.contains("4111"), "{prompt}");
         let text: String = events.iter().filter(|e| e["type"] == "delta").filter_map(|e| e["text"].as_str()).collect();
@@ -792,7 +762,7 @@ mod tests {
         let (_home, exe) = Home::with_claude(&format!("cat > /dev/null; {DELTA} 'Hello'\n"));
         let chat = crate::chatstore::create("t", CLAUDE_ID, "");
         assert!(claim_start(&chat.id));
-        let events = stream_turn_with(Some(exe), false, chat.id.clone(), CLAUDE_ID.into(), "read it".into(), String::new(), vec![], Access::Ask, true);
+        let events = stream_turn_with(Ok(exe), false, chat.id.clone(), CLAUDE_ID.into(), "read it".into(), String::new(), vec![], Access::Ask, true);
         assert!(claim_start(&chat.id), "a second message can start at once");
         let events: Vec<Value> = events.collect().await;
         let notices: Vec<&str> = events.iter().filter(|e| e["type"] == "notice").filter_map(|e| e["text"].as_str()).collect();
@@ -808,7 +778,7 @@ mod tests {
         // The child is in a session of its own, the way both programs run commands.
         let (home, exe) = Home::with_claude(&format!("{DELTA} 'Half a reply'; setsid sleep 300 & sleep 0.2; pgrep -P $$ > pids.txt; echo $$ >> pids.txt; touch ready; sleep 300\n"));
         let chat = crate::chatstore::create("t", CLAUDE_ID, "");
-        let mut events = stream_turn_with(Some(exe), false, chat.id.clone(), CLAUDE_ID.into(), "hi".into(), String::new(), vec![], Access::Ask, false);
+        let mut events = stream_turn_with(Ok(exe), false, chat.id.clone(), CLAUDE_ID.into(), "hi".into(), String::new(), vec![], Access::Ask, false);
         while events.next().await.unwrap()["type"] != "delta" {}
         for _ in 0..100 {
             if home.0.join("ready").exists() { break; }

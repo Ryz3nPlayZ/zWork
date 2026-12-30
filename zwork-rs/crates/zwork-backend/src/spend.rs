@@ -6,10 +6,11 @@ use crate::chatstore::{Chat, ChatMessage};
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::Serialize;
 
-/// Calls a plan pays for (zWork's own, or the user's ChatGPT plan), not a key
+/// Calls a plan pays for (zWork's own, the user's ChatGPT plan, or
+/// another app's own account), not a key
 /// the user is billed for.
 fn plan_pays(provider: &str) -> bool {
-    provider == "zwork_router" || provider == crate::chatgpt::PROVIDER
+    provider == "zwork_router" || provider == crate::chatgpt::PROVIDER || provider == crate::acp::PROVIDER
 }
 
 /// Whether replies from this model are billed to the user's own account: a

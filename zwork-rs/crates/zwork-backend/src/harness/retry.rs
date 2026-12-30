@@ -498,7 +498,8 @@ pub fn is_transient_provider_text(text: &str) -> bool {
 /// `isRetryableAssistantError`): transient transport/provider failures
 /// retry; quota and billing limits never do.
 pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
-    if message.stop_reason != StopReason::Error {
+    // Another app did the whole job in this one call: asking again would do it twice.
+    if message.stop_reason != StopReason::Error || message.provider == crate::acp::PROVIDER {
         return false;
     }
     let Some(error_message) = &message.error_message else {
