@@ -358,9 +358,13 @@ fn at_ms(s: &str) -> Option<i64> {
     })
 }
 
-/// The calendar meeting a recording that started at `at` belongs to: one running
-/// then, or starting within ten minutes after. The nearest start wins.
-fn pick_meeting(meetings: Vec<Meeting>, at: i64) -> Option<Meeting> {
+/// The calendar meeting a recording that started at `at` belongs to: the one whose
+/// Record button was pressed (`chosen`), or else one running then or starting
+/// within ten minutes after, where the nearest start wins.
+fn pick_meeting(meetings: Vec<Meeting>, at: i64, chosen: &str) -> Option<Meeting> {
+    if let Some(m) = meetings.iter().find(|m| m.id == chosen) {
+        return Some(m.clone());
+    }
     const EARLY_MS: i64 = 10 * 60_000;
     meetings
         .into_iter()
@@ -375,9 +379,9 @@ fn pick_meeting(meetings: Vec<Meeting>, at: i64) -> Option<Meeting> {
 }
 
 /// The meeting on the person's calendar when a recording started, if any.
-pub async fn meeting_at(at: i64) -> Option<Meeting> {
+pub async fn meeting_at(at: i64, chosen: &str) -> Option<Meeting> {
     let (all, _) = calendar(Local::now(), false).await;
-    pick_meeting(all, at)
+    pick_meeting(all, at, chosen)
 }
 
 /// Recent mail with the meeting's people, or else about its title.
@@ -915,17 +919,21 @@ mod tests {
             m("review", "2026-12-16T10:00:00Z", "2026-12-16T11:00:00Z"),
             m("overlap", "2026-12-16T10:30:00Z", "2026-12-16T11:30:00Z"),
         ];
-        let pick = |s: &str| pick_meeting(day.clone(), at(s)).map(|m| m.id);
+        let pick = |s: &str| pick_meeting(day.clone(), at(s), "").map(|m| m.id);
         assert_eq!(pick("2026-12-16T09:05:00Z").as_deref(), Some("standup"));
         // A few minutes early still counts; nothing on, nothing matched.
         assert_eq!(pick("2026-12-16T09:55:00Z").as_deref(), Some("review"));
         assert_eq!(pick("2026-12-16T09:30:00Z"), None);
         // Two running at once: the one that started nearer.
         assert_eq!(pick("2026-12-16T10:35:00Z").as_deref(), Some("overlap"));
+        // The person pressed Record on the first one, just before the next began.
+        assert_eq!(pick_meeting(day.clone(), at("2026-12-16T10:29:00Z"), "review").map(|m| m.id).as_deref(), Some("review"));
+        // That meeting was deleted since: as if nothing had been chosen.
+        assert_eq!(pick_meeting(day.clone(), at("2026-12-16T09:05:00Z"), "gone").map(|m| m.id).as_deref(), Some("standup"));
         // All-day events never claim a recording.
         let mut all_day = m("holiday", "2026-12-16", "2026-12-17");
         all_day.all_day = true;
-        assert!(pick_meeting(vec![all_day], at("2026-12-16T12:00:00Z")).is_none());
+        assert!(pick_meeting(vec![all_day], at("2026-12-16T12:00:00Z"), "").is_none());
     }
 
     #[test]
