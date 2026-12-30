@@ -33,7 +33,9 @@ def says(url, status, text="", **kw):
 
 
 def certificate(host):
-    with socket.create_connection((host, 443), timeout=20) as s, ssl.create_default_context().wrap_socket(s, server_hostname=host) as tls:
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    with socket.create_connection((host, 443), timeout=20) as s, context.wrap_socket(s, server_hostname=host) as tls:
         left = (ssl.cert_time_to_seconds(tls.getpeercert()["notAfter"]) - time.time()) / 86400
     print(f"      {host}'s certificate: {left:.0f} days left")
     if left < CERT_DAYS:
