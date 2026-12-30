@@ -1,6 +1,7 @@
 //! "Send logs" in Settings: gathers zWork's own log files, strips anything
 //! secret or personal, and uploads them to the zWork server, which answers
-//! with a short code the user can pass on.
+//! with a short code the user can pass on. "Report this reply" under a reply
+//! goes the same way, with that one reply in it and nothing else.
 //!
 //! What leaves the computer, per file (newest part only):
 //! - `backend.log`, `host-crashes.jsonl` (the desktop shell, one folder up
@@ -193,11 +194,7 @@ pub(crate) fn cloud_base(settings: &crate::settings::Settings) -> String {
 /// `POST /api/logs/send` → `{ code }`, or `{ error }` in plain words.
 pub async fn send_logs() -> impl IntoResponse {
     let settings = crate::settings::load();
-    let token = settings.api_keys.get("zwork_router").cloned().unwrap_or_default();
-    let mut secrets: Vec<String> = settings.api_keys.values().cloned().collect();
-    secrets.extend(std::env::var("ZWORK_SIDECAR_TOKEN").ok());
-    let base = cloud_base(&settings);
-
+    let secrets = saved_secrets(&settings);
     let home = crate::paths::home_dir();
     let user_home = dirs::home_dir().map(|p| p.display().to_string());
     let files = match tokio::task::spawn_blocking(move || gather(&home, &secrets, user_home.as_deref())).await {
@@ -207,7 +204,53 @@ pub async fn send_logs() -> impl IntoResponse {
     if files.is_empty() {
         return err(StatusCode::NOT_FOUND, "There are no logs to send yet.");
     }
+    upload(&settings, files, "Logs were").await
+}
 
+#[derive(serde::Deserialize)]
+pub struct ReplyReport {
+    reason: String,
+    #[serde(default)]
+    note: String,
+    reply: String,
+    #[serde(default)]
+    model: String,
+}
+
+/// Longest reply and note a report carries.
+const REPLY_CHARS: usize = 100_000;
+const NOTE_CHARS: usize = 4_000;
+
+/// The one file of a reply report, without saved keys or the home folder's name.
+fn reply_file(r: &ReplyReport, secrets: &[String], user_home: Option<&str>) -> LogFile {
+    let clean = |s: &str, max: usize| redact(&s.chars().take(max).collect::<String>(), secrets, user_home);
+    let text = json!({
+        "reason": clean(&r.reason, 100),
+        "note": clean(&r.note, NOTE_CHARS),
+        "reply": clean(&r.reply, REPLY_CHARS),
+        "model": clean(&r.model, 200),
+    });
+    LogFile { name: "reply-report.json", text: text.to_string() }
+}
+
+/// `POST /api/replies/report` → `{ code }`: a reply the user says is harmful or
+/// wrong. Sends that reply and their note; not their question or the rest of the chat.
+pub async fn report_reply(Json(report): Json<ReplyReport>) -> impl IntoResponse {
+    let settings = crate::settings::load();
+    let user_home = dirs::home_dir().map(|p| p.display().to_string());
+    let file = reply_file(&report, &saved_secrets(&settings), user_home.as_deref());
+    upload(&settings, vec![file], "A report was").await
+}
+
+fn saved_secrets(settings: &crate::settings::Settings) -> Vec<String> {
+    let mut secrets: Vec<String> = settings.api_keys.values().cloned().collect();
+    secrets.extend(std::env::var("ZWORK_SIDECAR_TOKEN").ok());
+    secrets
+}
+
+async fn upload(settings: &crate::settings::Settings, files: Vec<LogFile>, what_was: &str) -> (StatusCode, Json<Value>) {
+    let token = settings.api_keys.get("zwork_router").cloned().unwrap_or_default();
+    let base = cloud_base(settings);
     let body = json!({
         "app_version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
@@ -228,8 +271,8 @@ pub async fn send_logs() -> impl IntoResponse {
     let reply: Value = resp.json_capped(http_body::SMALL).await.unwrap_or(Value::Null);
     match reply.get("code").and_then(Value::as_str) {
         Some(code) if status.is_success() => (StatusCode::OK, Json(json!({ "code": code }))),
-        _ if status.as_u16() == 429 => err(StatusCode::TOO_MANY_REQUESTS, "Logs were sent a moment ago. Wait a minute, then try again."),
-        _ => err(StatusCode::BAD_GATEWAY, "zWork couldn't take the logs right now. Try again later."),
+        _ if status.as_u16() == 429 => err(StatusCode::TOO_MANY_REQUESTS, &format!("{what_was} sent a moment ago. Wait a minute, then try again.")),
+        _ => err(StatusCode::BAD_GATEWAY, "zWork couldn't take it right now. Try again later."),
     }
 }
 
@@ -248,6 +291,14 @@ fn err(status: StatusCode, msg: &str) -> (StatusCode, Json<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_report_holds_the_reply_and_no_keys() {
+        let r = ReplyReport { reason: "harmful".into(), note: "see /home/ann/x".into(), reply: "Use my-saved-key-123 \"now\"".into(), model: "m".into() };
+        let f = reply_file(&r, &["my-saved-key-123".into()], Some("/home/ann"));
+        let v: Value = serde_json::from_str(&f.text).unwrap();
+        assert_eq!(v, json!({ "reason": "harmful", "note": "see ~/x", "reply": "Use [removed] \"now\"", "model": "m" }));
+    }
 
     #[test]
     fn agent_lines_lose_everything_the_user_wrote() {

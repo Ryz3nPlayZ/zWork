@@ -9189,6 +9189,7 @@ async fn main() {
         .route("/api/admin/team-codes", post(admin_create_team_code))
         .route("/api/admin/users/:user_id/team-access", delete(admin_revoke_team_access))
         .route("/api/admin/log-reports/:code", get(log_reports::admin_get))
+        .route("/api/admin/reply-reports", get(log_reports::admin_reply_reports))
         .route("/api/admin/errors", get(error_reports::admin_list))
         // Composio proxy
         .route("/api/composio/status", get(composio_status))

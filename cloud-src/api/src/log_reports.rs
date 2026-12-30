@@ -162,6 +162,32 @@ pub async fn admin_get(
     })))
 }
 
+/// `GET /api/admin/reply-reports` for owners: replies people reported, newest first.
+/// The file name is the one the app gives them (sidecar-rust/src/logs_report.rs).
+pub async fn admin_reply_reports(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    ensure_owner_or_service(&state, &headers).await?;
+    let rows = sqlx::query(
+        "SELECT code, app_version, os, files->0->>'text' AS report, created_at FROM log_reports \
+         WHERE files->0->>'name' = 'reply-report.json' ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let reports: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "code": r.get::<String, _>("code"),
+                "app_version": r.get::<Option<String>, _>("app_version"),
+                "os": r.get::<Option<String>, _>("os"),
+                "report": serde_json::from_str::<Value>(&r.get::<Option<String>, _>("report").unwrap_or_default()).unwrap_or(Value::Null),
+                "created_at": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "reports": reports })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,6 @@
 # zWork Privacy Policy
 
-**Last updated: December 24, 2026**
+**Last updated: December 30, 2026**
 
 This policy covers the zWork desktop app, the zWork web app (app.tryzwork.app) and zWork accounts. It says what information leaves your computer, who gets it, how long it is kept and how to have it deleted. "We" and "us" mean zWork.
 
@@ -50,6 +50,10 @@ By default, when something breaks, zWork sends us the kind of error, the AI comp
 
 If you press "Send logs" in Settings, zWork sends us its log files with keys and chat text removed.
 
+### Replies you report
+
+If you press "Report this reply" under a reply, zWork sends us that reply, the reason you pick, your note and the name of the AI model. It doesn't send your question or the rest of the chat.
+
 ### Payments
 
 Stripe handles payments. We store your Stripe customer number and the state of your subscription. We never receive your full card number.
@@ -73,7 +77,7 @@ We may also share information if the law requires it, or to protect people's saf
 - **Saved text of requests to zWork's hosted models:** until you ask us to delete it.
 - **Web app chats:** until you delete them or ask us to.
 - **Group chats with other people:** until everyone has left the group.
-- **Logs you send us:** 30 days.
+- **Logs and reported replies you send us:** 30 days.
 - **Error reports:** grouped by type and deleted 30 days after that error was last seen.
 - **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached.
 

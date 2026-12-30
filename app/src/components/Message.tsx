@@ -15,7 +15,6 @@ import {
   Copy,
   Check as CheckIcon,
   RefreshCcw,
-  ThumbsDown,
   ChevronDown,
   Edit2,
   CheckCircle2,
@@ -29,6 +28,7 @@ import {
   Gauge,
 } from "lucide-react";
 import { cn } from "../lib/cn";
+import { ReportReply } from "./ReportReply";
 import { protectCurrency } from "../lib/markdown";
 import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import { getIcon } from "./ActivityBlocks";
@@ -965,13 +965,7 @@ function MessageView({
             />
           )}
           {onAddToHome && <IconButton icon={<LayoutDashboard className="h-3.5 w-3.5" />} label="Add to Home" size="sm" onClick={onAddToHome} />}
-          <IconButton
-            icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
-            label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
-            size="sm"
-            active={message.feedback === "bad"}
-            onClick={() => onBadResponse?.(message.id)}
-          />
+          <ReportReply message={message} onBadResponse={onBadResponse} />
           <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>
           {message.usage && (
             <span className="min-w-0 truncate text-[11px] text-ink-faint">
@@ -1386,13 +1380,7 @@ function GroupMessage({
                 <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
                 {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
                 {onAddToHome && <IconButton icon={<LayoutDashboard className="h-3.5 w-3.5" />} label="Add to Home" size="sm" onClick={onAddToHome} />}
-                <IconButton
-                  icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
-                  label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
-                  size="sm"
-                  active={message.feedback === "bad"}
-                  onClick={() => onBadResponse?.(message.id)}
-                />
+                <ReportReply message={message} onBadResponse={onBadResponse} />
               </>
             )}
             <span className="mx-1 shrink-0 text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>

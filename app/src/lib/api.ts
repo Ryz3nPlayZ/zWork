@@ -1040,6 +1040,18 @@ export const api = {
     return body.code as string;
   },
 
+  /** Tells the zWork team about one harmful or wrong reply. Resolves to its code. */
+  reportReply: async (report: { reason: string; note: string; reply: string; model: string }) => {
+    const r = await localFetch("/api/replies/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(report),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the report. Try again.");
+    return body.code as string;
+  },
+
   /** Reports a screen crash (a React render error) to the error reports.
    *  The backend drops it when error reports are off in Settings. */
   reportScreenCrash: async (crash: { message: string; component: string }) => {

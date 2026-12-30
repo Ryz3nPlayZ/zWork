@@ -453,6 +453,13 @@ export function startFakeModel(port = 0) {
         res.end(JSON.stringify(obj));
       };
       if (req.method === "GET") return json(200, { object: "list", data: [{ id: "e2e-model", object: "model" }] });
+      // Where the app sends "Send logs" and "Report this reply" (its zWork server is this one).
+      if (req.url.endsWith("/logs/report")) {
+        if (body.includes("[e2e:refuse]")) return json(500, { error: "no" });
+        const file = JSON.parse(body).files[0];
+        const { reply } = JSON.parse(file.text);
+        return json(200, { code: file.name === "reply-report.json" && reply && !body.includes("my private question") ? "ZW-E2EOK2" : "ZW-WRONG2" });
+      }
       if (!req.url.endsWith("/chat/completions")) return json(404, { error: "not here" });
       let parsed = {};
       try { parsed = JSON.parse(body || "{}"); } catch {}
