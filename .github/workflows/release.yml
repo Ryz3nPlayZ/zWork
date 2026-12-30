@@ -199,6 +199,14 @@ jobs:
         if: runner.os != 'Windows'
         run: bash ${{ matrix.build_script }}
 
+      # Nothing else opens the finished app: 0.8.8 nearly shipped a Linux app
+      # that ended while it made its windows.
+      - name: Start the finished app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb dbus
+          bash scripts/check-app-starts.sh dist/zWork-linux-x86_64.AppImage
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -335,6 +343,9 @@ jobs:
         env:
           ZWORK_STRICT_DRIVER: "1"
         run: bash scripts/build-macos-universal-release.sh
+
+      - name: Start the finished app
+        run: bash scripts/check-app-starts.sh "$(ls -d app/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app | head -n1)/Contents/MacOS/zwork"
 
       - name: Notarize & staple macOS app
         # Only run when Apple notarization credentials are configured (gated on
@@ -520,7 +531,7 @@ jobs:
           # macOS: read CFBundleShortVersionString from the .app.tar.gz
           MACOS_TGZ="$(ls dist/zWork-macos-*.app.tar.gz 2>/dev/null | head -n1 || true)"
           if [ -n "$MACOS_TGZ" ]; then
-            PLIST_VER="$(tar -xzOf "$MACOS_TGZ" '**/Info.plist' 2>/dev/null \
+            PLIST_VER="$(tar -xzOf "$MACOS_TGZ" --wildcards --no-wildcards-match-slash '*.app/Contents/Info.plist' 2>/dev/null \
               | grep -A1 'CFBundleShortVersionString' | grep '<string>' | head -n1 \
               | sed 's/.*<string>\([^<]*\)<\/string>.*/\1/' || true)"
             echo "macOS Info.plist version: ${PLIST_VER:-<not found>}"
@@ -529,12 +540,12 @@ jobs:
               exit 1
             fi
           fi
-          # Windows: the NSIS .sig's trusted-comment line embeds the
+          # Windows: the NSIS .sig (base64) has a trusted-comment line with the
           # installer filename, which Tauri derives from tauri.conf.json
           # at build time (zWork_<version>_x64-setup.exe).
           WIN_SIG="$(ls dist/zWork-windows-*-setup.exe.sig 2>/dev/null | head -n1 || true)"
           if [ -n "$WIN_SIG" ]; then
-            SIG_NAME="$(grep -oE 'file:zWork_[^ ]+_x64-setup\.exe' "$WIN_SIG" | head -n1 || true)"
+            SIG_NAME="$(base64 -d "$WIN_SIG" | grep -aoE 'file:zWork_[^ ]+_x64-setup\.exe' | head -n1 || true)"
             echo "Windows .sig embedded filename: ${SIG_NAME:-<not found>}"
             if [ -n "$SIG_NAME" ] && ! printf '%s' "$SIG_NAME" | grep -q "zWork_${EXPECTED}_"; then
               echo "::error::Windows installer signature references '$SIG_NAME' but release tag expects version '$EXPECTED'. The binary was built from a different version. Refusing to publish." >&2

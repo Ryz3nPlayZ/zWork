@@ -86,11 +86,12 @@ export async function showPointer(f: PilotFrame, label: string, asking = false) 
     const r = lay.win;
     const pos = mac ? new dpi.LogicalPosition(r.x, r.y) : new dpi.PhysicalPosition(Math.round(r.x), Math.round(r.y));
     const size = mac ? new dpi.LogicalSize(r.w, r.h) : new dpi.PhysicalSize(Math.round(r.w), Math.round(r.h));
-    await w.setIgnoreCursorEvents(true).catch(() => {});
     await Promise.all([w.setPosition(pos), w.setSize(size)]);
     const msg: PointerMessage = { label, ring: lay.ring, labelAbove: lay.labelAbove, asking };
     await emitTo("pointer", "pilot:point", msg);
     await w.show();
+    // After show, never before: on Linux this ends the app for a window that was never shown.
+    await w.setIgnoreCursorEvents(true).catch(() => {});
   } catch {
     /* not in the desktop app, or the window is gone: the bar still says it in words */
   }
