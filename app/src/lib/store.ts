@@ -794,6 +794,8 @@ interface AppState {
   composioApps: ComposioApp[];
   settings: SettingsPublic | null;
   chatSummaries: ApiChatSummary[];
+  /** The list has been read at least once, so an empty one means there are no chats. */
+  chatsLoaded: boolean;
   me: MeResponse | null;
   searchOpen: boolean;
   setSearchOpen: (v: boolean) => void;
@@ -1323,6 +1325,7 @@ export const useApp = create<AppState>((set, get) => ({
   composioApps: [],
   settings: null,
   chatSummaries: [],
+  chatsLoaded: false,
   me: null,
   searchOpen: false,
   setSearchOpen: (v) => set({ searchOpen: v }),
@@ -2050,7 +2053,7 @@ export const useApp = create<AppState>((set, get) => ({
     // store (hydrated from the localStorage cache at bootstrap) — derive the
     // sidebar list from it so new/deleted/renamed demo chats show up.
     if (isDemoMode()) {
-      set({ chatSummaries: demoSummariesFromChats(get().chats) });
+      set({ chatSummaries: demoSummariesFromChats(get().chats), chatsLoaded: true });
       return;
     }
     // Don't clear backendOffline here: only the banner's retry may, since it also re-runs bootstrap (providers, settings).
@@ -2059,7 +2062,7 @@ export const useApp = create<AppState>((set, get) => ({
       // Filter out automation chats (scheduled-task runs) — they surface inside
       // the scheduled task's run history, not in the main chat list.
       const visible = chats.filter((c) => c.kind !== "automation");
-      set({ chatSummaries: visible });
+      set({ chatSummaries: visible, chatsLoaded: true });
     } catch (e) {
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.

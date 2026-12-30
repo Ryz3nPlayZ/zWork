@@ -61,7 +61,7 @@ async function signInEngine(request: APIRequestContext, token: string) {
 
 async function openPlan(page: Page) {
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByPlaceholder("Search chats or run a command…").fill("Upgrade plan");
+  await page.getByRole("dialog", { name: "Search" }).getByRole("combobox").fill("Upgrade plan");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Redeem access code" })).toBeVisible();
 }

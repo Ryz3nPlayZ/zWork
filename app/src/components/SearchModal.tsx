@@ -1,326 +1,256 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { modShortcut } from "../lib/platform";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  X,
-  MessageCircle,
-  CornerDownLeft,
-  SquarePen,
-  Settings,
+  AudioLines,
   BarChart3,
-  Plug,
+  BookOpen,
+  Bot,
+  Brain,
+  ChartLine,
+  Clock,
+  CornerDownLeft,
+  Cpu,
   CreditCard,
   FolderOpen,
-  Brain,
-  Command,
-  BookOpen,
+  House,
+  Inbox,
+  Keyboard,
+  LifeBuoy,
+  MessageSquare,
+  NotebookPen,
+  Plug,
+  Search,
+  Settings,
+  SquarePen,
+  X,
 } from "lucide-react";
-import { useApp, bucketFor, type ChatBucket } from "../lib/store";
+import { api, IS_WEB, type ApiChatSummary } from "../lib/api";
 import { cn } from "../lib/cn";
+import { modShortcut } from "../lib/platform";
+import { bucketFor, useApp } from "../lib/store";
+import { RowIconButton, useModalFocus } from "./page/Page";
+import { useFinanceShown } from "./Sidebar";
 
-// ---- Built-in action commands ----
-interface ActionCmd {
+interface Place {
   id: string;
   label: string;
-  hint?: string;
-  icon: React.ReactNode;
-  run: () => void;
-  keywords: string;
+  /** Other words people type for it. */
+  words: string;
+  icon: ReactNode;
+  shortcut?: string;
+  go: () => void;
 }
 
-// ---- Result union ----
-type Result =
-  | { kind: "action"; action: ActionCmd }
-  | { kind: "chat"; id: string; title: string; preview?: string; updatedAt: number };
+type Result = { id: string; section: "Chats" | "Go to"; place?: Place; chat?: ApiChatSummary; line?: string };
 
-function highlight(text: string, q: string): React.ReactNode {
-  if (!q) return text;
-  const idx = text.toLowerCase().indexOf(q.toLowerCase());
-  if (idx === -1) return text;
-  return (
-    <>
-      {text.slice(0, idx)}
-      <mark className="bg-accent/20 text-accent rounded-[2px] px-0">{text.slice(idx, idx + q.length)}</mark>
-      {text.slice(idx + q.length)}
-    </>
-  );
+/** The places in the app, named as in the sidebar and in Settings. */
+function usePlaces(): Place[] {
+  const { openLanding, setView, openSettings } = useApp.getState();
+  const finance = useFinanceShown();
+  return useMemo(() => {
+    const newChat: Place = { id: "new", label: "New chat", words: "start fresh", icon: <SquarePen />, shortcut: modShortcut("N"), go: () => openLanding() };
+    const settings: Place = { id: "settings", label: "Settings", words: "preferences options", icon: <Settings />, shortcut: modShortcut(","), go: () => openSettings("general") };
+    if (IS_WEB) return [newChat, settings];
+    return [
+      newChat,
+      { id: "home", label: "Home", words: "today calendar week", icon: <House />, go: () => setView("today") },
+      { id: "inbox", label: "Inbox", words: "results approve", icon: <Inbox />, go: () => setView("inbox") },
+      { id: "notes", label: "Notes", words: "write", icon: <NotebookPen />, go: () => setView("notes") },
+      { id: "meetings", label: "Meetings", words: "record transcript call", icon: <AudioLines />, go: () => setView("meetings") },
+      { id: "scheduled", label: "Scheduled", words: "tasks jobs automation repeat", icon: <Clock />, go: () => setView("scheduled") },
+      { id: "crew", label: "Crew", words: "members helpers group", icon: <Bot />, go: () => setView("crew") },
+      ...(finance ? [{ id: "finance", label: "Finance", words: "money stocks portfolio", icon: <ChartLine />, go: () => setView("finance") }] : []),
+      { id: "projects", label: "Projects", words: "folders files", icon: <FolderOpen />, go: () => setView("projects") },
+      settings,
+      { id: "models", label: "Models", words: "ai provider api keys", icon: <Cpu />, go: () => openSettings("models") },
+      { id: "memory", label: "Memory", words: "remember forget memories", icon: <Brain />, go: () => openSettings("memory") },
+      { id: "apps", label: "Connected apps", words: "connectors integrations gmail calendar slack", icon: <Plug />, go: () => openSettings("connectors") },
+      { id: "skills", label: "Skills", words: "teach store", icon: <BookOpen />, go: () => openSettings("skills") },
+      { id: "usage", label: "Usage & plan", words: "limit cost spending", icon: <BarChart3 />, go: () => openSettings("usage") },
+      { id: "plan", label: "Upgrade plan", words: "pro max pay billing price", icon: <CreditCard />, go: () => setView("plan") },
+      { id: "shortcuts", label: "Keyboard shortcuts", words: "keys", icon: <Keyboard />, go: () => openSettings("shortcuts") },
+      { id: "help", label: "Help & about", words: "report problem guides version update support", icon: <LifeBuoy />, go: () => openSettings("help") },
+    ];
+  }, [openLanding, setView, openSettings, finance]);
 }
 
-const bucketLabel = (ts: number): string => {
-  const b: ChatBucket = bucketFor(ts);
-  if (b === "Today") return "Today";
-  if (b === "This week") return "This week";
-  return "Earlier";
-};
+const wordsOf = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
 
+/** A piece of a message without its bold, code, table and heading marks. */
+const plain = (text: string) => text.replace(/\*\*|`+|\||-{3,}|#+(?=\s)/g, " ").replace(/\s+/g, " ").trim();
+
+/** `text` from just before the first match, so a match late in a message is in sight. */
+function around(text: string, words: string[]) {
+  const lower = text.toLowerCase();
+  const at = Math.min(...words.map((w) => lower.indexOf(w)).filter((i) => i >= 0));
+  if (!(at > 40 && at < Infinity)) return text;
+  const from = text.indexOf(" ", at - 30);
+  return `…${text.slice(from >= 0 && from < at ? from + 1 : at)}`;
+}
+
+function Marked({ text, words }: { text: string; words: string[] }) {
+  if (words.length === 0) return <>{text}</>;
+  const any = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  return <>{text.split(any).map((part, i) => (i % 2 ? <mark key={i} className="rounded-[2px] bg-accent/25 text-ink">{part}</mark> : part))}</>;
+}
+
+/** Quick search (Ctrl/Cmd+K): your chats by name or by what was said in them, and every place in the app. */
 export function SearchModal() {
   const open = useApp((s) => s.searchOpen);
-  const setOpen = useApp((s) => s.setSearchOpen);
+  return open ? <SearchWindow /> : null;
+}
+
+function SearchWindow() {
+  const close = () => useApp.getState().setSearchOpen(false);
   const summaries = useApp((s) => s.chatSummaries);
-  const openChat = useApp((s) => s.openChat);
-  const openLanding = useApp((s) => s.openLanding);
-  const setView = useApp((s) => s.setView);
-  const openSettings = useApp((s) => s.openSettings);
-
+  const current = useApp((s) => (s.view === "chat" ? s.activeChatId : null));
+  const places = usePlaces();
+  const focus = useModalFocus();
   const [query, setQuery] = useState("");
-  const [activeIdx, setActiveIdx] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState(0);
+  const [said, setSaid] = useState<{ q: string; hits: { id: string; excerpt: string }[] }>({ q: "", hits: [] });
+  const q = query.trim();
+  const words = useMemo(() => wordsOf(q), [q]);
 
-  // Build the actions list (recreated per render so closures are fresh)
-  const actions: ActionCmd[] = useMemo(() => [
-    {
-      id: "new-chat",
-      label: "New Chat",
-      hint: modShortcut("N"),
-      icon: <SquarePen className="h-4 w-4" />,
-      run: () => { openLanding(); setOpen(false); },
-      keywords: "new chat start fresh",
-    },
-    {
-      id: "settings-general",
-      label: "Open Settings",
-      hint: modShortcut(","),
-      icon: <Settings className="h-4 w-4" />,
-      run: () => { openSettings("general"); setOpen(false); },
-      keywords: "settings preferences config",
-    },
-    {
-      id: "settings-models",
-      label: "Manage Models & API Keys",
-      icon: <Brain className="h-4 w-4" />,
-      run: () => { openSettings("models"); setOpen(false); },
-      keywords: "models api keys provider anthropic openai",
-    },
-    {
-      id: "settings-memory",
-      label: "See what zWork remembers",
-      icon: <Brain className="h-4 w-4" />,
-      run: () => { openSettings("memory"); setOpen(false); },
-      keywords: "memory memories remember forget personalization",
-    },
-    {
-      id: "view-analytics",
-      label: "View usage",
-      icon: <BarChart3 className="h-4 w-4" />,
-      run: () => { setView("analytics"); setOpen(false); },
-      keywords: "analytics usage stats",
-    },
-    {
-      id: "view-connectors",
-      label: "Connectors & Integrations",
-      icon: <Plug className="h-4 w-4" />,
-      run: () => { setView("connectors"); setOpen(false); },
-      keywords: "connectors integrations mcp composio",
-    },
-    {
-      id: "view-skills",
-      label: "Skills",
-      icon: <BookOpen className="h-4 w-4" />,
-      run: () => { setView("skills"); setOpen(false); },
-      keywords: "skills store add teach skills.sh",
-    },
-    {
-      id: "view-plan",
-      label: "Upgrade Plan",
-      icon: <CreditCard className="h-4 w-4" />,
-      run: () => { setView("plan"); setOpen(false); },
-      keywords: "plan upgrade billing",
-    },
-    {
-      id: "view-projects",
-      label: "Projects",
-      icon: <FolderOpen className="h-4 w-4" />,
-      run: () => { setView("projects"); setOpen(false); },
-      keywords: "projects folders",
-    },
-  ], [openLanding, openSettings, setOpen, setView]);
-
-  const results: Result[] = useMemo(() => {
-    const q = query.trim().toLowerCase();
-
-    const matchedActions: Result[] = actions
-      .filter((a) => !q || a.label.toLowerCase().includes(q) || a.keywords.includes(q))
-      .map((a) => ({ kind: "action" as const, action: a }));
-
-    const matchedChats: Result[] = (q
-      ? summaries.filter((c) => {
-          const title = c.title.toLowerCase();
-          const preview = (c.preview ?? "").toLowerCase();
-          return title.includes(q) || preview.includes(q);
-        })
-      : summaries
-    )
-      .slice(0, 60)
-      .map((c) => ({ kind: "chat" as const, id: c.id, title: c.title, preview: c.preview, updatedAt: c.updated_at }));
-
-    // When there's a query, interleave actions first; when empty, show actions then chats.
-    return [...matchedActions, ...matchedChats];
-  }, [summaries, query, actions]);
-
-  // Reset on open
+  // Names and last messages are matched at once; what was said earlier comes from the files.
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 10);
-    }
-  }, [open]);
+    if (IS_WEB || q.length < 2) return;
+    let stale = false;
+    const t = setTimeout(() => {
+      api.searchChats(q).then((hits) => !stale && setSaid({ q, hits }), () => {});
+    }, 150);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [q]);
 
-  // Clamp active index
+  const results = useMemo(() => {
+    const has = (text: string) => words.every((w) => text.toLowerCase().includes(w));
+    const chat = (c: ApiChatSummary, line = c.last_preview || c.preview || ""): Result => ({ id: `chat-${c.id}`, section: "Chats", chat: c, line });
+    const go = (p: Place): Result => ({ id: `go-${p.id}`, section: "Go to", place: p });
+    if (words.length === 0) return [...summaries.filter((c) => c.id !== current).slice(0, 6).map((c) => chat(c)), ...places.map(go)];
+
+    const byName = summaries.filter((c) => has(c.title));
+    const byLast = summaries.filter((c) => !byName.includes(c) && has(`${c.title} ${c.last_preview ?? ""} ${c.preview ?? ""}`));
+    const listed = new Set([...byName, ...byLast].map((c) => c.id));
+    const byId = new Map(summaries.map((c) => [c.id, c]));
+    const bySaid = (said.q === q ? said.hits : []).flatMap((h) => {
+      const c = byId.get(h.id);
+      return c && !listed.has(h.id) ? [chat(c, h.excerpt)] : [];
+    });
+    const chats = [...[...byName, ...byLast].map((c) => chat(c)), ...bySaid].slice(0, 40);
+    const there = places.filter((p) => has(`${p.label} ${p.words}`)).map(go);
+    // "not" means Notes before a chat about notaries; other words are looked up in chats first.
+    const named = there.some((r) => r.place!.label.toLowerCase().startsWith(words[0]));
+    return named ? [...there, ...chats] : [...chats, ...there];
+  }, [words, q, summaries, current, places, said]);
+
+  const active = Math.min(at, results.length - 1);
   useEffect(() => {
-    if (activeIdx >= results.length) setActiveIdx(Math.max(0, results.length - 1));
-  }, [results.length, activeIdx]);
+    document.getElementById(`search-${results[active]?.id}`)?.scrollIntoView({ block: "nearest" });
+  }, [active, results]);
 
-  // Scroll active item into view
-  useEffect(() => {
-    const el = listRef.current?.children[activeIdx] as HTMLElement | undefined;
-    el?.scrollIntoView({ block: "nearest" });
-  }, [activeIdx]);
-
-  if (!open) return null;
-
-  const selectAt = (idx: number) => {
-    const r = results[idx];
+  const pick = (r: Result | undefined) => {
     if (!r) return;
-    if (r.kind === "action") {
-      r.action.run();
-    } else {
-      void openChat(r.id);
-      setOpen(false);
-    }
+    close();
+    if (r.place) r.place.go();
+    else void useApp.getState().openChat(r.chat!.id);
   };
 
-  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Escape") { e.preventDefault(); setOpen(false); return; }
-    if (e.key === "ArrowDown") { e.preventDefault(); setActiveIdx((i) => Math.min(i + 1, results.length - 1)); return; }
-    if (e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => Math.max(i - 1, 0)); return; }
-    if (e.key === "Enter") { e.preventDefault(); selectAt(activeIdx); }
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") close();
+    else if (e.key === "ArrowDown") setAt(Math.min(active + 1, results.length - 1));
+    else if (e.key === "ArrowUp") setAt(Math.max(active - 1, 0));
+    // Enter that ends a word being composed (Japanese, Chinese) isn't a choice.
+    else if (e.key === "Enter" && !e.nativeEvent.isComposing) pick(results[active]);
+    else return;
+    e.preventDefault();
   };
 
-  // Separate actions from chats for section headers
-  const firstChatIdx = results.findIndex((r) => r.kind === "chat");
-
+  const sections = [...new Set(results.map((r) => r.section))];
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 backdrop-blur-sm px-4 pt-[8vh] animate-fade-in"
-      onClick={() => setOpen(false)}
+      onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
       <div
-        className="w-full max-w-[640px] overflow-hidden rounded-2xl border border-line bg-paper-raised shadow-pop"
-        onClick={(e) => e.stopPropagation()}
+        {...focus}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search"
+        className="flex max-h-[76vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-line bg-paper-raised shadow-pop outline-none"
       >
-        {/* Search input */}
-        <div className="flex items-center gap-3 border-b border-line px-4 py-3.5">
-          <Command className="h-4.5 w-4.5 text-ink-faint shrink-0" />
+        <div className="flex items-center gap-3 border-b border-line px-4 py-3">
+          <Search aria-hidden className="h-4 w-4 shrink-0 text-ink-muted" />
           <input
-            ref={inputRef}
+            autoFocus
+            role="combobox"
+            aria-label="Search"
+            aria-expanded
+            aria-controls="search-results"
+            aria-activedescendant={results[active] ? `search-${results[active].id}` : undefined}
             value={query}
-            onChange={(e) => { setQuery(e.target.value); setActiveIdx(0); }}
-            onKeyDown={onKey}
-            placeholder="Search chats or run a command…"
-            className="flex-1 bg-transparent text-[15px] text-ink placeholder:text-ink-faint focus:outline-none"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setAt(0);
+            }}
+            onKeyDown={onKeyDown}
+            placeholder={IS_WEB ? "Search your chats" : "Search your chats, or go to a page"}
+            className="h-7 min-w-0 flex-1 bg-transparent text-[15px] text-ink placeholder:text-ink-muted focus:outline-none"
           />
-          {query && (
-            <button
-              type="button"
-              onClick={() => { setQuery(""); setActiveIdx(0); inputRef.current?.focus(); }}
-              className="press rounded-md p-0.5 text-ink-faint hover:text-ink"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <kbd className="hidden rounded-md border border-line bg-paper px-1.5 py-0.5 text-[10.5px] text-ink-faint sm:block">
-            ESC
-          </kbd>
+          <RowIconButton label="Close" onClick={close} className="-mr-1.5 shrink-0">
+            <X />
+          </RowIconButton>
         </div>
 
-        {/* Results list */}
-        <div ref={listRef} className="max-h-[58vh] overflow-y-auto py-1.5">
+        <div id="search-results" role="listbox" aria-label="Results" className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {results.length === 0 && (
-            <div className="px-6 py-10 text-center text-[13px] text-ink-faint">
-              No results for "{query}"
-            </div>
+            <p className="px-4 py-10 text-center text-[13px] text-ink-muted">
+              Nothing found for <span className="break-words text-ink">{q}</span>
+            </p>
           )}
-
-          {results.map((r, i) => {
-            const active = i === activeIdx;
-            const isFirstChat = r.kind === "chat" && i === firstChatIdx;
-            const isFirstAction = r.kind === "action" && i === 0;
-
-            return (
-              <div key={r.kind === "action" ? r.action.id : r.id}>
-                {/* Section header */}
-                {isFirstAction && (
-                  <p className="px-4 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-widest text-ink-faint">
-                    Actions
-                  </p>
-                )}
-                {isFirstChat && (
-                  <p className={cn("px-4 pb-1 text-[10.5px] font-semibold uppercase tracking-widest text-ink-faint", firstChatIdx > 0 && "pt-3 border-t border-line mt-1.5")}>
-                    Recent Chats
-                  </p>
-                )}
-
-                <button
-                  type="button"
-                  onMouseEnter={() => setActiveIdx(i)}
-                  onClick={() => selectAt(i)}
-                  className={cn(
-                    "press flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors",
-                    active ? "bg-accent/8 text-ink" : "text-ink hover:bg-state-hover",
-                  )}
-                >
-                  <span className={cn("shrink-0", active ? "text-accent" : "text-ink-muted")}>
-                    {r.kind === "action" ? r.action.icon : <MessageCircle className="h-4 w-4" />}
-                  </span>
-                  <span className="flex-1 min-w-0">
-                    {r.kind === "action" ? (
-                      <span className="block truncate text-[13.5px]">{r.action.label}</span>
-                    ) : (
-                      <>
-                        <span className="block truncate text-[13.5px]">
-                          {highlight(r.title || "Untitled conversation", query)}
-                        </span>
-                        {r.preview && (
-                          <span className="block truncate text-[11.5px] text-ink-faint">
-                            {highlight(r.preview, query)}
-                          </span>
-                        )}
-                      </>
+          {sections.map((section) => (
+            <div key={section} role="group" aria-label={section}>
+              <p aria-hidden className="px-2.5 pb-1 pt-2.5 text-[11.5px] font-medium text-ink-muted">
+                {section === "Chats" && words.length === 0 ? "Recent chats" : section}
+              </p>
+              {results.map((r, i) => {
+                if (r.section !== section) return null;
+                // Muted text is too pale on the highlight.
+                const quiet = i === active ? "text-ink" : "text-ink-muted";
+                return (
+                  <div
+                    key={r.id}
+                    id={`search-${r.id}`}
+                    role="option"
+                    aria-selected={i === active}
+                    // Move, not enter: the list scrolling under a still pointer isn't a choice.
+                    onMouseMove={() => i !== active && setAt(i)}
+                    onClick={() => pick(r)}
+                    className={cn(
+                      "flex min-h-9 cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-1.5 text-[13.5px] text-ink [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-ink-muted",
+                      i === active && "bg-state-hover",
                     )}
-                  </span>
-                  {r.kind === "action" && r.action.hint && (
-                    <kbd className="shrink-0 rounded border border-line bg-paper px-1.5 py-0.5 text-[10px] text-ink-faint">
-                      {r.action.hint}
-                    </kbd>
-                  )}
-                  {r.kind === "chat" && (
-                    <span className="shrink-0 text-[11.5px] text-ink-faint">
-                      {bucketLabel(r.updatedAt)}
+                  >
+                    {r.place ? r.place.icon : <MessageSquare />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">
+                        <Marked text={r.place ? r.place.label : r.chat!.title || "Untitled chat"} words={words} />
+                      </span>
+                      {r.line && (
+                        <span className={cn("block truncate text-[11.5px]", quiet)}>
+                          <Marked text={around(plain(r.line), words)} words={words} />
+                        </span>
+                      )}
                     </span>
-                  )}
-                  {active && <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-ink-muted" />}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Footer hint */}
-        <div className="flex items-center gap-3 border-t border-line px-4 py-2">
-          <span className="text-[11px] text-ink-faint">
-            <kbd className="rounded border border-line bg-paper px-1 py-0.5 text-[10px]">↑↓</kbd>{" "}
-            navigate
-          </span>
-          <span className="text-[11px] text-ink-faint">
-            <kbd className="rounded border border-line bg-paper px-1 py-0.5 text-[10px]">↵</kbd>{" "}
-            select
-          </span>
-          <div className="flex-1" />
-          <span className="text-[11px] text-ink-faint">
-            <kbd className="rounded border border-line bg-paper px-1 py-0.5 text-[10px]">{modShortcut("K")}</kbd>{" "}
-            to open
-          </span>
+                    {r.place?.shortcut && <span className={cn("shrink-0 font-mono text-[11px]", quiet)}>{r.place.shortcut}</span>}
+                    {r.chat && <span className={cn("shrink-0 text-[11.5px]", quiet)}>{bucketFor(r.chat.updated_at)}</span>}
+                    {i === active && <CornerDownLeft aria-hidden />}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -385,7 +385,7 @@ function inertProps(on: boolean): Record<string, string> {
 
 // ---- Home pane ----
 
-function useFinanceShown() {
+export function useFinanceShown() {
   const pref = useApp((s) => s.showFinance);
   const view = useApp((s) => s.view);
   const hasFinanceChats = useApp((s) => s.chatSummaries.some((c) => c.crew_id === "finance"));
@@ -422,6 +422,7 @@ function HomePane() {
   const openProject = useApp((s) => s.openProject);
   const setNewProjectOpen = useApp((s) => s.setNewProjectOpen);
   const inboxUnread = useApp((s) => s.inboxUnreadCount);
+  const chatsLoaded = useApp((s) => s.chatsLoaded);
   const showFinance = useFinanceShown();
   const projects = useProjectsByRecent();
 
@@ -567,7 +568,7 @@ function HomePane() {
               </div>
             );
           })}
-          {summaries.length === 0 && (
+          {chatsLoaded && summaries.length === 0 && (
             <div className="mt-6 px-2 text-[12px] text-ink-faint">
               No chats yet. Press{" "}
               <kbd className="rounded border border-line bg-paper-raised px-1 py-[1px] font-mono text-[10.5px] text-ink-muted">

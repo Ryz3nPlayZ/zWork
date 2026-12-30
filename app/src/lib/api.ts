@@ -1053,6 +1053,12 @@ export const api = {
     if (!r.ok) throw new Error("Couldn't delete it. Try again.");
   },
 
+  /** The chats in which every word was said, best first, with a piece of the message around it. */
+  searchChats: async (q: string): Promise<{ id: string; excerpt: string }[]> => {
+    const r = await localFetch(`/api/chats/search?q=${encodeURIComponent(q)}`);
+    return r.ok ? (await r.json()).chats ?? [] : [];
+  },
+
   /** Sends the person's words and the app's error logs (keys and chat text
    *  removed) to the zWork team. Resolves to the report's code. */
   reportProblem: async (note: string) => {

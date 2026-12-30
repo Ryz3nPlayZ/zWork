@@ -236,6 +236,7 @@ async fn run() {
         .route("/api/settings", get(server::get_settings).put(server::put_settings))
         .route("/api/lessons", get(server::lessons_status).delete(server::lessons_clear))
         .route("/api/chats", get(server::list_chats).post(server::create_chat))
+        .route("/api/chats/search", get(server::search_chats))
         .route(
             "/api/chats/:chat_id",
             get(server::get_chat)

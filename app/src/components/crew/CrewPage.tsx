@@ -54,7 +54,7 @@ export function CrewPage() {
     <section aria-label="Ready-made members">
       <SectionHeading
         title={crew.length === 0 ? "Start with a ready-made member" : "Ready-made members"}
-        description="Each one comes with a job already written. Change anything before you add them."
+        description="Each one has its job already written, and you can change it."
         className={crew.length === 0 ? "mt-6" : undefined}
       />
       <CardGrid>

@@ -688,7 +688,7 @@ export function Field({
  * field inside already took it with autoFocus), Tab and Shift+Tab cycle
  * inside it, and when it closes focus goes back to what opened it.
  */
-function useModalFocus() {
+export function useModalFocus() {
   const ref = useRef<HTMLDivElement>(null);
   // Read during the first render: by the time effects run, autoFocus inside has moved focus.
   const [opener] = useState(() => document.activeElement);

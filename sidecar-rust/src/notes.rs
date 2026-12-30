@@ -61,15 +61,26 @@ pub struct NoteSummary {
     pub meeting: Option<MeetingRef>,
 }
 
+/// A line of a note as it reads in a list: without formatting marks. Empty for headings
+/// and for the date line of meeting notes, which the list already shows.
+fn plain(line: &str) -> String {
+    let line = line.trim();
+    if line.starts_with('#') || line.starts_with("**Date:**") {
+        return String::new();
+    }
+    let line = ["- [ ] ", "- [x] ", "- ", "* ", "> "].iter().find_map(|m| line.strip_prefix(m)).unwrap_or(line);
+    line.replace("**", "").replace('`', "")
+}
+
 impl Note {
     pub(crate) fn summary(&self) -> NoteSummary {
         let excerpt: String = self
             .body
             .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(plain)
+            .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
-            .join(" ")
+            .join(" · ")
             .chars()
             .take(160)
             .collect();
@@ -458,6 +469,12 @@ pub async fn delete_handler(Path(id): Path<String>) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_shows_words_not_formatting_marks() {
+        let n = Note { body: "**Date:** Wednesday · 30 min\n\n## Decisions\n- **Ana** owns `pricing`\n- [ ] Send it\n\n> 2 * 3 - 1".into(), id: "n".into(), title: "Call".into(), created_at: 0, updated_at: 0, meeting: None, tags: vec![] };
+        assert_eq!(n.summary().excerpt, "Ana owns pricing · Send it · 2 * 3 - 1");
+    }
 
     #[test]
     fn notes_round_trip_search_and_meetings() {
