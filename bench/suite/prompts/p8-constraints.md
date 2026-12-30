@@ -1,0 +1,1 @@
+Explain the difference between threads, async/await, and multiprocessing to a smart non-programmer who runs a restaurant. Hard constraints: exactly 3 paragraphs, zero bullet points, zero code blocks, under 180 words total.

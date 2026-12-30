@@ -1,0 +1,1 @@
+In a fresh folder `bench-hn`, write and run a script (no headless browser) that fetches the current top 10 Hacker News stories with their title, score, and comment count, and saves them to `hn.json`. Verify the output file has 10 valid non-empty entries with numeric scores and comment counts.
