@@ -158,3 +158,23 @@ test("Google start routes set the state cookie and only return to our origins", 
     }
   }
 });
+
+test("guessing passwords is stopped per visitor, never for our own API", async () => {
+  const email = newEmail();
+  await signUp(email, "right-password");
+  const guess = async (from?: string, path = "/api/auth/sign-in/email", body: unknown = { email, password: "wrong-password" }) => {
+    const headers = { "content-type": "application/json", origin: WEB, ...(from && { "x-forwarded-for": from }) };
+    return (await app.fetch(new Request(API + path, { method: "POST", headers, body: JSON.stringify(body) }))).status;
+  };
+  const times = async (n: number, ask: () => Promise<number>) => {
+    const answers: number[] = [];
+    for (let i = 0; i < n; i++) answers.push(await ask());
+    return answers;
+  };
+  expect(await times(5, () => guess("203.0.113.7"))).toEqual([401, 401, 401, 429, 429]);
+  expect(await guess("203.0.113.8")).toBe(401);
+  expect(await times(5, () => guess())).toEqual([401, 401, 401, 401, 401]);
+  // Ten colleagues behind one address, all pressing "Continue with Google".
+  const google = () => guess("203.0.113.9", "/api/auth/sign-in/social", { provider: "google", callbackURL: WEB });
+  expect(await times(10, google)).toEqual(Array(10).fill(200));
+}, 20_000);
