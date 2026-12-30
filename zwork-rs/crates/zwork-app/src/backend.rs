@@ -1,0 +1,503 @@
+//! Local backend (`rwork-backend`) supervisor.
+//!
+//! Replaces the Tauri shell's sidecar management: mints the per-run token,
+//! spawns the sidecar on 127.0.0.1:8787, pipes its output to `backend.log`,
+//! respawns with backoff after unexpected exits, and kills the process tree
+//! (including connector children) on shutdown.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, Mutex};
+
+pub const DEFAULT_PORT: u16 = 8787;
+pub const HOST: &str = "127.0.0.1";
+
+/// Backoff before respawning a backend that exited on its own.
+const RESPAWN_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+];
+/// A backend that ran at least this long resets the crash backoff.
+const RESPAWN_RESET_AFTER: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Healthy,
+    Down,
+    /// Connected but no reply in time: busy, don't kill.
+    Busy,
+}
+
+enum Cmd {
+    Restart,
+    Shutdown,
+}
+
+pub struct BackendPaths {
+    pub data_dir: PathBuf,
+    pub home_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub log_file: PathBuf,
+}
+
+impl BackendPaths {
+    pub fn resolve() -> Self {
+        let data_dir = if let Ok(v) = std::env::var("ZWORK_APP_HOME") {
+            PathBuf::from(v)
+        } else {
+            dirs::data_local_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("zWork")
+        };
+        let home_dir = if let Ok(v) = std::env::var("ZWORK_HOME") {
+            PathBuf::from(v)
+        } else {
+            data_dir.join("state")
+        };
+        let workspace = home_dir.join("workspace");
+        std::fs::create_dir_all(&workspace).ok();
+        let log_file = data_dir.join("backend.log");
+        BackendPaths { data_dir, home_dir, workspace, log_file }
+    }
+}
+
+struct Inner {
+    token: String,
+    paths: BackendPaths,
+    port: u16,
+    quitting: AtomicBool,
+    pid: AtomicU32,
+    crashed: AtomicBool,
+    cmd_tx: Mutex<Option<mpsc::UnboundedSender<Cmd>>>,
+}
+
+#[derive(Clone)]
+pub struct Backend {
+    inner: Arc<Inner>,
+}
+
+impl Backend {
+    /// Creates the manager and starts the supervisor loop on the current tokio runtime.
+    pub fn start() -> Self {
+        Self::start_on_port(DEFAULT_PORT)
+    }
+
+    pub fn start_on_port(port: u16) -> Self {
+        let paths = BackendPaths::resolve();
+        let token = std::env::var("ZWORK_SIDECAR_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string());
+        let inner = Arc::new(Inner {
+            token,
+            paths,
+            port,
+            quitting: AtomicBool::new(false),
+            pid: AtomicU32::new(0),
+            crashed: AtomicBool::new(false),
+            cmd_tx: Mutex::new(None),
+        });
+        let backend = Backend { inner };
+        let sup = backend.clone();
+        tokio::spawn(async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+            *sup.inner.cmd_tx.lock().await = Some(tx);
+            supervise(sup, rx).await;
+        });
+        backend
+    }
+
+    pub fn token(&self) -> &str {
+        &self.inner.token
+    }
+
+    pub fn port(&self) -> u16 {
+        self.inner.port
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://{}:{}", HOST, self.inner.port)
+    }
+
+    pub fn paths(&self) -> &BackendPaths {
+        &self.inner.paths
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        let pid = self.inner.pid.load(Ordering::Relaxed);
+        (pid != 0).then_some(pid)
+    }
+
+    pub fn crashed(&self) -> bool {
+        self.inner.crashed.load(Ordering::Relaxed)
+    }
+
+    pub async fn health(&self) -> Health {
+        probe_health(HOST, self.inner.port, &self.inner.token, Duration::from_secs(5)).await
+    }
+
+    pub async fn ensure(&self) {
+        if self.health().await == Health::Down {
+            self.restart().await;
+        }
+    }
+
+    /// Asks the supervisor to kill and respawn the backend.
+    pub async fn restart(&self) {
+        self.inner.crashed.store(false, Ordering::Relaxed);
+        if let Some(tx) = self.inner.cmd_tx.lock().await.as_ref() {
+            let _ = tx.send(Cmd::Restart);
+        }
+    }
+
+    /// Saves live replies, kills the backend tree and stops respawns.
+    pub async fn shutdown(&self) {
+        self.inner.quitting.store(true, Ordering::Relaxed);
+        save_live_replies(&self.base_url(), &self.inner.token).await;
+        if let Some(tx) = self.inner.cmd_tx.lock().await.as_ref() {
+            let _ = tx.send(Cmd::Shutdown);
+        }
+    }
+}
+
+async fn supervise(backend: Backend, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+    // A previous app instance may have left its sidecar running on our port
+    // (e.g. the app was force-closed). Kill only our own stale binaries.
+    kill_stale_on_port(backend.inner.port).await;
+    let mut quick_crashes: u32 = 0;
+    loop {
+        if backend.inner.quitting.load(Ordering::Relaxed) {
+            break;
+        }
+        let child = match spawn_child(&backend).await {
+            Ok(c) => c,
+            Err(e) => {
+                log_line(&backend, &format!("sidecar spawn failed: {e}"));
+                backend.inner.crashed.store(true, Ordering::Relaxed);
+                if !sleep_or_cmd(&mut rx, Duration::from_secs(2)).await {
+                    break;
+                }
+                continue;
+            }
+        };
+        let started = Instant::now();
+        backend.inner.pid.store(child.id().unwrap_or(0), Ordering::Relaxed);
+        backend.inner.crashed.store(false, Ordering::Relaxed);
+        let mut child = child;
+
+        enum Exit {
+            Exited(std::io::Result<std::process::ExitStatus>),
+            Cmd(Cmd),
+        }
+        let exit = tokio::select! {
+            status = child.wait() => Exit::Exited(status),
+            cmd = rx.recv() => match cmd {
+                Some(c) => Exit::Cmd(c),
+                None => Exit::Cmd(Cmd::Shutdown),
+            },
+        };
+        backend.inner.pid.store(0, Ordering::Relaxed);
+
+        match exit {
+            Exit::Cmd(Cmd::Shutdown) => {
+                save_live_replies(&backend.base_url(), &backend.token()).await;
+                kill_tree(&mut child).await;
+                let _ = backend.inner.quitting.swap(true, Ordering::Relaxed);
+                break;
+            }
+            Exit::Cmd(Cmd::Restart) => {
+                kill_tree(&mut child).await;
+                log_line(&backend, "backend restart requested");
+                quick_crashes = 0;
+                // Let the port clear before the next spawn.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                continue;
+            }
+            Exit::Exited(status) => {
+                let lived = started.elapsed();
+                log_line(&backend, &format!("backend exited: {status:?} after {lived:?}"));
+                if backend.inner.quitting.load(Ordering::Relaxed) {
+                    break;
+                }
+                backend.inner.crashed.store(true, Ordering::Relaxed);
+                if lived >= RESPAWN_RESET_AFTER {
+                    quick_crashes = 0;
+                }
+                let delay = match RESPAWN_DELAYS.get(quick_crashes as usize) {
+                    Some(d) => *d,
+                    None => {
+                        log_line(&backend, "backend crash loop: staying down until restart");
+                        // Wait for an explicit restart/shutdown command.
+                        match rx.recv().await {
+                            Some(Cmd::Restart) => {
+                                quick_crashes = 0;
+                                backend.inner.crashed.store(false, Ordering::Relaxed);
+                                continue;
+                            }
+                            _ => break,
+                        }
+                    }
+                };
+                quick_crashes += 1;
+                log_line(&backend, &format!("respawn in {delay:?}"));
+                if !sleep_or_cmd(&mut rx, delay).await {
+                    break;
+                }
+            }
+        }
+    }
+    backend.inner.pid.store(0, Ordering::Relaxed);
+}
+
+/// Kills a leftover `rwork-backend` / `zwork-backend` still listening on our
+/// port (never an unrelated process). Mirrors the Tauri host's stale-port cleanup.
+async fn kill_stale_on_port(port: u16) {
+    #[cfg(windows)]
+    {
+        let out = Command::new("netstat")
+            .args(["-ano", "-p", "tcp"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .await;
+        let Ok(out) = out else { return };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let suffix = format!(":{port}");
+        for line in text.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 5
+                && cols[0].eq_ignore_ascii_case("TCP")
+                && cols[1].ends_with(&suffix)
+                && cols[3].eq_ignore_ascii_case("LISTENING")
+            {
+                let pid = cols[4];
+                if pid.parse::<u32>().is_err() {
+                    continue;
+                }
+                let tl = Command::new("tasklist")
+                    .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+                    .creation_flags(0x0800_0000)
+                    .output()
+                    .await;
+                let name = tl.map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
+                if name.contains("rwork-backend") || name.contains("zwork-backend") {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", pid])
+                        .creation_flags(0x0800_0000)
+                        .status()
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+    }
+}
+
+/// Sleeps for `delay`, returning false if shutdown was requested meanwhile.
+async fn sleep_or_cmd(rx: &mut mpsc::UnboundedReceiver<Cmd>, delay: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + delay;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return true,
+            cmd = rx.recv() => match cmd {
+                Some(Cmd::Shutdown) | None => return false,
+                Some(Cmd::Restart) => return true,
+            }
+        }
+    }
+}
+
+/// Finds the `rwork-backend` executable.
+pub fn resolve_backend_bin() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("ZWORK_BACKEND_BIN") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let exe_name = if cfg!(windows) { "rwork-backend.exe" } else { "rwork-backend" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(exe_name));
+            candidates.push(dir.join("zwork-backend.exe"));
+            candidates.push(dir.join("zwork-backend"));
+            // Running from `target/debug` or `target/release` in the workspace.
+            candidates.push(dir.join("rwork-backend.exe"));
+        }
+    }
+    // Dev fallback: the workspace target dir shared by both crates.
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for profile in ["debug", "release"] {
+        candidates.push(manifest.join("../../.cargo-target").join(profile).join(exe_name));
+        candidates.push(manifest.join("../../target").join(profile).join(exe_name));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+async fn spawn_child(backend: &Backend) -> Result<Child, String> {
+    let bin = resolve_backend_bin().ok_or_else(|| {
+        "rwork-backend binary not found. Build it with `cargo build -p rwork-backend` or set ZWORK_BACKEND_BIN."
+            .to_string()
+    })?;
+    let paths = &backend.inner.paths;
+    std::fs::create_dir_all(&paths.workspace).map_err(|e| e.to_string())?;
+    log_line(backend, &format!("spawning {} on port {}", bin.display(), backend.inner.port));
+
+    let mut cmd = Command::new(&bin);
+    cmd.current_dir(&paths.workspace)
+        .env("ZWORK_HOME", &paths.home_dir)
+        .env("ZWORK_HOST", HOST)
+        .env("ZWORK_PORT", backend.inner.port.to_string())
+        .env("ZWORK_SIDECAR_TOKEN", &backend.inner.token)
+        .env("PYTHONUNBUFFERED", "1")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(false);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: don't flash a console window for the backend.
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+    if let Some(stdout) = child.stdout.take() {
+        pipe_log(stdout, paths.log_file.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        pipe_log(stderr, paths.log_file.clone());
+    }
+    Ok(child)
+}
+
+fn pipe_log<R>(reader: R, log_file: PathBuf)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(mut f) = tokio::fs::OpenOptions::new().create(true).append(true).open(&log_file).await {
+                let _ = f.write_all(line.as_bytes()).await;
+                let _ = f.write_all(b"\n").await;
+            }
+        }
+    });
+}
+
+pub fn log_line(backend: &Backend, msg: &str) {
+    append_log(&backend.inner.paths.log_file, msg);
+}
+
+pub fn append_log(log_file: &Path, msg: &str) {
+    if let Some(dir) = log_file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_file) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{}] {}", timestamp(), msg);
+    }
+}
+
+fn timestamp() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+async fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let out = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status()
+            .await;
+        if let Err(e) = out {
+            log_line_simple(&format!("taskkill failed for pid {pid}: {e}"));
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+fn log_line_simple(msg: &str) {
+    // Best-effort fallback when no Backend handle is around.
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("zwork-app.log")).and_then(|mut f| {
+        use std::io::Write;
+        writeln!(f, "[{}] {}", timestamp(), msg)
+    });
+}
+
+/// Mirrors the Tauri host's raw TCP health probe so we never allocate a full
+/// HTTP client for a liveness check.
+pub async fn probe_health(host: &str, port: u16, token: &str, timeout: Duration) -> Health {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let connect = tokio::time::timeout(
+        timeout,
+        tokio::net::TcpStream::connect((host, port)),
+    )
+    .await;
+    let mut stream = match connect {
+        Ok(Ok(s)) => s,
+        _ => return Health::Down,
+    };
+    let req = format!(
+        "GET /api/health HTTP/1.0\r\nHost: {host}\r\nx-zwork-token: {token}\r\n\r\n"
+    );
+    if let Err(e) = stream.write_all(req.as_bytes()).await {
+        return if e.kind() == std::io::ErrorKind::TimedOut { Health::Busy } else { Health::Down };
+    }
+    let mut buf = [0u8; 256];
+    match tokio::time::timeout(timeout, stream.read(&mut buf)).await {
+        Ok(Ok(n)) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            if head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200") {
+                Health::Healthy
+            } else {
+                Health::Down
+            }
+        }
+        Ok(Ok(_)) => Health::Down,
+        Ok(Err(_)) => Health::Down,
+        Err(_) => Health::Busy,
+    }
+}
+
+/// Asks the backend to persist in-flight live replies before shutdown.
+pub async fn save_live_replies(base_url: &str, token: &str) {
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(2)).build() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let _ = client
+        .post(format!("{base_url}/api/live-replies/save"))
+        .header("x-zwork-token", token)
+        .send()
+        .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn respawn_backoff_wraps_reasonable_values() {
+        assert_eq!(RESPAWN_DELAYS.len(), 3);
+        assert!(RESPAWN_RESET_AFTER > RESPAWN_DELAYS[2]);
+    }
+}

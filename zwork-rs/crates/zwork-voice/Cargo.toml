@@ -1,0 +1,7 @@
+[package]
+name = "zwork-voice"
+version.workspace = true
+edition.workspace = true
+description = "Procedural voice-aura shader for the zWork composer"
+
+[dependencies]

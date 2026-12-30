@@ -1,0 +1,100 @@
+//! Parchment design tokens from `app/src/index.css` (light + dark).
+
+use gpui_kit::{rgb, Rgba};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub paper: Rgba,
+    pub paper_soft: Rgba,
+    pub paper_raised: Rgba,
+    pub paper_sunken: Rgba,
+    pub paper_sidebar: Rgba,
+    pub ink: Rgba,
+    pub ink_soft: Rgba,
+    pub ink_muted: Rgba,
+    pub ink_faint: Rgba,
+    pub line: Rgba,
+    pub line_soft: Rgba,
+    pub line_strong: Rgba,
+    pub accent: Rgba,
+    pub success: Rgba,
+    pub warning: Rgba,
+    pub error: Rgba,
+    pub info: Rgba,
+    pub overlay_hover: Rgba,
+    pub overlay_selected: Rgba,
+    pub overlay_hairline: Rgba,
+    pub shadow: Rgba,
+    pub chart_1: Rgba,
+    pub chart_2: Rgba,
+    pub chart_3: Rgba,
+    pub chart_4: Rgba,
+    pub chart_5: Rgba,
+    pub is_dark: bool,
+}
+
+impl Palette {
+    pub fn light() -> Self {
+        Palette {
+            paper: rgb(0xf2f0e8),
+            paper_soft: rgb(0xeeEce4),
+            paper_raised: rgb(0xeae8e0),
+            paper_sunken: rgb(0xf6f4ec),
+            paper_sidebar: rgb(0xecebe2),
+            ink: rgb(0x302e28),
+            ink_soft: rgb(0x504c44),
+            ink_muted: rgb(0x6a665d),
+            ink_faint: rgb(0x9b968a),
+            line: rgb(0xdad6ca),
+            line_soft: rgb(0xe4e0d4),
+            line_strong: rgb(0xc8c4b8),
+            accent: rgb(0x302e28),
+            success: rgb(0x10b981),
+            warning: rgb(0xf59e0b),
+            error: rgb(0xef4444),
+            info: rgb(0x3b82f6),
+            overlay_hover: gpui_kit::rgba(0x302e2810),
+            overlay_selected: gpui_kit::rgba(0x302e281a),
+            overlay_hairline: gpui_kit::rgba(0x302e281f),
+            shadow: gpui_kit::rgba(0x1e1c1814),
+            chart_1: rgb(0x3a6db0),
+            chart_2: rgb(0xc8602a),
+            chart_3: rgb(0x23977c),
+            chart_4: rgb(0xa87d0c),
+            chart_5: rgb(0x8a5cc0),
+            is_dark: false,
+        }
+    }
+
+    pub fn dark() -> Self {
+        Palette {
+            paper: rgb(0x161618),
+            paper_soft: rgb(0x1a1a1d),
+            paper_raised: rgb(0x1f1f22),
+            paper_sunken: rgb(0x121214),
+            paper_sidebar: rgb(0x141416),
+            ink: rgb(0xececea),
+            ink_soft: rgb(0xd5d5d3),
+            ink_muted: rgb(0xa0a09d),
+            ink_faint: rgb(0x6c6c6a),
+            line: rgb(0x2d2d31),
+            line_soft: rgb(0x28282c),
+            line_strong: rgb(0x3e3e42),
+            accent: rgb(0xececea),
+            success: rgb(0x34d399),
+            warning: rgb(0xfbbf24),
+            error: rgb(0xf87171),
+            info: rgb(0x60a5fa),
+            overlay_hover: gpui_kit::rgba(0xececea12),
+            overlay_selected: gpui_kit::rgba(0xececea1f),
+            overlay_hairline: gpui_kit::rgba(0xececea26),
+            shadow: gpui_kit::rgba(0x00000040),
+            chart_1: rgb(0x5b93dd),
+            chart_2: rgb(0xe0763c),
+            chart_3: rgb(0x2fb393),
+            chart_4: rgb(0xba8c2a),
+            chart_5: rgb(0xa885e0),
+            is_dark: true,
+        }
+    }
+}
