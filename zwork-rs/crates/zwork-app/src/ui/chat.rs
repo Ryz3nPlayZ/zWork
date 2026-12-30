@@ -3416,10 +3416,9 @@ impl Root {
         let steps = msg.tools.len();
         let has_thinking = !msg.thinking.trim().is_empty();
         let latest_tool_running = msg.tools.last().is_some_and(|t| !t.done);
-        // Live while the newest process entry is still growing and no answer text exists yet.
-        let is_active = streaming
-            && text_trimmed.is_empty()
-            && (latest_tool_running || (msg.tools.is_empty() && has_thinking));
+        // Live until the answer's text starts. A finished step counts too: the model is
+        // reading its result, and a still line there looks like zWork stopped.
+        let is_active = streaming && text_trimmed.is_empty() && (steps > 0 || has_thinking);
 
         let summary = if is_active {
             if latest_tool_running {
