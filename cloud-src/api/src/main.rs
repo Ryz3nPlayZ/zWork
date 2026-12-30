@@ -2272,11 +2272,17 @@ fn read_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-async fn session_user_from_cookie(state: &AppState, headers: &HeaderMap) -> Option<BetterAuthUser> {
-    let cookie = headers.get(header::COOKIE)?.to_str().ok()?.to_string();
-    if cookie.trim().is_empty() {
-        return None;
-    }
+/// Trouble on our side (database, sign-in server) while checking who is asking.
+/// Never a 401: that tells the apps the session has ended, and they sign out.
+fn cannot_check_session(what: &str, error: impl std::fmt::Display) -> StatusCode {
+    error!("couldn't check a session ({what}): {error}");
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
+async fn session_user_from_cookie(state: &AppState, headers: &HeaderMap) -> Result<Option<BetterAuthUser>, StatusCode> {
+    let Some(cookie) = headers.get(header::COOKIE).and_then(|c| c.to_str().ok()).filter(|c| !c.trim().is_empty()) else {
+        return Ok(None);
+    };
 
     let response = state
         .http_client
@@ -2284,24 +2290,24 @@ async fn session_user_from_cookie(state: &AppState, headers: &HeaderMap) -> Opti
         .header(reqwest::header::COOKIE, cookie)
         .send()
         .await
-        .ok()?;
+        .map_err(|e| cannot_check_session("sign-in server", e))?;
 
+    if response.status().is_server_error() {
+        return Err(cannot_check_session("sign-in server", response.status()));
+    }
     if !response.status().is_success() {
-        return None;
+        return Ok(None);
     }
 
-    let body = response.text_capped(http_body::SMALL).await.ok()?;
-    let trimmed = body.trim();
-    if trimmed.is_empty() || trimmed == "null" {
-        return None;
-    }
-
-    serde_json::from_str::<BetterAuthSession>(trimmed)
-        .ok()
-        .map(|session| session.user)
+    let body = response
+        .text_capped(http_body::SMALL)
+        .await
+        .map_err(|e| cannot_check_session("sign-in server", e))?;
+    // "null" is how the sign-in server says nobody is signed in.
+    Ok(serde_json::from_str::<BetterAuthSession>(body.trim()).ok().map(|session| session.user))
 }
 
-async fn app_user_from_desktop_token(state: &AppState, token: &str) -> Option<AppUser> {
+async fn app_user_from_desktop_token(db: &PgPool, token: &str) -> Result<Option<AppUser>, StatusCode> {
     let user = sqlx::query_as::<_, AppUser>(&format!(
         r#"
         SELECT {APP_USER_COLUMNS} FROM app_users
@@ -2312,9 +2318,12 @@ async fn app_user_from_desktop_token(state: &AppState, token: &str) -> Option<Ap
         "#
     ))
     .bind(token)
-    .fetch_optional(&state.db)
+    .fetch_optional(db)
     .await
-    .ok()??;
+    .map_err(|e| cannot_check_session("database", e))?;
+    if user.is_none() {
+        return Ok(None);
+    }
 
     let _ = sqlx::query(
         r#"
@@ -2324,10 +2333,10 @@ async fn app_user_from_desktop_token(state: &AppState, token: &str) -> Option<Ap
         "#,
     )
     .bind(token)
-    .execute(&state.db)
+    .execute(db)
     .await;
 
-    Some(user)
+    Ok(user)
 }
 
 async fn ensure_gateway_access(
@@ -2338,12 +2347,12 @@ async fn ensure_gateway_access(
         if !state.gateway.bearer_token.is_empty() && token == state.gateway.bearer_token {
             return Ok(GatewayAccess::ServiceToken);
         }
-        if let Some(user) = app_user_from_desktop_token(state, &token).await {
+        if let Some(user) = app_user_from_desktop_token(&state.db, &token).await? {
             return Ok(GatewayAccess::DesktopToken(user));
         }
     }
 
-    if let Some(user) = session_user_from_cookie(state, headers).await {
+    if let Some(user) = session_user_from_cookie(state, headers).await? {
         return Ok(GatewayAccess::CookieSession(user));
     }
 
@@ -9961,6 +9970,16 @@ mod router_tests {
         let old = std::time::Duration::ZERO;
         assert_eq!(remembered(&slot, old, fails()).await, Some(7));
         assert_eq!(remembered(&slot, old, async { Ok(8) }).await, Some(8));
+    }
+
+    #[tokio::test]
+    async fn a_database_that_is_down_never_signs_people_out() {
+        let nobody_listens = PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect_lazy("postgres://127.0.0.1:1/none")
+            .unwrap();
+        let answer = app_user_from_desktop_token(&nobody_listens, "some-login").await;
+        assert_eq!(answer.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
     }
 
     #[test]

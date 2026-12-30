@@ -9,6 +9,7 @@
 //   ZWORK_BACKEND_BIN  backend binary (default ../sidecar-rust/target/debug/rwork-backend)
 //   E2E_TOKEN          sidecar token shared with vite (default "e2e")
 //   E2E_CLOUD_PORT     fake zWork Cloud Connected apps (default backend port + 2)
+//   E2E_FRESH          start like a new install: no models set up, no default model
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,8 +48,8 @@ mkdirSync(work, { recursive: true });
 writeFileSync(
   join(home, "settings.json"),
   JSON.stringify({
-    default_model: "e2e",
-    custom_models: [
+    default_model: process.env.E2E_FRESH ? undefined : "e2e",
+    custom_models: process.env.E2E_FRESH ? undefined : [
       { id: "e2e", name: "E2E model", shape: "openai", credential: "ollama", model_id: "e2e-model", base_url_override: modelUrl },
       // The hosted lineup, as the app expects it. Without these the app
       // "migrates" settings on start and switches to the cloud router

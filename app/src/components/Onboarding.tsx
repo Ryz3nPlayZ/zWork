@@ -23,7 +23,12 @@ export function Onboarding() {
   const refreshSettings = useApp((s) => s.refreshSettings);
   const refreshMe = useApp((s) => s.refreshMe);
   const me = useApp((s) => s.me);
-  const firstName = me?.name?.trim().split(/\s+/)[0] || "";
+  const account = useApp((s) => s.user);
+  const redo = window.sessionStorage.getItem(REDO_ONBOARDING_KEY) === "1";
+  // The account's name first: a computer's user is often called "User" or "HP".
+  // On a redo the person may have chosen another name since. ("zWork user" is an account without one.)
+  const accountName = redo || account?.name === "zWork user" ? "" : account?.name;
+  const firstName = (accountName || me?.name || "").trim().split(/\s+/)[0];
 
   const [job, setJob] = useState("");
   const [error, setError] = useState("");
@@ -48,7 +53,6 @@ export function Onboarding() {
     // Sign-in is required on desktop and Free includes hosted models, so nobody
     // needs a key to start. Their own key is in Settings.
     // A redo sends no credential: the sidecar would reset the default model and turn usage stats back on.
-    const redo = window.sessionStorage.getItem(REDO_ONBOARDING_KEY) === "1";
     const token = (window.localStorage.getItem("zwork:cloud-token") || "").trim();
     const credential: OnboardingCredential | undefined = token && !redo
       ? {
