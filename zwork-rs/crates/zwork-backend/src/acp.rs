@@ -324,10 +324,14 @@ pub struct AppPatch {
     model: Option<String>,
 }
 
+fn not_here() -> axum::response::Response {
+    (StatusCode::NOT_FOUND, Json(json!({ "error": "That app isn't on this computer." }))).into_response()
+}
+
 /// `PUT /api/other-apps/:id`
 pub async fn put_app(UrlPath(id): UrlPath<String>, Json(patch): Json<AppPatch>) -> impl IntoResponse {
     if !crate::direct::is_app(&id) && !APPS.iter().any(|a| a.id == id) {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_here();
     }
     let mut s = settings::load();
     let choice = s.other_apps.entry(id).or_default();
@@ -343,8 +347,8 @@ pub async fn put_app(UrlPath(id): UrlPath<String>, Json(patch): Json<AppPatch>) 
 
 /// `GET /api/other-apps/:id/models`: the models the app offers with its own account.
 pub async fn get_app_models(UrlPath(id): UrlPath<String>) -> impl IntoResponse {
-    let Some(app) = APPS.iter().find(|a| a.id == id) else { return StatusCode::NOT_FOUND.into_response() };
-    let Some(program) = app.find() else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(app) = APPS.iter().find(|a| a.id == id) else { return not_here() };
+    let Some(program) = app.find() else { return not_here() };
     match list_models(&program).await {
         Some(models) => Json(json!({ "models": models })).into_response(),
         None => StatusCode::BAD_GATEWAY.into_response(),
