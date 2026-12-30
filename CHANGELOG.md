@@ -10,8 +10,19 @@ All notable changes to zWork are documented in this file.
 - **Fix meeting notes.** Edit a meeting's title and notes after zWork writes them.
 - **Report a reply.** If a reply is harmful or wrong, press the thumbs-down under it to tell the zWork team. Only that reply and your note are sent.
 - **Words as you speak.** Dictation with the speech model on your computer now shows your words while you talk.
+- **Places, products and people as cards.** Ask for hotels or a gift and you get pictures, prices and links side by side instead of a table.
+- **Routine emails without asking each time.** When a scheduled job wants to send an email, you can choose "Approve and don't ask again" for that same job. The job's page shows what it does without asking, and you can take it back there.
+- **Your OpenCode in zWork.** If you use OpenCode on this computer, it can answer your chats. zWork starts it and never sees its login.
+- **For your paperwork.** Three new skills: plan first, questionnaire and handover note.
+- **Market watch.** A ready-made weekly job that tells you what people said online about you and your competitors.
 
 ### Fixes
+- **One message, one reply.** When your connection drops as you send, zWork no longer sends the message twice.
+- **Every chat keeps its model.** A chat goes on with the model you last used in it, also after a restart.
+- **A declined card.** zWork tells you when a payment didn't go through, so you can fix it before your plan ends.
+- **Your message stays.** If zWork can't take a message while it's working, the message stays in the box.
+- **Privacy, in plain words.** Settings now says exactly what happens to your messages, on your computer and on our servers.
+- **Claude Code's key.** On a new install, zWork uses it only if you turn that on.
 - **Replies that stop halfway.** When a reply goes quiet, zWork asks for it again instead of waiting forever.
 - **A reply that isn't done no longer looks done.** While zWork works on, it keeps saying so, and a message you send in the meantime shows once.
 - **Group chats.** Someone you removed can come back with a new invite link.
