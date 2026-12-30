@@ -1997,6 +1997,9 @@ fn main() {
                 }
             }
             // The pointer only shows where to click; clicks go through it to the app below.
+            // Not on Linux: there this ends the app while the window has never been shown
+            // (pilotWindow.ts asks for it right after showing it).
+            #[cfg(not(target_os = "linux"))]
             if let Some(pointer) = app.get_webview_window("pointer") {
                 let _ = pointer.set_ignore_cursor_events(true);
             }

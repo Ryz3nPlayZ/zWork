@@ -199,6 +199,14 @@ jobs:
         if: runner.os != 'Windows'
         run: bash ${{ matrix.build_script }}
 
+      # Nothing else opens the finished app: 0.8.8 nearly shipped a Linux app
+      # that ended while it made its windows.
+      - name: Start the finished app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb dbus
+          bash scripts/check-app-starts.sh dist/zWork-linux-x86_64.AppImage
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -335,6 +343,9 @@ jobs:
         env:
           ZWORK_STRICT_DRIVER: "1"
         run: bash scripts/build-macos-universal-release.sh
+
+      - name: Start the finished app
+        run: bash scripts/check-app-starts.sh "$(ls -d app/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app | head -n1)/Contents/MacOS/zwork"
 
       - name: Notarize & staple macOS app
         # Only run when Apple notarization credentials are configured (gated on

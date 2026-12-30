@@ -17,6 +17,7 @@ bundle to `package-release` which writes the final artifact into `dist/`.
 | `build-windows-release.ps1` | Windows installer (PowerShell). |
 | `package-release.sh linux\|macos [triple]` | Copies the built bundle into `dist/` under the release asset name (`zWork-<os>-<arch>.*`) that the installers and updater expect. |
 | `package-release.ps1 windows [triple]` | Same, for Windows. |
+| `check-app-starts.sh` | Starts the finished app once (Linux on a virtual screen, or macOS) and fails if it ends by itself. CI and the release build run it. |
 | `patch-linux-appimage.sh` | Strips bundled WebKitGTK/EGL libraries from the AppImage so it links the host's. The CI-built copies are Ubuntu's and crash elsewhere (`EGL_BAD_PARAMETER`, symbol lookup errors); webkit2gtk-4.1 becomes a runtime dependency. |
 | `prepare-bundle.cjs` | Stages `zWork-Skills` and `CuaDriver.app` into `src-tauri` and applies `patch-package`. Runs from `app/` as part of `npm run tauri build`; you rarely call it directly. |
 

@@ -385,7 +385,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libssl-dev pkg-config xvfb dbus
       # Build the frontend BEFORE cargo check. Tauri's `generate_context!()`
       # macro (main.rs) embeds the frontend at compile time and hard-fails if
       # `frontendDist` ("../dist" from src-tauri/, i.e. app/dist/) doesn't exist:
@@ -417,6 +417,11 @@ jobs:
       - name: cargo test
         working-directory: ./app/src-tauri
         run: cargo test
+      # Some crashes only happen while the app makes its windows.
+      - name: Start the app
+        run: |
+          (cd app/src-tauri && cargo build)
+          bash scripts/check-app-starts.sh app/src-tauri/target/debug/zwork
 
   tauri-windows:
     # The desktop shell has Windows-only code (taskkill, CREATE_NO_WINDOW,
