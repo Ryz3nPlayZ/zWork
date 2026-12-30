@@ -64,6 +64,7 @@ test("tap to start, tap again to stop: the words land in the box, tidied and fix
   await page.waitForTimeout(1500);
   await page.keyboard.press("Escape");
   await expect(composer(page)).toHaveValue(new RegExp(`Wednesday\\. We agreed.*Wednesday\\.$`), { timeout: 30_000 });
+  await expect(mic(page)).toBeVisible();
   await expectAccessible(page);
 });
 
