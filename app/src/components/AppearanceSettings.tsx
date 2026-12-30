@@ -52,7 +52,7 @@ import {
 import { Button, Fold, Segmented, Switch } from "./page/Page";
 import { settingsCard } from "./settings/SettingsParts";
 import { appIconSupported, useAppIconPref, type AppIconPref } from "../lib/appIcon";
-import { isWindows } from "../lib/platform";
+import { isWindows, modShortcut } from "../lib/platform";
 
 // ---------------- primitives ----------------
 
@@ -393,7 +393,7 @@ export function AppearanceSettings() {
 
       {/* ---- Interface size ---- */}
       <Group title="Interface size" hint="Makes text, icons, and controls bigger or smaller everywhere.">
-        <Row label="Interface size" hint="Shortcut: Cmd + and Cmd −.">
+        <Row label="Interface size" hint={`Shortcut: ${modShortcut("+")} and ${modShortcut("−")}`}>
           <Slider
             label="Interface size"
             value={zoom}

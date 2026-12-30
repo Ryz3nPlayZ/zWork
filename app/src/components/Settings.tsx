@@ -2343,7 +2343,7 @@ function GlobalShortcutRow() {
     <div className="py-3.5">
       <KeybindRecorder
         label="Keyboard shortcut"
-        description="Opens the companion's chat from any app, even when zWork isn't in front. Press it again to close. Use ⌘, ⌃, ⌥ or ⇧ plus one other key."
+        description={`Opens the companion's chat from any app, even when zWork isn't in front. Press it again to close. Use ${isMacOS() ? "⌘, ⌃, ⌥ or ⇧" : "Ctrl, Alt or Shift"} plus one other key.`}
         value={shortcut}
         onChange={handleChange}
       />
