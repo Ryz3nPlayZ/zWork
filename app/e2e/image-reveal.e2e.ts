@@ -120,8 +120,9 @@ async function runReveal(page: Page, testInfo: TestInfo, label: string) {
   const T0 = new Date("2026-01-01T09:00:00Z").getTime();
   if (software) await page.clock.install({ time: T0 });
   await page.goto(`/e2e/fixtures/image-reveal.html${software ? "?small" : ""}`);
-  await expect(page.locator("figure canvas").first()).toBeVisible();
-  if (software) await page.clock.pauseAt(T0 + 30_000);
+  // Without a GPU the effect's first frame alone can hold the page for 20 s.
+  await expect(page.locator("figure canvas").first()).toBeVisible({ timeout: 60_000 });
+  if (software) await page.clock.pauseAt(T0 + 120_000);
   await page.evaluate(resetReads);
   await pass(page, software, 1500); // the card churns, as while an image is being made
   const churn = await within(page, 15_000, takeReads);
@@ -157,6 +158,26 @@ test("a generated image dissolves in without any blocking GPU read", async ({ pa
   if (software) return;
   expect(reveal.maxFrameGap, "longest gap between frames, ms").toBeLessThan(250);
   await shot(page, testInfo, "image revealed");
+});
+
+test("a picture that is ready before its effect has loaded still shows", async ({ page }) => {
+  test.skip(process.platform === "win32", "Windows gets the still card, no reveal");
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  await page.route(/img-fx/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await instrument(page, false);
+  await page.route("**/api/files/output-image", (r) => r.fulfill({ contentType: "image/svg+xml", body: SVG }));
+  await page.goto("/e2e/fixtures/image-reveal.html?small");
+  await expect(page.getByText("Making the image…")).toBeVisible();
+  const fetched = page.waitForResponse("**/api/files/output-image");
+  await page.evaluate(() => (window as unknown as { finishImage: () => void }).finishImage());
+  await fetched;
+  await expect(page.getByRole("button", { name: "Copy" })).toBeEnabled();
+  release();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __shown: () => boolean }).__shown()), { timeout: 45_000 }).toBe(true);
 });
 
 test("for comparison: the old blocking read on this machine", async ({ page }, testInfo) => {

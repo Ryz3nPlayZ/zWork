@@ -39,7 +39,8 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
 
   const theme = useResolvedTheme();
   const send = useApp((s) => s.send);
-  const fxRef = useRef<ImageGenerationHandle>(null);
+  // Null until the effect has loaded, which can be after the image is there.
+  const [fx, setFx] = useState<ImageGenerationHandle | null>(null);
   // Only a card that was churning in this view animates in; history shows the image.
   const sawRunning = useRef(!part.done);
   const still = useRef(skipEffect()).current;
@@ -69,8 +70,8 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
   const animate = sawRunning.current && !still && blob?.type !== "image/gif";
   useEffect(() => {
     // Let the new image prop reach the effect before revealing it.
-    if (src && animate) requestAnimationFrame(() => fxRef.current?.triggerReveal({ hold: "manual" }));
-  }, [src, animate]);
+    if (src && animate && fx) requestAnimationFrame(() => fx.triggerReveal({ hold: "manual" }));
+  }, [src, animate, fx]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setNote(null);
@@ -139,7 +140,7 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
     );
     picture = still ? stillCard : (
       <Suspense fallback={stillCard}>
-        <ImageGeneration ref={fxRef} preset="pixels-organic" theme={theme} images={src ? [src] : []} className="block w-full">
+        <ImageGeneration ref={setFx} preset="pixels-organic" theme={theme} images={src ? [src] : []} className="block w-full">
           <div role="img" aria-label={src ? alt : "Making the image…"} className={frame} style={{ aspectRatio: ratio }} />
         </ImageGeneration>
       </Suspense>
