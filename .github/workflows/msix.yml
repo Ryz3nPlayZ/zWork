@@ -7,7 +7,8 @@ on:
       - .github/workflows/msix.yml
       - scripts/pack-msix.ps1
       - scripts/test-msix.ps1
-      - app/src-tauri/windows/AppxManifest.xml
+      - scripts/test-windows-update.ps1
+      - app/src-tauri/windows/**
 
 permissions:
   contents: read
@@ -48,10 +49,13 @@ jobs:
       - name: Install and start it
         run: ./scripts/test-msix.ps1
         shell: pwsh
-      - name: Keep the screenshot
+      - name: Update the released zWork while it runs
+        run: ./scripts/test-windows-update.ps1
+        shell: pwsh
+      - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: msix-screen
-          path: dist/msix-screen.png
+          path: dist/*.png
           if-no-files-found: ignore
