@@ -63,6 +63,8 @@ function humanize(name: string): string {
 
 /** Pack skills whose name doesn't read well when humanized. */
 const PACK_TITLES: Record<string, string> = { "ap-processor": "Accounts payable" };
+/** Where the backend says the pack's own skills come from. */
+const OWN_SOURCE = "Ryz3nPlayZ/zWork";
 const packTitle = (name: string) => PACK_TITLES[name] ?? humanize(name);
 
 function SkillTile({ name, size = "md" }: { name: string; size?: "sm" | "md" | "lg" }) {
@@ -677,7 +679,7 @@ function PackSection({
           <div className="min-w-0 max-w-[60ch]">
             <h2 id="pack-title" className="text-[15px] font-semibold text-ink">{pack.title}</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">
-              {total} skills from Anthropic that work together: chase unpaid invoices, pay bills, close the month, get payroll and taxes ready, sort your inbox, check contracts and write proposals. They work from what you give them, like a spreadsheet export, a PDF or a pasted email, and ask before anything is sent or paid.
+              {total} skills for running a small business, most of them from Anthropic: chase unpaid invoices, pay bills, close the month, get payroll and taxes ready, sort your inbox, check contracts, write proposals, plan big jobs and hand work over. They work from what you give them, like a spreadsheet export, a PDF or a pasted email, and ask before anything is sent or paid.
             </p>
           </div>
           {action}
@@ -818,7 +820,7 @@ function SkillDetail({
             <div className="min-w-0 flex-1">
               <h1 className="text-[24px] font-semibold tracking-tight text-ink">{title}</h1>
               <p className="flex flex-wrap items-center gap-3 text-[13px] text-ink-muted">
-                Shared by {skill.source.split("/")[0]} on skills.sh
+                {skill.source === OWN_SOURCE ? "Made for zWork" : `Shared by ${skill.source.split("/")[0]} on skills.sh`}
                 {installed?.from_store && (installed.update ? <Badge tone="info">Update available</Badge> : <Badge tone="success">Added</Badge>)}
               </p>
             </div>

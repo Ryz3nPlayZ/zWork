@@ -5,7 +5,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./test";
-import { expectInsideViewport, openApp, openSettings, shot } from "./helpers";
+import { composer, expectInsideViewport, openApp, openSettings, shot } from "./helpers";
 
 const REPO = "anthropics/knowledge-work-plugins";
 
@@ -209,4 +209,37 @@ test("coming back after an install finished still says which skills weren't adde
   await openSkills(page);
   await expect(pack.getByRole("button", { name: /^Add all/ })).toBeVisible();
   await expect(pack.getByRole("alert")).toHaveCount(0);
+});
+
+// THE-260: three of the pack's skills are zWork's own and come with the app,
+// so this one uses the real backend from start to finish, without internet.
+test("one of zWork's own pack skills can be read, added, used with / and removed", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 720, height: 560 });
+  await openApp(page, { dark: true });
+  await openSkills(page);
+  const pack = page.locator("section").filter({ has: page.getByRole("heading", { name: "Small business pack" }) });
+  for (const name of ["Plan first", "Questionnaire", "Handover note"]) {
+    await expect(pack.getByRole("button", { name, exact: true })).toBeVisible();
+  }
+  await pack.getByRole("button", { name: "Plan first", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Plan first", level: 1 })).toBeVisible();
+  await expect(page.getByText("Made for zWork")).toBeVisible();
+  await expect(page.getByText(/A big job done the wrong way costs more/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /zWork/ })).toHaveAttribute("href", /office-skills\/plan-first$/);
+  await page.waitForTimeout(400); // let it finish fading in for the screenshot
+  await shot(page, testInfo, "own skill page");
+
+  await page.getByRole("button", { name: /^Add/ }).click();
+  await expect(page.getByText("Added", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  await composer(page).fill("/plan");
+  await expect(page.getByRole("option", { name: /plan-first/ })).toBeVisible();
+  await shot(page, testInfo, "own skill in the slash menu");
+  await composer(page).fill("");
+
+  await openSkills(page);
+  await pack.getByRole("button", { name: "Plan first", exact: true }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("button", { name: /^Add/ })).toBeVisible();
 });
