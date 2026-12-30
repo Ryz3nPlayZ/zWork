@@ -32,6 +32,24 @@ function Wait-Backend($what) {
   throw "$what is not running"
 }
 
+# The whole window has to fit above the taskbar: the message box is at its bottom.
+function Assert-Fits {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -Name Win -Namespace Api -MemberDefinition @"
+[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+"@
+  $r = New-Object Api.Win+Rect
+  $window = (Get-Process zwork | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
+  if (-not [Api.Win]::GetWindowRect($window, [ref]$r)) { throw "zWork has no window" }
+  $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  Write-Host "window $($r.Left),$($r.Top) to $($r.Right),$($r.Bottom); room on screen up to $($area.Right),$($area.Bottom)"
+  $edge = 8 # the invisible border Windows adds for resizing
+  if ($r.Left -lt -$edge -or $r.Top -lt -$edge -or $r.Right -gt $area.Right + $edge -or $r.Bottom -gt $area.Bottom + $edge) {
+    throw "the window doesn't fit on the screen"
+  }
+}
+
 # The Store package from the step before uses the same port.
 Get-AppxPackage zWork.zWork | Remove-AppxPackage
 Get-Process zwork, zwork-backend, cua-driver, cua-driver-uia -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -43,7 +61,7 @@ $before = (Get-Item "$dir\zwork.exe").VersionInfo.FileVersion
 Start-Process "$dir\zwork.exe"
 Wait-Backend "the released zWork ($before)"
 Start-Process "$dir\binaries\cua-driver.exe" "serve" -WindowStyle Hidden
-Start-Process "$dir\binaries\cua-driver-uia.exe" "--authorized-parent-pid", $PID -WindowStyle Hidden
+# Not cua-driver-uia.exe: Windows only starts that one from Program Files.
 Start-Sleep -Seconds 3
 Write-Host "running before the update:"
 Get-Process zwork, zwork-backend, cua-driver, cua-driver-uia -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
@@ -68,4 +86,5 @@ Start-Process "$dir\zwork.exe"
 Wait-Backend "zWork after the update"
 Start-Sleep -Seconds 15
 Save-Screen "updated-screen"
+Assert-Fits
 Write-Host "updated $before to $after while it was running, and it starts"
