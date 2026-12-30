@@ -1054,6 +1054,22 @@ def shortcuts(s):
     s.key("Escape")
 
 
+def search(s):
+    """Quick search: as it opens, words in any order typed at once, a page, nothing found."""
+    nav(s, "home")
+    s.key("ctrl+k")
+    s.shot("search-open")
+    for name, words in [("chat", "regional three"), ("said", "cleaning fee"), ("page", "sett"), ("none", "zebra")]:
+        s.key("ctrl+a")
+        s.x("type", "--delay", 5, words)
+        time.sleep(1)
+        s.shot(f"search-{name}")
+    s.key("Escape", "ctrl+k")
+    s.x("type", "--delay", 5, "sam birthday")
+    s.key("Return")
+    s.shot("search-went")
+
+
 def settings_tab(s, name):
     y = 112
     for group in SETTINGS:
@@ -1192,7 +1208,7 @@ def fades(s):
 
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "report": report, "other-apps": other_apps, "appearance": appearance,
+           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "search": search, "settings": settings, "report": report, "other-apps": other_apps, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "cards": cards, "pilot": pilot, "swipe": swipe, "grow": grow}
 
 

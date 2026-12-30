@@ -1,5 +1,9 @@
 //! Ctrl/Cmd+K quick search: type, arrow keys, Enter to jump. Esc or a click
-//! outside closes it. The list itself comes from `crate::palette`.
+//! outside closes it. The list itself comes from `crate::palette`; what was said in the
+//! chats comes from the engine a moment later.
+
+use std::sync::Mutex;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent};
@@ -10,6 +14,14 @@ use crate::app::{Root, SettingsTab, View};
 use crate::palette::{self, Action, Entry, Target};
 use crate::ui::views::alpha;
 use crate::ui::widgets;
+
+/// The engine's answer: what was searched, then (chat id, a piece of the message).
+static SAID: Mutex<(String, Vec<(String, String)>)> = Mutex::new((String::new(), Vec::new()));
+
+fn said_for(q: &str) -> Vec<(String, String)> {
+    let said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.0 == q { said.1.clone() } else { Vec::new() }
+}
 
 impl Root {
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -37,7 +49,32 @@ impl Root {
     }
 
     fn palette_results(&self, cx: &App) -> Vec<Entry> {
-        palette::results(&self.chat_summaries, self.palette_input.read(cx).value().as_ref())
+        let q = self.palette_input.read(cx).value().trim().to_string();
+        let open = self.active_chat_id.as_deref().filter(|_| self.view == View::Chat);
+        palette::results(&self.chat_summaries, &said_for(&q), open, crate::ui::views::finance_visible(self), &q)
+    }
+
+    /// Asks the engine once the typing pauses; names and last messages are matched at once.
+    fn palette_ask(&mut self, cx: &mut Context<Self>) {
+        let q = self.palette_input.read(cx).value().trim().to_string();
+        if q.chars().count() < 2 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.palette_open || this.palette_input.read(cx).value().trim() != q {
+                    return;
+                }
+                this.extras_run(cx, move |api, _ping| async move {
+                    let found = api.get(&format!("/api/chats/search?q={}", crate::api::urlencode(&q))).await.ok();
+                    let hit = |c: &serde_json::Value| Some((c["id"].as_str()?.to_string(), c["excerpt"].as_str().unwrap_or_default().to_string()));
+                    let hits = found.as_ref().and_then(|v| v["chats"].as_array()).map(|l| l.iter().filter_map(hit).collect());
+                    *SAID.lock().unwrap_or_else(|e| e.into_inner()) = (q, hits.unwrap_or_default());
+                });
+            });
+        })
+        .detach();
     }
 
     fn palette_pick(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -48,18 +85,35 @@ impl Root {
                 self.new_chat(cx);
                 self.focus_composer(window, cx);
             }
-            Target::Action(Action::Projects) => self.open_view(View::Projects, window, cx),
             Target::Action(a) => {
-                let tab = match a {
-                    Action::Models => SettingsTab::Models,
-                    Action::Memory => SettingsTab::Memory,
-                    Action::Usage | Action::Plan => SettingsTab::Usage,
-                    Action::Connectors => SettingsTab::Connectors,
-                    Action::Skills => SettingsTab::Skills,
-                    _ => SettingsTab::General,
+                let place = match a {
+                    Action::Home => Some(View::Today),
+                    Action::Motes => Some(View::Motes),
+                    Action::Inbox => Some(View::Inbox),
+                    Action::Notes => Some(View::Notes),
+                    Action::Meetings => Some(View::Meetings),
+                    Action::Scheduled => Some(View::Scheduled),
+                    Action::Crew => Some(View::Crew),
+                    Action::Finance => Some(View::Finance),
+                    Action::Projects => Some(View::Projects),
+                    _ => None,
                 };
-                self.open_view(View::Settings, window, cx);
-                self.open_settings_tab(tab, cx);
+                if let Some(view) = place {
+                    self.open_view(view, window, cx);
+                } else {
+                    let tab = match a {
+                        Action::Models => SettingsTab::Models,
+                        Action::Memory => SettingsTab::Memory,
+                        Action::Usage => SettingsTab::Usage,
+                        Action::Connectors => SettingsTab::Connectors,
+                        Action::Skills => SettingsTab::Skills,
+                        Action::Keys => SettingsTab::Keys,
+                        Action::Help => SettingsTab::About,
+                        _ => SettingsTab::General,
+                    };
+                    self.open_view(View::Settings, window, cx);
+                    self.open_settings_tab(tab, cx);
+                }
             }
         }
         cx.notify();
@@ -84,6 +138,7 @@ impl Root {
             }
             InputEvent::Change => {
                 this.palette_index = 0;
+                this.palette_ask(cx);
                 cx.notify();
             }
             _ => {}
@@ -109,130 +164,101 @@ impl Root {
         true
     }
 
-    /// React's SearchModal: a command field with an ESC key, Actions and Recent chats with the
-    /// match highlighted, the row under the pointer or arrows marked, and a key hint footer.
+    /// React's SearchModal: the field, chats and places with the typed words marked, and the
+    /// row that Enter opens.
     pub(crate) fn render_palette(&self, pane_left: f32, seam: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let results = self.palette_results(cx);
-        let query = self.palette_input.read(cx).value().to_string();
+        let query = self.palette_input.read(cx).value().trim().to_string();
+        let words = palette::words(&query);
         let active = self.palette_index.min(results.len().saturating_sub(1));
         let now = chrono::Local::now();
         let vh = window.viewport_size().height.as_f32();
-        let kbd = |text: String, size: f32| {
-            div().flex_none().px(px(5.)).rounded(px(4.)).font_family("Consolas").border_1().border_color(p.line).bg(p.paper).text_size(px(size)).line_height(px(16.)).text_color(p.ink_faint).child(text)
+        let marked = |text: &str, size: f32, color: Rgba| {
+            let marks = palette::matches(text, &words).into_iter().map(|r| {
+                (r, HighlightStyle { color: Some(p.ink.into()), background_color: Some(alpha(p.accent, 0.25).into()), ..Default::default() })
+            });
+            div().truncate().text_size(px(size)).text_color(color).child(StyledText::new(text.to_string()).with_highlights(marks))
         };
-        let heading = |text: &'static str| div().px(px(16.)).pb(px(4.)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink_faint).child(text.to_uppercase());
-        // The matched part in the accent, on a light accent wash.
-        let marked = |text: &str, size: f32, color: Rgba| -> AnyElement {
-            let line = div().flex().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_size(px(size)).text_color(color);
-            match crate::palette::find_match(text, &query) {
-                // The words before the match give way first, so a late match stays in sight.
-                Some((a, b)) => line
-                    .child(div().flex_shrink(1.).min_w(px(0.)).truncate().child(text[..a].to_string()))
-                    .child(div().flex_none().rounded(px(2.)).bg(alpha(p.accent, 0.2)).text_color(p.accent).child(text[a..b].to_string()))
-                    .child(div().min_w(px(0.)).truncate().child(text[b..].to_string()))
-                    .into_any_element(),
-                None => line.child(div().min_w(px(0.)).truncate().child(text.to_string())).into_any_element(),
-            }
-        };
-        let first_chat = results.iter().position(|e| matches!(e.target, Target::Chat(_)));
+        let is_chat = |e: &Entry| matches!(e.target, Target::Chat(_));
 
         let mut list = div()
             .id("palette_list")
             .flex()
             .flex_col()
             .w_full()
-            .max_h(px(vh * 0.58))
+            .max_h(px((vh * 0.76 - 60.).max(120.)))
             .overflow_y_scroll()
             .track_scroll(&self.palette_scroll)
-            .py(px(6.));
+            .p(px(6.));
         if results.is_empty() {
-            list = list.child(div().px(px(24.)).py(px(40.)).text_center().text_size(px(13.)).text_color(p.ink_faint).child(format!("No results for \u{201c}{query}\u{201d}")));
+            list = list.child(
+                div().flex().justify_center().gap(px(4.)).px(px(16.)).py(px(40.)).text_size(px(13.)).text_color(p.ink_muted).child("Nothing found for").child(div().max_w(px(380.)).truncate().text_color(p.ink).child(query.clone())),
+            );
         }
         for (i, e) in results.iter().enumerate() {
             let on = i == active;
-            let chat = matches!(e.target, Target::Chat(_));
+            let chat = is_chat(e);
             let mut item = div().flex().flex_col();
-            if i == 0 && !chat {
-                item = item.child(heading("Actions").pt(px(8.)));
-            }
-            if Some(i) == first_chat {
-                item = item.child(heading("Recent chats").when(i > 0, |d| d.pt(px(12.)).mt(px(6.)).border_t_1().border_color(p.line)));
+            if i == 0 || is_chat(&results[i - 1]) != chat {
+                let name = if !chat { "Go to" } else if words.is_empty() { "Recent chats" } else { "Chats" };
+                item = item.child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(p.ink_muted).child(name));
             }
             let (icon, hint) = match &e.target {
-                Target::Chat(_) => (IconName::MessageCircle, None),
+                Target::Chat(_) => (IconName::MessageSquare, None),
                 Target::Action(a) => match a {
                     Action::NewChat => (IconName::SquarePen, Some(crate::shortcuts::hint(crate::shortcuts::NEW_CHAT))),
                     Action::Settings => (IconName::Settings, Some(crate::shortcuts::hint(crate::shortcuts::SETTINGS))),
-                    Action::Models | Action::Memory => (IconName::Brain, None),
-                    Action::Usage => (IconName::ChartColumn, None),
+                    Action::Home => (IconName::House, None),
+                    Action::Motes => (IconName::Sparkles, None),
+                    Action::Inbox => (IconName::Inbox, None),
+                    Action::Notes => (IconName::NotebookPen, None),
+                    Action::Meetings => (IconName::AudioLines, None),
+                    Action::Scheduled => (IconName::Clock, None),
+                    Action::Crew => (IconName::Bot, None),
+                    Action::Finance => (IconName::ChartLine, None),
+                    Action::Projects => (IconName::FolderOpen, None),
+                    Action::Models => (IconName::Cpu, None),
+                    Action::Memory => (IconName::Brain, None),
                     Action::Connectors => (IconName::Plug, None),
                     Action::Skills => (IconName::BookOpen, None),
-                    Action::Plan => (IconName::CreditCard, None),
-                    Action::Projects => (IconName::FolderOpen, None),
+                    Action::Usage => (IconName::ChartColumn, None),
+                    Action::Keys => (IconName::Keyboard, None),
+                    Action::Help => (IconName::LifeBuoy, None),
                 },
             };
-            let label = if chat && e.label.trim().is_empty() { "Untitled conversation".to_string() } else { e.label.clone() };
-            let mut words = div().flex().flex_col().flex_1().min_w(px(0.)).child(if chat { marked(&label, 13.5, p.ink) } else { div().truncate().text_size(px(13.5)).text_color(p.ink).child(label).into_any_element() });
-            if chat && !e.detail.is_empty() {
-                words = words.child(marked(&e.detail, 11.5, p.ink_faint));
-            }
+            // Muted text is too pale on the highlight.
+            let quiet = if on { p.ink } else { p.ink_muted };
+            let side = |text: String| div().flex_none().text_size(px(11.5)).text_color(quiet).child(text);
             let entry = e.clone();
             let row = div()
                 .id(SharedString::from(format!("palette_row_{i}")))
                 .flex()
-                .items_start()
+                .items_center()
                 .gap(px(12.))
-                .px(px(16.))
-                .py(px(10.))
+                .min_h(px(36.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(10.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(alpha(p.accent, 0.08)))
-                .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
-                    if *hovered && this.palette_index != i {
+                .when(on, |d| d.bg(p.overlay_hover))
+                // Move, not enter: the list scrolling under a still pointer isn't a choice.
+                .on_mouse_move(cx.listener(move |this, _ev: &MouseMoveEvent, _w, cx| {
+                    if this.palette_index != i {
                         this.palette_index = i;
                         cx.notify();
                     }
                 }))
                 .on_click(cx.listener(move |this, _ev: &ClickEvent, w, cx| this.palette_pick(entry.clone(), w, cx)))
-                .child(div().flex_none().mt(px(2.)).child(widgets::icon(icon, if on { p.accent } else { p.ink_muted }, 16.)))
-                .child(words)
-                .children(hint.map(|h| kbd(h, 10.)))
-                .when(chat, |d| d.child(div().flex_none().text_size(px(11.5)).text_color(p.ink_faint).child(crate::palette::bucket(e.updated_at, now))))
-                .when(on, |d| d.child(div().flex_none().mt(px(2.)).child(widgets::icon(IconName::CornerDownLeft, p.ink_muted, 14.))));
+                .child(div().flex_none().child(widgets::icon(icon, p.ink_muted, 16.)))
+                .child(
+                    div().flex().flex_col().flex_1().min_w(px(0.)).child(marked(&e.label, 13.5, p.ink)).when(!e.detail.is_empty(), |d| d.child(marked(&e.detail, 11.5, quiet))),
+                )
+                .children(hint.map(side))
+                .when(chat, |d| d.child(side(palette::bucket(e.updated_at, now).to_string())))
+                .when(on, |d| d.child(div().flex_none().child(widgets::icon(IconName::CornerDownLeft, p.ink_muted, 14.))));
             list = list.child(item.child(row));
         }
-
-        let clear = (!query.is_empty()).then(|| {
-            div()
-                .id("palette_clear")
-                .flex_none()
-                .p(px(2.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
-                    this.palette_input.update(cx, |st, cx| {
-                        st.set_value("", window, cx);
-                        st.focus(window, cx);
-                    });
-                    this.palette_index = 0;
-                    cx.notify();
-                }))
-                .child(widgets::icon(IconName::X, p.ink_faint, 14.))
-        });
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(p.line)
-            .text_size(px(11.))
-            .text_color(p.ink_faint)
-            .child(div().flex().items_center().gap(px(4.)).child(kbd("↑↓".into(), 10.)).child("navigate"))
-            .child(div().flex().items_center().gap(px(4.)).child(kbd("↵".into(), 10.)).child("select"))
-            .child(div().flex_1())
-            .child(div().flex().items_center().gap(px(4.)).child(kbd(crate::shortcuts::hint(crate::shortcuts::SEARCH), 10.)).child("to open"));
 
         let card = div()
             .w_full()
@@ -257,10 +283,10 @@ impl Root {
                     .items_center()
                     .gap(px(12.))
                     .px(px(16.))
-                    .py(px(12.))
+                    .py(px(10.))
                     .border_b_1()
                     .border_color(p.line)
-                    .child(widgets::icon(IconName::Command, p.ink_faint, 18.))
+                    .child(widgets::icon(IconName::Search, p.ink_muted, 16.))
                     .child(
                         div().flex_1().text_size(px(15.)).child(
                             Input::new(&self.palette_input)
@@ -271,11 +297,9 @@ impl Root {
                                 .text_size(px(15.)),
                         ),
                     )
-                    .children(clear)
-                    .child(kbd("ESC".into(), 10.5)),
+                    .child(widgets::icon_button("palette_close", IconName::X, &p, false, cx, |this, window, cx| this.close_palette(window, cx))),
             )
-            .child(list)
-            .child(footer);
+            .child(list);
 
         div()
             .id("palette_overlay")

@@ -829,6 +829,28 @@ pub async fn list_chats() -> impl IntoResponse {
     Json(serde_json::json!({ "chats": list }))
 }
 
+#[derive(Deserialize)]
+pub struct ChatSearch {
+    #[serde(default)]
+    q: String,
+}
+
+/// `GET /api/chats/search?q=`: the chats in which every word was said, best first,
+/// each with a piece of the message around it. For the search window.
+pub async fn search_chats(Query(ChatSearch { q }): Query<ChatSearch>) -> impl IntoResponse {
+    let hits = tokio::task::spawn_blocking(move || chatstore::search(&q, "", 50)).await.unwrap_or_default();
+    let chats: Vec<Value> = hits
+        .into_iter()
+        // A scheduled run opens from its job, not from the list of chats.
+        .filter(|h| h.kind != "automation")
+        .map(|h| {
+            let said = h.excerpts.first().map(|e| e.split_once(": ").map_or(e.as_str(), |(_, text)| text));
+            json!({ "id": h.id, "excerpt": said.unwrap_or_default() })
+        })
+        .collect();
+    Json(json!({ "chats": chats }))
+}
+
 pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::Response {
     use axum::http::StatusCode;
     let model = req.model.unwrap_or_default();
