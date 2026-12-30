@@ -12,7 +12,7 @@ pub mod config;
 pub mod elicit;
 pub mod search;
 pub mod tool;
-mod transport;
+pub(crate) mod transport;
 
 pub use config::ServerSpec;
 pub use tool::{McpTool, TOOL_PREFIX};

@@ -68,6 +68,9 @@ pub struct Settings {
     /// is down, rate limited or out of credit (THE-126). Empty: no backup.
     #[serde(default)]
     pub backup_models: Vec<String>,
+    /// Other AI apps on this computer that may answer chats, by id (`acp.rs`).
+    #[serde(default)]
+    pub other_apps: std::collections::BTreeMap<String, crate::acp::AppChoice>,
     #[serde(default)]
     pub telegram_chat_id: String,
     /// Account tier for free-tier gating of scheduled tasks. The desktop app
@@ -187,6 +190,7 @@ impl Default for Settings {
             privacy_mask: true,
             custom_models: Vec::new(),
             backup_models: Vec::new(),
+            other_apps: Default::default(),
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
             profile: Profile::default(),

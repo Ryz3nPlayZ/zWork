@@ -43,6 +43,8 @@ use super::{
     run_state, DoomLoopDetector, ErrorClass, RepeatVerdict, RunGuard,
 };
 
+mod other_app;
+
 const DEFAULT_MAX_TURNS: u32 = 80;
 const GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// How long a question a connector asks mid-call waits for an answer (the
@@ -1955,6 +1957,12 @@ async fn drive_durable_attempts(
         }
         let model = &cur.model;
         let error_message = record.error.map(|e| e.message).unwrap_or_default();
+        // Another app's failure is already in plain words, and is about the
+        // person's own account there: nothing to retry, shorten or report.
+        if model.provider == crate::acp::PROVIDER {
+            fail_turn(shared, error_message).await;
+            return compacted_on_overflow;
+        }
         let mut probe = AssistantMessage::pending(model);
         probe.stop_reason = StopReason::Error;
         probe.error_message = Some(error_message.clone());
@@ -1997,16 +2005,21 @@ async fn drive_durable_attempts(
         tracing::warn!(provider = %model.provider, model = %model.id, "model call failed: {cause}");
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
-        // A reply that failed before any text was saved as an empty message:
-        // after a reload the chat showed nothing at all. Keep the reason.
-        let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
-        if empty {
-            *shared.accumulated_text.lock_unpoisoned() = friendly.clone();
-            shared.persist().await;
-        }
-        let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
+        fail_turn(shared, friendly).await;
         return compacted_on_overflow;
     }
+}
+
+/// End a failed turn with `why`, in words for the person.
+async fn fail_turn(shared: &TurnShared, why: String) {
+    // A reply that failed before any text was saved as an empty message:
+    // after a reload the chat showed nothing at all. Keep the reason.
+    let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
+    if empty {
+        *shared.accumulated_text.lock_unpoisoned() = why.clone();
+        shared.persist().await;
+    }
+    let _ = shared.send(json!({ "type": "error", "text": why })).await;
 }
 
 /// Move the turn to a backup model: tell the app which model answers now and
@@ -2321,6 +2334,11 @@ fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
         }
         return Resolved { api_key: crate::chatgpt::KEY_PLACEHOLDER.into(), configured: true, ..r };
     }
+    // Another app on this computer answers chats only (`other_app`): nothing
+    // else may reach it, and it must not fall through to the router either.
+    if let Some(app) = crate::acp::app_for(model_id) {
+        return unconfigured(crate::acp::PROVIDER, "", None, app.id.to_string(), app.name);
+    }
     if model_id == "__claude_code__" {
         let cc_model = crate::server::read_claude_code_model().unwrap_or_default();
         let real = if cc_model.is_empty() || cc_model == "(default)" { "claude-sonnet-4-5".to_string() } else { cc_model };
@@ -2436,6 +2454,12 @@ fn build_model(r: &Resolved, model_id: &str, tag: Option<&RouterTag>) -> Model {
     if r.provider == crate::chatgpt::PROVIDER {
         // Every plan model reasons, and nothing is billed per token.
         model.reasoning = true;
+        model.cost = Default::default();
+    }
+    if r.provider == crate::acp::PROVIDER {
+        // The app picks its own model and keeps its own history short.
+        model.context_window = 100_000_000;
+        model.input = vec![InputType::Text, InputType::Image];
         model.cost = Default::default();
     }
     // Router / gateway keys aren't Anthropic keys: they authenticate with a
@@ -2792,11 +2816,14 @@ pub fn run_agent_turn(
         if learning && !is_dup {
             crate::lessons::learn(&chat.messages);
         }
-        if first_message && !user_message.trim().is_empty() {
+        // Another app on this computer answers. Names and notes are made by a
+        // zWork model, and this chat is meant for the app's own account only.
+        let other_app = crate::acp::app_for(&model_id);
+        if first_message && !user_message.trim().is_empty() && other_app.is_none() {
             spawn_title(chat.id.clone(), model_id.clone(), user_message.clone(), tx.clone());
         }
         // Only what the person typed into a chat feeds memory: not jobs, emails or crew relays.
-        let remember = (!is_dup && chat.kind == "chat" && trigger_for(&run_id) == "chat").then(|| (model_id.clone(), user_message.clone()));
+        let remember = (!is_dup && other_app.is_none() && chat.kind == "chat" && trigger_for(&run_id) == "chat").then(|| (model_id.clone(), user_message.clone()));
 
         // ── Credentials / model ─────────────────────────────────────────
         let resolved = resolve_model(&model_id, &s);
@@ -2814,12 +2841,17 @@ pub fn run_agent_turn(
                 "upstream_provider": resolved.shape(),
             }))
             .await;
-        if !resolved.configured {
-            let message = if resolved.provider == crate::chatgpt::PROVIDER {
-                "Your ChatGPT plan isn't connected. Connect it in Settings → Models, or pick another model."
-            } else {
-                "No model credentials are configured. Add an API key in Settings to start chatting."
-            };
+        let other_app = other_app.map(|app| crate::acp::ready(app, &s));
+        let missing = match &other_app {
+            Some(ready) => ready.as_ref().err().cloned(),
+            None if resolved.configured => None,
+            None if resolved.provider == crate::chatgpt::PROVIDER => {
+                Some("Your ChatGPT plan isn't connected. Connect it in Settings → Models, or pick another model.".to_string())
+            }
+            None => Some("No model credentials are configured. Add an API key in Settings to start chatting.".to_string()),
+        };
+        let other_app = other_app.and_then(Result::ok);
+        if let Some(message) = missing {
             let _ = tx
                 .send(json!({
                     "type": "needs_setup",
@@ -2836,7 +2868,7 @@ pub fn run_agent_turn(
         let backups: Vec<RunModel> = s
             .backup_models
             .iter()
-            .filter(|id| **id != model_id)
+            .filter(|id| **id != model_id && other_app.is_none())
             .filter_map(|id| {
                 let r = resolve_model(id, &s);
                 r.configured.then(|| RunModel::new(id, &r, &tag, &s))
@@ -2848,8 +2880,10 @@ pub fn run_agent_turn(
         let cwd = turn_cwd(&project_id);
 
         let crew_member = crate::crewstore::get(&chat.crew_id);
-        let mut composio_schemas = crate::connectors::composio::all_tool_schemas().await;
-        let mut composio_apps = crate::connectors::composio::connected_apps().await;
+        // The app brings its own tools: zWork's stay out of the way.
+        let own_tools = other_app.is_none();
+        let mut composio_schemas = if own_tools { crate::connectors::composio::all_tool_schemas().await } else { Vec::new() };
+        let mut composio_apps = if own_tools { crate::connectors::composio::connected_apps().await } else { Vec::new() };
         // Composio lists accounts and tools in no promised order; the apps block
         // in the system prompt must not reshuffle between turns.
         composio_schemas.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -2865,7 +2899,7 @@ pub fn run_agent_turn(
             }
         }
         let connected_apps_block = crate::connectors::composio::build_connected_apps_block(&composio_schemas, &composio_apps);
-        let mut mcp = crate::connectors::mcp::toolset().await;
+        let mut mcp = if own_tools { crate::connectors::mcp::toolset().await } else { Default::default() };
         // Plan mode keeps the connector tools the server marks read-only.
         if plan_mode {
             mcp.tools.retain(|t| t.read_only);
@@ -2925,7 +2959,11 @@ pub fn run_agent_turn(
         let mut prefix = vec![turn_ctx];
         prefix.extend(orientation::zwork_context_block(&turn_extras));
         prefix.extend(orientation::earlier_results_block(&turn_data));
-        let prefix = prefix.join("\n\n");
+        let mut prefix = prefix.join("\n\n");
+        if other_app.is_some() {
+            // Only who it answers as: the rest is about zWork's own tools.
+            prefix = crew_member.as_ref().map(crate::crewstore::prompt_block).unwrap_or_default();
+        }
 
         // History = everything before the message we're about to send.
         let group_cut = group
@@ -2949,14 +2987,22 @@ pub fn run_agent_turn(
             starts.insert(0, 0);
         }
 
+        // Not in a group: there, others answer in between.
+        let resume = other_app
+            .as_ref()
+            .filter(|_| group.is_none())
+            .and_then(|o| other_app::conversation_for(o.app.id, &chat_id, &cwd, history_rows));
+
         // `/command args` → the prompt it stands for (the chat keeps what was typed).
         let prompt_text = crate::commands::expand(&user_message).unwrap_or_else(|| user_message.clone());
         let prompt_message: AgentMessage = if attachments.is_empty() {
-            AgentMessage::user_text(format!("{prefix}\n\n{prompt_text}"))
+            AgentMessage::user_text(format!("{prefix}\n\n{prompt_text}").trim_start().to_string())
         } else {
             let mut blocks = blocks_to_user_content(&prompts::build_user_content(&prompt_text, &attachments));
             // First, as the system prompt says: only blocks at the very start of the message count.
-            blocks.insert(0, UserContent::text(prefix));
+            if !prefix.is_empty() {
+                blocks.insert(0, UserContent::text(prefix));
+            }
             AgentMessage::Llm(Message::user_blocks(blocks))
         };
 
@@ -3034,9 +3080,17 @@ pub fn run_agent_turn(
         // Stable name-sort so the tool list (and thus the tool-order
         // sensitive prompt-cache prefix) doesn't reshuffle across turns.
         tools.sort_by(|a, b| a.name().cmp(b.name()));
+        let other_app = other_app.map(|ready| other_app::OtherApp::new(ready, shared.clone(), resume));
+        let system_prompt = if own_tools { system_prompt } else { String::new() };
+        if !own_tools {
+            tools.clear();
+        }
 
         // ── Drive (durable AgentHarness) ────────────────────────────────
-        let stream_fn: StreamFn = Arc::new(crate::harness::providers::stream);
+        let stream_fn: StreamFn = match &other_app {
+            Some(app) => app.stream(),
+            None => Arc::new(crate::harness::providers::stream),
+        };
         // Pre-run compaction: a long-lived chat may already be over budget
         // before the first request of this turn.
         let mut seed_history = history;
@@ -3062,6 +3116,9 @@ pub fn run_agent_turn(
         // Mid-reply saves are batched; whatever way the run ended (done,
         // error, a failed model), the newest text is on disk before `done`.
         shared.persist().await;
+        if let Some(app) = other_app.filter(|_| group.is_none()) {
+            app.remember(&shared.assistant_row());
+        }
 
         if shared.doomed.load(Ordering::SeqCst) {
             // Emit a real assistant text so the persisted turn isn't empty
@@ -4567,7 +4624,7 @@ mod tests {
     }
 
     /// Turn state for a test chat in the current `ZWORK_HOME`.
-    fn test_shared(tx: mpsc::Sender<Value>) -> Arc<TurnShared> {
+    pub(super) fn test_shared(tx: mpsc::Sender<Value>) -> Arc<TurnShared> {
         let chat = chatstore::create("t", "m", "");
         let assistant_msg_id = chatstore::append_message(&chat.id, "assistant", json!("")).unwrap().id;
         Arc::new(TurnShared {
@@ -4603,7 +4660,7 @@ mod tests {
         })
     }
 
-    fn test_run_model(product_id: &str, model: Model) -> RunModel {
+    pub(super) fn test_run_model(product_id: &str, model: Model) -> RunModel {
         let meta = json!({ "type": "meta", "resolved_model": model.id });
         let identity = settings::model_identity(&model.id, "Test");
         RunModel { product_id: product_id.into(), name: model.name.clone(), compaction: model.clone(), model, api_key: String::new(), meta, identity }
