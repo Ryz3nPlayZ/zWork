@@ -42,6 +42,12 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 /// enough that a fast model answers in about a second.
 const MAX_ELEMENTS: usize = 150;
 const MODEL_MAX_TOKENS: u64 = 600;
+/// How long a read after a step waits for the screen to stop changing, and how
+/// long a newly opened app gets to show its window. Both end early once two
+/// reads in a row match.
+const SETTLE: Duration = Duration::from_millis(1500);
+const OPEN_SETTLE: Duration = Duration::from_secs(5);
+const SETTLE_GAP: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Frame {
@@ -221,7 +227,7 @@ scroll up|down|left|right N
 open "App name"     open or switch to an app
 wait MS
 say "..."           ask or tell the person something short, then stop
-done "..."          the whole task is finished, with a few words on what you did
+done "..."          the whole task is finished, with a few words on what you did; write it alone, once the elements show the result
 
 Rules:
 - Start with the single most useful command. Speed matters.
@@ -349,12 +355,55 @@ async fn or_stop<T>(generation: u64, fut: impl std::future::Future<Output = T>) 
     }
 }
 
+type Read = (crate::cua::CaptureResult, Vec<Element>, Vec<String>);
+
+/// One read of the app's window, with each element's look for comparing reads.
+async fn read_app(app: &str) -> Result<Read, String> {
+    let (cap, raw) = crate::cua::capture_elements(app).await?;
+    let elements = read_elements(&cap.tree_markdown, &raw);
+    // Tree-only drivers give no elements: compare the tree's own lines then.
+    let seen = if elements.is_empty() {
+        cap.tree_markdown.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    } else {
+        elements.iter().map(Element::look).collect()
+    };
+    Ok((cap, elements, seen))
+}
+
+/// Reads until two in a row look the same, so the model never judges a window
+/// that is still opening or changing. A failed or empty read, or one that still
+/// looks like `before` the step, counts as not there yet. After `limit` (or a stop) the last read stands, error or not.
+async fn settled<T, F>(
+    generation: u64,
+    limit: Duration,
+    before: &[String],
+    look: fn(&T) -> &[String],
+    mut read: impl FnMut() -> F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let end = tokio::time::Instant::now() + limit;
+    let mut last = read().await;
+    while tokio::time::Instant::now() < end && !stopped(generation) {
+        tokio::time::sleep(SETTLE_GAP).await;
+        let next = read().await;
+        let same = matches!((&last, &next), (Ok(a), Ok(b)) if !look(a).is_empty() && look(a) == look(b) && look(b) != before);
+        last = next;
+        if same {
+            break;
+        }
+    }
+    last
+}
+
 async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Result<(), String> {
     let guide = req.mode == "guide";
     let mut app = if req.app.trim().is_empty() { front_app().await? } else { req.app.trim().to_string() };
     let mut history: Vec<String> = Vec::new();
     let mut focused: Option<Element> = None;
     let mut last_seen: Option<Vec<String>> = None;
+    let mut settle = Duration::ZERO; // nothing done yet: one read is enough
     let mac = cfg!(target_os = "macos");
 
     let rounds = if guide { 1 } else { MAX_ROUNDS };
@@ -362,16 +411,10 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
         if stopped(generation) {
             return send(tx, json!({ "type": "done", "text": "Stopped." })).await;
         }
-        let (cap, raw) = crate::cua::capture_elements(&app).await?;
-        let elements = read_elements(&cap.tree_markdown, &raw);
+        let (cap, elements, seen) = settled(generation, settle, last_seen.as_deref().unwrap_or_default(), |r: &Read| &r.2, || read_app(&app)).await?;
+        settle = Duration::ZERO;
         send(tx, json!({ "type": "read", "app": app, "window": cap.window_title, "elements": elements.len() })).await?;
         let listing = if elements.is_empty() { cap.tree_markdown.clone() } else { element_lines(&elements) };
-        // Tree-only drivers give no elements: compare the tree's own lines then.
-        let seen: Vec<String> = if elements.is_empty() {
-            cap.tree_markdown.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
-        } else {
-            elements.iter().map(Element::look).collect()
-        };
         let change = last_seen.as_deref().map(|before| changes(before, &seen)).unwrap_or_default();
         last_seen = Some(seen);
         let prompt = format!(
@@ -391,6 +434,7 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
             return send(tx, json!({ "type": "say", "text": "I couldn't work out a next step. Try saying it another way." })).await;
         }
 
+        let mut acted = false;
         for cmd in cmds {
             if stopped(generation) {
                 return send(tx, json!({ "type": "done", "text": "Stopped." })).await;
@@ -414,6 +458,11 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
             }
             match &cmd {
                 Command::Say(text) => return send(tx, json!({ "type": "say", "text": text })).await,
+                // Written before the model could see what its step did: look first.
+                Command::Done(_) if acted => {
+                    history.push("done -> not accepted yet: check that the elements below show the result, then write done alone".into());
+                    break;
+                }
                 Command::Done(text) => return send(tx, json!({ "type": "done", "text": text })).await,
                 Command::Point { .. } => continue,
                 _ => {}
@@ -436,6 +485,8 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
                 Verdict::Allow => {}
             }
             send(tx, json!({ "type": "step", "action": shown })).await?;
+            acted = true;
+            settle = SETTLE;
             // A wait gives way to stop; a driver call is quick and runs to its end, so
             // its reply can't arrive half-read.
             let result = if matches!(cmd, Command::Wait(_)) {
@@ -465,6 +516,7 @@ async fn run(req: RunRequest, tx: &mpsc::Sender<Value>, generation: u64) -> Resu
                 }
             }
             if matches!(cmd, Command::Open(_)) {
+                settle = OPEN_SETTLE;
                 break; // a different window: read it before acting on it
             }
         }
@@ -538,6 +590,33 @@ async fn front_app() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plays `reads` in order (the last one repeats) and returns what settled, and after how many reads.
+    async fn settle_on(reads: &[Result<&str, &str>], limit: Duration) -> (Result<Vec<String>, String>, usize) {
+        let n = std::cell::Cell::new(0);
+        let got = settled(GENERATION.load(Ordering::SeqCst), limit, &["old".to_string()], |r: &Vec<String>| r, || {
+            let r = reads[n.get().min(reads.len() - 1)];
+            n.set(n.get() + 1);
+            async move { r.map(|t| t.split_whitespace().map(String::from).collect()).map_err(String::from) }
+        })
+        .await;
+        (got, n.get())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_screen_to_settle() {
+        let v = |t: &str| Ok::<_, String>(vec![t.to_string()]);
+        // An app that is still starting: no window, then an empty one, then its content.
+        let opening = [Err("no window"), Ok(""), Ok(""), Ok("loading"), Ok("ready")];
+        assert_eq!(settle_on(&opening, OPEN_SETTLE).await, (v("ready"), 6));
+        assert_eq!(settle_on(&[Ok("same")], SETTLE).await, (v("same"), 2));
+        assert_eq!(settle_on(&[Ok("first"), Ok("second")], Duration::ZERO).await, (v("first"), 1));
+        // Slow to react: the screen from before the step is not the result.
+        assert_eq!(settle_on(&[Ok("old"), Ok("old"), Ok("old"), Ok("new")], SETTLE).await, (v("new"), 5));
+        assert_eq!(settle_on(&[Ok("old")], SETTLE).await.0, v("old"));
+        // Never opens: the driver's own words come through, after the limit.
+        assert_eq!(settle_on(&[Err("no window")], SETTLE).await.0, Err("no window".into()));
+    }
 
     #[test]
     fn a_missing_driver_reads_as_plain_words() {
