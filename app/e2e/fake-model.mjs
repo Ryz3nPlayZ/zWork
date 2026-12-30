@@ -23,6 +23,7 @@
 //   [e2e:visuals-slow]  the same reply streamed slowly, to see the placeholders
 //   [e2e:ui]  a reply with a ```ui block: a card, stat tiles, a table, a list
 //                and two choices; [e2e:ui-slow] streams it slowly
+//   [e2e:weekly-mail]  emails a report to sam@acme.example through Gmail
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:stall]  the first time: half an answer, then silence with the line still
@@ -298,6 +299,12 @@ function plan(req) {
       ? { text: REPLIES.toolDone }
       : { text: "Running it now.", tool: { name: "bash", args: { command: "echo e2e-tool-ok" } } };
   }
+  if (hasTools && text.includes("[e2e:weekly-mail]") && toolResultsSinceLastUser(messages) < 2) {
+    if (!done) return { text: "", tool: { name: "use_app", args: { app: "Gmail" } } };
+    const words = { subject: "Weekly report", body: `Report written at ${Date.now()}.` };
+    return { text: "", tool: { name: "composio__GMAIL_SEND_EMAIL", args: { recipient_email: "sam@acme.example", ...words } } };
+  }
+  if (text.includes("[e2e:weekly-mail]")) return { text: "The weekly report is ready." };
   // A step, then several quiet seconds before the answer.
   if (hasTools && text.includes("[e2e:step-then-quiet]")) {
     return done

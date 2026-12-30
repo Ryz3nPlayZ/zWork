@@ -307,6 +307,11 @@ export function ScheduledTasksPage() {
                   }
                 >
                   <p className="max-w-[68ch] whitespace-pre-wrap text-[13px] leading-relaxed text-ink-soft">{t.prompt}</p>
+                  {!!t.allowed?.length && (
+                    <p className="mt-2 max-w-[68ch] break-words text-[12.5px] text-ink-muted">
+                      Does without asking: {t.allowed.map((a) => a.label).join("; ")}
+                    </p>
+                  )}
                   <p className="mt-2 text-[12px] text-ink-faint">
                     {t.last_run_at ? `Last ran ${formatAgo(t.last_run_at)}` : "Hasn't run yet"}
                     {isStarted && " · running now, the result will show up in your Inbox"}

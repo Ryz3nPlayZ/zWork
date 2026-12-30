@@ -97,12 +97,21 @@ export function InboxPage() {
     });
   }
 
-  async function approve(entry: InboxEntry) {
+  async function approve(entry: InboxEntry, always = false) {
     const item = entry.item;
+    if (always) {
+      const sure = await ask({
+        title: "Stop asking for this?",
+        body: `${item.standing_offer}. This one goes out now. After that the job does it by itself, once each time it runs. Only the wording can change; anything else still waits for you. You can take it back under Scheduled, in the job’s settings.`,
+        confirmLabel: "Approve and don’t ask again",
+        variant: "primary",
+      });
+      if (!sure) return;
+    }
     setBusy(item.id);
     setRowError(null);
     try {
-      const res = await api.approveInboxItem(item.id);
+      const res = await api.approveInboxItem(item.id, always);
       if (!res.ok) setRowError({ id: item.id, message: res.error ?? "That didn't go through. Try again." });
       read(entry);
       await fetchInbox();
@@ -195,7 +204,7 @@ export function InboxPage() {
         onDone={() => finish(entry)}
         onMoveBack={() => void setDone(entry.ids, false)}
         onDismiss={() => dismiss(entry)}
-        onApprove={() => void approve(entry)}
+        onApprove={(always) => void approve(entry, always)}
         onRunAgain={() => void runAgain(entry)}
         onOpenChat={(draft) => {
           finish(entry);
@@ -334,7 +343,7 @@ function Message({
   onDone: () => void;
   onMoveBack: () => void;
   onDismiss: () => void;
-  onApprove: () => void;
+  onApprove: (always?: boolean) => void;
   onRunAgain: () => void;
   onOpenChat: (draft?: string) => void;
 }) {
@@ -447,8 +456,13 @@ function Message({
 
         <div className="mt-3 flex flex-wrap items-center gap-2 empty:hidden">
           {pending && (
-            <Button variant="primary" icon={<Check />} disabled={busy} onClick={onApprove}>
+            <Button variant="primary" icon={<Check />} disabled={busy} onClick={() => onApprove()}>
               {busy ? "Working…" : "Approve"}
+            </Button>
+          )}
+          {pending && item.standing_offer && (
+            <Button disabled={busy} onClick={() => onApprove(true)}>
+              Approve and don&rsquo;t ask again
             </Button>
           )}
           {skipped && item.chat_id && (

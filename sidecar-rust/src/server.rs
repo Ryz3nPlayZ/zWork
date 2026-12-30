@@ -3379,7 +3379,16 @@ pub struct InboxQuery {
 }
 
 pub async fn list_inbox(Query(q): Query<InboxQuery>) -> impl IntoResponse {
-    let items = crate::inboxstore::get_all(q.unread.unwrap_or(false));
+    let items: Vec<Value> = crate::inboxstore::get_all(q.unread.unwrap_or(false))
+        .iter()
+        .map(|item| {
+            let mut row = json!(item);
+            if let Some(yes) = crate::inboxstore::standing_offer(item) {
+                row["standing_offer"] = json!(yes.label);
+            }
+            row
+        })
+        .collect();
     Json(json!({ "items": items, "unread_count": crate::inboxstore::get_all(true).len() }))
 }
 
@@ -3393,8 +3402,16 @@ pub async fn mark_all_inbox_read() -> impl IntoResponse {
     Json(json!({ "success": true, "marked_read": changed }))
 }
 
+#[derive(Deserialize)]
+pub struct ApproveQuery {
+    /// Let the job do this on its own from now on (see `standing`).
+    #[serde(default)]
+    always: bool,
+}
+
 /// The user approved what a scheduled run left waiting.
-pub async fn approve_inbox_item(Path(item_id): Path<String>) -> impl IntoResponse {
+pub async fn approve_inbox_item(Path(item_id): Path<String>, Query(q): Query<ApproveQuery>) -> impl IntoResponse {
+    let item = crate::inboxstore::get(&item_id);
     let Some(action) = crate::inboxstore::take_pending(&item_id) else {
         return Json(json!({ "ok": false, "error": "This has already been handled." }));
     };
@@ -3404,7 +3421,17 @@ pub async fn approve_inbox_item(Path(item_id): Path<String>) -> impl IntoRespons
         return Json(json!({ "ok": false, "error": "That didn't go through. Check the app is still connected, then try again." }));
     }
     crate::inboxstore::mark_action_done(&item_id);
+    if q.always {
+        if let Some((task_id, yes)) = item.as_ref().and_then(|i| i.task_id.clone().zip(crate::inboxstore::standing_offer(i))) {
+            crate::schedulestore::allow(&task_id, yes);
+        }
+    }
     Json(json!({ "ok": true }))
+}
+
+/// Take a job's standing yes back.
+pub async fn stop_allowing(Path((task_id, rule_id)): Path<(String, String)>) -> impl IntoResponse {
+    Json(json!({ "ok": crate::schedulestore::stop_allowing(&task_id, &rule_id) }))
 }
 
 pub async fn delete_inbox_item(Path(item_id): Path<String>) -> impl IntoResponse {

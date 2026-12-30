@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useApp } from "../../lib/store";
-import type { ScheduledTask } from "../../lib/api";
+import { api, type ScheduledTask } from "../../lib/api";
 import { cn } from "../../lib/cn";
 import { Button, Dialog, Switch } from "../page/Page";
 import { ALL_DAYS, WEEKDAYS, describeSchedule, sameDays } from "./describe";
@@ -24,7 +24,8 @@ export interface ScheduleDraft {
 
 function initialRepeat(src: ScheduleDraft | ScheduledTask | null | undefined): Repeat {
   if (src?.interval_minutes) return "interval";
-  const days = src?.daily_weekdays ?? WEEKDAYS;
+  // A job with a time and no days runs every day; only a blank form starts on weekdays.
+  const days = src?.daily_weekdays ?? (src?.daily_time ? ALL_DAYS : WEEKDAYS);
   if (days.length === 0 || sameDays(days, ALL_DAYS)) return "daily";
   if (sameDays(days, WEEKDAYS)) return "weekdays";
   return "days";
@@ -41,6 +42,7 @@ export function ScheduleModal({
 }) {
   const createSchedule = useApp((s) => s.createSchedule);
   const updateSchedule = useApp((s) => s.updateSchedule);
+  const fetchSchedules = useApp((s) => s.fetchSchedules);
   const crew = useApp((s) => s.crew);
   const src = task ?? initial ?? null;
 
@@ -60,6 +62,7 @@ export function ScheduleModal({
   const [onlyChanges, setOnlyChanges] = useState(src?.only_when_changed ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [allowed, setAllowed] = useState(task?.allowed ?? []);
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -92,6 +95,14 @@ export function ScheduleModal({
 
   const toggleDay = (d: number) =>
     setDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]));
+
+  // Takes effect at once: asking again is always the safe side.
+  const askAgain = async (id: string) => {
+    const res = await api.stopAllowing(task!.id, id).catch(() => null);
+    if (!res?.ok) return setError("That didn't save. Try again.");
+    setAllowed((a) => a.filter((x) => x.id !== id));
+    void fetchSchedules();
+  };
 
   const save = async () => {
     if (!canSave || busy) return;
@@ -157,7 +168,7 @@ export function ScheduleModal({
           placeholder="Look through the emails I got since yesterday. List the ones that need a reply, who sent them and what they need."
           className="ring-focus w-full resize-none rounded-xl bg-paper-sunken px-3.5 py-3 text-[13px] leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none"
         />
-        <p className="mt-1.5 text-[11.5px] text-ink-faint">Each run starts fresh, so say everything it needs to know.</p>
+        <p className="mt-1.5 text-[11.5px] text-ink-muted">Each run starts fresh, so say everything it needs to know.</p>
       </div>
 
       <div>
@@ -225,10 +236,24 @@ export function ScheduleModal({
             <Switch checked={onlyChanges} onChange={() => setOnlyChanges((v) => !v)} label="Only tell me when something changed" />
           </Row>
         </div>
-        <p className={cn("mt-1.5 text-[11.5px]", timingProblem ? "text-error" : "text-ink-faint")}>
+        <p className={cn("mt-1.5 text-[11.5px]", timingProblem ? "text-error" : "text-ink-muted")}>
           {timingProblem ?? `${describeSchedule(trigger)}, while zWork is open and your computer is awake. ${onlyChanges ? "You hear from it in your Inbox only when something changed." : "Results go to your Inbox."}`}
         </p>
       </div>
+
+      {allowed.length > 0 && (
+        <div>
+          <h3 className="mb-1.5 text-[13px] font-medium text-ink">Does without asking, once per run</h3>
+          <ul className="divide-y divide-line rounded-xl border border-line">
+            {allowed.map((a) => (
+              <li key={a.id} className="flex min-h-11 items-center justify-between gap-3 py-1.5 pl-3.5 pr-1.5">
+                <span className="min-w-0 break-words text-[13px] text-ink-soft">{a.label}</span>
+                <Button aria-label={`Ask me again: ${a.label}`} onClick={() => void askAgain(a.id)}>Ask me again</Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="rounded-lg border border-error/25 bg-error/10 px-3 py-2 text-[12.5px] text-error">

@@ -2,6 +2,7 @@
 // tests: the backend's ZWORK_CLOUD_API_BASE points here, so nothing real is
 // reached. Gmail starts disconnected; a test connects it with
 //   POST /__e2e/gmail {"connected": true}
+//   GET  /__e2e/sent  the emails sent through it
 // Connected, it answers GMAIL_GET_PROFILE and GMAIL_FETCH_EMAILS with two
 // made-up messages from today.
 import http from "node:http";
@@ -15,6 +16,7 @@ export const CLOUD_MAIL = {
 export function startFakeCloud(port) {
   let gmail = false;
   const rooms = roomsFake();
+  const sent = []; // what Gmail was asked to send
   const send = (res, code, body) => {
     res.writeHead(code, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -47,8 +49,21 @@ export function startFakeCloud(port) {
       if (path === "/accounts") {
         return send(res, 200, { accounts: gmail ? [{ app: "gmail", status: "ACTIVE", account_id: "e2e", app_name: "Gmail", icon: "", color: "" }] : [] });
       }
+      if (path === "/tools") {
+        const text = (description) => ({ type: "string", description });
+        return send(res, 200, { tools: !gmail ? [] : [{
+          name: "composio__GMAIL_SEND_EMAIL",
+          description: "Send an email from the connected Gmail account.",
+          parameters: { type: "object", required: ["recipient_email"], properties: { recipient_email: text("Who it goes to"), subject: text("Subject"), body: text("Body") } },
+        }] });
+      }
+      if (path === "/__e2e/sent") return send(res, 200, { sent });
       const exec = path.match(/^\/tools\/execute\/(\w+)$/);
       if (exec && !gmail) return send(res, 200, { successful: false, error: "Gmail isn't connected" });
+      if (exec?.[1] === "GMAIL_SEND_EMAIL") {
+        sent.push(JSON.parse(body || "{}"));
+        return send(res, 200, { successful: true, data: { id: `e2e-sent-${sent.length}` } });
+      }
       if (exec?.[1] === "GMAIL_GET_PROFILE") return send(res, 200, { successful: true, data: { emailAddress: CLOUD_MAIL.email } });
       if (exec?.[1] === "GMAIL_FETCH_EMAILS") {
         const messages = [message(1, CLOUD_MAIL.subjects[0], "Ana Diaz <ana@example.com>"), message(2, CLOUD_MAIL.subjects[1], "Billing <billing@example.com>")];
