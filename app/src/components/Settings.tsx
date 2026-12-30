@@ -288,7 +288,8 @@ export function SettingsPage() {
             {hits.length === 0 && (
               <p className="px-4 py-3 text-[12px] text-ink-muted lg:px-3 lg:py-2">Nothing matches “{query.trim()}”.</p>
             )}
-            <GlideGroup className="flex flex-row lg:flex-col lg:gap-0.5" highlightClassName="rounded-md">
+            {/* A new list each time, so the highlight on a picked search result goes with it. */}
+            <GlideGroup key={query ? "hits" : "pages"} className="flex flex-row lg:flex-col lg:gap-0.5" highlightClassName="rounded-md">
               {query
                 ? hits.map((hit) => <NavItem key={hit.page} section={hit.page} detail={hit.detail} active={false} onClick={() => openHit(hit)} />)
                 : NAV_GROUPS.map((group, gi) => (
