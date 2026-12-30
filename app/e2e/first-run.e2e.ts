@@ -109,6 +109,7 @@ test("a first start: sign in, choose a first job, get a first reply", async ({ p
   const state = await desktop(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sign in to continue" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "https://tryzwork.app/privacy");
   await readable(page);
   await shot(page, testInfo, "first-run-sign-in");
 
