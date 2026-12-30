@@ -389,7 +389,7 @@ impl Root {
             .child(panel_header(
                 &p,
                 "Memory",
-                "What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It's saved on this computer and only goes to the AI service you chat with.",
+                "What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It stays on this computer and only goes to the AI model you picked.",
             ))
             .child(group(
                 &p,
