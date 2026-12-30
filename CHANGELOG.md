@@ -21,6 +21,8 @@ All notable changes to zWork are documented in this file.
 - **Opens without internet.** zWork opens with your chats when you're offline or our servers have trouble. It used to ask you to sign in again.
 - **Signing in.** If you close Google's page, you can try again at once.
 - **Small screens.** On a small laptop, the message box is no longer hidden behind the taskbar.
+- **Quicker on slow computers.** zWork starts faster and no longer freezes for a second while it does. Long chats open quickly too.
+- **Recordings go to the right meeting.** When one meeting follows another, a recording stays with the one whose Record button you pressed. It could end up under the next one.
 - **Every chat keeps its model.** A chat goes on with the model you last used in it, also after a restart.
 - **A declined card.** zWork tells you when a payment didn't go through, so you can fix it before your plan ends.
 - **Your message stays.** If zWork can't take a message while it's working, the message stays in the box.
