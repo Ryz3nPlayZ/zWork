@@ -116,7 +116,7 @@ export function LoginScreen() {
       <EarlyScreenChrome controlsInCard />
 
       {/* Content area */}
-      <div className="relative z-20 flex h-full flex-1 items-center p-5 md:p-6">
+      <main className="relative z-20 flex h-full flex-1 items-center p-5 md:p-6">
 
         {/* Left side visual */}
         <div className="absolute inset-y-0 left-0 right-[548px] hidden select-none lg:block xl:right-[596px]">
@@ -170,9 +170,9 @@ export function LoginScreen() {
                   Welcome
                 </span>
 
-                <h2 className="text-[25px] font-medium leading-[1.18] tracking-tight text-ink md:text-[28px]">
+                <h1 className="text-[25px] font-medium leading-[1.18] tracking-tight text-ink md:text-[28px]">
                   Sign in to continue
-                </h2>
+                </h1>
 
                 <p className="mt-2.5 text-[14px] leading-6 text-ink-muted">
                   Pick up where you left off
@@ -223,13 +223,13 @@ export function LoginScreen() {
               )} */}
 
               {/* Footer note */}
-              <p className="mt-6 text-center text-[11.5px] text-ink-faint">
+              <p className="mt-6 text-center text-[11.5px] text-ink-muted">
                 Free to start • No credit card required
               </p>
             </motion.div>
           </div>
         </motion.div>
-      </div>
+      </main>
     </div>
   );
 }

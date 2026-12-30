@@ -17,7 +17,7 @@ import { loadZoom, applyZoom, zoomIn, zoomOut, zoomReset } from "./lib/zoom";
 import { useTranslucencyPref, nativeVibrancySupported } from "./lib/translucency";
 import { recordTelemetry, setTelemetryEnabled, startTelemetrySession, stopTelemetrySession } from "./lib/telemetry";
 import { fallbackAppVersion, resolveAppVersion } from "./lib/appVersion";
-import { fetchCloudSession, onCloudAuthChanged, handleOAuthTokenCallback, takeReturnPath, type CloudUser } from "./lib/cloud";
+import { fetchCloudSession, onCloudAuthChanged, handleOAuthTokenCallback, rememberedCloudUser, takeReturnPath, type CloudUser } from "./lib/cloud";
 import { identifyPostHogUser, resetPostHogUser } from "./lib/posthog";
 import { getPreviewMode } from "./lib/preview";
 import { PreviewAppShell, PreviewAuthShell } from "./components/PreviewShell";
@@ -293,12 +293,12 @@ export default function App() {
       tier: "free",
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-    } : isBrowserDevMode ? localStubUser : null
+    } : isBrowserDevMode ? localStubUser : rememberedCloudUser()
   );
-  const [cloudLoading, setCloudLoading] = useState(previewMode || isBrowserDevMode ? false : true);
+  const [cloudLoading, setCloudLoading] = useState(!cloudUser && !previewMode);
   const showLanding = view === "chat" && active === null;
 
-  const syncStoreUser = (user: CloudUser | null) => {
+  const showUser = (user: CloudUser | null) =>
     useApp.setState({
       user: user
         ? {
@@ -311,6 +311,8 @@ export default function App() {
           }
         : null,
     });
+  const syncStoreUser = (user: CloudUser | null) => {
+    showUser(user);
     if (!previewMode) void syncTeamModels(user?.team_models ?? []).catch((e) => console.warn("team models:", e));
   };
 
@@ -406,6 +408,7 @@ export default function App() {
     // Browser dev mode: stub already set, skip cloud fetch entirely
     if (previewMode || isBrowserDevMode) return;
     let cancelled = false;
+    if (cloudUser) showUser(cloudUser);
     void fetchCloudSession()
       .then((user) => {
         if (!cancelled) {
