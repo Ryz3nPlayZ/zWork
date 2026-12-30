@@ -70,7 +70,7 @@ Get-Process zwork, zwork-backend, cua-driver, cua-driver-uia -ErrorAction Silent
 $new = (Get-ChildItem app\src-tauri\target\release\bundle\nsis\*_x64-setup.exe | Select-Object -First 1).FullName
 Install-With $new "/P", "/UPDATE"
 
-$files = "$env:TEMP\zwork-new"
+$files = "$PWD\dist\new-files" # not in TEMP: its short name (RUNNER~1) differs from the full paths below
 7z x $new "-o$files" -y | Out-Null
 $wrong = Get-ChildItem $files -Recurse -File |
   Where-Object { $_.FullName -notmatch '\\\$PLUGINSDIR\\' -and $_.Name -notlike "uninstall.exe*" } |
