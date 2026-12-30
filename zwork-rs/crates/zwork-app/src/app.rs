@@ -1815,8 +1815,19 @@ impl Root {
                 let opening = old.is_some_and(|c| c.loading);
                 let group_busy = crate::ui::views::crew_extras::is_shared(&ui) || (!ui.crew_ids.is_empty() && crate::ui::views::crew::group_busy(&chat));
                 // If the chat was deleted while loading, ignore.
-                self.chats.insert(key.clone(), ui);
                 let here = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)).as_deref() == Some(key.as_str());
+                // The list can be behind (the Chrome panel answers in the same chats), so the model
+                // that comes with the chat counts, unless one was picked while it loaded.
+                if let Some(picked) = old.map(|c| c.model.clone()).filter(|m| opening && !m.is_empty()) {
+                    ui.model = picked;
+                }
+                if let Some(c) = self.chat_summaries.iter_mut().find(|c| c.id == key) {
+                    c.model.clone_from(&ui.model);
+                }
+                self.chats.insert(key.clone(), ui);
+                if opening && here {
+                    self.model = self.chat_model(&key);
+                }
                 self.pending_composer_focus |= opening && here && self.view == View::Chat && !self.palette_open;
                 if group_busy && here && self.view == View::Chat {
                     self.group_watch(key.clone(), cx);
@@ -1877,6 +1888,7 @@ impl Root {
                 self.chat_summaries.retain(|c| c.id != id);
                 if self.active_chat_id.as_deref() == Some(id.as_str()) {
                     self.active_chat_id = None;
+                    self.model = self.chat_model("");
                 }
             }
             AppEvent::ChatMoved { id, project_id } => {
@@ -2459,6 +2471,19 @@ impl Root {
         self.model = preferred.or_else(|| ids.first().cloned()).unwrap_or_default();
     }
 
+    /// The model a chat goes on with: the one last used in it, while it can still be used.
+    /// Otherwise, and in a new chat, the last one picked.
+    fn chat_model(&self, id: &str) -> String {
+        let own = self
+            .chat_summaries
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| &c.model)
+            .or_else(|| self.chats.get(id).map(|c| &c.model));
+        let tier = self.user.as_ref().and_then(|u| u.get("tier")).and_then(Value::as_str);
+        own.filter(|m| can_use_model(m, &self.models(), tier)).unwrap_or(&self.prefs.model).clone()
+    }
+
     pub fn models(&self) -> Vec<Value> {
         self.providers.get("models").and_then(Value::as_array).cloned().unwrap_or_default()
     }
@@ -3007,6 +3032,10 @@ impl Root {
             return;
         }
         self.cancel_dictation(cx);
+        self.model = self.chat_model(&to);
+        if !self.models().is_empty() {
+            self.sync_model_choice();
+        }
         let left = (self.typed(cx), std::mem::take(&mut self.attachments));
         if !left.0.trim().is_empty() || !left.1.is_empty() {
             self.drafts.insert(from, left);
@@ -6140,6 +6169,15 @@ impl Root {
             return;
         }
         self.model = id.to_string();
+        // The pick belongs to the open chat, also before the next message is sent.
+        if let Some(open) = self.active_chat_id.as_deref().map(|k| self.resolve_chat_key(k)) {
+            if let Some(c) = self.chat_summaries.iter_mut().find(|c| c.id == open) {
+                c.model = id.to_string();
+            }
+            if let Some(c) = self.chats.get_mut(&open) {
+                c.model = id.to_string();
+            }
+        }
         self.prefs.model = id.to_string();
         self.prefs.save(&self.prefs_path);
         self.show_model_picker = false;
@@ -6250,6 +6288,15 @@ async fn transcribe_dictation_when_ready(
 const ROUTER_BASE: &str = "https://api.tryzwork.app/api";
 
 /// The hosted lineup, same as the React app's `HOSTED_MODELS`.
+/// Whether an older chat can go on with its model: still connected, and in the person's plan
+/// (chatModel.ts `modelForChat`). Before the models have loaded, it gets the benefit of the doubt.
+fn can_use_model(id: &str, models: &[Value], tier: Option<&str>) -> bool {
+    let connected = models
+        .iter()
+        .any(|m| m.get("id").and_then(Value::as_str) == Some(id) && m.get("configured").and_then(Value::as_bool).unwrap_or(true));
+    !id.is_empty() && !(id == "zwork-apex" && tier == Some("free")) && (models.is_empty() || connected)
+}
+
 const HOSTED_MODELS: [(&str, &str); 3] = [("zwork-auto", "zWork"), ("zwork-free", "zWork free"), ("zwork-apex", "Apex")];
 
 /// Same default as the React app: "zwork-auto". Only when the user has none,
@@ -6377,6 +6424,18 @@ mod cloud_sync_tests {
         let want = vec![("zwork-team-kimi".to_string(), "Kimi K3.1 Pro".to_string()), ("zwork-team-glm".to_string(), "zwork-team-glm".to_string())];
         assert_eq!(team_models(&user), want);
         assert!(team_models(&json!({ "tier": "pro" })).is_empty());
+    }
+
+    #[test]
+    fn an_older_chat_keeps_a_model_it_can_still_use() {
+        let models = [json!({ "id": "zwork-apex", "configured": true }), json!({ "id": "mine" }), json!({ "id": "gone", "configured": false })];
+        assert!(super::can_use_model("mine", &models, Some("free")));
+        assert!(!super::can_use_model("gone", &models, Some("max")));
+        assert!(!super::can_use_model("deleted", &models, Some("max")));
+        assert!(!super::can_use_model("", &models, None));
+        assert!(!super::can_use_model("zwork-apex", &models, Some("free")));
+        assert!(super::can_use_model("zwork-apex", &models, Some("pro")));
+        assert!(super::can_use_model("mine", &[], None), "the list hasn't loaded yet");
     }
 
     #[test]

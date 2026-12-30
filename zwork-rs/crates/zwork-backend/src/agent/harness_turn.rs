@@ -3126,6 +3126,9 @@ pub fn run_agent_turn(
             || extra_system_prompt
                 .as_deref()
                 .is_some_and(|e| e.contains("## Your mote"));
+        if group.is_none() {
+            chatstore::set_model(&chat_id, &model_id);
+        }
         // A group turn answers a row that is already in the chat (or a hand-off): it never adds a user row.
         let is_dup = group.is_some()
             || chat
