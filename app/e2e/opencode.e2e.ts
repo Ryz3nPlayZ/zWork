@@ -10,6 +10,8 @@ const set = (request: APIRequestContext, data: { on?: boolean; model?: string })
   request.put(`${backend}/api/other-apps/opencode`, { headers, data });
 
 async function pickOpenCode(page: Page) {
+  // While the start page fades out there are two message boxes, each with this button.
+  await expect(page.getByTitle("E2E model")).toHaveCount(1);
   await page.getByTitle("E2E model").click();
   await page.getByRole("button", { name: /Your models/ }).click();
   await page.getByRole("option", { name: /^OpenCode/ }).click();
