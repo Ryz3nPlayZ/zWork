@@ -38,6 +38,7 @@ test("each chat keeps its model, also after a restart; new chats don't take it o
   /** Opens the chat and waits until the start screen has faded out. */
   const openApples = async () => {
     await page.getByRole("button", { name: /Apples/ }).first().click();
+    await expect(page.getByText("More about apples")).toBeVisible();
     await waitForTurnEnd(page);
   };
 
