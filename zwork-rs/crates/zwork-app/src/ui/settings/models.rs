@@ -125,8 +125,8 @@ fn pull_input(window: &mut Window, cx: &mut Context<Root>) -> Entity<InputState>
 /// What zWork found, in plain words: the backend's own text names commands and settings files.
 fn ai_app_detail(id: &str, found: bool, reuse: bool) -> &'static str {
     match (id, found, reuse) {
-        (_, _, true) => "Found on this computer, with settings zWork can use.",
-        ("claude_code", true, false) => "It's on this computer, but zWork found no saved settings it can use.",
+        (_, _, true) => "zWork uses the API key in its settings.",
+        ("claude_code", true, false) => "It's on this computer. zWork isn't using an API key from it.",
         (_, true, false) => "Found on this computer.",
         _ => "Not found on this computer.",
     }
@@ -940,8 +940,8 @@ impl Root {
         let use_claude = self.settings.get("use_claude_code_config").and_then(Value::as_bool).unwrap_or(false);
         let mut card = settings_card(&p).child(self.settings_toggle_row(
             "set_use_claude_config",
-            "Use the Claude account on this computer",
-            "If you're already signed in to Claude here and haven't added a key, zWork can use that account.",
+            "Use the API key from Claude Code",
+            "If Claude Code on this computer has an Anthropic API key in its settings, zWork can use that key for your chats. Anthropic bills it. Your Claude login is never used.",
             "use_claude_code_config",
             use_claude,
             cx,

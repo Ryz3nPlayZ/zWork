@@ -43,6 +43,8 @@ pub struct Settings {
     pub provider_config: HashMap<String, HashMap<String, String>>,
     #[serde(default)]
     pub default_model: String,
+    /// Use the API key in Claude Code's own settings file. Off unless the person
+    /// switches it on; a file saved before that was the rule keeps it on.
     #[serde(default = "default_true")]
     pub use_claude_code_config: bool,
     #[serde(default = "default_true")]
@@ -181,7 +183,7 @@ impl Default for Settings {
             api_keys: HashMap::new(),
             provider_config: HashMap::new(),
             default_model: String::new(),
-            use_claude_code_config: true,
+            use_claude_code_config: false,
             telemetry_enabled: true,
             telemetry_install_id: String::new(),
             error_reports_enabled: true,
@@ -1041,6 +1043,15 @@ mod added_model_prompt_tests {
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    /// Claude Code's API key is only borrowed when asked to, and nobody who
+    /// already relied on it loses it.
+    #[test]
+    fn claude_codes_key_is_off_for_new_people_and_kept_for_others() {
+        assert!(!Settings::default().use_claude_code_config);
+        let old: Settings = serde_json::from_str(r#"{"default_model":"m"}"#).unwrap();
+        assert!(old.use_claude_code_config);
+    }
 
     #[test]
     fn old_settings_files_load_with_an_empty_profile() {
