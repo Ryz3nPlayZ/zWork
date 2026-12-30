@@ -22,6 +22,7 @@ It never touches port 8787 (the owner's running app).
 import os
 import re
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,7 @@ def main():
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+    shutil.rmtree(home, ignore_errors=True)  # 700 MB once the document tools are in it; kept after a failed start, for its log
 
     if CLOUD_ROUTES.exists():
         pats = cloud_route_patterns()
