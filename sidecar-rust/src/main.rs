@@ -103,6 +103,7 @@ fn cors_layer() -> CorsLayer {
         .allow_private_network(AllowPrivateNetwork::yes())
 }
 
+mod page_picture;
 mod paths;
 mod http_body;
 mod sync_util;
@@ -401,6 +402,7 @@ async fn run() {
         .route("/api/logs/open", post(logs_report::open_log_folder))
         .route("/api/files/stat", post(fileopen::stat_files))
         .route("/api/files/output-image", post(fileopen::output_file))
+        .route("/api/page-picture", get(page_picture::get))
         .route("/api/files/page", post(fileopen::html_page_id))
         .route("/api/files/page/:page_id", get(fileopen::html_page))
         .route("/api/files/page/:page_id/", get(fileopen::html_page))

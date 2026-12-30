@@ -1102,6 +1102,13 @@ export const api = {
     return r.blob();
   },
 
+  /** The picture a web page offers for sharing, as a URL for an <img>. Null when it has none, or zWork never saw that page. */
+  pagePicture: async (page: string): Promise<string | null> => {
+    if (IS_WEB) return null;
+    const r = await localFetch(`/api/page-picture?url=${encodeURIComponent(page)}`).catch(() => null);
+    return r?.ok ? URL.createObjectURL(await r.blob()) : null;
+  },
+
   /** A web page zWork made, as a URL an iframe can load without the token (see fileopen.rs). */
   htmlPageUrl: async (path: string) => {
     const r = await localFetch("/api/files/page", {

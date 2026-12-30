@@ -23,6 +23,9 @@
 //   [e2e:visuals-slow]  the same reply streamed slowly, to see the placeholders
 //   [e2e:ui]  a reply with a ```ui block: a card, stat tiles, a table, a list
 //                and two choices; [e2e:ui-slow] streams it slowly
+//   [e2e:picks]  reads two hotel pages this server also serves (one shares a
+//                picture, one doesn't), then answers with a row of cards;
+//                [e2e:picks-bare] answers with cards for pages it never read
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:stall]  the first time: half an answer, then silence with the line still
@@ -53,6 +56,7 @@
 //
 // Usage: node e2e/fake-model.mjs [port]   (prints "fake model on <port>")
 import http from "node:http";
+import { crc32, deflateSync } from "node:zlib";
 import { E2E_SPEC_WIDGET, E2E_WIDGETS } from "./fixtures/widgets.mjs";
 
 // The page's script proves scripts run (it writes the heading), then reports
@@ -207,6 +211,46 @@ const UI_REPLY = [
   "Which one should I set up?",
 ].join("\n");
 
+/** Where this server listens, for the pages below. */
+let self = "";
+
+/** A plain picture (PNG, two tones), so a test can see it was loaded. */
+function picture() {
+  const [w, h] = [320, 240];
+  const rows = Buffer.concat(Array.from({ length: h }, (_, y) =>
+    Buffer.concat([Buffer.from([0]), Buffer.concat(Array.from({ length: w }, (_, x) => Buffer.from(y > h * 0.62 - Math.abs(x - w / 2) / 4 ? [92, 110, 104] : [196, 206, 205])))])));
+  const part = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [len, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    len.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), part("IHDR", head), part("IDAT", deflateSync(rows)), part("IEND", Buffer.alloc(0))]);
+}
+
+const hotelPage = (name, extra = "") =>
+  `<html><head><title>${name}</title>${extra}</head><body><main><h1>${name}</h1><p>${`${name} is a quiet hotel close to the metro, with a pool and a rooftop bar. `.repeat(6)}</p></main></body></html>`;
+
+/** A row of hotels, as the prompt asks for them. */
+const picksReply = (dir = "hotels") => [
+  "Five modern hotels, all close to the centre:",
+  "",
+  "```ui",
+  JSON.stringify({ type: "card", title: "The Middle House", url: `${self}/${dir}/middle`, meta: "Jing'an, 4.7 stars, $310", text: "Quiet rooms above the shops, with a large pool.", tags: ["Pool", "Metro 3 min"] }),
+  JSON.stringify({ type: "card", title: "Bund Riverside", url: `${self}/${dir}/bund`, meta: "The Bund, 4.4 stars, $180", text: "River views for less." }),
+  JSON.stringify({ type: "card", title: "A hotel with a long name that has to wrap onto a second line and then stop", url: `${self}/${dir}/unread`, meta: "Xuhui, 4.5 stars, $205", tags: ["Breakfast included", "Gym", "Late check-out"] }),
+  JSON.stringify({ type: "card", title: "Suzhou Creek House", url: `${self}/${dir}/unread-2`, meta: "Hongkou, 4.3 stars, $140" }),
+  JSON.stringify({ type: "card", title: "Lane 88", meta: "Huangpu, 4.6 stars, $160", text: "Ask by phone; it has no website." }),
+  "```",
+  "",
+  "Shall I check dates for one of them?",
+].join("\n");
+
 const MEETING_NOTE = [
   "# Launch moves to Friday",
   "",
@@ -298,6 +342,10 @@ function plan(req) {
       ? { text: REPLIES.toolDone }
       : { text: "Running it now.", tool: { name: "bash", args: { command: "echo e2e-tool-ok" } } };
   }
+  if (hasTools && text.includes("[e2e:picks]") && toolResultsSinceLastUser(messages) < 2) {
+    return { text: "", tool: { name: "web_fetch", args: { url: `${self}/hotels/${["middle", "bund"][toolResultsSinceLastUser(messages)]}` } } };
+  }
+  if (text.includes("[e2e:picks")) return { text: picksReply(text.includes("bare") ? "unread" : "hotels") };
   // A step, then several quiet seconds before the answer.
   if (hasTools && text.includes("[e2e:step-then-quiet]")) {
     return done
@@ -452,6 +500,12 @@ export function startFakeModel(port = 0) {
         res.writeHead(code, { "Content-Type": "application/json" });
         res.end(JSON.stringify(obj));
       };
+      if (req.url.startsWith("/hotels/")) {
+        const page = req.url.slice("/hotels/".length);
+        if (page === "middle.png") return void res.writeHead(200, { "Content-Type": "image/png" }).end(picture());
+        res.writeHead(200, { "Content-Type": "text/html" });
+        return void res.end(page === "middle" ? hotelPage("The Middle House", '<meta property="og:image" content="/hotels/middle.png">') : hotelPage("Bund Riverside"));
+      }
       if (req.method === "GET") return json(200, { object: "list", data: [{ id: "e2e-model", object: "model" }] });
       // Where the app sends "Send logs" and "Report this reply" (its zWork server is this one).
       if (req.url.endsWith("/logs/report")) {
@@ -490,7 +544,10 @@ export function startFakeModel(port = 0) {
       void stream(res, p);
     });
   });
-  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => {
+    self = `http://127.0.0.1:${server.address().port}`;
+    resolve(server);
+  }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
