@@ -7,6 +7,14 @@ export const posthogOptions = {
   api_host: import.meta.env.VITE_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
   defaults: "2026-01-30",
   person_profiles: "identified_only",
+  // Clicks are counted without what was clicked: chats are named after messages,
+  // and buttons can hold file names. Settings promises neither is sent.
+  mask_all_text: true,
+  mask_all_element_attributes: true,
+  // Off whatever the PostHog project says: recordings would show whole chats,
+  // and crashes have their own cleaned-up reports and their own switch.
+  disable_session_recording: true,
+  capture_exceptions: false,
 } as const;
 
 export function posthogEnabled() {

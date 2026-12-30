@@ -42,6 +42,11 @@ look for requests to `*.posthog.com`.
 - After a user signs in to zWork cloud, `identifyPostHogUser` links that id
   to their cloud user id, email, name, tier and access code. This is the only
   personal data in the pipeline. Signing out calls `posthog.reset()`.
+- Clicks are recorded without the text or attributes of what was clicked
+  (`mask_all_text`, `mask_all_element_attributes`): chats are named after
+  messages, and Settings promises neither messages nor file names are sent.
+  Screen recordings and crash capture are off in the app, whatever the PostHog
+  project says. `app/e2e/usage-stats.e2e.ts` checks this.
 - `person_profiles: "identified_only"`, so anonymous users don't create
   person profiles.
 
