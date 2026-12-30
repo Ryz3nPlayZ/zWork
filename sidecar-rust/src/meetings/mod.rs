@@ -122,6 +122,9 @@ struct Meta {
     started_at: i64,
     #[serde(default)]
     ended_at: i64,
+    /// The calendar meeting whose Record button was pressed; empty for a plain recording.
+    #[serde(default)]
+    event_id: String,
 }
 
 /// The macOS system-audio capture thread; on other systems there never is one.
@@ -133,6 +136,7 @@ struct SystemCapture {
 struct Recording {
     id: String,
     started_at: i64,
+    event_id: String,
     system: Option<SystemCapture>,
 }
 
@@ -205,7 +209,7 @@ fn start_system_audio(_path: PathBuf) -> Result<SystemCapture, String> {
 }
 
 /// Start a recording, or return the one already running (a second click).
-fn start() -> Result<(String, i64, bool), String> {
+fn start(event_id: String) -> Result<(String, i64, bool), String> {
     let mut rec = RECORDING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = rec.as_ref() {
         return Ok((r.id.clone(), r.started_at, r.system.is_some()));
@@ -214,7 +218,7 @@ fn start() -> Result<(String, i64, bool), String> {
     let dir = audio_dir(&id).ok_or("bad id")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let started_at = now_ms();
-    let meta = Meta { started_at, ended_at: 0 };
+    let meta = Meta { started_at, ended_at: 0, event_id: event_id.clone() };
     std::fs::write(dir.join(META_FILE), serde_json::to_vec(&meta).unwrap_or_default()).map_err(|e| e.to_string())?;
     let system = match start_system_audio(dir.join(SYSTEM_FILE)) {
         Ok(s) => Some(s),
@@ -224,7 +228,7 @@ fn start() -> Result<(String, i64, bool), String> {
         }
     };
     let on = system.is_some();
-    *rec = Some(Recording { id: id.clone(), started_at, system });
+    *rec = Some(Recording { id: id.clone(), started_at, event_id, system });
     Ok((id, started_at, on))
 }
 
@@ -244,7 +248,7 @@ fn finish(id: &str) -> bool {
         let _ = s.thread.join();
     }
     if let Some(dir) = audio_dir(id) {
-        let meta = Meta { started_at: r.started_at, ended_at: now_ms() };
+        let meta = Meta { started_at: r.started_at, ended_at: now_ms(), event_id: r.event_id };
         let _ = std::fs::write(dir.join(META_FILE), serde_json::to_vec(&meta).unwrap_or_default());
     }
     true
@@ -434,7 +438,7 @@ async fn write_up(id: &str) -> Result<(), String> {
         m => format!("{m} minutes"),
     });
     // The calendar meeting it was recorded during names it and its people.
-    let event = crate::today::meeting_at(meta.started_at).await;
+    let event = crate::today::meeting_at(meta.started_at, &meta.event_id).await;
     let fallback_title = event.as_ref().map(|e| e.title.clone()).unwrap_or_else(|| format!("Meeting on {}", at.format("%B %-d")));
     let invited = event
         .as_ref()
@@ -618,9 +622,16 @@ pub async fn status_handler() -> impl IntoResponse {
     }))
 }
 
-pub async fn start_handler() -> impl IntoResponse {
+#[derive(Deserialize)]
+pub struct StartQuery {
+    /// The calendar meeting to file the recording under.
+    #[serde(default)]
+    event: String,
+}
+
+pub async fn start_handler(Query(q): Query<StartQuery>) -> impl IntoResponse {
     // the system-audio tap can block for a moment while macOS asks for permission
-    match tokio::task::spawn_blocking(start).await.map_err(|e| e.to_string()).and_then(|r| r) {
+    match tokio::task::spawn_blocking(move || start(q.event)).await.map_err(|e| e.to_string()).and_then(|r| r) {
         Ok((id, started_at, system_audio)) => {
             // fetch the model while the meeting runs, so it's ready by Stop
             whisper::ensure_download();
@@ -713,8 +724,8 @@ mod tests {
         std::env::set_var("ZWORK_HOME", &home);
         std::env::set_var("ZWORK_FAKE_TRANSCRIPT", "We decided to ship on Friday.");
 
-        let (id, _, _) = start().unwrap();
-        assert_eq!(start().unwrap().0, id, "a second start returns the same recording");
+        let (id, _, _) = start(String::new()).unwrap();
+        assert_eq!(start(String::new()).unwrap().0, id, "a second start returns the same recording");
         // a second of a quiet tone from the "microphone"
         let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
         wav::append_f32(&audio_dir(&id).unwrap().join(MIC_FILE), &tone).unwrap();
