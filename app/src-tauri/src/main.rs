@@ -1529,19 +1529,21 @@ mod sign_in_tests {
 
     #[test]
     fn a_spare_connection_or_a_stranger_does_not_end_the_sign_in() {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let ours = nonce.clone();
         let (port_tx, port_rx) = std::sync::mpsc::channel();
         let waiting = std::thread::spawn(move || {
             tauri::async_runtime::block_on(async move {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 port_tx.send(listener.local_addr().unwrap().port()).unwrap();
-                wait_for_sign_in(listener, "word".into()).await
+                wait_for_sign_in(listener, nonce).await
             })
         });
         let port = port_rx.recv().unwrap();
         let _spare = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         assert!(ask(port, "/favicon.ico").contains("Sign-in didn't finish"));
         assert!(ask(port, "/?code=stolen&nonce=other").contains("Sign-in didn't finish"));
-        assert!(ask(port, "/?code=a%2Fb&nonce=word").contains("You're signed in"));
+        assert!(ask(port, &format!("/?code=a%2Fb&nonce={ours}")).contains("You're signed in"));
         assert_eq!(waiting.join().unwrap(), Ok("a/b".to_string()));
     }
 }
