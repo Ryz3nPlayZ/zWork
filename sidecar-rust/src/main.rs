@@ -180,6 +180,9 @@ async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        // On by default, it reports a failed log line on stderr, and when the app
+        // is gone that fails too: a panic, in the middle of someone's reply.
+        .log_internal_errors(false)
         .init();
 
     let host = std::env::var("ZWORK_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
