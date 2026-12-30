@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import type { CrewMember } from "../../lib/api";
 import type { Chat, Message } from "../../lib/store";
 import { useResolvedTheme } from "../../lib/theme";
+import { NewestFirst } from "../NewestFirst";
 import { CrewAvatar } from "./CrewAvatar";
 import { dividerLabel, needsDivider, ROOM_PREFIX, roomMembers, type GroupSlot } from "./groupChat";
 
@@ -114,7 +115,9 @@ export function GroupThread({
 
   return (
     <div className="flex flex-col" data-testid="group-thread">
-      {rows.map((row, i) => {
+      <NewestFirst count={rows.length}>
+      {(i) => {
+        const row = rows[i];
         const prev = rows[i - 1];
         const next = rows[i + 1];
         const joinsPrev = !!prev && prev.kind !== "system" && row.kind !== "system" && prev.who === row.who && !row.divider;
@@ -160,7 +163,8 @@ export function GroupThread({
             )}
           </Fragment>
         );
-      })}
+      }}
+      </NewestFirst>
       {typing.length > 0 && (
         <div className="mt-3 flex flex-col gap-1.5">
           {typing.map((m) => (
