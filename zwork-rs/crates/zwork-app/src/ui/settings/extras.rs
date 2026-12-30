@@ -42,6 +42,9 @@ pub(super) struct State {
     pub(super) chatgpt_busy: bool,
     pub(super) chatgpt_error: Option<String>,
     pub(super) chatgpt_polling: bool,
+    /// (app, its models once it has answered).
+    pub(super) other_app_models: Option<(String, Option<Vec<Value>>)>,
+    pub(super) other_app_error: Option<String>,
     pub(super) integrations: Option<Vec<Value>>,
     pub(super) integrations_asked: bool,
     /// None until loaded (or while the credential isn't ollama).
@@ -67,6 +70,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     chatgpt_busy: false,
     chatgpt_error: None,
     chatgpt_polling: false,
+    other_app_models: None,
+    other_app_error: None,
     integrations: None,
     integrations_asked: false,
     ollama: None,
@@ -92,6 +97,8 @@ pub(crate) fn reset() {
     with(|s| {
         s.chatgpt_asked = false;
         s.integrations_asked = false;
+        s.other_app_models = None;
+        s.other_app_error = None;
         s.lessons_for = None;
         s.logs_code = None;
         s.logs_error = None;

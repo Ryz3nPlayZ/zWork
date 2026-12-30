@@ -321,6 +321,9 @@ pub(crate) fn model_display_name(product_id: &str, s: &crate::settings::Settings
     if let Some(slug) = product_id.strip_prefix(crate::chatgpt::MODEL_PREFIX) {
         return crate::chatgpt::models().into_iter().find(|m| m.slug == slug).map(|m| m.name);
     }
+    if let Some(app) = crate::acp::app_for(product_id) {
+        return Some(app.name.to_string());
+    }
     s.custom_models.iter().find(|m| m.id == product_id).map(|m| saved_model_name(m).to_string())
 }
 
@@ -444,8 +447,7 @@ fn resolve_catalog(credential: &str, settings: &settings::Settings, override_bas
     let env_prefix = credential.to_uppercase().replace('-', "_");
     let nonempty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
 
-    let saved_key = nonempty(settings.api_keys.get(credential).cloned())
-        .or_else(|| crate::direct::catalog_key(credential));
+    let saved_key = nonempty(settings.api_keys.get(credential).cloned());
     let env_key = provider
         .map(|p| p.env.clone())
         .unwrap_or_default()
@@ -549,7 +551,7 @@ pub async fn get_providers() -> impl IntoResponse {
             synthesized_cc = Some(serde_json::json!({
                 "id": "__claude_code__",
                 "name": name,
-                "subtitle": "Your Claude Code sign-in",
+                "subtitle": "Your API key from Claude Code",
                 "shape": "anthropic",
                 "credential": "claude_code",
                 "model_id": if cc_model.is_empty() { "(default)".to_string() } else { cc_model },
@@ -611,50 +613,6 @@ pub async fn get_providers() -> impl IntoResponse {
         models.push(cc_entry);
     }
 
-    // Direct connections: tools the person already signed in to (T3 style).
-    if crate::direct::claude_connected() {
-        models.push(serde_json::json!({
-            "id": crate::direct::CLAUDE_ID,
-            "name": "Claude Code",
-            "subtitle": "Claude plan on this computer",
-            "shape": "anthropic",
-            "credential": "direct_claude",
-            "model_id": "claude",
-            "configured": true,
-            "synthesized": true,
-        }));
-    }
-    if crate::direct::codex_connected() {
-        models.push(serde_json::json!({
-            "id": crate::direct::CODEX_ID,
-            "name": "Codex",
-            "subtitle": "ChatGPT plan on this computer",
-            "shape": "openai",
-            "credential": "direct_codex",
-            "model_id": "codex",
-            "configured": true,
-            "synthesized": true,
-        }));
-    }
-    if let Some(cred) = crate::direct::opencode_credential() {
-        if resolve(cred, &s, "").is_some() {
-            if let Some(provider) = catalog::global().provider(cred) {
-                for m in &provider.models {
-                    models.push(serde_json::json!({
-                        "id": format!("{cred}:{}", m.id),
-                        "name": m.name,
-                        "subtitle": provider.name.clone(),
-                        "shape": "openai",
-                        "credential": cred,
-                        "model_id": m.id,
-                        "configured": true,
-                        "synthesized": true,
-                    }));
-                }
-            }
-        }
-    }
-
     for m in crate::chatgpt::models() {
         models.push(serde_json::json!({
             "id": format!("{}{}", crate::chatgpt::MODEL_PREFIX, m.slug),
@@ -667,6 +625,8 @@ pub async fn get_providers() -> impl IntoResponse {
             "synthesized": true,
         }));
     }
+    models.extend(crate::acp::menu_entries(&s));
+    models.extend(crate::direct::menu_entries(&s));
 
     // Prefer: 1) saved default_model if valid, 2) first configured model, 3) first model overall
     let default_model = if !s.default_model.is_empty() && models.iter().any(|m| m.get("id").and_then(|v| v.as_str()) == Some(&s.default_model)) {
@@ -688,7 +648,7 @@ pub async fn get_providers() -> impl IntoResponse {
         "credentials": credentials_status,
         "models": models,
         "default_model": default_model,
-        "direct": crate::direct::status(),
+        "other_apps": crate::acp::rows(&s),
     }))
 }
 
@@ -1736,8 +1696,8 @@ pub async fn chat_stream_route(
         }
     }
 
-    // Direct connections (Claude Code / Codex CLI): run the official local CLI
-    // signed in on this computer. OpenCode Go models use the normal harness.
+    // Claude Code and Codex on this computer (`direct.rs`). OpenCode goes
+    // through the normal harness (`acp.rs`).
     if crate::direct::is_cli_model(&model_id) {
         let has_files = !req.attachments.is_empty();
         if has_files && req.message.trim().is_empty() {
@@ -2245,22 +2205,16 @@ pub async fn put_project_context(
 pub async fn list_integrations() -> impl IntoResponse {
     let mut integrations: Vec<serde_json::Value> = Vec::new();
 
-    // Detect Claude Code (claude CLI + ~/.claude/settings.json)
+    // Claude Code. Its settings file is only opened when the person lets zWork use the key in it.
     let claude_path = which_tool("claude");
-    let cc_settings = dirs::home_dir()
-        .map(|h| h.join(".claude").join("settings.json"))
-        .filter(|p| p.exists());
-    let cc_detected = claude_path.is_some() || cc_settings.is_some();
-    let cc_can_reuse = cc_settings.is_some();
-    let cc_detail = if cc_can_reuse {
-        format!(
-            "claude CLI detected{}. Credentials available in ~/.claude/settings.json.",
-            claude_path.as_deref().map(|p| format!(" at {p}")).unwrap_or_default()
-        )
-    } else if cc_detected {
-        "claude CLI detected but no ~/.claude/settings.json found.".to_string()
-    } else {
-        "Claude Code is not installed on this machine.".to_string()
+    let cc_detected = claude_path.is_some() || dirs::home_dir().is_some_and(|h| h.join(".claude").join("settings.json").exists());
+    let s = settings::load();
+    let cc_can_reuse = resolve("claude_code", &s, "").is_some();
+    let cc_detail = match (cc_detected, s.use_claude_code_config, cc_can_reuse) {
+        (_, _, true) => "zWork uses the API key in its settings.",
+        (true, true, _) => "It's on this computer, but there's no API key in its settings.",
+        (true, false, _) => "It's on this computer. zWork doesn't use its API key.",
+        _ => "Not found on this computer.",
     };
     integrations.push(serde_json::json!({
         "id": "claude_code",

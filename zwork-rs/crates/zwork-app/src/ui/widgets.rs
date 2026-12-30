@@ -88,7 +88,7 @@ pub fn model_brand(id: &str, credential: &str) -> Option<&'static str> {
         Some("baidu")
     } else if id.contains("ollama") {
         Some("ollama")
-    } else if cred == "opencode-go" || cred == "opencode" || id.starts_with("opencode") {
+    } else if cred == "opencode-go" || cred == "opencode" || id == "app:opencode" || id.starts_with("opencode") {
         Some("opencode")
     } else {
         None

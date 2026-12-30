@@ -31,6 +31,7 @@ mod general;
 mod keys;
 mod memory;
 mod models;
+mod other_apps;
 mod privacy;
 mod profile;
 mod shell;
