@@ -489,7 +489,7 @@ function ProfilePanel({ onOpenMemory }: { onOpenMemory?: () => void }) {
 
         <div className="flex items-center justify-between gap-3 border-t border-line-soft pt-4">
           <p className={cn("text-[11.5px]", error ? "text-error" : "text-ink-faint")}>
-            {error ?? (dirty ? "Unsaved changes" : "Only you and the AI model you use see this.")}
+            {error ?? (dirty ? "Unsaved changes" : "Goes along with your chats to the AI model you use.")}
           </p>
           <div className="flex items-center gap-2">
             {dirty && <Button onClick={() => setDraft(saved)}>Discard</Button>}
@@ -2083,13 +2083,13 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
     <>
       <PanelHeader
         title="Privacy"
-        description="Your chats and files stay on this computer. They only go to the AI model you picked, to get an answer."
+        description="Your chats and files are kept on this computer. To get an answer, zWork sends your message and whatever the job needs to the AI model you use."
       />
 
       <Group title="Your data">
         <Row
-          label="Share anonymous usage stats"
-          hint="Counts like how often zWork is opened and which features get used, so we know what to improve. Never your messages, replies, file names, keys, or screenshots."
+          label="Share usage stats"
+          hint="How often zWork is opened and which screens get used, so we know what to improve. Linked to your account when you're signed in. Never your messages, replies, file names, keys, or screenshots."
         >
           <Switch
             checked={telemetryEnabled}
@@ -2098,7 +2098,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
               setTelemetryEnabled(next);
               void onSave({ telemetry_enabled: next });
             }}
-            label="Share anonymous usage stats"
+            label="Share usage stats"
           />
         </Row>
         <Row
@@ -2117,7 +2117,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
         </Row>
         <Row
           label="Hide keys and card numbers from AI models"
-          hint="Before a message leaves this computer, zWork swaps API keys, access tokens, card numbers and social security numbers for stand-ins like [[card-1]], then puts the real ones back in the reply. zWork can still use them for you. The AI company never sees them."
+          hint="Before a message leaves this computer, zWork swaps the API keys, access tokens, card numbers and social security numbers it recognizes for stand-ins like [[card-1]], then puts the real ones back in the reply. zWork can still use them for you, and the AI company doesn't see them. It can miss some, so check before sharing anything sensitive."
         >
           <Switch
             checked={privacyMask}
@@ -2131,9 +2131,8 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
         </Row>
         <LearnRows on={!!settings?.learn_from_runs} onSave={onSave} />
         <Row
-          label="Your content is never collected"
-          badge={<Badge tone="success">Always</Badge>}
-          hint="What you type, what zWork writes back, and your files are never sent to us. This can't be turned off."
+          label="What passes through zWork"
+          hint="With zWork's own models, your messages and what they need from your files go through our server, and we keep a copy of that text until you ask us to delete it. With your own AI key or a model on this computer, they never reach us."
         />
         <Row
           label="Clear saved copy of chats"
@@ -2152,7 +2151,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
       </Group>
 
       <Group title="Policies">
-        <Row label="Privacy Policy" hint="What zWork collects and what it never does.">
+        <Row label="Privacy Policy" hint="What zWork receives, how long we keep it, and how to have it deleted.">
           <a href="https://tryzwork.app/privacy" target="_blank" rel="noopener noreferrer" className={linkButton}>
             Open <ExternalLink className="h-3 w-3" />
           </a>
@@ -2212,7 +2211,7 @@ function LearnRows({ on, onSave }: { on: boolean; onSave: SaveSettings }) {
       {confirmNode}
       <Row
         label="Learn from chats that went well"
-        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. Notes keep the first words of your request, minus passwords and keys it can spot, and never what's in your files or on web pages. They stay on this computer."
+        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. Notes keep the first words of your request, minus passwords and keys it can spot, and never what's in your files or on web pages. They're kept on this computer."
       >
         <Switch
           checked={learn}
@@ -2547,7 +2546,7 @@ function MemoryPanel({
     <>
       <PanelHeader
         title="Memory"
-        description="What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It stays on this computer and only goes to the AI model you picked."
+        description="What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It's kept on this computer, and goes to the AI model you use when it helps with an answer."
       />
 
       <Group>

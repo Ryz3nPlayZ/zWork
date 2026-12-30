@@ -97,7 +97,8 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Skip the check before risky actions", keywords: "approve approval confirm delete destructive ask safety", desktop: true },
   ],
   privacy: [
-    { label: "Share anonymous usage stats", keywords: "analytics telemetry tracking opt out data collected" },
+    { label: "Share usage stats", keywords: "analytics telemetry tracking opt out data collected anonymous" },
+    { label: "What passes through zWork", keywords: "server copy collected stored content messages delete" },
     { label: "Clear saved copy of chats", keywords: "cache clear reset local storage" },
     { label: "Privacy Policy", keywords: "policy legal data" },
     { label: "Terms of Service", keywords: "terms legal" },
