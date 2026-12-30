@@ -98,7 +98,9 @@ What a dev/ops team wants to know, and where each answer lives now.
   (cookieless) to `landing/` and tag the download button.
 - **Crash reporting.** Desktop crashes only show up if the user reports them.
 - **Demo usage.** `/api/demo/chat` calls aren't broken out from signed-in usage.
-- **Uptime history.** The Status tab is a point-in-time probe; there's no
-  history or paging. An external monitor (e.g. a free uptime checker) on the
-  hosts above would cover it.
+- **Uptime.** The Status tab is a point-in-time probe. `uptime.yml` asks the
+  live service every 15 minutes (`scripts/uptime-check.py`: website, web app,
+  server, sign-in, accounts, certificate, downloads). A failed run means it's
+  down, and GitHub emails whoever last changed the schedule. GitHub sometimes
+  starts a run late, so an outage can go unnoticed for up to half an hour.
 - **Support load.** Open GitHub issues are counted, but not their age or response time.
