@@ -1316,8 +1316,8 @@ function AiAppsSection({
       }
     >
       <Row
-        label="Use the Claude account on this computer"
-        hint="If you're already signed in to Claude here and haven't added a key, zWork can use that account."
+        label="Use the API key from Claude Code"
+        hint="If Claude Code on this computer has an Anthropic API key in its settings, zWork can use that key for your chats. Anthropic bills it. Your Claude login is never used."
       >
         <Switch
           checked={useClaude}
@@ -1326,7 +1326,7 @@ function AiAppsSection({
             setUseClaude(next);
             void onSave({ use_claude_code_config: next });
           }}
-          label="Use the Claude account on this computer"
+          label="Use the API key from Claude Code"
         />
       </Row>
       {integrations.map((i) => (

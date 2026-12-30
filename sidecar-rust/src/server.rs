@@ -532,7 +532,7 @@ pub async fn get_providers() -> impl IntoResponse {
             synthesized_cc = Some(serde_json::json!({
                 "id": "__claude_code__",
                 "name": name,
-                "subtitle": "Your Claude Code sign-in",
+                "subtitle": "Your API key from Claude Code",
                 "shape": "anthropic",
                 "credential": "claude_code",
                 "model_id": if cc_model.is_empty() { "(default)".to_string() } else { cc_model },
@@ -1759,22 +1759,16 @@ pub async fn put_project_context(
 pub async fn list_integrations() -> impl IntoResponse {
     let mut integrations: Vec<serde_json::Value> = Vec::new();
 
-    // Detect Claude Code (claude CLI + ~/.claude/settings.json)
+    // Claude Code. Its settings file is only opened when the person lets zWork use the key in it.
     let claude_path = which_tool("claude");
-    let cc_settings = dirs::home_dir()
-        .map(|h| h.join(".claude").join("settings.json"))
-        .filter(|p| p.exists());
-    let cc_detected = claude_path.is_some() || cc_settings.is_some();
-    let cc_can_reuse = cc_settings.is_some();
-    let cc_detail = if cc_can_reuse {
-        format!(
-            "claude CLI detected{}. Credentials available in ~/.claude/settings.json.",
-            claude_path.as_deref().map(|p| format!(" at {p}")).unwrap_or_default()
-        )
-    } else if cc_detected {
-        "claude CLI detected but no ~/.claude/settings.json found.".to_string()
-    } else {
-        "Claude Code is not installed on this machine.".to_string()
+    let cc_detected = claude_path.is_some() || dirs::home_dir().is_some_and(|h| h.join(".claude").join("settings.json").exists());
+    let s = settings::load();
+    let cc_can_reuse = resolve("claude_code", &s, "").is_some();
+    let cc_detail = match (cc_detected, s.use_claude_code_config, cc_can_reuse) {
+        (_, _, true) => "zWork uses the API key in its settings.",
+        (true, true, _) => "It's on this computer, but there's no API key in its settings.",
+        (true, false, _) => "It's on this computer. zWork doesn't use its API key.",
+        _ => "Not found on this computer.",
     };
     integrations.push(serde_json::json!({
         "id": "claude_code",

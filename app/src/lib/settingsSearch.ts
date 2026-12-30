@@ -113,7 +113,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Use your ChatGPT subscription", keywords: "chatgpt subscription plan sign in codex openai account" },
     { label: "Use OpenCode", keywords: "opencode open code ai app on this computer own account model" },
     { label: "Accounts on this computer", keywords: "ai apps claude code codex installed reuse rescan integrations" },
-    { label: "Use the Claude account on this computer", keywords: "claude code sign in login reuse credentials" },
+    { label: "Use the API key from Claude Code", keywords: "claude account sign in login reuse credentials anthropic" },
   ],
 };
 

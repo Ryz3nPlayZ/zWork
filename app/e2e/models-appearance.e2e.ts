@@ -43,7 +43,7 @@ for (const { dark, size } of [
 
       await advanced.click();
       await expect(advanced).toHaveAttribute("aria-expanded", "true");
-      await expect(page.getByText("Use the Claude account on this computer")).toBeVisible();
+      await expect(page.getByText("Use the API key from Claude Code")).toBeVisible();
       await page.getByRole("button", { name: "Add model" }).click();
       await expect(page.getByRole("button", { name: /More options/ })).toBeVisible();
       await page.getByRole("button", { name: /More options/ }).click();
@@ -123,7 +123,7 @@ for (const { dark, size } of [
   });
 }
 
-test("Settings search opens a closed fold and flashes the setting inside it", async ({ page }) => {
+test("Settings search opens a closed fold and flashes the setting inside it", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   await openApp(page);
   await openSettings(page);
@@ -136,11 +136,13 @@ test("Settings search opens a closed fold and flashes the setting inside it", as
   await expect(heading).toHaveClass(/setting-flash/);
   await expect(page.getByRole("button", { name: /^More Colors/ })).toHaveAttribute("aria-expanded", "true");
 
-  await search.fill("Use the Claude account");
-  await page.getByRole("button", { name: /Use the Claude account on this computer/ }).first().click();
-  await expect(page.getByRole("switch", { name: "Use the Claude account on this computer" })).toBeVisible();
+  await search.fill("key from Claude Code");
+  await page.getByRole("button", { name: /Use the API key from Claude Code/ }).first().click();
+  await expect(page.getByRole("switch", { name: "Use the API key from Claude Code" })).toBeVisible();
   await expect(page.locator(".setting-flash")).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^Advanced/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("Your Claude login is never used.", { exact: false })).toBeVisible();
+  await shot(page, testInfo, "claude-code-key-switch");
 });
 
 test("Connected apps still opens, and its add dialog reads in plain words", async ({ page }) => {
