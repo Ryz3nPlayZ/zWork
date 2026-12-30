@@ -2769,6 +2769,9 @@ pub fn run_agent_turn(
         // resolved/created (a caller may pass an unknown id; the wire
         // `chat` event tells it the real one) — not the id it asked for.
         let chat_id = chat.id.clone();
+        if group.is_none() {
+            chatstore::set_model(&chat_id, &model_id);
+        }
         // A group turn answers a row that is already in the chat (or a hand-off): it never adds a user row.
         let is_dup = group.is_some()
             || chat

@@ -7,20 +7,9 @@ import { GlideGroup } from "./Glide";
 import { IS_WEB } from "../lib/api";
 import { acceptTeamNotice, fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
 import { useApp, EFFORTS } from "../lib/store";
+import { HOSTED_TIERS, PLAN_RANK } from "../lib/chatModel";
 import { useConfirm } from "./page/Page";
 
-/**
- * Hosted tiers: how much of the allowance a message uses next to zWork's
- * everyday model (from typical-task cost at floor prices), and the plan that
- * unlocks it. zWork routes each task itself, so its cost varies; free users
- * get a few tasks a month on the stronger model.
- */
-const HOSTED_TIERS: Record<string, { multiplier: string; plan: 0 | 1 | 2 }> = {
-  "zwork-auto": { multiplier: "", plan: 0 },
-  "zwork-free": { multiplier: "", plan: 0 },
-  "zwork-apex": { multiplier: "30×", plan: 1 },
-};
-const PLAN_RANK = { free: 0, pro: 1, max: 2 } as const;
 /** Team-only models: listed by the cloud for zWork team accounts only. */
 const isTeam = (id: string) => id.startsWith("zwork-team-");
 const PLAN_NAME = ["Free", "Pro", "Max"] as const;

@@ -27,6 +27,7 @@ import { isDemoMode } from "./preview";
 import { notifyInBackground } from "./notify";
 import { unreadMessages } from "./inbox";
 import { invoke } from "@tauri-apps/api/core";
+import { modelForChat, pickAvailableModel } from "./chatModel";
 import { answerCard, attachCard, parseCard, type ActionCardData, type CardAnswer } from "./cards";
 import { setTelemetryEnabled, trackError, recordTelemetry } from "./telemetry";
 import {
@@ -808,6 +809,8 @@ interface AppState {
 
   // Composer state
   model: string;
+  /** What a new chat starts with: the last model picked by hand, "" for the default one. */
+  newChatModel: string;
   setModel: (m: string) => void;
   webSearch: boolean;
   toggleWeb: () => void;
@@ -1068,22 +1071,6 @@ interface AppState {
 const uid = () =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-function pickAvailableModel(providers: ProvidersResponse | null, current = "") {
-  if (!providers) return current;
-  const configuredModels = providers.models.filter((m) => m.configured);
-  if (current && configuredModels.some((m) => m.id === current)) {
-    return current;
-  }
-  if (providers.default_model && configuredModels.some((m) => m.id === providers.default_model)) {
-    return providers.default_model;
-  }
-  return (
-    configuredModels[0]?.id ||
-    providers.models[0]?.id ||
-    ""
-  );
-}
-
 const SIDEBAR_OPEN_KEY = "zwork:sidebar-open";
 /** "today" (default on desktop) or "chat": what the app opens on. */
 export const START_VIEW_KEY = "zwork:start-view";
@@ -1339,7 +1326,13 @@ export const useApp = create<AppState>((set, get) => ({
   backendOffline: false,
 
   model: "",
-  setModel: (m) => set({ model: m }),
+  newChatModel: "",
+  setModel: (m) =>
+    set((s) => ({
+      model: m,
+      newChatModel: m,
+      chatSummaries: s.chatSummaries.map((c) => (c.id === s.activeChatId ? { ...c, model: m } : c)),
+    })),
   webSearch: false,
   toggleWeb: () => set((s) => ({ webSearch: !s.webSearch })),
   focusChatInput: 0,
@@ -2149,18 +2142,28 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) { console.warn("refreshMe failed:", e) }
   },
 
-  openLanding: () => set({ activeChatId: null, view: "chat", activeProjectId: null, newChatCrewId: "" }),
+  openLanding: () =>
+    set((s) => ({
+      activeChatId: null,
+      view: "chat",
+      activeProjectId: null,
+      newChatCrewId: "",
+      model: modelForChat(undefined, s.newChatModel, s.providers),
+    })),
 
   openChat: async (id) => {
     const existing = get().chats[id];
     const projectId = existing?.projectId || null;
     // A finance chat opened from the Finance page stays in that page's side panel.
-    const crew = existing?.crewId ?? get().chatSummaries.find((c) => c.id === id)?.crew_id;
+    const summary = get().chatSummaries.find((c) => c.id === id);
+    const crew = existing?.crewId ?? summary?.crew_id;
     const view: View = get().view === "finance" && crew === "finance" ? "finance" : "chat";
+    const { activeChatId, model, newChatModel, providers, user } = get();
     set({
       activeChatId: id,
       view,
       activeProjectId: projectId,
+      model: id === activeChatId ? model : modelForChat(summary?.model, newChatModel, providers, user?.tier),
     });
     if (get().backendOffline) {
       const allChats = readCachedChats();
@@ -2191,6 +2194,8 @@ export const useApp = create<AppState>((set, get) => ({
         set((s) => ({
           activeProjectId: fetchedProjectId,
           view,
+          // A scheduled job's chat isn't in the list, so its model comes with the chat itself.
+          ...(!summary && s.activeChatId === id && { model: modelForChat(full.model, s.newChatModel, s.providers, s.user?.tier) }),
           chats: {
             ...s.chats,
             [id]: {
@@ -2253,7 +2258,7 @@ export const useApp = create<AppState>((set, get) => ({
       void _;
       return {
         chats: rest,
-        activeChatId: wasActive ? null : s.activeChatId,
+        ...(wasActive && { activeChatId: null, model: modelForChat(undefined, s.newChatModel, s.providers) }),
       };
     });
     await get().refreshChats();

@@ -367,6 +367,17 @@ pub fn rename_if_title(chat_id: &str, expected: &str, title: &str) -> Option<Cha
     Some(c)
 }
 
+/// The model a chat goes on with is the one last used in it.
+pub fn set_model(chat_id: &str, model: &str) {
+    let _lock = chat_lock();
+    let Some(mut c) = get(chat_id) else { return };
+    if model.is_empty() || c.model == model {
+        return;
+    }
+    c.model = model.to_string();
+    save(&c);
+}
+
 /// Extract displayable plain text from a stored message `content` value.
 ///
 /// `content` is normally a JSON string, but older chats stored Anthropic
