@@ -135,6 +135,7 @@ mod email_triggers;
 mod server;
 mod direct;
 mod chatgpt;
+mod acp;
 mod cua;
 mod pilot;
 mod zbctl;
@@ -226,6 +227,9 @@ async fn run() {
         .route("/api/chatgpt", get(chatgpt::get_status))
         .route("/api/chatgpt/sign-in", post(chatgpt::post_sign_in))
         .route("/api/chatgpt/sign-out", post(chatgpt::post_sign_out))
+        .route("/api/other-apps", get(acp::get_apps))
+        .route("/api/other-apps/:id", axum::routing::put(acp::put_app))
+        .route("/api/other-apps/:id/models", get(acp::get_app_models))
         .route("/api/providers/catalog", get(server::get_provider_catalog))
         .route("/api/providers/catalog/:id", get(server::get_provider_catalog_models))
         .route("/api/settings", get(server::get_settings).put(server::put_settings))

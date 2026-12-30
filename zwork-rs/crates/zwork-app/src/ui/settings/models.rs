@@ -125,8 +125,8 @@ fn pull_input(window: &mut Window, cx: &mut Context<Root>) -> Entity<InputState>
 /// What zWork found, in plain words: the backend's own text names commands and settings files.
 fn ai_app_detail(id: &str, found: bool, reuse: bool) -> &'static str {
     match (id, found, reuse) {
-        (_, _, true) => "Found on this computer, with settings zWork can use.",
-        ("claude_code", true, false) => "It's on this computer, but zWork found no saved settings it can use.",
+        (_, _, true) => "zWork uses the API key in its settings.",
+        ("claude_code", true, false) => "It's on this computer. zWork isn't using an API key from it.",
         (_, true, false) => "Found on this computer.",
         _ => "Not found on this computer.",
     }
@@ -238,89 +238,6 @@ impl Root {
     pub(super) fn settings_models(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let models = self.models();
-
-        // -- Direct connections (Claude Code / Codex / OpenCode) --------------
-        let direct = self.providers.get("direct").cloned().unwrap_or(Value::Null);
-        let direct_rows: [(&str, &str, &str, &str); 3] = [
-            ("claude", "claude", "Claude Code", "claude auth login"),
-            ("codex", "openai", "Codex", "codex login"),
-            ("opencode", "opencode", "OpenCode", "opencode auth login"),
-        ];
-        let mut direct_card = settings_card(&p).py(px(4.));
-        for (idx, (key, brand, title, cmd)) in direct_rows.into_iter().enumerate() {
-            let info = direct.get(key).cloned().unwrap_or(Value::Null);
-            let connected = info.get("connected").and_then(Value::as_bool).unwrap_or(false);
-            let installed = info.get("installed").and_then(Value::as_bool).unwrap_or(false);
-            let models_n = info.get("models").and_then(Value::as_u64).unwrap_or(0);
-            let sub = if connected {
-                match key {
-                    "claude" => "Your Claude Code sign-in. Pick Claude Code in the model menu.".to_string(),
-                    "codex" => "Your ChatGPT sign-in through Codex. Pick Codex in the model menu.".to_string(),
-                    _ => format!(
-                        "{} models from your OpenCode sign-in are in the model menu.",
-                        models_n
-                    ),
-                }
-            } else if installed {
-                format!("Installed, but not signed in. Run {} in a terminal, then reopen Settings.", cmd)
-            } else {
-                format!("Not found. Install it and run {} in a terminal.", cmd)
-            };
-            direct_card = direct_card.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.))
-                    .w_full()
-                    .px(px(12.))
-                    .py(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(36.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(p.line)
-                            .bg(p.paper)
-                            .child(widgets::provider_icon(brand, &p, 18.)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.ink)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .text_color(p.ink_muted)
-                                    .whitespace_normal()
-                                    .child(sub),
-                            ),
-                    )
-                    .child(badge(
-                        &p,
-                        if connected { "Connected" } else { "Not connected" },
-                        if connected { Tone::Success } else { Tone::Neutral },
-                    )),
-            );
-            if idx < direct_rows.len() - 1 {
-                direct_card = direct_card.child(divider(&p));
-            }
-        }
 
         // -- Available models ------------------------------------------------
         let mut default_list = settings_card(&p).gap(px(2.)).py(px(8.));
@@ -715,6 +632,7 @@ impl Root {
 
         let chatgpt = self.chatgpt_card(cx);
         let ai_apps = self.ai_apps_card(cx);
+        let other_apps = self.other_apps_card(window, cx);
 
         // -- Add a model ------------------------------------------------------
         let selected_provider = catalog_selected().and_then(|id| {
@@ -822,12 +740,7 @@ impl Root {
                 Some("zWork can use AI accounts you already have here, so you don't need a separate key. To connect Gmail, Slack, Drive and others, use Connectors in Settings."),
                 ai_apps,
             ))
-            .child(group(
-                &p,
-                "Direct connections",
-                Some("Use the Claude, ChatGPT and OpenCode plans you already signed in to on this computer. They appear in the model menu with their own icon."),
-                direct_card,
-            ))
+            .children(other_apps.map(|card| group(&p, "Other AI apps", Some("Apps already on this computer that can answer your chats."), card)))
             .child(group(
                 &p,
                 "Available models",
@@ -1027,8 +940,8 @@ impl Root {
         let use_claude = self.settings.get("use_claude_code_config").and_then(Value::as_bool).unwrap_or(false);
         let mut card = settings_card(&p).child(self.settings_toggle_row(
             "set_use_claude_config",
-            "Use the Claude account on this computer",
-            "If you're already signed in to Claude here and haven't added a key, zWork can use that account.",
+            "Use the API key from Claude Code",
+            "If Claude Code on this computer has an Anthropic API key in its settings, zWork can use that key for your chats. Anthropic bills it. Your Claude login is never used.",
             "use_claude_code_config",
             use_claude,
             cx,

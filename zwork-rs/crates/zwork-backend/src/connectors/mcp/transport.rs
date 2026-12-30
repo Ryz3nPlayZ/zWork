@@ -710,7 +710,7 @@ async fn initialize(peer: &Peer, timeout: Duration) -> Result<ServerInfo, RpcErr
 
 // ── stdio ───────────────────────────────────────────────────────────────────
 
-struct ProcessGuard {
+pub(crate) struct ProcessGuard {
     _child: tokio::process::Child,
     #[cfg(unix)]
     pgid: Option<i32>,
@@ -743,9 +743,17 @@ impl Drop for ProcessGuard {
     }
 }
 
-fn spawn_stdio(command: &str, args: &[String], env: &BTreeMap<String, String>, cwd: Option<&str>) -> Result<Peer, String> {
+/// A program we talk to over its input and output, stopped with everything it
+/// started when the guard drops.
+pub(crate) struct Launched {
+    pub guard: ProcessGuard,
+    pub stdin: tokio::process::ChildStdin,
+    pub stdout: tokio::process::ChildStdout,
+    pub stderr: tokio::process::ChildStderr,
+}
+
+pub(crate) fn launch(command: &str, args: &[String], env: &BTreeMap<String, String>, cwd: Option<&str>) -> Result<Launched, String> {
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     // `cmd /C` starts even when the program is missing and only prints
     // "not recognized", so look it up first to keep the install hint.
@@ -775,10 +783,27 @@ fn spawn_stdio(command: &str, args: &[String], env: &BTreeMap<String, String>, c
 
     let mut child = cmd.spawn().map_err(|e| spawn_error(command, &e))?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let (Some(mut stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
+    let (Some(stdin), Some(stdout), Some(stderr)) = (stdin, stdout, stderr) else {
         return Err(format!("could not attach to `{command}`'s stdio"));
     };
+    #[cfg(unix)]
+    let pgid = child.id().map(|id| id as i32);
+    #[cfg(windows)]
+    let pid = child.id();
+    let guard = ProcessGuard {
+        _child: child,
+        #[cfg(unix)]
+        pgid,
+        #[cfg(windows)]
+        pid,
+    };
+    Ok(Launched { guard, stdin, stdout, stderr })
+}
 
+fn spawn_stdio(command: &str, args: &[String], env: &BTreeMap<String, String>, cwd: Option<&str>) -> Result<Peer, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let Launched { guard, mut stdin, stdout, stderr } = launch(command, args, env, cwd)?;
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     let shared = Shared::new(tx);
 
@@ -823,22 +848,10 @@ fn spawn_stdio(command: &str, args: &[String], env: &BTreeMap<String, String>, c
         })
     };
 
-    #[cfg(unix)]
-    let pgid = child.id().map(|id| id as i32);
-    #[cfg(windows)]
-    let pid = child.id();
     Ok(Peer {
         shared,
         tasks: vec![writer, reader, stderr_tail],
-        resource: Resource::Process {
-            _guard: ProcessGuard {
-                _child: child,
-                #[cfg(unix)]
-                pgid,
-                #[cfg(windows)]
-                pid,
-            },
-        },
+        resource: Resource::Process { _guard: guard },
     })
 }
 

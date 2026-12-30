@@ -68,8 +68,9 @@ struct State {
     of: (usize, String),
     /// Escape was pressed for the "@" that starts here.
     closed: Option<usize>,
-    /// Where the message box starts, measured as it was last drawn.
+    /// Where the message box's text starts and ends, measured as it was last drawn.
     top: f32,
+    bottom: f32,
     scroll: ScrollHandle,
 }
 
@@ -92,7 +93,7 @@ struct Open {
 /// Remembers where the message box is, so the menu above it never runs off the window.
 pub(crate) fn measure_box() -> impl IntoElement {
     canvas(
-        |bounds, _w, _cx| with(|s| s.top = bounds.origin.y.as_f32()),
+        |bounds, _w, _cx| with(|s| (s.top, s.bottom) = (bounds.top().as_f32(), bounds.bottom().as_f32())),
         |_, _, _, _| {},
     )
     .absolute()
@@ -104,6 +105,15 @@ pub(crate) fn measure_box() -> impl IntoElement {
 /// The room for a menu between the chat's header and the message box, at most `max`.
 pub(super) fn menu_room(max: f32) -> f32 {
     with(|s| s.top - HEADER - 8.).min(max).max(80.)
+}
+
+/// The room for a menu hanging from a button in the message box's bottom row: up to the
+/// window's top, or down to its bottom edge.
+pub(crate) fn button_menu_room(below: bool, window_height: f32) -> f32 {
+    /// The buttons sit right under the text. 8px to the button, 8px to the window's edge.
+    const BUTTONS: f32 = 44.;
+    const GAPS: f32 = 16.;
+    with(|s| if below { window_height - s.bottom - BUTTONS - GAPS } else { s.bottom - GAPS })
 }
 
 /// Sends the keys an open "/" or "@" menu uses to that menu. The message box gets them as

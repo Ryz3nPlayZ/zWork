@@ -504,6 +504,8 @@ class Stage:
                "HTTP_PROXY": dead, "HTTPS_PROXY": dead, "ALL_PROXY": dead, "http_proxy": dead, "https_proxy": dead, "all_proxy": dead,
                "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
         env.pop("WAYLAND_DISPLAY", None)
+        # A stand-in OpenCode, so Settings shows the card for other AI apps (`other-apps`).
+        env["PATH"] = f"{ROOT / 'crates/zwork-backend/fixtures/bin'}:{env['PATH']}"
 
         seeding = self.spawn([str(self.backend)], {**env, "ZWORK_PORT": str(real)}, "seed.log")
         wait_healthy(real)
@@ -1010,6 +1012,42 @@ def settings(s):
     s.key("Escape")  # back to the page before, with the sidebar
 
 
+def other_apps(s):
+    """Switch on the (stand-in) OpenCode in Settings, pick its model, and let it answer a chat."""
+    nav(s, "home")
+    s.key("ctrl+comma")
+    settings_tab(s, "models")
+    s.scroll(-200, 300, 6)
+    s.shot("other-apps-off")
+    narrow = s.size[0] < 1000
+    s.click(-65 if narrow else -141, 363 if narrow else 337, 3)
+    s.shot("other-apps-on")
+    model = (-110 if narrow else -186, 465 if narrow else 422)
+    s.click(*model)
+    s.shot("other-apps-models")
+    s.key("Down", "Return")  # the first one after "Same as in OpenCode"
+    time.sleep(2)
+    s.shot("other-apps-picked")
+    s.key("Escape")
+    nav(s, "new")
+    s.click(622 if narrow else 808, 337 if narrow else 430)
+    s.shot("other-apps-menu")
+    s.scroll(560 if narrow else 700, 200 if narrow else 300, 20)
+    s.shot("other-apps-menu-end")
+    s.click(440 if narrow else 650, 234 if narrow else 328)
+    s.x("type", "--delay", 15, "Tidy my list [oc:step]")
+    s.key("Return")
+    time.sleep(4)
+    s.shot("other-apps-asks")
+    s.click(374 if narrow else 714, 400 if narrow else 600, 3)
+    s.shot("other-apps-answered")
+    nav(s, "new")
+    s.click(622 if narrow else 808, 337 if narrow else 430)
+    s.click(440 if narrow else 650, 290 if narrow else 383)  # Connect a model…
+    s.shot("other-apps-connect")
+    s.key("Escape")
+
+
 def appearance(s):
     nav(s, "home")
     s.key("ctrl+comma")
@@ -1067,7 +1105,7 @@ def fades(s):
 
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
+           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "other-apps": other_apps, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot, "swipe": swipe, "grow": grow}
 
 
