@@ -290,8 +290,9 @@ quietly breaking it. On top of those files, he has said:
 - The web app (`app.tryzwork.app`) needs an account. It is for account,
   appearance and subscription settings plus a plain chat with no tools.
   Strong models and tools stay in the desktop app.
-- Bug reports: Settings has a Send logs button. It uploads a log with personal
-  data removed and gives the user a `ZW-XXXXXX` code. Ask users for that code.
+- Bug reports: Settings, Help has "Report a problem". It sends the person's words
+  and a log with personal data removed, and gives them a `ZW-XXXXXX` code. The
+  owner reads them in the dashboard under Reports; they are kept for 30 days.
 
 **Running and measuring the agent**
 

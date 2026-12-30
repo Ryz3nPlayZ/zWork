@@ -514,10 +514,11 @@ export function startFakeModel(port = 0) {
         return void res.end(page === "middle" ? hotelPage("The Middle House", '<meta property="og:image" content="/hotels/middle.png">') : hotelPage("Bund Riverside"));
       }
       if (req.method === "GET") return json(200, { object: "list", data: [{ id: "e2e-model", object: "model" }] });
-      // Where the app sends "Send logs" and "Report this reply" (its zWork server is this one).
+      // Where the app sends "Report a problem" and "Report this reply" (its zWork server is this one).
       if (req.url.endsWith("/logs/report")) {
         if (body.includes("[e2e:refuse]")) return json(500, { error: "no" });
         const file = JSON.parse(body).files[0];
+        if (file.name === "problem.json") return json(200, { code: JSON.parse(file.text).note ? "ZW-E2EPR2" : "ZW-WRONG2" });
         const { reply } = JSON.parse(file.text);
         return json(200, { code: file.name === "reply-report.json" && reply && !body.includes("my private question") ? "ZW-E2EOK2" : "ZW-WRONG2" });
       }

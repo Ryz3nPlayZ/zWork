@@ -191,20 +191,42 @@ pub(crate) fn cloud_base(settings: &crate::settings::Settings) -> String {
         .unwrap_or_else(|| "https://api.tryzwork.app/api".into())
 }
 
+#[derive(Default, serde::Deserialize)]
+pub struct Problem {
+    /// What went wrong, in the person's own words.
+    #[serde(default)]
+    note: String,
+}
+
+/// The person's words go first: the owner's list shows the first file.
+fn problem_file(p: &Problem, secrets: &[String], user_home: Option<&str>) -> Option<LogFile> {
+    let note: String = p.note.trim().chars().take(NOTE_CHARS).collect();
+    (!note.is_empty()).then(|| LogFile { name: "problem.json", text: json!({ "note": redact(&note, secrets, user_home) }).to_string() })
+}
+
 /// `POST /api/logs/send` → `{ code }`, or `{ error }` in plain words.
-pub async fn send_logs() -> impl IntoResponse {
+pub async fn send_logs(problem: Option<Json<Problem>>) -> impl IntoResponse {
+    let problem = problem.map(|Json(p)| p).unwrap_or_default();
     let settings = crate::settings::load();
     let secrets = saved_secrets(&settings);
     let home = crate::paths::home_dir();
     let user_home = dirs::home_dir().map(|p| p.display().to_string());
-    let files = match tokio::task::spawn_blocking(move || gather(&home, &secrets, user_home.as_deref())).await {
+    let files = match tokio::task::spawn_blocking(move || {
+        let mut files = gather(&home, &secrets, user_home.as_deref());
+        if let Some(words) = problem_file(&problem, &secrets, user_home.as_deref()) {
+            files.insert(0, words);
+        }
+        files
+    })
+    .await
+    {
         Ok(f) => f,
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read the logs. Try again."),
     };
     if files.is_empty() {
         return err(StatusCode::NOT_FOUND, "There are no logs to send yet.");
     }
-    upload(&settings, files, "Logs were").await
+    upload(&settings, files, "A report was").await
 }
 
 #[derive(serde::Deserialize)]
@@ -298,6 +320,15 @@ mod tests {
         let f = reply_file(&r, &["my-saved-key-123".into()], Some("/home/ann"));
         let v: Value = serde_json::from_str(&f.text).unwrap();
         assert_eq!(v, json!({ "reason": "harmful", "note": "see ~/x", "reply": "Use [removed] \"now\"", "model": "m" }));
+    }
+
+    #[test]
+    fn a_problem_holds_the_persons_words_and_no_keys() {
+        let p = |note: &str| problem_file(&Problem { note: note.into() }, &["my-saved-key-123".into()], Some("/home/ann"));
+        assert!(p("  ").is_none(), "nothing written, nothing added");
+        let f = p(" Opening /home/ann/x fails with my-saved-key-123 ").unwrap();
+        assert_eq!(f.name, "problem.json");
+        assert_eq!(serde_json::from_str::<Value>(&f.text).unwrap(), json!({ "note": "Opening ~/x fails with [removed]" }));
     }
 
     #[test]

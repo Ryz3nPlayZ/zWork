@@ -1053,12 +1053,16 @@ export const api = {
     if (!r.ok) throw new Error("Couldn't delete it. Try again.");
   },
 
-  /** Sends the app's error logs (keys and chat text removed) to the zWork
-   *  team. Resolves to the short code the user passes on. */
-  sendLogs: async () => {
-    const r = await localFetch("/api/logs/send", { method: "POST" });
+  /** Sends the person's words and the app's error logs (keys and chat text
+   *  removed) to the zWork team. Resolves to the report's code. */
+  reportProblem: async (note: string) => {
+    const r = await localFetch("/api/logs/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note }),
+    });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the logs. Try again.");
+    if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the report. Try again.");
     return body.code as string;
   },
 

@@ -67,7 +67,8 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   skills: [{ label: "Skills", keywords: "skills teach how to task playbook" }],
   help: [
     { label: "zWork updates", keywords: "update check new version upgrade install", desktop: true },
-    { label: "Send logs", keywords: "problem bug report help error support crash logs", desktop: true },
+    { label: "Guides", keywords: "help how to tutorial learn documentation" },
+    { label: "Report a problem", keywords: "problem bug help error support contact feedback crash send logs", desktop: true },
     { label: "Office file support", keywords: "built-in tools python node runtime install set up word excel powerpoint pdf", desktop: true },
     { label: "Welcome screen", keywords: "onboarding redo start over setup intro" },
     { label: "Version", keywords: "update about release number" },

@@ -46,9 +46,9 @@ By default, zWork sends us information about how the app is used: when it is ope
 
 By default, when something breaks, zWork sends us the kind of error, the AI company involved, the app version, your operating system, a random ID for your installation and the error text. Keys, email addresses, folder paths and file names are removed first. Turn it off in Settings → Privacy.
 
-### Logs you choose to send
+### Problems you report
 
-If you press "Send logs" in Settings, zWork sends us its log files with keys and chat text removed.
+If you report a problem in Settings ("Send logs" in older versions), zWork sends us what you wrote and its log files, with keys and chat text removed.
 
 ### Replies you report
 
@@ -77,7 +77,7 @@ We may also share information if the law requires it, or to protect people's saf
 - **Saved text of requests to zWork's hosted models:** until you ask us to delete it.
 - **Web app chats:** until you delete them or ask us to.
 - **Group chats with other people:** until everyone has left the group.
-- **Logs and reported replies you send us:** 30 days.
+- **Problems, logs and replies you report:** 30 days.
 - **Error reports:** grouped by type and deleted 30 days after that error was last seen.
 - **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached.
 

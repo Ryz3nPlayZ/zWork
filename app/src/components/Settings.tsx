@@ -67,6 +67,7 @@ import { WORD_FIXES_KEY } from "../lib/dictationText";
 import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
 import { detectUpdate, installUpdate, isStoreInstall, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
+import { ReportDialog } from "./ReportDialog";
 import { DesktopControlSteps, HELPER_NAME, useDesktopControl } from "./DesktopControlSetup";
 
 type Section =
@@ -1827,7 +1828,12 @@ function HelpSection() {
 
   return (
     <Group title="Help">
-      {!IS_WEB && <LogsRow />}
+      <Row label="Guides" hint="Common jobs, step by step.">
+        <a href="https://tryzwork.app/guides" target="_blank" rel="noopener noreferrer" className={linkButton}>
+          Open <ExternalLink className="h-3 w-3" />
+        </a>
+      </Row>
+      {!IS_WEB && <ProblemRow />}
       {!IS_WEB && <RuntimeRow />}
       <Row
         label="Welcome screen"
@@ -1844,7 +1850,7 @@ function HelpSection() {
       </Row>
       <Row
         label="Version"
-        hint="zWork has two parts, and both should show the same number. If they differ after an update, quit zWork completely (Cmd+Q) and open it again."
+        hint="zWork has two parts, and both should show the same number. If they differ after an update, quit zWork completely and open it again."
       >
         <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
           <span>app</span>
@@ -2964,74 +2970,35 @@ function Field({
   );
 }
 
-/** "Send logs": one click uploads the error logs (no chat text, no keys)
- *  and shows a short code the user can pass to whoever is helping them. */
-function LogsRow() {
-  const [confirmNode, confirm] = useConfirm();
-  const [sending, setSending] = useState(false);
-  const [code, setCode] = useState<string | null>(null);
+/** Tells the zWork team what went wrong, with the error logs (no chat text, no keys). */
+function ProblemRow() {
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const send = async () => {
-    const ok = await confirm({
-      title: "Send logs to the zWork team?",
-      body: "Only zWork's error logs. Your messages, replies, files and keys are left out.",
-      confirmLabel: "Send",
-      variant: "primary",
-    });
-    if (!ok) return;
-    setSending(true);
-    setError(null);
-    setCode(null);
-    try {
-      setCode(await api.sendLogs());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't send the logs. Try again.");
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const openFolder = async () => {
-    setError(null);
-    try {
-      await api.openLogFolder();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't open the log folder.");
-    }
-  };
-
   return (
-    <div className="py-3.5">
-      {confirmNode}
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-ink">Send logs</div>
-          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-            Something not working? Send the team a report of what went wrong. You get a code to give whoever is helping you.
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button onClick={openFolder}>Open log folder</Button>
-          <Button
-            variant="primary"
-            onClick={send}
-            disabled={sending}
-            icon={sending ? <RefreshCw className="animate-spin" /> : undefined}
-          >
-            {sending ? "Sending" : "Send logs"}
-          </Button>
-        </div>
-      </div>
-      {code && (
-        <p className="mt-3 text-[12px] text-ink-muted">
-          Sent. Your code is{" "}
-          <span className="select-text font-mono text-[12.5px] font-semibold text-ink">{code}</span>. Send it to whoever
-          is helping you.
-        </p>
+    <Row
+      label="Report a problem"
+      hint={error ? <span role="alert" className="text-ink">{error}</span> : "Something not working, or missing? Tell the zWork team."}
+    >
+      <Button
+        onClick={() => {
+          setError(null);
+          api.openLogFolder().catch((e) => setError(e instanceof Error ? e.message : "Couldn't open the log folder."));
+        }}
+      >
+        Open log folder
+      </Button>
+      <Button variant="primary" onClick={() => setOpen(true)}>Report</Button>
+      {open && (
+        <ReportDialog
+          title="Report a problem"
+          description="Sends your note and zWork's error logs to the zWork team. Your messages, replies, files and keys are left out."
+          noteLabel="What went wrong?"
+          placeholder="What were you doing, and what happened instead?"
+          send={api.reportProblem}
+          onClose={() => setOpen(false)}
+        />
       )}
-      {error && <p className="mt-3 text-[12px] text-error">{error}</p>}
-    </div>
+    </Row>
   );
 }
 
