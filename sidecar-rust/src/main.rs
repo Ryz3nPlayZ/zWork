@@ -124,6 +124,7 @@ mod agent;
 mod harness;
 mod taskstore;
 mod schedulestore;
+mod standing;
 mod crewgroup;
 mod crewstore;
 mod finance;
@@ -347,6 +348,7 @@ async fn run() {
             patch(server::update_schedule).delete(server::delete_schedule),
         )
         .route("/api/schedules/:task_id/run", post(server::run_schedule_now))
+        .route("/api/schedules/:task_id/allowed/:rule_id", axum::routing::delete(server::stop_allowing))
         .route("/api/inbox", get(server::list_inbox))
         .route("/api/inbox/all-read", post(server::mark_all_inbox_read))
         .route("/api/inbox/delete", post(server::delete_inbox_items))

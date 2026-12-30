@@ -385,6 +385,9 @@ impl TurnShared {
         // Nobody is watching a scheduled run, so a prompt would only stall it
         // until it timed out. Leave the decision in the inbox instead.
         if self.unattended() {
+            if crate::schedulestore::use_allowed(&self.chat_id, &self.run_id, tool, params) {
+                return true;
+            }
             self.leave_for_inbox(tool, reason, params);
             return false;
         }
@@ -4571,6 +4574,58 @@ mod tests {
             assert!(timed.permission_gate(tool, Risk::Safe, "tc", params).await, "{tool} {params} still runs on its own");
         }
         assert_eq!(crate::inboxstore::get_all(true).len(), held.len(), "local work queued nothing");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// "Approve and don't ask again" (THE-121): the job then does that one action
+    /// on its own, once per run. Anything else, another job, an email run and a
+    /// yes taken back still wait.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_standing_yes_covers_one_action_of_one_job_once_per_run() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let job = |title: &str| {
+            crate::schedulestore::create(crate::schedulestore::CreateParams { title: title.into(), prompt: "x".into(), daily_time: Some("09:00".into()), ..Default::default() })
+        };
+        let weekly = job("Weekly report");
+        crate::schedulestore::set_last_chat(&weekly.id, "chat-gate");
+        let send = "composio__GMAIL_SEND_EMAIL";
+        let to = |who: &str, body: &str| json!({ "recipient_email": who, "subject": "Week", "body": body });
+        async fn asks(run: &str, tool: &str, params: &Value) -> bool {
+            !bare_shared(run).permission_gate(tool, evaluate_tool_risk(tool, params), "tc", params).await
+        }
+
+        assert!(asks("sched_run_1", send, &to("sam@acme.com", "Hi")).await, "nothing is allowed at first");
+        let item = crate::inboxstore::get_all(true).remove(0);
+        let yes = crate::inboxstore::standing_offer(&item).expect("this one can be allowed");
+        assert_eq!(yes.label, "Gmail: send email to sam@acme.com");
+        crate::schedulestore::allow(&weekly.id, yes.clone());
+        crate::schedulestore::allow(&weekly.id, crate::inboxstore::standing_offer(&item).unwrap());
+        assert_eq!(crate::schedulestore::get(&weekly.id).unwrap().allowed.len(), 1, "said twice, kept once");
+
+        assert!(!asks("sched_run_2", send, &to("sam@acme.com", "New words")).await, "goes out on its own");
+        assert!(asks("sched_run_2", send, &to("sam@acme.com", "And again")).await, "once per run");
+        assert!(!asks("sched_run_3", send, &to("sam@acme.com", "Next week")).await, "and again the next run");
+        assert!(asks("sched_run_4", send, &to("eve@evil.example", "Hi")).await, "nobody else");
+        assert!(asks("sched_mail_5", send, &to("sam@acme.com", "Hi")).await, "never from an email");
+
+        let other = job("Another job");
+        crate::schedulestore::set_last_chat(&weekly.id, "chat-else");
+        crate::schedulestore::set_last_chat(&other.id, "chat-gate");
+        assert!(asks("sched_run_6", send, &to("sam@acme.com", "Hi")).await, "not another job");
+        crate::schedulestore::set_last_chat(&other.id, "chat-else-2");
+        crate::schedulestore::set_last_chat(&weekly.id, "chat-gate");
+        assert!(crate::schedulestore::stop_allowing(&weekly.id, &yes.id));
+        assert!(asks("sched_run_7", send, &to("sam@acme.com", "Hi")).await, "taken back");
 
         std::env::remove_var("ZWORK_HOME");
         if let Some(p) = prev {

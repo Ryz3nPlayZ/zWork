@@ -26,6 +26,7 @@
 //   [e2e:picks]  reads two hotel pages this server also serves (one shares a
 //                picture, one doesn't), then answers with a row of cards;
 //                [e2e:picks-bare] answers with cards for pages it never read
+//   [e2e:weekly-mail]  emails a report to sam@acme.example through Gmail
 //   [e2e:slow]  counts "part1. part2. ..." to part40, one every 200 ms (8 s),
 //                so a test can leave, reload or stop while the reply streams
 //   [e2e:stall]  the first time: half an answer, then silence with the line still
@@ -346,6 +347,12 @@ function plan(req) {
     return { text: "", tool: { name: "web_fetch", args: { url: `${self}/hotels/${["middle", "bund"][toolResultsSinceLastUser(messages)]}` } } };
   }
   if (text.includes("[e2e:picks")) return { text: picksReply(text.includes("bare") ? "unread" : "hotels") };
+  if (hasTools && text.includes("[e2e:weekly-mail]") && toolResultsSinceLastUser(messages) < 2) {
+    if (!done) return { text: "", tool: { name: "use_app", args: { app: "Gmail" } } };
+    const words = { subject: "Weekly report", body: `Report written at ${Date.now()}.` };
+    return { text: "", tool: { name: "composio__GMAIL_SEND_EMAIL", args: { recipient_email: "sam@acme.example", ...words } } };
+  }
+  if (text.includes("[e2e:weekly-mail]")) return { text: "The weekly report is ready." };
   // A step, then several quiet seconds before the answer.
   if (hasTools && text.includes("[e2e:step-then-quiet]")) {
     return done

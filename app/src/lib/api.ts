@@ -540,6 +540,8 @@ export interface ScheduledTask {
   crew_id?: string;
   /** Post to the Inbox only when the result changed since the last run. */
   only_when_changed?: boolean;
+  /** App actions it may do without asking, once per run ("Gmail: send email to sam@acme.com"). */
+  allowed?: { id: string; label: string }[];
   created_at: number;
   updated_at: number;
   last_run_at: number | null;
@@ -562,6 +564,8 @@ export interface InboxItem {
   read: boolean;
   /** Present while an action waits for the user's OK. */
   pending_action?: { tool: string; params: unknown };
+  /** What its job could do without asking from now on, if the user says so. */
+  standing_offer?: string;
   /** Finished files this item is about. */
   files?: string[];
   /** When it was acted on or marked done; it then shows under Done. */
@@ -1359,6 +1363,10 @@ export const api = {
       j<{ success: boolean }>(r),
     ),
 
+  /** Take back what a job may do without asking. */
+  stopAllowing: (id: string, rule: string) =>
+    localFetch(`/api/schedules/${id}/allowed/${rule}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
+
   /** Manually trigger a scheduled task run ("Run now"). */
   runScheduleNow: (id: string) =>
     localFetch(`/api/schedules/${id}/run`, { method: "POST" }).then((r) =>
@@ -1381,8 +1389,9 @@ export const api = {
       j<{ success: boolean; marked_read: number }>(r),
     ),
 
-  approveInboxItem: (id: string) =>
-    localFetch(`/api/inbox/${id}/approve`, { method: "POST" }).then((r) =>
+  /** `always`: its job may do this on its own from now on. */
+  approveInboxItem: (id: string, always = false) =>
+    localFetch(`/api/inbox/${id}/approve${always ? "?always=true" : ""}`, { method: "POST" }).then((r) =>
       j<{ ok: boolean; error?: string }>(r),
     ),
 

@@ -81,6 +81,9 @@ pub struct ScheduledTask {
     /// What the latest posted run found, for the next run to compare with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_result: Option<String>,
+    /// App actions the user lets this job do on its own (see `standing`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<crate::standing::StandingYes>,
 }
 
 fn default_trigger_time() -> String { "time".to_string() }
@@ -391,6 +394,42 @@ pub fn set_last_result(task_id: &str, text: &str) {
 /// The scheduled task whose current or latest run is this chat.
 pub fn task_for_chat(chat_id: &str) -> Option<String> {
     get_all().into_iter().find(|t| t.last_chat_id.as_deref() == Some(chat_id)).map(|t| t.id)
+}
+
+/// The user said yes to this action for every coming run of the job.
+pub fn allow(task_id: &str, yes: crate::standing::StandingYes) {
+    let _write = write_lock();
+    let mut data = load_data();
+    let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) else { return };
+    if !task.allowed.iter().any(|a| a.tool == yes.tool && a.fixed == yes.fixed) {
+        task.allowed.push(yes);
+        save_data(&data);
+    }
+}
+
+/// The job asks for this again from now on.
+pub fn stop_allowing(task_id: &str, rule_id: &str) -> bool {
+    let _write = write_lock();
+    let mut data = load_data();
+    let Some(task) = data.tasks.iter_mut().find(|t| t.id == task_id) else { return false };
+    let before = task.allowed.len();
+    task.allowed.retain(|a| a.id != rule_id);
+    let removed = task.allowed.len() < before;
+    if removed {
+        save_data(&data);
+    }
+    removed
+}
+
+/// Whether this run's job may do this on its own. Uses up the yes for the run.
+pub fn use_allowed(chat_id: &str, run_id: &str, tool: &str, params: &serde_json::Value) -> bool {
+    let _write = write_lock();
+    let mut data = load_data();
+    let Some(task) = data.tasks.iter_mut().find(|t| t.last_chat_id.as_deref() == Some(chat_id)) else { return false };
+    let Some(yes) = task.allowed.iter_mut().find(|a| a.last_run.as_deref() != Some(run_id) && a.covers(tool, params)) else { return false };
+    yes.last_run = Some(run_id.to_string());
+    save_data(&data);
+    true
 }
 
 pub fn delete(task_id: &str) -> bool {
