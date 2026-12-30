@@ -316,6 +316,11 @@ Notes:
 - email/password verification requires SMTP env to be valid
 - Better Auth sends a verification **link**, not a numeric code
 - Stripe billing is only ready when `STRIPE_SECRET_KEY` and at least `STRIPE_PRICE_PRO_MONTHLY` are set
+- Someone who already has a plan never gets a second checkout: `POST /api/billing/checkout` sends them to Stripe's portal to change the plan they have. Two settings at Stripe go with it:
+  - Billing > Customer portal: turn on "Customers can switch plans" and add the Pro and Max prices. While it is off, people land on their billing page and can't switch there (the server logs "Stripe's portal refused a plan change")
+  - Checkout and Payment Links > Subscriptions: limit customers to one subscription. It covers two checkouts left open at once
+- `cloud-src/api/payment-check.py` tries checkout, plan changes and Stripe's events against a real server and a throwaway database (CI runs it)
+- A subscription that is paid for but belongs to no plan here is in the audit log as `extra_subscription`: refund or cancel it at Stripe
 - zWork Router is only ready when `OPENROUTER_API_KEY` is set
 - team models stay off until `NVIDIA_API_KEY` is set
 - error reports are stored and grouped without `LINEAR_API_KEY`, but not filed in Linear

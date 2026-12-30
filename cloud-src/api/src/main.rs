@@ -4439,6 +4439,120 @@ fn stripe_price_id(annual: bool, tier: &str) -> Option<String> {
     }
 }
 
+/// STRIPE_API_BASE is only for trying the server against a stand-in Stripe.
+fn stripe_url(path: &str) -> String {
+    let base = std::env::var("STRIPE_API_BASE").unwrap_or_else(|_| "https://api.stripe.com".to_string());
+    format!("{base}/v1/{path}")
+}
+
+/// A subscription as it is at Stripe right now. `Ok(None)` when Stripe doesn't know it.
+async fn stripe_subscription(state: &AppState, id: &str) -> Result<Option<Value>, String> {
+    let response = state
+        .http_client
+        .get(stripe_url(&format!("subscriptions/{id}")))
+        .bearer_auth(&state.stripe_secret_key)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(response.error_text().await);
+    }
+    response.json_capped(http_body::API).await.map(Some).map_err(|e| e.to_string())
+}
+
+/// Whether Stripe still counts this as a plan the person has, paid up or not.
+fn subscription_is_live(status: &str) -> bool {
+    matches!(status, "active" | "trialing" | "past_due" | "unpaid" | "paused")
+}
+
+/// What to ask Stripe's portal for, so it shows the new price and what is due
+/// today, and changes the plan once the person agrees. `None` when there is
+/// nothing to change: they already have this price.
+fn plan_change_params(subscription: &Value, price_id: &str, success_url: &str) -> Option<Vec<(String, String)>> {
+    let items = subscription["items"]["data"].as_array()?;
+    let [item] = items.as_slice() else { return None };
+    if item["price"]["id"] == price_id {
+        return None;
+    }
+    let flow = [
+        ("type", "subscription_update_confirm"),
+        ("subscription_update_confirm][subscription", subscription["id"].as_str()?),
+        ("subscription_update_confirm][items][0][id", item["id"].as_str()?),
+        ("subscription_update_confirm][items][0][price", price_id),
+        ("subscription_update_confirm][items][0][quantity", "1"),
+        ("after_completion][type", "redirect"),
+        ("after_completion][redirect][return_url", success_url),
+    ];
+    Some(flow.iter().map(|(key, value)| (format!("flow_data[{key}]"), value.to_string())).collect())
+}
+
+/// For someone who already has a plan: the page where they change it. A second
+/// checkout would start a second subscription and charge them for both.
+/// `None` when they have no live plan and should pay for a new one.
+async fn change_plan_url(
+    state: &AppState,
+    user: &AppUser,
+    price_id: &str,
+    success_url: &str,
+    cancel_url: &str,
+) -> Result<Option<String>, (StatusCode, String)> {
+    let Some(id) = user.subscription_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else { return Ok(None) };
+    let mut customer = user.stripe_customer_id.clone().unwrap_or_default();
+    let mut change = None;
+    match stripe_subscription(state, id).await {
+        Ok(Some(now)) if subscription_is_live(now["status"].as_str().unwrap_or("")) => {
+            // The plan can sit under another customer after two sign-ins were merged.
+            if let Some(owner) = now["customer"].as_str() {
+                customer = owner.to_string();
+            }
+            change = plan_change_params(&now, price_id, success_url);
+        }
+        Ok(_) => return Ok(None),
+        // Stripe can't say. What we have on file decides, and a live plan is never paid for twice.
+        Err(why) => {
+            warn!("couldn't read a subscription before checkout: {why}");
+            if !subscription_is_live(user.subscription_status.as_deref().unwrap_or("")) {
+                return Ok(None);
+            }
+        }
+    }
+    let base = vec![("customer".to_string(), customer), ("return_url".to_string(), cancel_url.to_string())];
+    if let Some(change) = change {
+        match stripe_portal_url(state, &[base.clone(), change].concat()).await {
+            Ok(url) => return Ok(Some(url)),
+            Err((_, why)) => error!(
+                "Stripe's portal refused a plan change. Turn on \"Customers can switch plans\" with the Pro and Max prices in its settings: {why}"
+            ),
+        }
+    }
+    stripe_portal_url(state, &base).await.map(Some)
+}
+
+/// Opens Stripe's customer portal and returns its address.
+async fn stripe_portal_url(state: &AppState, params: &[(String, String)]) -> Result<String, (StatusCode, String)> {
+    let bad = |why: &str| (StatusCode::BAD_GATEWAY, why.to_string());
+    let response = state
+        .http_client
+        .post(stripe_url("billing_portal/sessions"))
+        .bearer_auth(&state.stripe_secret_key)
+        .form(params)
+        .send()
+        .await
+        .map_err(|_| bad("stripe_portal_create_failed"))?;
+    if !response.status().is_success() {
+        return Err((StatusCode::BAD_GATEWAY, response.error_text().await));
+    }
+    let payload: Value = response.json_capped(http_body::API).await.map_err(|_| bad("stripe_portal_payload_invalid"))?;
+    match payload["url"].as_str().map(str::trim) {
+        Some(url) if !url.is_empty() => Ok(url.to_string()),
+        _ => Err(bad("stripe_portal_url_missing")),
+    }
+}
+
 async fn ensure_stripe_customer(
     state: &AppState,
     user: &AppUser,
@@ -4459,7 +4573,7 @@ async fn ensure_stripe_customer(
     ];
     let response = state
         .http_client
-        .post("https://api.stripe.com/v1/customers")
+        .post(stripe_url("customers"))
         .bearer_auth(&state.stripe_secret_key)
         .form(&params)
         .send()
@@ -4682,12 +4796,15 @@ async fn billing_checkout(
         .await
         .map_err(|status| (status, "user_lookup_failed".to_string()))?
         .ok_or((StatusCode::UNAUTHORIZED, "not_signed_in".to_string()))?;
-    let customer_id = ensure_stripe_customer(&state, &user).await?;
     let tier = body.tier.as_deref().unwrap_or("pro");
     let price_id = stripe_price_id(body.annual.unwrap_or(false), tier).ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
         "stripe_price_not_configured".to_string(),
     ))?;
+    if let Some(url) = change_plan_url(&state, &user, &price_id, body.success_url.trim(), body.cancel_url.trim()).await? {
+        return Ok(Json(BillingSessionResponse { url }));
+    }
+    let customer_id = ensure_stripe_customer(&state, &user).await?;
 
     let params = vec![
         ("mode".to_string(), "subscription".to_string()),
@@ -4710,7 +4827,7 @@ async fn billing_checkout(
 
     let response = state
         .http_client
-        .post("https://api.stripe.com/v1/checkout/sessions")
+        .post(stripe_url("checkout/sessions"))
         .bearer_auth(&state.stripe_secret_key)
         .form(&params)
         .send()
@@ -4783,45 +4900,7 @@ async fn billing_portal(
         ("customer".to_string(), customer_id),
         ("return_url".to_string(), body.return_url.trim().to_string()),
     ];
-    let response = state
-        .http_client
-        .post("https://api.stripe.com/v1/billing_portal/sessions")
-        .bearer_auth(&state.stripe_secret_key)
-        .form(&params)
-        .send()
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::BAD_GATEWAY,
-                "stripe_portal_create_failed".to_string(),
-            )
-        })?;
-
-    if !response.status().is_success() {
-        let detail = response.error_text().await;
-        return Err((StatusCode::BAD_GATEWAY, detail));
-    }
-
-    let payload: Value = response.json_capped(http_body::API).await.map_err(|_| {
-        (
-            StatusCode::BAD_GATEWAY,
-            "stripe_portal_payload_invalid".to_string(),
-        )
-    })?;
-    let url = payload
-        .get("url")
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-
-    if url.is_empty() {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            "stripe_portal_url_missing".to_string(),
-        ));
-    }
-
+    let url = stripe_portal_url(&state, &params).await?;
     Ok(Json(BillingSessionResponse { url }))
 }
 
@@ -4856,11 +4935,27 @@ async fn stripe_webhook(
         .get("type")
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let object = event
+    let mut object = event
         .get("data")
         .and_then(|value| value.get("object"))
         .cloned()
         .unwrap_or(Value::Null);
+    // Stripe doesn't promise the order of its events: "created, not paid yet" can
+    // arrive after "paid" and would put someone who paid back on Free. So the
+    // subscription as it is now counts, not as it was when the event was made.
+    if matches!(event_type, "customer.subscription.created" | "customer.subscription.updated") {
+        match stripe_subscription(&state, object["id"].as_str().unwrap_or("")).await {
+            Ok(Some(now)) => object = now,
+            Ok(None) => {}
+            Err(why) => warn!("stripe webhook: using the event's own copy of the subscription: {why}"),
+        }
+    }
+    // Anything but a 2xx makes Stripe send the event again, for up to three days.
+    // Saying "received" when the database failed left someone who paid on Free.
+    let failed = |err: sqlx::Error| {
+        error!("stripe webhook: {event_type} wasn't saved, Stripe will send it again: {err}");
+        (StatusCode::INTERNAL_SERVER_ERROR, "Not saved, send it again").into_response()
+    };
 
     match event_type {
         "checkout.session.completed" => {
@@ -4884,11 +4979,15 @@ async fn stripe_webhook(
                 .unwrap_or("");
 
             if !user_id.is_empty() {
-                let _ = sqlx::query(
+                // A live plan stays the one we follow; the subscription's own
+                // events decide whether a second one takes over.
+                let saved = sqlx::query(
                     r#"
                     UPDATE app_users
-                    SET stripe_customer_id = NULLIF($2, ''),
-                        subscription_id = NULLIF($3, ''),
+                    SET stripe_customer_id = COALESCE(NULLIF($2, ''), stripe_customer_id),
+                        subscription_id = CASE
+                            WHEN subscription_id <> '' AND subscription_status IN ('active', 'trialing') THEN subscription_id
+                            ELSE COALESCE(NULLIF($3, ''), subscription_id) END,
                         updated_at = NOW()
                     WHERE user_id = COALESCE(
                         (SELECT a.user_id FROM app_user_aliases a WHERE a.alias_id = $1), $1)
@@ -4899,6 +4998,9 @@ async fn stripe_webhook(
                 .bind(subscription_id)
                 .execute(&state.db)
                 .await;
+                if let Err(err) = saved {
+                    return failed(err);
+                }
             }
         }
         "customer.subscription.created"
@@ -4937,10 +5039,9 @@ async fn stripe_webhook(
                 .and_then(|price| price.get("id"))
                 .and_then(|value| value.as_str())
                 .map(|value| value.to_string());
+            // Stripe's newer versions keep the end of the period on the item.
             let current_period_end = stripe_timestamp_to_datetime(
-                object
-                    .get("current_period_end")
-                    .and_then(|value| value.as_i64()),
+                object["current_period_end"].as_i64().or_else(|| object["items"]["data"][0]["current_period_end"].as_i64()),
             );
 
             if let Some(user_id) = user_id {
@@ -4955,7 +5056,7 @@ async fn stripe_webhook(
                 // update, for the audit log. Events for a second subscription
                 // are skipped as `subscription_event_applies` says.
                 let stripe_tier = subscription_tier(status, price_id.as_ref());
-                let changed: Vec<(String, String, String)> = sqlx::query_as(
+                let saved: Result<Vec<(String, String, String)>, _> = sqlx::query_as(
                     r#"
                     WITH prev AS (
                         SELECT user_id, tier FROM app_users
@@ -5004,11 +5105,24 @@ async fn stripe_webhook(
                 .bind(is_active)
                 .bind(is_terminated)
                 .fetch_all(&state.db)
-                .await
-                .unwrap_or_else(|err| {
-                    error!("stripe webhook: app_users update failed: {err}");
-                    Vec::new()
-                });
+                .await;
+                let changed = match saved {
+                    Ok(rows) => rows,
+                    Err(err) => return failed(err),
+                };
+                if changed.is_empty() && is_active {
+                    // Someone pays and nothing here changed: a second subscription
+                    // next to the one we follow, or an account we don't have.
+                    error!("stripe webhook: {subscription_id} is paid for but belongs to no plan here");
+                    audit_admin_action(
+                        &state,
+                        Some("stripe_webhook"),
+                        "extra_subscription",
+                        Some(&user_id).filter(|id| !id.is_empty()).map(String::as_str),
+                        Some(serde_json::json!({ "subscription": subscription_id, "customer": customer_id, "subscription_status": status })),
+                    )
+                    .await;
+                }
                 for (target, from, to) in changed.iter().filter(|(_, from, to)| from != to) {
                     audit_admin_action(
                         &state,
@@ -6210,7 +6324,7 @@ async fn compute_current_mrr(state: &AppState) -> (f64, i64) {
     while has_more {
         let mut req = state
             .http_client
-            .get("https://api.stripe.com/v1/subscriptions")
+            .get(stripe_url("subscriptions"))
             .bearer_auth(&state.stripe_secret_key)
             .query(&[
                 ("status", "active"),
@@ -9391,6 +9505,23 @@ mod router_tests {
         // No subscription yet, or the tracked one already ended: the new one counts.
         assert!(subscription_event_applies(None, None, "free", "sub_b", true, "pro"));
         assert!(subscription_event_applies(Some("sub_a"), Some("canceled"), "free", "sub_b", true, "pro"));
+    }
+
+    #[test]
+    fn changing_the_plan_edits_the_one_they_have() {
+        let sub = serde_json::json!({ "id": "sub_1", "items": { "data": [{ "id": "si_1", "price": { "id": "price_pro" } }] } });
+        let ask = plan_change_params(&sub, "price_max", "https://x/ok").unwrap();
+        let get = |key: &str| ask.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(get("flow_data[type]"), Some("subscription_update_confirm"));
+        assert_eq!(get("flow_data[subscription_update_confirm][subscription]"), Some("sub_1"));
+        assert_eq!(get("flow_data[subscription_update_confirm][items][0][id]"), Some("si_1"));
+        assert_eq!(get("flow_data[subscription_update_confirm][items][0][price]"), Some("price_max"));
+        assert_eq!(get("flow_data[after_completion][redirect][return_url]"), Some("https://x/ok"));
+        // The plan they already have: nothing to confirm, the portal itself opens.
+        assert!(plan_change_params(&sub, "price_pro", "https://x/ok").is_none());
+        // A plan with a failed payment is still a plan; an ended one isn't.
+        assert!(["active", "trialing", "past_due", "unpaid", "paused"].iter().all(|s| subscription_is_live(s)));
+        assert!(!["canceled", "incomplete", "incomplete_expired", ""].iter().any(|s| subscription_is_live(s)));
     }
 
     #[test]
