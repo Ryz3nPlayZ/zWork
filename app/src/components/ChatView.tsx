@@ -9,6 +9,7 @@ const ADD_TO_HOME_ASK = "Add this to my Home as a widget.";
 import { api } from "../lib/api";
 import { ChatInput } from "./ChatInput";
 import { Message } from "./Message";
+import { NewestFirst } from "./NewestFirst";
 import { ConcurrentWorkBanner } from "./ConcurrentWorkBanner";
 import { TodoPanel } from "./TodoPanel";
 import { dragRegionAttrs, onDragMouseDown } from "../lib/drag";
@@ -510,7 +511,9 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
               return isGroup ? (
                 <GroupThread key={chat.id} chat={chat} members={groupMembers} renderMessage={renderMessage} />
               ) : (
-                chat.messages.map((m, idx) => renderMessage(m, idx))
+                <NewestFirst key={chat.id} count={chat.messages.length}>
+                  {(idx) => renderMessage(chat.messages[idx], idx)}
+                </NewestFirst>
               );
             })()}
             {chat.error && (
