@@ -62,6 +62,7 @@ const DesktopBillingReturn = lazy(() => import("./components/DesktopBillingRetur
 import { isDesktopBillingReturn, isPlanPath, opensPlanPage, readBillingReturn, type BillingReturn } from "./lib/billingReturn";
 import { KeybindingsModal } from "./components/KeybindingsModal";
 import { PermissionPrompt } from "./components/PermissionPrompt";
+import { PaymentNotice } from "./components/PaymentNotice";
 import { BootProgress } from "./components/BootProgress";
 import { RecordingIndicator } from "./components/meetings/Recording";
 import { resumeIfRecording } from "./lib/meetingRecorder";
@@ -752,6 +753,7 @@ export default function App() {
           />
         )}
         <OfflineBanner />
+        <PaymentNotice user={cloudUser} onUserChanged={(u) => { setCloudUser(u); syncStoreUser(u); }} />
         <div className="relative flex flex-1 min-h-0 overflow-clip">
           {view === "settings" ? (
             <Suspense fallback={panelFallback}>
