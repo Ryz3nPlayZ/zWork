@@ -128,6 +128,7 @@ export interface ApiChat {
   crew_id?: string;
   /** A crew group chat's members (empty or absent for other chats). */
   crew_ids?: string[];
+  project_id?: string;
   messages: ApiMessage[];
   /** True while a run is still writing this chat's reply. */
   running?: boolean;
@@ -2177,7 +2178,9 @@ export type StreamEvent =
   | { type: "message_ids"; user?: string | null; assistant?: string }
   | { type: "run_state"; live: boolean; run_id?: string; cursor?: number; started_at?: number }
   /** Client-side only: an attempt to reach the local engine failed and streamChat is about to retry. */
-  | { type: "connection_lost" };
+  | { type: "connection_lost" }
+  /** Client-side only: the connection dropped during the reply. This is the saved chat, whole, now that the reply is over. */
+  | { type: "caught_up"; chat: ApiChat };
 
 /** The web app's only context: who it is and the current date and time. */
 function webSystemPrompt(): string {
@@ -2657,6 +2660,8 @@ export async function streamChat(
     body.chat_id && !body.chat_id.startsWith("tmp_") ? body.chat_id : undefined;
   let lastSeq: number | undefined;
   let runGone = false;
+  // The connection broke at least once during this reply.
+  let dropped = false;
   const noteEvent = (evt: any) => {
     sawEvent = true;
     if (evt.type === "chat" && typeof evt.id === "string" && !evt.id.startsWith("tmp_")) {
@@ -2680,6 +2685,8 @@ export async function streamChat(
       try {
         const evt = JSON.parse(data) as StreamEvent;
         noteEvent(evt);
+        // After a break, `settled` says it's over, once the reply is whole on screen.
+        if (sawTerminal && dropped) return;
         onEvent(evt);
       } catch {
         /* ignore malformed partial event */
@@ -2734,10 +2741,11 @@ export async function streamChat(
   // Re-attach to the live run's event bus after a connection drop: the
   // durable run keeps going server-side, so instead of re-POSTing the
   // message (a duplicate run, billed twice) we resume the SAME run's event
-  // stream from the last bus seq we saw. Returns true when a live run was
-  // attached (even if that attachment also dropped — caller re-loops);
-  // false when there is no live run to attach to.
+  // stream from the last bus seq we saw. Returns true when the engine answered
+  // (even if that attachment also dropped, or the run is over: `runGone`);
+  // false when it couldn't be reached.
   const attachLive = async (): Promise<boolean> => {
+    runGone = false;
     if (!liveChatId) return false;
     const sidecarToken = await getSidecarToken();
     // Attach from the last seq we saw; with none yet (dropped before the
@@ -2754,8 +2762,10 @@ export async function streamChat(
           ...clientHeaders(),
           ...(sidecarToken ? { "x-zwork-token": sidecarToken } : {}),
         },
+        signal,
       });
-    } catch {
+    } catch (e) {
+      if (signal?.aborted) throw e;
       return false;
     }
     if (!resp.ok || !resp.body) return false;
@@ -2778,14 +2788,15 @@ export async function streamChat(
           headerSeen = true;
           if (!evt.live) {
             runGone = true;
-            // No live run (finished while we were disconnected) — cancel
-            // the read; the caller falls back to its normal retry path.
+            // No live run (finished while we were disconnected).
             void reader.cancel().catch(() => {});
             return;
           }
           return;
         }
         noteEvent(evt);
+        // After a break, `settled` says it's over, once the reply is whole on screen.
+        if (sawTerminal && dropped) return;
         onEvent(evt as StreamEvent);
       }
     };
@@ -2806,6 +2817,28 @@ export async function streamChat(
     return headerSeen;
   };
 
+  // Show the reply as it was saved, once the engine has finished with it.
+  const catchUp = async () => {
+    for (let tries = 0; liveChatId && tries < 10; tries++) {
+      const chat = await api.getChat(liveChatId).catch(() => null);
+      if (chat && !chat.running) return onEvent({ type: "caught_up", chat });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+
+  // True when there is nothing left to follow. "Not running" counts the second
+  // time: an engine that just restarted needs a moment to pick replies up again.
+  let gone = 0;
+  const settled = async (): Promise<boolean> => {
+    if (sawServerError) return true;
+    if (!sawTerminal && !(runGone && sawEvent && ++gone > 1)) return false;
+    if (dropped) {
+      await catchUp();
+      onEvent({ type: "end" });
+    }
+    return true;
+  };
+
   if (body.resume) {
     for (let tries = 0; tries < 5; tries++) {
       const attached = await attachLive();
@@ -2813,6 +2846,7 @@ export async function streamChat(
       if (!attached || runGone) break;
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+    if (runGone) await catchUp();
     onEvent({ type: "end" } as StreamEvent);
     return;
   }
@@ -2822,8 +2856,16 @@ export async function streamChat(
       if (IS_TAURI) {
         await api.waitForBackend(attemptedRecovery ? 30 : 12).catch(() => {});
       }
-      await readStream();
-      return;
+      // Once anything has come back, the engine has the message: from then on
+      // only follow its reply. Sending again would ask, and bill, twice.
+      if (!sawEvent || !liveChatId) {
+        await readStream();
+        if (!sawTerminal) return; // refused or failed, and it said so
+      } else if (!(await attachLive())) throw new Error("The engine didn't answer.");
+      if (await settled()) return;
+      // The attachment itself dropped without a terminal event: try again after
+      // a beat (never hot-loop a server accepting then dropping connections).
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         throw error;
@@ -2831,6 +2873,7 @@ export async function streamChat(
       if (sawTerminal || sawServerError) {
         return;
       }
+      dropped = true;
       // Let the app check right away whether the engine is down, so the
       // offline banner doesn't wait for every retry below (about 15 s).
       onEvent({ type: "connection_lost" });
@@ -2843,15 +2886,9 @@ export async function streamChat(
         continue;
       }
 
-      // Prefer re-attaching to the still-running durable run over
-      // re-sending the message.
+      // Follow the still-running reply right away, without the wait below.
       if (await attachLive()) {
-        if (sawTerminal || sawServerError) {
-          return;
-        }
-        // The attachment itself dropped without a terminal event — try
-        // again after a beat (never hot-loop a server accepting then
-        // dropping connections).
+        if (await settled()) return;
         await new Promise((resolve) => setTimeout(resolve, 1000));
         continue;
       }
