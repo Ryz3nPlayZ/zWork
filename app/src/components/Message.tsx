@@ -8,10 +8,6 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { useResolvedTheme } from "../lib/theme";
 import {
   Copy,
   Check as CheckIcon,
@@ -58,6 +54,17 @@ function localPath(href: string): string | null {
 }
 
 // recharts is heavy; load it only when a reply actually contains a chart.
+const CodeColors = lazy(() => import("./CodeColors"));
+const CODE_STYLE = {
+  margin: 0,
+  borderRadius: 0,
+  fontSize: "13px",
+  lineHeight: "1.5",
+  background: "transparent",
+  padding: "12px 16px",
+  overflow: "auto",
+  fontFamily: "var(--font-mono, monospace)",
+} as const;
 const FinanceShow = lazy(() => import("./finance/FinanceShow").then((m) => ({ default: m.FinanceShow })));
 
 function formatTime(ts: number): string {
@@ -93,10 +100,6 @@ function CodeBlock({
   );
   const [runOutput, setRunOutput] = useState<{ stdout: string; stderr: string } | null>(null);
   const [running, setRunning] = useState(false);
-  // Pick the syntax theme for the live (resolved) color scheme so code blocks
-  // flip with dark mode instead of staying pinned to oneLight.
-  const resolvedTheme = useResolvedTheme();
-  const syntaxStyle = resolvedTheme === "dark" ? oneDark : oneLight;
 
   const copy = useCallback(() => {
     navigator.clipboard.writeText(code).catch(() => {});
@@ -200,20 +203,9 @@ function CodeBlock({
       </div>
 
       {activeTab === "code" ? (
-        <SyntaxHighlighter
-          language={language || "text"}
-          style={syntaxStyle as Record<string, React.CSSProperties>}
-          customStyle={{
-            margin: 0,
-            borderRadius: 0,
-            fontSize: "13px",
-            background: "transparent",
-            padding: "12px 16px",
-          }}
-          codeTagProps={{ style: { fontFamily: "var(--font-mono, monospace)" } }}
-        >
-          {code}
-        </SyntaxHighlighter>
+        <Suspense fallback={<pre style={CODE_STYLE}><code style={{ fontFamily: CODE_STYLE.fontFamily }}>{code}</code></pre>}>
+          <CodeColors code={code} language={language} style={CODE_STYLE} />
+        </Suspense>
       ) : (
         <div className="bg-paper p-4 overflow-auto min-h-[150px] max-h-[400px]">
           {isPreviewable ? (

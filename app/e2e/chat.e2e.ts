@@ -65,6 +65,27 @@ test("lays out a long answer with a list, table and code", async ({ page }, test
   await shot(page, testInfo, "long-answer");
 });
 
+test("program code is readable at once, and nothing moves when its colors arrive", async ({ page }) => {
+  // The colors load with the first code block. Hold them back for a moment.
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  await page.route("**/CodeColors*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await send(page, "[e2e:long] Give me the plan.");
+  const code = page.locator("pre", { hasText: "console.log('e2e code block');" });
+  await expect(code).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await expect(code.locator("span")).toHaveCount(0);
+  const plain = await code.boundingBox();
+  release();
+  await expect(code.locator("span").first()).toBeVisible();
+  const colored = await code.boundingBox();
+  expect(colored!.height).toBeCloseTo(plain!.height, 0);
+  expect(colored!.width).toBeCloseTo(plain!.width, 0);
+});
+
 test("a model error reads as plain words, and the next message still works", async ({ page }, testInfo) => {
   await send(page, "[e2e:bad-request] Summarise this.");
   const banner = page.getByText(/couldn't handle this message/);
