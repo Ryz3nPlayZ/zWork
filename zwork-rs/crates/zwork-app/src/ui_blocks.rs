@@ -16,10 +16,21 @@ pub struct Item {
     pub note: Option<String>,
 }
 
+/// A place, product or person: a card with a link, its page's picture and a few facts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pick {
+    pub title: String,
+    pub text: Option<String>,
+    pub meta: Option<String>,
+    pub tags: Vec<String>,
+    pub url: Option<String>,
+}
+
 /// One drawn piece of a ```ui block; neighbours of a kind are grouped.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiPart {
     Card { title: String, text: Option<String> },
+    Picks(Vec<Pick>),
     Stats(Vec<Stat>),
     Table { columns: Vec<String>, rows: Vec<Vec<String>> },
     List(Vec<Item>),
@@ -28,6 +39,7 @@ pub enum UiPart {
 
 enum Line {
     Card(String, Option<String>),
+    Pick(Pick),
     Stat(Stat),
     Table(Vec<String>),
     Row(Vec<String>),
@@ -72,7 +84,23 @@ fn read_line(raw: &str) -> Option<Line> {
     };
     let owned = |s: &str| s.to_string();
     match o.get("type").and_then(Value::as_str)? {
-        "card" => Some(Line::Card(owned(non_blank(o, "title")?), non_blank(o, "text").map(owned))),
+        "card" => {
+            let title = owned(non_blank(o, "title")?);
+            let text = non_blank(o, "text").map(owned);
+            let meta = non_blank(o, "meta").map(owned);
+            let mut tags = strs(o.get("tags")).unwrap_or_default();
+            tags.truncate(4);
+            let web = |u: &&str| {
+                let u = u.to_ascii_lowercase();
+                u.starts_with("https://") || u.starts_with("http://")
+            };
+            let url = non_blank(o, "url").map(str::trim).filter(web).map(owned);
+            Some(if meta.is_none() && tags.is_empty() && url.is_none() {
+                Line::Card(title, text)
+            } else {
+                Line::Pick(Pick { title, text, meta, tags, url })
+            })
+        }
         "stat" => {
             let label = owned(non_blank(o, "label")?);
             let value = match o.get("value") {
@@ -100,6 +128,8 @@ pub fn parse_ui(code: &str) -> Vec<UiPart> {
         let Some(line) = read_line(raw) else { continue };
         match (line, out.last_mut()) {
             (Line::Card(title, text), _) => out.push(UiPart::Card { title, text }),
+            (Line::Pick(c), Some(UiPart::Picks(v))) => v.push(c),
+            (Line::Pick(c), _) => out.push(UiPart::Picks(vec![c])),
             (Line::Stat(s), Some(UiPart::Stats(v))) => v.push(s),
             (Line::Stat(s), _) => out.push(UiPart::Stats(vec![s])),
             (Line::Table(columns), _) => out.push(UiPart::Table { columns, rows: Vec::new() }),
@@ -112,6 +142,59 @@ pub fn parse_ui(code: &str) -> Vec<UiPart> {
         }
     }
     out
+}
+
+/// A reply as text someone can paste or save: its cards, tiles, tables and
+/// choices written out, not their code (`writtenOut` in UiBlock.tsx).
+pub fn written_out(reply: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut lines = reply.lines();
+    while let Some(line) = lines.next() {
+        let fence = |l: &str| l.len() - l.trim_start().len() <= 3;
+        if !(fence(line) && line.trim() == "```ui") {
+            out.push(line.to_string());
+            continue;
+        }
+        let code: Vec<&str> = lines.by_ref().take_while(|l| !(fence(l) && l.trim() == "```")).collect();
+        let parts: Vec<String> = parse_ui(&code.join("\n")).iter().map(part_text).collect();
+        out.push(parts.join("\n\n"));
+    }
+    out.join("\n")
+}
+
+fn part_text(part: &UiPart) -> String {
+    let bullets = |rows: Vec<String>| rows.into_iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n");
+    let noted = |text: String, note: &Option<String>| match note {
+        Some(n) => format!("{text}, {n}"),
+        None => text,
+    };
+    let row = |cells: &[String]| format!("| {} |", cells.join(" | "));
+    match part {
+        UiPart::Card { title, text } => match text {
+            Some(t) => format!("**{title}**\n{t}"),
+            None => format!("**{title}**"),
+        },
+        UiPart::Picks(v) => bullets(
+            v.iter()
+                .map(|c| {
+                    let name = match &c.url {
+                        Some(u) => format!("[{}]({u})", c.title),
+                        None => c.title.clone(),
+                    };
+                    let tags = (!c.tags.is_empty()).then(|| c.tags.join(", "));
+                    [Some(name), c.meta.clone(), c.text.clone(), tags].into_iter().flatten().collect::<Vec<_>>().join(". ")
+                })
+                .collect(),
+        ),
+        UiPart::Stats(v) => bullets(v.iter().map(|s| noted(format!("{}: {}", s.label, s.value), &s.note)).collect()),
+        UiPart::List(v) => bullets(v.iter().map(|i| noted(i.text.clone(), &i.note)).collect()),
+        UiPart::Choices(v) => bullets(v.clone()),
+        UiPart::Table { columns, rows } => {
+            let head = [row(columns), row(&vec!["---".to_string(); columns.len()])];
+            let head = head.into_iter().filter(|_| !columns.is_empty());
+            head.chain(rows.iter().map(|r| row(r))).collect::<Vec<_>>().join("\n")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +416,51 @@ pub fn series_label(k: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_products_and_people_share_a_row_and_plain_cards_do_not() {
+        let src = r#"{"type":"card","title":"The Middle House","url":"https://hotel.example/a","meta":"Jing'an, 4.7 stars","tags":["Pool",24],"text":"Quiet"}
+{"type":"card","title":"Bund Hotel","meta":"$180"}
+{"type":"card","title":"My tip","text":"Book early"}
+{"type":"card","title":"Trap","url":"javascript:alert(1)"}"#;
+        assert_eq!(
+            parse_ui(src),
+            vec![
+                UiPart::Picks(vec![
+                    Pick {
+                        title: "The Middle House".into(),
+                        text: Some("Quiet".into()),
+                        meta: Some("Jing'an, 4.7 stars".into()),
+                        tags: vec!["Pool".into(), "24".into()],
+                        url: Some("https://hotel.example/a".into()),
+                    },
+                    Pick { title: "Bund Hotel".into(), meta: Some("$180".into()), ..Pick::default() },
+                ]),
+                UiPart::Card { title: "My tip".into(), text: Some("Book early".into()) },
+                UiPart::Card { title: "Trap".into(), text: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_copied_reply_has_words_and_links_instead_of_code() {
+        let reply = r#"Two hotels:
+```ui
+{"type":"card","title":"The Middle House","url":"https://hotel.example/a","meta":"$310","tags":["Pool","Gym"]}
+{"type":"card","title":"Lane 88","text":"No website"}
+{"type":"stat","label":"Nights","value":3,"note":"in May"}
+{"type":"table","columns":["Day","Plan"]}
+{"type":"row","cells":["Mon","Arrive"]}
+{"type":"choice","text":"Book it"}
+```
+```js
+let ui = 1;
+```"#;
+        assert_eq!(
+            written_out(reply),
+            "Two hotels:\n- [The Middle House](https://hotel.example/a). $310. Pool, Gym\n\n**Lane 88**\nNo website\n\n- Nights: 3, in May\n\n| Day | Plan |\n| --- | --- |\n| Mon | Arrive |\n\n- Book it\n```js\nlet ui = 1;\n```"
+        );
+    }
 
     #[test]
     fn ui_parses_each_type_and_groups_neighbours() {

@@ -82,9 +82,11 @@ pub async fn execute_web_search(params: &Value) -> Result<String, String> {
 
     if !query.is_empty() {
         if let Some(results) = exa_search(&query, max_results).await {
+            crate::page_picture::found(&results);
             return Ok(format!("Results for: {}\n\n{}", query, results));
         }
         if let Some(results) = duckduckgo(&query, max_results).await {
+            crate::page_picture::found(&results);
             return Ok(format!("Results for: {}\n\n{}", query, results));
         }
     }

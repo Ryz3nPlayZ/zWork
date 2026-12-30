@@ -1,21 +1,29 @@
 //! Draws ```ui and ```chart blocks (parsed in `crate::ui_blocks`) the way the
 //! React app's `UiBlock.tsx` and `ChartBlock.tsx` do, with theme colours.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app::Root;
+use crate::files::{FilesState, Pic};
 use crate::theme::Palette;
 use crate::ui::widgets::{self, BtnKind};
-use crate::ui_blocks::{format_tick, format_value, nice_ticks, series_label, ChartSpec, ChartType, UiPart};
+use crate::ui_blocks::{format_tick, format_value, nice_ticks, series_label, ChartSpec, ChartType, Pick, UiPart};
 
 thread_local! {
     /// Whether choices in the message being rendered can be tapped: only the newest
     /// finished reply's, so an old pick can't be sent into the chat mid-reply.
     static CHOICES_LIVE: Cell<bool> = const { Cell::new(false) };
+    /// The pictures loaded so far, for the message being rendered.
+    static PICTURES: RefCell<FilesState> = RefCell::default();
+}
+
+pub fn set_pictures(files: FilesState) {
+    PICTURES.set(files);
 }
 
 pub fn set_choices_live(live: bool) {
@@ -50,6 +58,7 @@ pub fn render_ui_parts(
                     d.child(div().mt(px(4.)).text_size(px(13.)).line_height(px(21.)).text_color(p.ink_soft).child(t))
                 })
                 .into_any_element(),
+            UiPart::Picks(items) => picks(items, p, &format!("{safe}_{pi}"), cx),
             UiPart::Stats(items) => {
                 let mut row = div().flex().flex_row().flex_wrap().gap(px(8.)).w_full();
                 for s in items {
@@ -140,6 +149,63 @@ pub fn render_ui_parts(
         });
     }
     col.into_any_element()
+}
+
+/// Cards side by side for places, products and people; more than fit scroll sideways.
+fn picks(items: Vec<Pick>, p: &Palette, id: &str, cx: &mut Context<Root>) -> AnyElement {
+    let have = PICTURES.with_borrow(Clone::clone);
+    let pic = |c: &Pick| c.url.as_deref().and_then(|u| have.pic(u));
+    let missing: Vec<String> = items.iter().filter_map(|c| c.url.clone()).filter(|u| have.pic(u).is_none()).collect();
+    if !missing.is_empty() {
+        cx.spawn(async move |this, cx| this.update(cx, |root, cx| root.fetch_pictures(&missing, cx))).detach();
+    }
+    // Many sites share no picture. Unless one of these does, the row goes without instead of showing empty frames.
+    let framed = items.iter().any(|c| c.url.is_some() && !matches!(pic(c), Some(Pic::Failed)));
+    let mut row = div().flex().flex_row().gap(px(8.));
+    for (i, c) in items.into_iter().enumerate() {
+        let shown = pic(&c);
+        let frame = framed.then(|| {
+            let frame = div().flex().flex_none().items_center().justify_center().w_full().h(px(141.)).rounded_t(px(15.)).overflow_hidden().bg(crate::ui::chat::with_alpha(p.ink, 0.05));
+            match shown {
+                Some(Pic::Ready(file)) => frame.child(img(file).size_full().rounded_t(px(15.)).object_fit(ObjectFit::Cover)),
+                None | Some(Pic::Loading) if c.url.is_some() => frame,
+                _ => frame.child(widgets::icon(IconName::Image, p.ink_faint, 20.)),
+            }
+        });
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(10.))
+            .child(div().line_clamp(2).text_ellipsis().text_size(px(13.5)).line_height(px(18.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(c.title.clone()))
+            .when_some(c.meta, |d, m| d.child(div().text_size(px(12.)).text_color(p.ink_muted).child(m)))
+            .when_some(c.text, |d, t| d.child(div().line_clamp(4).text_ellipsis().text_size(px(12.5)).line_height(px(20.)).text_color(p.ink_soft).child(t)))
+            .when(!c.tags.is_empty(), |d| {
+                d.child(div().flex_1()).child(div().flex().flex_row().flex_wrap().gap(px(4.)).pt(px(4.)).children(
+                    c.tags.into_iter().map(|t| {
+                        div().rounded(px(6.)).bg(crate::ui::chat::with_alpha(p.ink, 0.05)).px(px(6.)).py(px(2.)).text_size(px(11.5)).text_color(p.ink_soft).child(t)
+                    }),
+                ))
+            });
+        let look = |d: Stateful<Div>| d.flex().flex_col().flex_none().w(px(190.)).rounded(px(16.)).border_1().border_color(p.line).bg(p.paper_raised).children(frame).child(words);
+        let el_id = SharedString::from(format!("ui_pick_{id}_{i}"));
+        row = row.child(match c.url {
+            Some(url) => {
+                let strong = p.line_strong;
+                let card = crate::ui::page::clickable(el_id, c.title, p, cx, move |root, _, cx| {
+                    if let Err(why) = crate::open::open_url(&url) {
+                        root.toast(why);
+                        cx.notify();
+                    }
+                });
+                crate::ui::page::done(look(card).hover(move |s| s.border_color(strong)))
+            }
+            None => look(div().id(el_id)).into_any_element(),
+        });
+    }
+    div().id(SharedString::from(format!("ui_picks_{id}"))).w_full().overflow_x_scroll().child(row).into_any_element()
 }
 
 fn series_color(i: usize, n: usize, p: &Palette) -> Rgba {

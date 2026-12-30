@@ -605,7 +605,7 @@ impl Root {
         }
         let copy_key = format!("msg:{chat_key}:{idx}");
         let copied = self.copied_key() == Some(copy_key.as_str());
-        let text = msg.text.clone();
+        let text = crate::ui_blocks::written_out(&msg.text);
         bar = bar.child(message_action_button(format!("{prefix}_copy").into(), format!("msgact.{prefix}.copy"), if copied { IconName::Check } else { IconName::Copy }, false, if copied { "Copied" } else { "Copy" }, &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             this.copy_feedback(&copy_key, cx);
@@ -3239,7 +3239,7 @@ impl Root {
                     let copy_key = format!("msg:{chat_key}:{idx}");
                     let copied = self.copied_key() == Some(copy_key.as_str());
                     let copy_id: SharedString = format!("copy_msg_{}_{}", sanitize_id(chat_key), idx).into();
-                    let copy_text = msg.text.clone();
+                    let copy_text = crate::ui_blocks::written_out(&msg.text);
                     let key_for_copy = copy_key.clone();
                     let mut actions = div()
                         .flex()
@@ -6447,7 +6447,7 @@ fn chat_to_markdown(chat: &UiChat) -> String {
                     out.push('\n');
                 }
                 if !m.text.trim().is_empty() {
-                    out.push_str(m.text.trim());
+                    out.push_str(crate::ui_blocks::written_out(&m.text).trim());
                     out.push_str("\n\n");
                 }
                 if let Some(err) = &m.error {
