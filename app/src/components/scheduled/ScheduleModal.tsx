@@ -20,6 +20,8 @@ export interface ScheduleDraft {
   interval_minutes?: number;
   crew_id?: string;
   only_when_changed?: boolean;
+  /** Parts of the prompt to fill in before it can be saved, as written there: "[your company]". */
+  blanks?: string[];
 }
 
 function initialRepeat(src: ScheduleDraft | ScheduledTask | null | undefined): Repeat {
@@ -66,7 +68,11 @@ export function ScheduleModal({
     const el = promptRef.current;
     if (!el) return;
     el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
+    // Typing replaces the first part to fill in.
+    const blank = initial?.blanks?.[0];
+    const at = blank ? el.value.indexOf(blank) : -1;
+    if (blank && at >= 0) el.setSelectionRange(at, at + blank.length);
+    else el.setSelectionRange(el.value.length, el.value.length);
   }, []);
 
   const intervalMinutes = Math.round(Number(amount) * (unit === "hours" ? 60 : 1));
@@ -87,7 +93,8 @@ export function ScheduleModal({
           ? "Pick at least one day."
           : null;
   const name = title.trim() || nameFrom(prompt);
-  const canSave = prompt.trim().length > 0 && !timingProblem;
+  const toFill = (initial?.blanks ?? []).filter((b) => prompt.includes(b));
+  const canSave = prompt.trim().length > 0 && !timingProblem && toFill.length === 0;
   const selectedCrewId = crew.some((member) => member.id === crewId) ? crewId : "";
 
   const toggleDay = (d: number) =>
@@ -157,7 +164,11 @@ export function ScheduleModal({
           placeholder="Look through the emails I got since yesterday. List the ones that need a reply, who sent them and what they need."
           className="ring-focus w-full resize-none rounded-xl bg-paper-sunken px-3.5 py-3 text-[13px] leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none"
         />
-        <p className="mt-1.5 text-[11.5px] text-ink-faint">Each run starts fresh, so say everything it needs to know.</p>
+        {toFill.length > 0 ? (
+          <p className="mt-1.5 text-[11.5px] text-ink-soft">Fill in {toFill.join(" and ")} first.</p>
+        ) : (
+          <p className="mt-1.5 text-[11.5px] text-ink-faint">Each run starts fresh, so say everything it needs to know.</p>
+        )}
       </div>
 
       <div>

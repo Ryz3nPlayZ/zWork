@@ -359,7 +359,7 @@ html.dark.surface-3d .app-pane {
 :root.dark ::selection {
   /* Dark: soft cool highlight that reads against near-black. */
   background-color: rgb(var(--ink) / 0.28);
-  color: rgb(var(--paper));
+  color: rgb(var(--ink));
 }
 
 /* WebKit paints selection "gaps" (line ends, padding, space between blocks) in
@@ -388,7 +388,7 @@ html.dark.surface-3d .app-pane {
 }
 :root.dark ::-moz-selection {
   background-color: rgb(var(--ink) / 0.28);
-  color: rgb(var(--paper));
+  color: rgb(var(--ink));
 }
 
 /* Lists that scroll with the wheel or trackpad and show no bar (the sidebar's chat history). */

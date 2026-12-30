@@ -5,6 +5,7 @@ import {
   CalendarDays,
   LogIn,
   Mail,
+  MessagesSquare,
   Pencil,
   Play,
   ReceiptText,
@@ -72,6 +73,16 @@ const IDEAS: (ScheduleDraft & { icon: typeof Mail; blurb: string })[] = [
       "Using my sent emails and calendar from this week, write a short summary of what I worked on and what's still open, as bullet points I could paste into a status update.",
     daily_time: "17:00",
     daily_weekdays: [5],
+  },
+  {
+    icon: MessagesSquare,
+    title: "Market watch",
+    blurb: "What people said online about you and your competitors",
+    prompt:
+      "Find what people said online in the past week about us, [your company or product], and about [two or three competitors]. Look at Reddit, Hacker News, forums, review sites and news. Start with anything that needs a reply or a decision, then group the rest by company, with a link, the date and a short quote for each. Leave out our own posts, ads and anything older than a week or without a date. Only report what you really found. If it was a quiet week, say so in one line.",
+    blanks: ["[your company or product]", "[two or three competitors]"],
+    daily_time: "09:00",
+    daily_weekdays: [1],
   },
 ];
 
