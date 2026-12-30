@@ -22,6 +22,8 @@ async function pickOpenCode(page: Page) {
 async function reopen(page: Page, chat: string) {
   await page.reload();
   await page.getByRole("button", { name: chat }).first().click();
+  // The chat is open, so the start page is on its way out.
+  await expect(page.getByRole("button", { name: "Export" })).toBeVisible();
 }
 
 const openModels = async (page: Page) => {
