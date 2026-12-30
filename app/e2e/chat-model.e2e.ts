@@ -48,6 +48,7 @@ test("each chat keeps its model, also after a restart; new chats don't take it o
     await waitForTurnEnd(page);
     await expect.poll(async () => (await chats())[0]?.title).toMatch(/^Hello/);
     await name("Apples");
+    const apples = (await chats())[0].id;
     // The chat started on one model and goes on with another.
     await pick(page, "E2E model", "Second model");
     await send(page, "More about apples");
@@ -63,6 +64,19 @@ test("each chat keeps its model, also after a restart; new chats don't take it o
     await send(page, "And now pears");
     await waitForTurnEnd(page);
     await expect.poll(() => modelOf("Apples")).toBe(second);
+
+    // Answered from somewhere else meanwhile, on another model (the Chrome panel): that one counts now.
+    await page.reload();
+    await expect(page.getByRole("button", { name: /Apples/ }).first()).toBeVisible();
+    const reply = (model: string) =>
+      request.post(`${backend}/api/chat/stream`, { headers, data: { chat_id: apples, message: "hello", model } }).then((res) => res.text());
+    await reply("e2e");
+    await openApples();
+    await expect(picker(page, "E2E model")).toBeVisible();
+    await reply(second);
+    await page.reload();
+    await openApples();
+    await expect(picker(page, "Second model")).toBeVisible();
 
     await page.getByRole("button", { name: /^New chat/ }).first().click();
     await expect(composer(page)).toBeVisible();

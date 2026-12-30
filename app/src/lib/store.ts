@@ -2159,11 +2159,12 @@ export const useApp = create<AppState>((set, get) => ({
     const crew = existing?.crewId ?? summary?.crew_id;
     const view: View = get().view === "finance" && crew === "finance" ? "finance" : "chat";
     const { activeChatId, model, newChatModel, providers, user } = get();
+    const opened = id === activeChatId ? model : modelForChat(summary?.model, newChatModel, providers, user?.tier);
     set({
       activeChatId: id,
       view,
       activeProjectId: projectId,
-      model: id === activeChatId ? model : modelForChat(summary?.model, newChatModel, providers, user?.tier),
+      model: opened,
     });
     if (get().backendOffline) {
       const allChats = readCachedChats();
@@ -2194,8 +2195,9 @@ export const useApp = create<AppState>((set, get) => ({
         set((s) => ({
           activeProjectId: fetchedProjectId,
           view,
-          // A scheduled job's chat isn't in the list, so its model comes with the chat itself.
-          ...(!summary && s.activeChatId === id && { model: modelForChat(full.model, s.newChatModel, s.providers, s.user?.tier) }),
+          // The list can be behind (the Chrome panel answers in the same chats) or not have this
+          // chat at all (a scheduled job's), so what comes with the chat counts, unless they just picked one.
+          ...(s.activeChatId === id && s.model === opened && { model: modelForChat(full.model, s.newChatModel, s.providers, s.user?.tier) }),
           chats: {
             ...s.chats,
             [id]: {
