@@ -112,6 +112,9 @@ accounts connected (Gmail at minimum), Accessibility + Screen Recording granted.
   (v0.5.2 secret-store fix; first launch drains old items once, with approval).
 - ☐ **[P0] Provider switching.** Anthropic → OpenAI → back mid-session — each
   round trip works without a restart.
+- ☐ **OpenCode on a real Mac and Windows PC.** With OpenCode installed, switch it
+  on in Settings → Models, pick it in a chat, let it run one command and change
+  one file, press Stop once, and send a second message. See docs/OTHER_APPS.md.
 - ☐ **Ollama end-to-end.** Pick the Ollama credential → models auto-load,
   pull a small model with progress, run one tool-calling task locally
   (v0.5.2 fix).

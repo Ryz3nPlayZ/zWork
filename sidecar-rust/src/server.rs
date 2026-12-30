@@ -302,6 +302,9 @@ pub(crate) fn model_display_name(product_id: &str, s: &crate::settings::Settings
     if let Some(slug) = product_id.strip_prefix(crate::chatgpt::MODEL_PREFIX) {
         return crate::chatgpt::models().into_iter().find(|m| m.slug == slug).map(|m| m.name);
     }
+    if let Some(app) = crate::acp::app_for(product_id) {
+        return Some(app.name.to_string());
+    }
     s.custom_models.iter().find(|m| m.id == product_id).map(|m| saved_model_name(m).to_string())
 }
 
@@ -602,6 +605,7 @@ pub async fn get_providers() -> impl IntoResponse {
             "synthesized": true,
         }));
     }
+    models.extend(crate::acp::menu_entries(&s));
 
     // Prefer: 1) saved default_model if valid, 2) first configured model, 3) first model overall
     let default_model = if !s.default_model.is_empty() && models.iter().any(|m| m.get("id").and_then(|v| v.as_str()) == Some(&s.default_model)) {
