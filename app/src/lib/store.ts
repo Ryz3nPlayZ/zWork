@@ -1095,6 +1095,8 @@ function loadSidebarOpen(): boolean {
 }
 
 let bridgeCheckFailed = false;
+/** Counts presses of "Continue with Google", so only the newest one reports back. */
+let signInAttempt = 0;
 
 /** Rows from the server as messages. A group chat keeps its "Sam joined" lines (system rows). */
 /** A chat as the engine saved it. */
@@ -1286,6 +1288,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ isLoadingAuth: false });
       throw new Error("Web sign-in must use the browser Google OAuth flow.");
     }
+    const attempt = ++signInAttempt;
     set({ isLoadingAuth: true });
     try {
       const cloudUser = await startDesktopGoogleSignIn();
@@ -1301,6 +1304,8 @@ export const useApp = create<AppState>((set, get) => ({
         isLoadingAuth: false,
       });
     } catch (error) {
+      // A tab the person gave up on says nothing about the newer attempt.
+      if (attempt !== signInAttempt) return;
       set({ isLoadingAuth: false });
       throw error;
     }

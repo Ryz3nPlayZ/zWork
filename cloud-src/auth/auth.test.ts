@@ -42,7 +42,7 @@ let app: { fetch: (r: Request) => Response | Promise<Response> };
 beforeAll(async () => {
   await $`./node_modules/.bin/auth migrate --config ./config.ts --yes`.quiet();
   app = (await import("./index")).default;
-});
+}, 60_000); // a busy machine needs more than the usual 5 seconds for this
 afterAll(() => db.end());
 
 const cookies = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");

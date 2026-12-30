@@ -193,7 +193,7 @@ export function LoginScreen() {
                 {isLoadingAuth ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Connecting to Google…
+                    Waiting for your browser…
                   </>
                 ) : (
                   <>
@@ -207,6 +207,19 @@ export function LoginScreen() {
                   </>
                 )}
               </button>
+
+              {isLoadingAuth && (
+                <p className="mt-4 text-center text-[13px] text-ink-muted">
+                  Closed the page, or nothing opened?{" "}
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    className="rounded text-ink underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    Try again
+                  </button>
+                </p>
+              )}
 
               {/* Error message */}
               {error && (

@@ -40,7 +40,7 @@ const ada = {
 type Server = "up" | "ended" | "broken" | "unreachable";
 
 async function desktop(page: Page, { dark = false } = {}) {
-  const state = { server: "up" as Server, googleSignIn: "ok" as "ok" | "closed" };
+  const state = { server: "up" as Server, googleSignIn: "ok" as "ok" | "closed" | "access_denied" };
   await page.exposeFunction("googleSignIn", () => state.googleSignIn);
   await page.addInitScript(([sidecar, theme]) => {
     if (!sessionStorage.getItem("e2e-init")) {
@@ -62,8 +62,11 @@ async function desktop(page: Page, { dark = false } = {}) {
           if (cmd === "plugin:app|version") return "0.8.7";
           if (cmd === "plugin:event|listen") return ++id;
           if (cmd === "begin_desktop_auth") {
-            if ((await (window as any).googleSignIn()) === "ok") return "code-from-google";
-            throw new Error("Sign-in window closed.");
+            const answer = await (window as any).googleSignIn();
+            if (answer === "ok") return "code-from-google";
+            // Like the real window, a closed page never answers.
+            if (answer === "closed") return new Promise(() => {});
+            throw answer;
           }
           return null;
         },
@@ -109,12 +112,18 @@ test("a first start: sign in, choose a first job, get a first reply", async ({ p
   await readable(page);
   await shot(page, testInfo, "first-run-sign-in");
 
-  // Closing Google's window says so and lets the person try again.
+  // Google said no: say so, and let the person try again.
+  state.googleSignIn = "access_denied";
+  await signIn(page).click();
+  await expect(page.getByText("Sign in failed. Please try again.")).toBeVisible();
+  // Google's page was closed: nothing ever comes back, so don't make them wait.
   state.googleSignIn = "closed";
   await signIn(page).click();
-  await expect(page.getByText("Sign-in window closed.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Waiting for your browser…" })).toBeDisabled();
+  await readable(page);
+  await shot(page, testInfo, "first-run-waiting");
   state.googleSignIn = "ok";
-  await signIn(page).click();
+  await page.getByRole("button", { name: "Try again" }).click();
 
   await expect(page.getByRole("heading", { name: "Welcome, Ada." })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Morning inbox summary" }).click();
