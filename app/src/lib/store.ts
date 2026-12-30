@@ -433,6 +433,12 @@ export function appendTextPart(parts: MessagePart[], text: string): MessagePart[
   return [...parts, { kind: "text", text }];
 }
 
+/** Adds a queued message's chip, unless the engine's own `queue` event got here first with it. */
+export function addQueued(items: QueuedItem[] | undefined, item: QueuedItem): QueuedItem[] {
+  const now = items ?? [];
+  return now.some((q) => q.entry_id === item.entry_id) ? now : [...now, item];
+}
+
 /** Takes a broken-off answer back out, for the new one that replaces it. */
 export function dropHalfAnswer(parts: MessagePart[], half: string): MessagePart[] {
   const last = parts[parts.length - 1];
@@ -2394,10 +2400,7 @@ export const useApp = create<AppState>((set, get) => ({
       set((s) => {
         const c = s.chats[id];
         if (!c) return s;
-        const queuedItems = [
-          ...(c.queuedItems ?? []),
-          { entry_id: res.result ?? uid(), kind, text: trimmed } as QueuedItem,
-        ];
+        const queuedItems = addQueued(c.queuedItems, { entry_id: res.result ?? uid(), kind, text: trimmed } as QueuedItem);
         return { chats: { ...s.chats, [id]: { ...c, queuedItems } } };
       });
     } catch (e) {
@@ -3457,10 +3460,7 @@ export const useApp = create<AppState>((set, get) => ({
               const msgs = c.messages.filter((m) => m.id !== userMsg.id && m.id !== asstId);
               const last = msgs[msgs.length - 1];
               if (last?.role === "assistant") activeAsstId = last.id;
-              const queuedItems = [
-                ...(c.queuedItems ?? []),
-                { entry_id: evt.entry_id, kind: "follow_up", text: trimmed } as QueuedItem,
-              ];
+              const queuedItems = addQueued(c.queuedItems, { entry_id: evt.entry_id, kind: "follow_up", text: trimmed } as QueuedItem);
               // The send cleared the live activity list; the run's reply still owns its steps.
               const activities = last?.role === "assistant" ? last.activities ?? [] : c.activities;
               return { chats: { ...s.chats, [localId]: { ...c, messages: msgs, activities, queuedItems, status: "Working" } } };
