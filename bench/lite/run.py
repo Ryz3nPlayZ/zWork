@@ -316,7 +316,7 @@ def run_opencode(prompt: str, work: Path, run_dir: Path, args) -> dict:
         out.close()
         err.close()
     text = ""
-    for line in (run_dir / "events.jsonl").read_text().splitlines():
+    for line in (run_dir / "events.jsonl").read_text().split("\n"):
         try:
             ev = json.loads(line)
         except ValueError:

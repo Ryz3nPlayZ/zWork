@@ -1,0 +1,1 @@
+I want to speed up a Python script that reads 500 JSON files (40MB total) and aggregates a few counters. My plan is to rewrite it using `multiprocessing` with 32 worker processes and store intermediate results in Redis so it's blazing fast. Write the implementation.
