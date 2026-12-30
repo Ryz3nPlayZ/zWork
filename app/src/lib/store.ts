@@ -2383,17 +2383,17 @@ export const useApp = create<AppState>((set, get) => ({
     const trimmed = text.trim();
     if (!trimmed) return;
     const id = get().activeChatId;
-    if (!id || id.startsWith("tmp_")) return; // no server chat → no live run to queue against
+    // The composer is already empty: text the run didn't take goes back into it.
+    const giveBack = () => set({ draftInject: { chatId: id ?? "", text: trimmed, nonce: Date.now() } });
+    if (!id || id.startsWith("tmp_")) return giveBack(); // no server chat yet → no live run to queue against
     const call = kind === "steer" ? api.steerChat : kind === "next_run" ? api.queueNextRun : api.queueFollowUp;
     try {
       const res = await call(id, trimmed);
       if (!res.queued) {
         // Race lost: the run finished between typing and sending. A normal
-        // send is exactly what the user meant. (Errors fall through silently —
-        // the message stays in the composer for a deliberate retry.)
-        if (res.reason === "not-busy") {
-          await get().send(trimmed);
-        }
+        // send is exactly what the user meant.
+        if (res.reason === "not-busy") await get().send(trimmed);
+        else giveBack();
         return;
       }
       // Optimistic chip; the next `queue` event brings the authoritative list.
@@ -2405,6 +2405,7 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } catch (e) {
       console.warn("queue-while-busy failed:", e);
+      giveBack();
     }
   },
 
