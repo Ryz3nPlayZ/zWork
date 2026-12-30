@@ -18,12 +18,13 @@ async function pickOpenCode(page: Page) {
   await expect(page.getByTitle("OpenCode", { exact: true })).toBeVisible();
 }
 
-/** The app starts on Home; a picked model lasts until it closes. */
+/** Closes and opens the app, then the chat, which still has OpenCode picked. */
 async function reopen(page: Page, chat: string) {
   await page.reload();
   await page.getByRole("button", { name: chat }).first().click();
   // The chat is open, so the start page is on its way out.
   await expect(page.getByRole("button", { name: "Export" })).toBeVisible();
+  await expect(page.getByTitle("OpenCode", { exact: true })).toBeVisible();
 }
 
 const openModels = async (page: Page) => {
@@ -74,7 +75,6 @@ for (const { dark, size } of [
     await waitForTurnEnd(page);
     // The next message goes on in the same conversation, also after a reload.
     await reopen(page, "hello");
-    await pickOpenCode(page);
     await send(page, "and again");
     await expect(page.getByText("heard: and again. I remember this chat.")).toBeVisible({ timeout: 30_000 });
     await waitForTurnEnd(page);
@@ -117,7 +117,6 @@ test("reload while it answers, a message sent meanwhile, and Stop", async ({ pag
   await expect(page.getByText(/part40\./)).toBeVisible();
   await waitForTurnEnd(page);
 
-  await pickOpenCode(page);
   await send(page, "[oc:slow] again");
   await expect(page.getByText(/part2\./).last()).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Stop", exact: true }).click();

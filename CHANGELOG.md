@@ -23,6 +23,8 @@ All notable changes to zWork are documented in this file.
 - **Your message stays.** If zWork can't take a message while it's working, the message stays in the box.
 - **Privacy, in plain words.** Settings now says exactly what happens to your messages, on your computer and on our servers.
 - **Claude Code's key.** On a new install, zWork uses it only if you turn that on.
+- **Linux.** zWork starts again on Ubuntu 24.04 and similar systems. If yours only ever says "Running Offline", run the install command once more.
+- **Apps that are still opening.** When zWork works in another app, it gives a new window a moment before it decides it can't use it.
 - **Replies that stop halfway.** When a reply goes quiet, zWork asks for it again instead of waiting forever.
 - **A reply that isn't done no longer looks done.** While zWork works on, it keeps saying so, and a message you send in the meantime shows once.
 - **Group chats.** Someone you removed can come back with a new invite link.
