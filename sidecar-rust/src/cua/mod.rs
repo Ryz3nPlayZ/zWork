@@ -331,7 +331,24 @@ async fn resolve_window_id(c: &Arc<McpClient>, pid: i64) -> Result<i64, String> 
 /// Returns a Markdown tree with `[element_index N]` tags the agent references
 /// in click/type/set_value. Caches the window's (pid, window_id).
 pub async fn capture(app: Option<&str>) -> Result<CaptureResult, String> {
-    capture_with(app, false).await.map(|(c, _)| c)
+    look_again(|| capture_with(app, false)).await.map(|(c, _)| c)
+}
+
+/// A window that has just opened can be without controls for a moment: reads up
+/// to three more times, 0.7 s apart, before saying it has none.
+async fn look_again<T, F>(mut read: impl FnMut() -> F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let mut got = read().await;
+    for _ in 0..3 {
+        if !matches!(&got, Err(e) if e.contains("its accessibility tree came back empty")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        got = read().await;
+    }
+    got
 }
 
 /// A capture plus the driver's structured element list (`element_index`,
@@ -1087,6 +1104,26 @@ mod tests {
         assert_eq!((count_elements(rust), count_elements(swift)), (2, 2));
         let (head, truncated) = truncate_tree(rust, 1);
         assert!(truncated && head.contains("[0] Document") && !head.contains("[1] Button") && head.contains("1 more elements"), "{head}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_window_is_read_again_before_giving_up() {
+        let empty = "Captured \"notepad\" but its accessibility tree came back empty (0 elements)";
+        // (answers in order, the result, how many reads it took)
+        for (answers, result, reads) in [
+            (vec![Ok(1)], Ok(1), 1),
+            (vec![Err(empty), Err(empty), Ok(2)], Ok(2), 3),
+            (vec![Err(empty); 9], Err(empty), 4),
+            (vec![Err("no such app"), Ok(3)], Err("no such app"), 1),
+        ] {
+            let n = std::cell::Cell::new(0);
+            let got = look_again(|| {
+                let answer = answers[n.replace(n.get() + 1)].map_err(String::from);
+                async move { answer }
+            })
+            .await;
+            assert_eq!((got, n.get()), (result.map_err(String::from), reads));
+        }
     }
 
     #[test]
