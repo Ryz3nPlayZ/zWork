@@ -34,6 +34,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zlib
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -87,12 +88,42 @@ def answer(text):
     return "Done. I checked it against your notes and nothing is missing."
 
 
+def hotel_picture():
+    """A plain two-tone PNG, so a shot shows whether a page's own picture was loaded."""
+    w, h = 320, 240
+    rows = b"".join(b"\0" + b"".join(bytes((92, 110, 104) if y > h * 0.62 - abs(x - w / 2) / 4 else (196, 206, 205)) for x in range(w)) for y in range(h))
+    part = lambda kind, data: len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+    head = w.to_bytes(4, "big") + h.to_bytes(4, "big") + bytes((8, 2, 0, 0, 0))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
+def hotels(site):
+    """A row of picture cards: one page shares a picture, one doesn't, one was never read, one has no page."""
+    cards = [
+        {"title": "The Middle House", "url": f"{site}/hotels/middle", "meta": "Jing'an, 4.7 stars, $310", "text": "Quiet rooms above the shops, with a large pool.", "tags": ["Pool", "Metro 3 min"]},
+        {"title": "Bund Riverside", "url": f"{site}/hotels/bund", "meta": "The Bund, 4.4 stars, $180", "text": "River views for less, but the rooms facing the street are loud until late, breakfast is served in the building next door, and the lift stops at the ninth floor."},
+        {"title": "A hotel with a long name that has to wrap onto a second line and then stop", "url": f"{site}/hotels/unread", "meta": "Xuhui, 4.5 stars, $205", "tags": ["Breakfast included", "Gym", "Late check-out"]},
+        {"title": "Lane 88", "meta": "Huangpu, 4.6 stars, $160", "text": "Ask by phone; it has no website."},
+    ]
+    lines = "\n".join(json.dumps({"type": "card", **c}) for c in cards)
+    return f"Four modern hotels, all close to the centre:\n\n```ui\n{lines}\n```\n\nShall I check dates for one of them?"
+
+
 class Model(BaseHTTPRequestHandler):
     asked = []  # every message list, to see what the model was told
     calls = []  # the last user message of every request about the quiet service
 
     def log_message(self, *_):
         pass
+
+    def do_GET(self):
+        """The hotel pages behind the picture cards."""
+        name = self.path.removeprefix("/hotels/")
+        self.send_response(200 if self.path.startswith("/hotels/") else 404)
+        self.send_header("content-type", "image/png" if name.endswith(".png") else "text/html")
+        self.end_headers()
+        share = '<meta property="og:image" content="/hotels/middle.png">' if name == "middle" else ""
+        self.wfile.write(hotel_picture() if name == "middle.png" else f"<html><head>{share}</head><body><h1>{name}</h1><p>{'A quiet hotel close to the metro. ' * 9}</p></body></html>".encode())
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -127,7 +158,16 @@ class Model(BaseHTTPRequestHandler):
                 time.sleep(1.5)
             self.wfile.write(f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})}\n\n".encode())
             return self.wfile.write(b"data: [DONE]\n\n")
-        if "packing list file" in last and msgs and msgs[-1]["role"] != "tool":
+        read = 0  # pages read since the question
+        while read < len(msgs) and msgs[-1 - read]["role"] == "tool":
+            read += 1
+        site = f"http://127.0.0.1:{self.server.server_port}"
+        if "hotels" in last and read == 0 and req.get("tools"):
+            calls = [{"index": i, "id": f"call_h{i}", "type": "function", "function": {"name": "web_fetch", "arguments": json.dumps({"url": f"{site}/hotels/{n}"})}} for i, n in enumerate(("middle", "bund"))]
+            steps = (({"role": "assistant", "tool_calls": calls}, None), ({}, "tool_calls"))
+        elif "hotels" in last:
+            steps = (({"role": "assistant", "content": hotels(site)}, None), ({}, "stop"))
+        elif "packing list file" in last and msgs and msgs[-1]["role"] != "tool":
             # A tool call, so the run shows a tool row and (when asked first) an approval.
             call = {"index": 0, "id": "call_1", "type": "function",
                     "function": {"name": "write", "arguments": json.dumps({"path": "packing-list.md", "content": "- Badges\n- Adapters\n"})}}
@@ -731,6 +771,16 @@ def live(s):
     s.shot("live-done")
 
 
+def cards(s):
+    """Places as a row of picture cards, and the same row scrolled to its end."""
+    find_chat(s, LONG_TITLE[:20])
+    s.click(-560, -110)
+    s.x("type", "--delay", 15, "Find some modern hotels in Shanghai")
+    s.key("Return")
+    time.sleep(5)
+    s.shot("cards")
+
+
 def pilot(s):
     """Quick control from its shortcut: the steps fold in, then the pointer's label settles on its place."""
     s.key("ctrl+shift+space")
@@ -1068,7 +1118,7 @@ def fades(s):
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
            "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "appearance": appearance,
-           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "pilot": pilot, "swipe": swipe, "grow": grow}
+           "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "cards": cards, "pilot": pilot, "swipe": swipe, "grow": grow}
 
 
 def main():

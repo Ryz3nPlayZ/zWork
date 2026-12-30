@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
@@ -174,14 +175,15 @@ struct Inner {
 
 /// What the chat knows about the files replies name. Read while drawing
 /// (`&Root`), filled by background answers.
-#[derive(Default)]
-pub struct FilesState(RefCell<Inner>);
+#[derive(Clone, Default)]
+pub struct FilesState(Rc<RefCell<Inner>>);
 
 impl FilesState {
     fn exists(&self, p: &str) -> bool {
         self.0.borrow().exists.get(p).copied().unwrap_or(false)
     }
-    fn pic(&self, p: &str) -> Option<Pic> {
+    /// A made picture by its path, or a page's own picture by the page's address.
+    pub(crate) fn pic(&self, p: &str) -> Option<Pic> {
         self.0.borrow().pics.get(p).cloned()
     }
 }
@@ -229,7 +231,7 @@ impl Root {
         self.fetch_pictures(pictures, cx);
     }
 
-    fn fetch_pictures(&self, paths: &[String], cx: &mut Context<Self>) {
+    pub(crate) fn fetch_pictures(&self, paths: &[String], cx: &mut Context<Self>) {
         for p in paths {
             {
                 let mut s = self.files.0.borrow_mut();
@@ -242,10 +244,16 @@ impl Root {
             let path = p.clone();
             let (tx, rx) = async_channel::bounded(1);
             runtime().spawn(async move {
-                // Same request as `api.outputFile`.
-                let out = match api.post_bytes("/api/files/output-image", json!({ "path": path })).await {
+                // Same requests as `api.outputFile` and `api.pagePicture`.
+                let page = path.starts_with("http://") || path.starts_with("https://");
+                let got = if page {
+                    api.get_bytes(&format!("/api/page-picture?url={}", crate::api::urlencode(&path))).await
+                } else {
+                    api.post_bytes("/api/files/output-image", json!({ "path": path })).await
+                };
+                let out = match got {
                     Ok(bytes) => {
-                        let ext = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
+                        let ext = if page { "page".into() } else { path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase() };
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         std::hash::Hash::hash(&path, &mut h);
                         let dir = std::env::temp_dir().join("zwork-pictures");

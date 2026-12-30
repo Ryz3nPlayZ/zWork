@@ -138,6 +138,7 @@ pub fn render_message_body(
     window: &mut Window,
     cx: &mut Context<Root>,
 ) -> AnyElement {
+    crate::ui::ui_blocks_view::set_pictures(root.files.clone());
     // ```ui choices answer only in the newest finished reply.
     crate::ui::ui_blocks_view::set_choices_live(
         !streaming
