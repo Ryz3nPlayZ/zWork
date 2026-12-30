@@ -12,7 +12,7 @@ import { Features } from "./pages/Features";
 import { PricingPage } from "./pages/Pricing";
 import { OpenSourcePage } from "./pages/OpenSource";
 import { DownloadPage } from "./pages/Download";
-import { PrivacyPage } from "./pages/Privacy";
+import { PrivacyPage, TermsPage } from "./pages/Policy";
 import { NotFound } from "./pages/NotFound";
 import { JoinPage } from "./pages/Join";
 import { PAGES } from "./lib/seo";
@@ -31,6 +31,7 @@ const ROUTES: Record<string, { page: ComponentType; title: string }> = {
   "/changelog": page(ChangelogPage, "/changelog"),
   "/guides": page(GuidesPage, "/guides"),
   "/privacy": page(PrivacyPage, "/privacy"),
+  "/terms": page(TermsPage, "/terms"),
 };
 const NOT_FOUND = { page: NotFound, title: "Not found · zWork" };
 const JOIN = { page: JoinPage, title: "Join a group chat · zWork" };

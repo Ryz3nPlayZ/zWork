@@ -42,4 +42,8 @@ export const PAGES: Record<string, { title: string; description: string }> = {
     description:
       "What zWork keeps on your computer, what it sends to AI models and to zWork, who else receives it, how long it is kept and how to have it deleted.",
   },
+  "/terms": {
+    title: "zWork terms of service",
+    description: "The rules for using the zWork app, zWork accounts and zWork's own AI models: your account, paid plans, connected apps and what we are responsible for.",
+  },
 };
