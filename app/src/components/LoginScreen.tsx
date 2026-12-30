@@ -239,6 +239,16 @@ export function LoginScreen() {
               <p className="mt-6 text-center text-[11.5px] text-ink-muted">
                 Free to start • No credit card required
               </p>
+              <p className="mt-1.5 text-center text-[11.5px] text-ink-muted">
+                <a
+                  href="https://tryzwork.app/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded underline underline-offset-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  Privacy Policy
+                </a>
+              </p>
             </motion.div>
           </div>
         </motion.div>
