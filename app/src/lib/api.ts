@@ -229,6 +229,23 @@ export interface CredentialStatus {
   api?: string;
 }
 
+/** Another AI app on this computer that can answer chats (OpenCode). */
+export interface OtherApp {
+  id: string;
+  name: string;
+  installed: boolean;
+  on: boolean;
+  /** Empty: the model the app itself is set to. */
+  model: string;
+}
+
+export interface OtherAppModel {
+  id: string;
+  name: string;
+  /** The company or account it comes from, as the app calls it. */
+  from: string;
+}
+
 export interface ChatGptPlanStatus {
   /** False while the feature is switched off; nothing else is sent then. */
   available: boolean;
@@ -1511,6 +1528,18 @@ export const api = {
 
   providers: () =>
     localFetch("/api/providers").then((r) => j<ProvidersResponse>(r)),
+
+  otherApps: () => localFetch("/api/other-apps").then((r) => j<{ apps: OtherApp[] }>(r)),
+
+  setOtherApp: (id: string, patch: { on?: boolean; model?: string }) =>
+    localFetch(`/api/other-apps/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).then((r) => j<{ apps: OtherApp[] }>(r)),
+
+  otherAppModels: (id: string) =>
+    localFetch(`/api/other-apps/${id}/models`).then((r) => j<{ models: OtherAppModel[] }>(r)),
 
   chatGptPlan: () =>
     localFetch("/api/chatgpt").then((r) => j<ChatGptPlanStatus>(r)),

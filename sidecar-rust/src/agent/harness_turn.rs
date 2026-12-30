@@ -2852,12 +2852,13 @@ pub fn run_agent_turn(
         };
         let other_app = other_app.and_then(Result::ok);
         if let Some(message) = missing {
-            let _ = tx
-                .send(json!({
-                    "type": "needs_setup",
-                    "message": message
-                }))
-                .await;
+            // The app's setup notice is about adding a model; another app says its own reason.
+            let event = if resolved.provider == crate::acp::PROVIDER {
+                json!({ "type": "error", "text": message })
+            } else {
+                json!({ "type": "needs_setup", "message": message })
+            };
+            let _ = tx.send(event).await;
             let _ = tx.send(json!({ "type": "done" })).await;
             let _ = tx.send(json!({ "type": "end" })).await;
             return;

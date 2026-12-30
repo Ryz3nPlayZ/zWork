@@ -53,10 +53,11 @@ import { IconButton } from "./IconButton";
 import { api, IS_WEB, type CatalogModel, type MemoryEntry, type CatalogProvider, type Integration, type RuntimeStatus, type SettingsProfile } from "../lib/api";
 import { KeybindRecorder } from "./KeybindRecorder";
 import { ChatGptPlan } from "./ChatGptPlan";
+import { OtherApps } from "./OtherApps";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
-import { Badge, Button, EmbeddedPage, EmptyState, Fold, RowIconButton, SearchField, Switch, useConfirm } from "./page/Page";
+import { Badge, Button, EmbeddedPage, EmptyState, Fold, RowIconButton, SearchField, Select, Switch, useConfirm } from "./page/Page";
 import { AnalyticsPage } from "./AnalyticsPage";
 import { ConnectorsPage } from "./ConnectorsPage";
 import { SkillsPage } from "./SkillsPage";
@@ -901,9 +902,10 @@ function ModelsPanel({
       </div>
 
       <ChatGptPlan />
+      <OtherApps />
 
-      {/* Synthesized models (ChatGPT plan ones are covered by the card above) */}
-      {models.filter((m) => m.synthesized && m.credential !== "chatgpt_plan").map((m) => (
+      {/* Synthesized models (the cards above cover the ChatGPT plan and other apps) */}
+      {models.filter((m) => m.synthesized && !["chatgpt_plan", "other_app"].includes(m.credential)).map((m) => (
         <div key={m.id} className={cn(settingsCard, "p-4")}>
           <div className="flex items-start justify-between">
             <div>
@@ -1367,20 +1369,6 @@ function AiAppsSection({
 
 // ---------------- General ----------------
 
-const selectClass =
-  "ring-focus w-full cursor-pointer appearance-none rounded-lg border border-line bg-paper px-3 py-1.5 pr-9 text-[12.5px] text-ink transition-colors hover:border-line-strong focus:border-line-strong focus:outline-none";
-
-function Select({ value, onChange, children, label }: { value: string; onChange: (v: string) => void; children: React.ReactNode; label: string }) {
-  return (
-    <div className="relative w-56 max-w-full">
-      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className={selectClass}>
-        {children}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-    </div>
-  );
-}
-
 function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: SaveSettings }) {
   const providers = useApp((s) => s.providers);
   const models = providers?.models ?? [];
@@ -1441,7 +1429,8 @@ function BackupModelsRow({ settings, onSave, defaultModel }: { settings: Setting
   // A model the person removed since has no name to show, and the chosen
   // model can't back itself up; saving drops both.
   const shown = backups.filter((id) => byId.has(id) && id !== defaultModel);
-  const addable = models.filter((m) => m.configured && m.id !== defaultModel && !shown.includes(m.id));
+  // Another app on this computer only answers when it's picked by hand.
+  const addable = models.filter((m) => m.configured && m.credential !== "other_app" && m.id !== defaultModel && !shown.includes(m.id));
 
   const save = (next: string[]) => {
     setBackups(next);

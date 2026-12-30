@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startFakeCloud } from "./fake-cloud.mjs";
 import { startFakeModel } from "./fake-model.mjs";
@@ -70,6 +70,8 @@ const backend = spawn(bin, [], {
   stdio: ["ignore", "inherit", "inherit"],
   env: {
     ...process.env,
+    // The stand-in OpenCode (fake-opencode.mjs), ahead of a real one.
+    PATH: join(here, "fixtures/bin") + delimiter + process.env.PATH,
     // An AI service that goes quiet is given up on after seconds, not minutes (debug builds only).
     ZWORK_TEST_STALL_MINUTE_MS: "300",
     ZWORK_HOME: home,

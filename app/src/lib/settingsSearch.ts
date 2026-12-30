@@ -110,6 +110,7 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   models: [
     { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol advanced own" },
     { label: "Use your ChatGPT subscription", keywords: "chatgpt subscription plan sign in codex openai account" },
+    { label: "Use OpenCode", keywords: "opencode open code ai app on this computer own account model" },
     { label: "Accounts on this computer", keywords: "ai apps claude code codex installed reuse rescan integrations" },
     { label: "Use the Claude account on this computer", keywords: "claude code sign in login reuse credentials" },
   ],
