@@ -26,9 +26,22 @@ const NOW = (() => {
   return d.getTime();
 })();
 
-/** Pins the page's clock, and the backend's idea of "now" that Home reads, to 10:00 today. */
+/**
+ * Pins the page's clock, and the backend's idea of "now" that Home reads, to 10:00 today.
+ * Scheduled jobs count as created then too: the week block drops runs from before a job
+ * existed, so one really created on a Sunday after 23:30 had no run left this week.
+ */
 async function pinClock(page: Page) {
   await page.clock.setSystemTime(NOW);
+  await page.route(
+    (u) => u.pathname === "/api/schedules",
+    async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const res = await route.fetch();
+      const { tasks } = (await res.json()) as { tasks: object[] };
+      await route.fulfill({ response: res, json: { tasks: tasks.map((t) => ({ ...t, created_at: NOW })) } });
+    },
+  );
   await page.route(
     (u) => u.pathname === "/api/today",
     async (route) => {
@@ -75,8 +88,7 @@ async function seedWeek(request: APIRequestContext) {
   await clearWeek(request);
   await request.post(`${backend}/api/schedules`, {
     headers,
-    // Every day, late: the week block drops runs from before the task was created, so a weekday-only
-    // or early task has nothing left to show when the suite runs on a weekend or after 08:00.
+    // Every day, later than the pinned 10:00 (see pinClock), so today always has a run to show.
     data: { title: "Evening email summary", prompt: "List the emails that need a reply.", daily_time: "23:30", daily_weekdays: [0, 1, 2, 3, 4, 5, 6] },
   });
   const d = new Date(NOW);
@@ -137,6 +149,10 @@ async function expectNoSideways(page: Page, what: string) {
 }
 
 test.describe.configure({ mode: "serial" });
+
+// The app refetches schedules when a reply ends, which is also where some tests end: a pinClock route
+// still answering as the page closes must not fail the test.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
 
 test("a new user gets a starter block, and templates open a prefilled chat", async ({ page, request }, testInfo) => {
   await pinClock(page);
