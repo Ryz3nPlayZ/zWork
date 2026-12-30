@@ -1,5 +1,6 @@
 // The core loop a person relies on: ask, see the answer stream in, let zWork
 // use a tool, get a file back. Real UI + real backend, fake model.
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
 import { openApp, send, shot, waitForTurnEnd } from "./helpers";
@@ -94,7 +95,17 @@ test("a model error reads as plain words, and the next message still works", asy
   const text = (await banner.textContent()) ?? "";
   expect(text).not.toMatch(/[{}]|\b400\b|invalid_request|tool_use/);
   await waitForTurnEnd(page);
-  await shot(page, testInfo, "plain-model-error");
+  // Readable in light and dark, on the theme's own error color.
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), theme === "dark");
+    const box = banner.locator("xpath=..");
+    await expect(box).toHaveCSS("background-color", theme === "dark" ? "rgba(248, 113, 113, 0.1)" : "rgba(239, 68, 68, 0.1)");
+    await box.evaluate((el) => el.setAttribute("data-e2e", "error-box"));
+    const { violations } = await new AxeBuilder({ page }).include("[data-e2e=error-box]").withRules(["color-contrast"]).analyze();
+    expect(violations.map((v) => v.nodes.map((n) => n.failureSummary))).toEqual([]);
+    await shot(page, testInfo, `plain-model-error-${theme}`);
+  }
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
   // A failed reply does not leave the chat stuck.
   await send(page, "Are you there now?");
   await expect(page.getByText(REPLIES.hello)).toBeVisible({ timeout: 30_000 });

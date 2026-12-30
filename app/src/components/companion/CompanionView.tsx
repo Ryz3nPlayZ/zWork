@@ -336,7 +336,7 @@ export function CompanionView() {
                   );
                 })}
                 {chat.error && (
-                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] leading-snug text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                  <div className="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-[12px] leading-snug text-ink">
                     {chat.error}
                   </div>
                 )}
@@ -375,8 +375,8 @@ export function CompanionView() {
           className="absolute flex animate-fade-in items-start gap-2.5 rounded-2xl border border-line bg-paper p-3 pr-1.5 shadow-float"
         >
           {notice.failed
-            ? <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
-            : <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />}
+            ? <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-error" />
+            : <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />}
           <button type="button" onClick={() => void openNotice()} className="ring-focus min-w-0 flex-1 rounded-md text-left">
             <span className="block truncate text-[13px] font-medium text-ink">
               {notice.failed ? `${notice.title} stopped` : `${notice.title} is done`}
@@ -426,8 +426,8 @@ export function CompanionView() {
               "flex items-center justify-center overflow-hidden rounded-full transition-all duration-200 ease-out",
               expanded
                 ? "h-8 gap-0.5 border border-line bg-paper px-1 shadow-pop"
-                : cn("h-[5px] w-9", unread ? "bg-emerald-500" : "bg-black/55 ring-1 ring-white/60"),
-              expanded && unread && "border-emerald-500/60",
+                : cn("h-[5px] w-9", unread ? "bg-success" : "bg-ink/55 ring-1 ring-paper/60"),
+              expanded && unread && "border-success/60",
             )}
           >
             {expanded && (
@@ -448,7 +448,7 @@ export function CompanionView() {
                 )}
                 {unread && notice && (
                   <IconButton
-                    icon={<Bell className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
+                    icon={<Bell className="h-4 w-4" />}
                     label="See what finished" className="rounded-full"
                     variant="ghost"
                     size="sm"
