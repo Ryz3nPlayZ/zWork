@@ -2285,7 +2285,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rwork-backend"
-version = "0.8.7"
+version = "0.8.8"
 dependencies = [
  "axum",
  "base64 0.22.1",

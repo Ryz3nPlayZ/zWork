@@ -2,6 +2,24 @@
 
 All notable changes to zWork are documented in this file.
 
+## v0.8.8
+
+### New
+- **Quick control.** Press Cmd+Shift+Space on a Mac, or Ctrl+Shift+Space on Windows and Linux, to open a small bar over any app. Ask where something is and zWork puts a ring around it. Or ask it to do the task: it works in the app in front, and stops for your OK before a risky step such as Send, Delete or Pay.
+- **Meetings know your calendar.** A recording made during a calendar meeting is tied to it, so its notes know the meeting's name and who was invited. Start one with the Record button on Home, or from the zWork icon in your menu bar or tray.
+- **Fix meeting notes.** Edit a meeting's title and notes after zWork writes them.
+- **Report a reply.** If a reply is harmful or wrong, press the thumbs-down under it to tell the zWork team. Only that reply and your note are sent.
+- **Words as you speak.** Dictation with the speech model on your computer now shows your words while you talk.
+
+### Fixes
+- **Replies that stop halfway.** When a reply goes quiet, zWork asks for it again instead of waiting forever.
+- **A reply that isn't done no longer looks done.** While zWork works on, it keeps saying so, and a message you send in the meantime shows once.
+- **Group chats.** Someone you removed can come back with a new invite link.
+- **Safety checks.** Your choice in Settings stays after a restart.
+- **Older projects.** Deleting one keeps the files in its folder.
+- **Pictures on Windows.** Showing a new picture no longer freezes zWork.
+- **Web pages.** zWork can read very complicated pages it used to fail on.
+
 ## v0.8.1
 
 ### New
