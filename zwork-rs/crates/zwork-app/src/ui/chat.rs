@@ -622,8 +622,8 @@ impl Root {
         }));
         let bad = msg.feedback.as_deref() == Some("bad");
         let (k, id) = (key, msg.id.clone());
-        bar = bar.child(message_action_button(format!("{prefix}_bad").into(), format!("msgact.{prefix}.bad"), IconName::ThumbsDown, bad, if bad { "Feedback logged" } else { "Bad response" }, &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
-            this.flag_bad_response(&k, idx, &id, cx)
+        bar = bar.child(message_action_button(format!("{prefix}_bad").into(), format!("msgact.{prefix}.bad"), IconName::ThumbsDown, bad, "Report this reply", &p, window, cx, move |this, _ev: &ClickEvent, window, cx| {
+            this.flag_bad_response(&k, idx, &id, window, cx)
         }));
         bar.child(div().mx(px(4.)).text_size(px(11.)).text_color(p.ink_faint).child(time)).into_any_element()
     }
@@ -3330,12 +3330,12 @@ impl Root {
                         format!("msgact.{prefix}.bad"),
                         IconName::ThumbsDown,
                         is_bad,
-                        if is_bad { "Feedback logged" } else { "Bad response" },
+                        "Report this reply",
                         &p,
                         window,
                         cx,
-                        move |this, _ev: &ClickEvent, _w, cx| {
-                            this.flag_bad_response(&bad_chat_key, idx, &bad_msg_id, cx);
+                        move |this, _ev: &ClickEvent, window, cx| {
+                            this.flag_bad_response(&bad_chat_key, idx, &bad_msg_id, window, cx);
                         },
                     ));
                     actions = actions.child(div().flex_1());

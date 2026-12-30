@@ -24,6 +24,7 @@ pub mod voice_aura;
 pub mod webview;
 pub mod widgets;
 pub mod pilot;
+mod report;
 
 use std::sync::Arc;
 
@@ -679,6 +680,7 @@ impl Root {
             layer = layer.child(self.render_new_project_modal(pane_left, seam, window, cx));
         }
         layer = layer.children(self.render_schedule_modal(window, cx));
+        layer = layer.children(self.render_report(window, cx));
 
         if self.shortcuts_open {
             layer = layer.child(self.render_shortcuts_modal(window, cx));

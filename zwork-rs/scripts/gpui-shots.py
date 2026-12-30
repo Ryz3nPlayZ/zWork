@@ -315,6 +315,8 @@ def front(real_port):
                 return self.fake_pilot(body)
             if self.path == "/api/chat/stream" and (b"over my limit" in (body or b"") or b"no model yet" in (body or b"")):
                 return self.fake_stop(body)
+            if self.path in ("/api/logs/send", "/api/replies/report"):
+                return self.fake_report(body)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
             req = urllib.request.Request(f"http://127.0.0.1:{real_port}{self.path}", body, headers, method=self.command)
             try:
@@ -332,6 +334,14 @@ def front(real_port):
                     self.wfile.flush()
             except OSError:
                 pass
+
+        def fake_report(self, body):
+            """Reports must not leave this box. A note with "offline" in it is refused."""
+            ok = b"offline" not in body and ("reply" in json.loads(body)) == (self.path == "/api/replies/report")
+            self.send_response(200 if ok else 502)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"code": "ZW-DEMO22"} if ok else {"error": "zWork couldn't take it right now. Try again later."}).encode())
 
         def fake_pilot(self, body):
             """A made-up quick-control run (this box has no desktop driver): a place to click, then a question."""
@@ -1052,6 +1062,33 @@ def settings_tab(s, name):
         y += 32 * len(group) + 12
 
 
+def report(s):
+    """The two report forms: a problem from Help (refused, then sent), and one reply."""
+    nav(s, "home")
+    s.key("ctrl+comma")
+    settings_tab(s, "help")
+    s.shot("report-help")
+    s.click(1022, 687)  # Report
+    s.shot("report-empty")
+    s.x("type", "--delay", 15, "offline")
+    s.key("Tab", "Tab", "Return")  # over Cancel to Send report
+    s.shot("report-refused")  # the words are still there
+    s.key("shift+Tab", "shift+Tab", "ctrl+a")
+    s.x("type", "--delay", 15, "My invoice opens as an empty page.")
+    s.key("Tab", "Tab", "Return")
+    s.shot("report-sent")
+    s.key("Return")
+    s.key("Escape")
+    find_chat(s, LONG_TITLE[:20])
+    s.x("mousemove", "--window", s.win, 700, 484)
+    time.sleep(0.6)
+    s.shot("report-reply-bar")
+    s.click(*map(int, os.environ.get("THUMB_XY", "536,516").split(",")))
+    s.shot("report-reply")
+    s.key("Escape")
+    s.shot("report-closed")
+
+
 def settings(s):
     nav(s, "home")
     s.key("ctrl+comma")
@@ -1155,7 +1192,7 @@ def fades(s):
 
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "other-apps": other_apps, "appearance": appearance,
+           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "settings": settings, "report": report, "other-apps": other_apps, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "cards": cards, "pilot": pilot, "swipe": swipe, "grow": grow}
 
 

@@ -539,7 +539,7 @@ fn inputs(window: &mut Window, cx: &mut Context<Root>) -> Inputs {
     i
 }
 
-pub(super) fn error_line(p: &Palette, msg: String) -> AnyElement {
+pub(crate) fn error_line(p: &Palette, msg: String) -> AnyElement {
     div()
         .flex()
         .flex_row()
@@ -554,7 +554,7 @@ pub(super) fn error_line(p: &Palette, msg: String) -> AnyElement {
         .border_color(alpha(p.error, 0.25))
         .text_size(px(12.))
         .line_height(px(18.))
-        .text_color(p.error)
+        .text_color(p.error_text())
         .child(widgets::icon(IconName::CircleAlert, p.error, 13.))
         .child(div().flex_1().min_w_0().child(msg))
         .into_any_element()

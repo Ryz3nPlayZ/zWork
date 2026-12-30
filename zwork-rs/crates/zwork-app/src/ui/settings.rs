@@ -25,7 +25,7 @@ mod about;
 mod account;
 pub(crate) mod appearance;
 mod computer;
-mod connectors;
+pub(crate) mod connectors;
 mod extras;
 mod general;
 mod keys;

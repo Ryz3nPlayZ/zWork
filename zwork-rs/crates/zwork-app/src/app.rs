@@ -2578,6 +2578,7 @@ impl Root {
         } else if self.shortcuts_open {
             self.shortcuts_open = false;
             cx.notify();
+        } else if self.report_close(cx) {
         } else if self.sched_form.is_some() {
             self.close_schedule_form(cx);
         } else if self.project_modal_open {
@@ -5399,13 +5400,14 @@ impl Root {
         cx.notify();
     }
 
-    /// Flags a reply as bad, lights up the thumbs-down button, and logs telemetry.
-    pub fn flag_bad_response(&mut self, chat_key: &str, idx: usize, message_id: &str, cx: &mut Context<Self>) {
+    /// The thumbs-down under a reply: marks it, and opens the form that tells the zWork team.
+    pub fn flag_bad_response(&mut self, chat_key: &str, idx: usize, message_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.resolve_chat_key(chat_key);
         let Some(chat) = self.chats.get_mut(&key) else { return };
         let Some(msg) = chat.messages.get_mut(idx) else { return };
+        let reply = (crate::ui_blocks::written_out(&msg.text), msg.meta.clone().unwrap_or_default());
         if msg.feedback.as_deref() == Some("bad") {
-            return;
+            return self.report_open(Some(reply), window, cx);
         }
         msg.feedback = Some("bad".into());
         let chat_id = chat.server_id.clone().unwrap_or(key);
@@ -5420,7 +5422,7 @@ impl Root {
                 )
                 .await;
         });
-        cx.notify();
+        self.report_open(Some(reply), window, cx);
     }
 
     pub fn stop_stream(&mut self, cx: &mut Context<Self>) {
