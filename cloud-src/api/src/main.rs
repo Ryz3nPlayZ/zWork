@@ -2788,6 +2788,28 @@ const ACTIVE_FREE_USERS_SQL: &str = r#"
       AND gr.route IS DISTINCT FROM 'team'
     "#;
 
+/// Counting them reads the whole week's log. Asked for every message, that kept
+/// 200 people waiting 20 seconds once the log had a million rows.
+static ACTIVE_FREE_USERS: Remembered = Remembered::const_new(None);
+
+type Remembered = tokio::sync::Mutex<Option<(std::time::Instant, i64)>>;
+
+/// `count`'s answer, asked for again once it's older than `max_age`. One caller
+/// asks and the rest wait for that answer; a failed count keeps the last one.
+async fn remembered(
+    slot: &Remembered,
+    max_age: std::time::Duration,
+    count: impl std::future::Future<Output = Result<i64, sqlx::Error>>,
+) -> Option<i64> {
+    let mut last = slot.lock().await;
+    if !last.is_some_and(|(at, _)| at.elapsed() < max_age) {
+        if let Ok(now) = count.await {
+            *last = Some((std::time::Instant::now(), now));
+        }
+    }
+    last.map(|(_, n)| n)
+}
+
 /// Pro and Max get a fixed weekly budget. Free users split one weekly pool
 /// evenly across the free users active this week, clamped to a floor (so a
 /// busy week still leaves room for some work) and a ceiling (so a quiet week
@@ -2799,11 +2821,12 @@ async fn resolve_usage_limits(state: &AppState, plan: &str) -> UsageLimits {
         "pro" => g.pro_weekly_usd,
         "max" => g.max_weekly_usd,
         _ => {
-            let active_free: i64 = sqlx::query_scalar(ACTIVE_FREE_USERS_SQL)
-                .fetch_one(&state.db)
-                .await
-                .unwrap_or(1)
-                .max(1);
+            let active_free = remembered(&ACTIVE_FREE_USERS, std::time::Duration::from_secs(300), async {
+                sqlx::query_scalar(ACTIVE_FREE_USERS_SQL).fetch_one(&state.db).await
+            })
+            .await
+            .unwrap_or(1)
+            .max(1);
             (g.free_pool_weekly_usd / active_free as f64)
                 .clamp(g.free_user_weekly_min_usd, g.free_user_weekly_max_usd)
         }
@@ -9925,6 +9948,19 @@ mod router_tests {
         absorb_sse_usage(r#"data: {"type":"message_start","message":{"usage":{"input_tokens":50,"output_tokens":1}}}"#, &mut u);
         absorb_sse_usage(r#"data: {"type":"message_delta","usage":{"output_tokens":9,"cost":0.0003}}"#, &mut u);
         assert_eq!((u.prompt_tokens, u.completion_tokens, u.cost_usd), (Some(50), Some(9), Some(0.0003)));
+    }
+
+    #[tokio::test]
+    async fn the_count_is_asked_once_and_a_failure_keeps_the_last_answer() {
+        let slot = Remembered::const_new(None);
+        let long = std::time::Duration::from_secs(300);
+        let fails = || async { Err(sqlx::Error::PoolTimedOut) };
+        assert_eq!(remembered(&slot, long, fails()).await, None);
+        assert_eq!(remembered(&slot, long, async { Ok(7) }).await, Some(7));
+        assert_eq!(remembered(&slot, long, async { Ok(8) }).await, Some(7), "still fresh");
+        let old = std::time::Duration::ZERO;
+        assert_eq!(remembered(&slot, old, fails()).await, Some(7));
+        assert_eq!(remembered(&slot, old, async { Ok(8) }).await, Some(8));
     }
 
     #[test]
