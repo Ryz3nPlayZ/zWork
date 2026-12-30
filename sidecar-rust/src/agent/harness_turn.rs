@@ -1961,7 +1961,7 @@ async fn drive_durable_attempts(
         if hoverflow::is_context_overflow(&probe, Some(model.context_window)) && !compacted_on_overflow {
             compacted_on_overflow = true;
             llm_trace(&shared.chat_id, shared.turn(), "context_overflow_compaction", json!({ "error": error_message }));
-            match compact_history(shared, &cur.compaction, &cur.api_key, &stream_fn, &history).await {
+            match compact_history(shared, cur, &stream_fn, &history).await {
                 Some(compacted) => {
                     history = compacted;
                     continue;
@@ -2048,21 +2048,30 @@ fn save_compaction(shared: &TurnShared, result: &hcompaction::CompactionResult) 
 /// Same behavior as the agent-loop `ZworkHooks::compact`.
 async fn compact_history(
     shared: &Arc<TurnShared>,
-    compaction_model: &Model,
-    api_key: &str,
+    run: &RunModel,
     stream_fn: &StreamFn,
     messages: &[AgentMessage],
 ) -> Option<Vec<AgentMessage>> {
     let settings = hcompaction::CompactionSettings::default();
     let prep = hcompaction::prepare_compaction(messages, settings)?;
     let opts = hcompaction::SummarizationOptions {
-        api_key: Some(api_key.to_string()),
+        api_key: Some(run.api_key.clone()),
         signal: None,
         session_id: Some(shared.chat_id.clone()),
         max_retries: Some(2),
         ..Default::default()
     };
-    match hcompaction::compact(&prep, compaction_model, None, &opts, stream_fn).await {
+    // The cheap model's id is a guess: a gateway or a company's own server may
+    // not have it. The chat's model surely works, so a long chat never gets
+    // stuck because of the cheap one.
+    let mut model = &run.compaction;
+    let mut done = hcompaction::compact(&prep, model, None, &opts, stream_fn).await;
+    if let (Err(e), true) = (&done, run.compaction.id != run.model.id) {
+        llm_trace(&shared.chat_id, shared.turn(), "compaction_retry", json!({ "error": e, "model": run.model.id }));
+        model = &run.model;
+        done = hcompaction::compact(&prep, model, None, &opts, stream_fn).await;
+    }
+    match done {
         Ok(result) => {
             let compacted = hcompaction::apply_compaction(messages, &result);
             save_compaction(shared, &result);
@@ -2073,14 +2082,14 @@ async fn compact_history(
                     "status": "complete",
                     "before_tokens": result.tokens_before,
                     "after_tokens": after,
-                    "model": compaction_model.id,
+                    "model": model.id,
                 }))
                 .await;
             llm_trace(
                 &shared.chat_id,
                 shared.turn(),
                 "compaction",
-                json!({ "before_tokens": result.tokens_before, "after_tokens": after, "model": compaction_model.id }),
+                json!({ "before_tokens": result.tokens_before, "after_tokens": after, "model": model.id }),
             );
             Some(compacted)
         }
@@ -2369,14 +2378,19 @@ struct RunModel {
     identity: String,
 }
 
+/// The cheap model on the same provider, for background chores.
+fn cheap_model_id(r: &Resolved) -> String {
+    // A plan only offers its own list, so stay on the same model.
+    if r.provider == crate::chatgpt::PROVIDER {
+        r.real_model_id.clone()
+    } else {
+        compaction_model_id(r.shape(), &r.real_model_id)
+    }
+}
+
 impl RunModel {
     fn new(product_id: &str, r: &Resolved, tag: &RouterTag, s: &settings::Settings) -> Self {
-        // A plan only offers its own list, so summarize on the same model.
-        let compaction_id = if r.provider == crate::chatgpt::PROVIDER {
-            r.real_model_id.clone()
-        } else {
-            compaction_model_id(r.shape(), &r.real_model_id)
-        };
+        let compaction_id = cheap_model_id(r);
         let model = build_model(r, &r.real_model_id, Some(tag));
         RunModel {
             product_id: product_id.to_string(),
@@ -2482,7 +2496,7 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
         // Thinking models (your own GPT-5, DeepSeek, Kimi...) spend hidden
         // reasoning tokens before the title: 400 left them with nothing to say,
         // so their chats kept the cut-off first line. The title itself is short.
-        let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, TITLE_MAX_TOKENS);
+        let call = complete_text_cheap(Some(&model_id), TITLE_PROMPT, &prompt, TITLE_MAX_TOKENS);
         let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(TITLE_TIMEOUT_SECS), call).await else { return };
         let Some(title) = clean_title(&raw) else { return };
         // The user may have renamed it while we waited: only an untouched title is replaced.
@@ -2537,18 +2551,45 @@ pub async fn complete_text(system: &str, prompt: &str, max_tokens: u64) -> Resul
 /// model, else the first model the user has a key for — so side features
 /// work for BYOK users whose default is still the (unconfigured) router.
 pub(crate) async fn complete_text_on(preferred: Option<&str>, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
+    let resolved = resolve_configured(preferred)?;
+    complete_text_with(&resolved, &resolved.real_model_id, system, prompt, max_tokens).await
+}
+
+/// `complete_text_on` for chores that run on every message (memory notes, chat
+/// names): the cheap model on the same provider and key, so nothing goes to a
+/// new company. When that provider doesn't have it, the model itself.
+pub(crate) async fn complete_text_cheap(preferred: Option<&str>, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
+    complete_cheap_with(&resolve_configured(preferred)?, system, prompt, max_tokens).await
+}
+
+async fn complete_cheap_with(resolved: &Resolved, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
+    let cheap = cheap_model_id(resolved);
+    if cheap != resolved.real_model_id {
+        match complete_text_with(resolved, &cheap, system, prompt, max_tokens).await {
+            Ok(text) => return Ok(text),
+            Err(e) => tracing::debug!(model = %cheap, "cheap model failed, using the chat's: {e}"),
+        }
+    }
+    complete_text_with(resolved, &resolved.real_model_id, system, prompt, max_tokens).await
+}
+
+fn resolve_configured(preferred: Option<&str>) -> Result<Resolved, String> {
     let s = settings::load();
     let default = if s.default_model.is_empty() { "zwork-auto" } else { s.default_model.as_str() };
-    let resolved = preferred
+    let found = preferred
         .into_iter()
         .chain([default])
         .chain(s.custom_models.iter().map(|m| m.id.as_str()))
         .map(|id| resolve_model(id, &s))
         .find(|r| r.configured)
-        .ok_or_else(|| "No model credentials configured. Add an API key in Settings.".to_string())?;
+        .ok_or_else(|| "No model credentials configured. Add an API key in Settings.".to_string());
+    found
+}
+
+async fn complete_text_with(resolved: &Resolved, model_id: &str, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
     let run_id = uuid::Uuid::new_v4().to_string();
     let tag = RouterTag { run_id: &run_id, chat_id: "", project_id: "", trigger: "background" };
-    let model = build_model(&resolved, &resolved.real_model_id, Some(&tag));
+    let model = build_model(resolved, model_id, Some(&tag));
     let context = crate::harness::transcript::normalize_context(Some(system), None, vec![Message::user_text(prompt)]);
     let options = crate::harness::types::StreamOptions {
         api_key: Some(resolved.api_key.clone()),
@@ -3043,7 +3084,7 @@ pub fn run_agent_turn(
         {
             let tokens = hcompaction::estimate_context_tokens(&seed_history).tokens;
             if hcompaction::should_compact(tokens, model.context_window, &hcompaction::CompactionSettings::default()) {
-                if let Some(compacted) = compact_history(&shared, &chosen.compaction, &chosen.api_key, &stream_fn, &seed_history).await {
+                if let Some(compacted) = compact_history(&shared, &chosen, &stream_fn, &seed_history).await {
                     seed_history = compacted;
                 }
             }
@@ -4601,6 +4642,93 @@ mod tests {
             history_rows: Mutex::new(Vec::new()),
             stop: AbortSignal::new(),
         })
+    }
+
+    /// A gateway that doesn't know the cheap model must not leave a long chat
+    /// stuck: the summary is written by the chat's own model instead.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_missing_cheap_model_still_shortens_a_long_chat() {
+        use crate::harness::test_support::{model, scripted_stream, Script};
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-compact-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let (tx, mut rx) = mpsc::channel(100);
+        let shared = test_shared(tx);
+        let mut run = test_run_model("anthropic/claude-opus", Model { id: "anthropic/claude-opus".into(), ..model() });
+        run.compaction.id = "not-on-this-gateway".into();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let inner = scripted_stream(vec![Script::Error("404 model not found".into()), Script::Text("Summary".into()), Script::Text("Summary".into())], Default::default());
+        let stream: StreamFn = Arc::new(move |m, ctx, o| {
+            log.lock_unpoisoned().push(m.id.clone());
+            inner(m, ctx, o)
+        });
+        let long = "word ".repeat(30_000);
+        let history: Vec<AgentMessage> = (0..6).map(|_| AgentMessage::from(Message::user_text(&long))).collect();
+        let got = compact_history(&shared, &run, &stream, &history).await;
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(got.is_some(), "the chat was shortened");
+        let asked = asked.lock_unpoisoned().clone();
+        assert_eq!(asked[..2], ["not-on-this-gateway".to_string(), "anthropic/claude-opus".into()]);
+        let event = std::iter::from_fn(|| rx.try_recv().ok()).find(|e| e["type"] == "compaction").unwrap();
+        assert_eq!((event["status"].as_str(), event["model"].as_str()), (Some("complete"), Some("anthropic/claude-opus")));
+    }
+
+    /// Background chores ask the provider's cheap model first, and the chat's
+    /// own model only when that one isn't there.
+    #[tokio::test]
+    async fn chores_ask_the_cheap_model_first() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn ask(has_cheap: bool) -> (String, Vec<bool>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let log = seen.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while !buf.windows(8).any(|w| w == b"MARK-END") {
+                        let n = sock.read(&mut chunk).await.unwrap();
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let cheap = String::from_utf8_lossy(&buf).contains("gpt-4.1-mini");
+                    log.lock_unpoisoned().push(cheap);
+                    let reply = if cheap && !has_cheap {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_string()
+                    } else {
+                        let who = if cheap { "cheap" } else { "own" };
+                        format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"{who}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n")
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+            let r = Resolved {
+                api_key: "k".into(),
+                base_url,
+                provider: "custom".into(),
+                api: Some(Api::OpenAICompletions),
+                real_model_id: "gpt-5-pro".into(),
+                provider_display_name: "Custom".into(),
+                configured: true,
+            };
+            let text = complete_cheap_with(&r, "s", "MARK-END", 100).await.unwrap();
+            server.abort();
+            let seen = seen.lock_unpoisoned().clone();
+            (text, seen)
+        }
+        assert_eq!(ask(true).await, ("cheap".to_string(), vec![true]));
+        assert_eq!(ask(false).await, ("own".to_string(), vec![true, false]));
     }
 
     fn test_run_model(product_id: &str, model: Model) -> RunModel {

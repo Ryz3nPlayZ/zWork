@@ -377,11 +377,36 @@ pub fn apply(items: Vec<Observation>, source: &str) -> Vec<String> {
     saved
 }
 
+/// Words that only acknowledge or push the work along.
+const FILLER: &[&str] = &[
+    "a", "again", "ahead", "all", "alright", "amazing", "and", "are", "awesome", "bye", "can", "carry", "continue", "cool", "correct",
+    "do", "done", "exactly", "fine", "for", "go", "going", "good", "got", "great", "hello", "hey", "hi", "is", "it", "just", "keep", "lot", "love",
+    "lovely", "much", "next", "nice", "no", "now", "ok", "okay", "on", "one", "perfect", "please", "proceed", "really", "right", "so",
+    "sounds", "sure", "thank", "thanks", "that", "thats", "the", "then", "this", "to", "try", "very", "well", "yeah", "yep", "yes", "you",
+    "your",
+];
+
+/// True when the message plainly has nothing to remember ("thanks so much!",
+/// "yes please go ahead"), so no model is asked. Anything with one real word
+/// in it still goes to the observer.
+fn nothing_to_keep(user: &str) -> bool {
+    if user.trim().chars().count() < MIN_USER_CHARS {
+        return true;
+    }
+    user.to_lowercase()
+        .replace(['\'', '’'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .all(|w| FILLER.contains(&w))
+}
+
 /// After a finished chat turn: look for something to remember, in the
-/// background. Uses the chat's own model (or the person's default when that
-/// one can't run unattended), so the exchange goes nowhere new.
+/// background. Uses the cheap model of the chat's own provider (or of the
+/// person's default when that one can't run unattended), so a chat on an
+/// expensive model doesn't pay its price for this, and the exchange goes
+/// nowhere new.
 pub fn spawn(model_id: String, user: String, reply: String) {
-    if user.trim().chars().count() < MIN_USER_CHARS || !super::enabled() {
+    if nothing_to_keep(&user) || !super::enabled() {
         return;
     }
     tokio::spawn(async move {
@@ -389,7 +414,7 @@ pub fn spawn(model_id: String, user: String, reply: String) {
         let titles: Vec<String> = store::all().into_iter().take(60).map(|e| e.title).collect();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let prompt = build_prompt(&user, &reply, &titles, &today);
-        let call = crate::agent::harness_turn::complete_text_on(Some(&model), SYSTEM, &prompt, MAX_TOKENS);
+        let call = crate::agent::harness_turn::complete_text_cheap(Some(&model), SYSTEM, &prompt, MAX_TOKENS);
         let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(TIMEOUT_SECS), call).await else { return };
         // The person may have turned memory off while the model was thinking.
         if super::enabled() {
@@ -418,6 +443,16 @@ mod tests {
         assert!(parse("<skip_summary reason=\"noise\" />").is_empty());
         assert!(parse("Nothing worth keeping here.").is_empty());
         assert_eq!(parse(&ONE.repeat(9)).len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn small_talk_asks_no_model() {
+        for s in ["thanks", "Thanks so much, that's great!", "yes please, go ahead and do it", "👍👍👍👍👍👍👍👍👍👍👍👍👍", "Ok, keep going then."] {
+            assert!(nothing_to_keep(s), "{s}");
+        }
+        for s in ["I'm a vegetarian", "call me Sam please", "yes, vendor B", "make it shorter next time", "谢谢你,我叫小明,我在上海工作呢"] {
+            assert!(!nothing_to_keep(s), "{s}");
+        }
     }
 
     #[test]
