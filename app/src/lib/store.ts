@@ -18,6 +18,7 @@ import {
   type ScheduledTask,
   type InboxItem,
   type QueuedItem,
+  type ApiChat,
   type ApiMessage,
   type RoomLink,
   type ExtensionUpdate,
@@ -1109,6 +1110,29 @@ function loadSidebarOpen(): boolean {
 let bridgeCheckFailed = false;
 
 /** Rows from the server as messages. A group chat keeps its "Sam joined" lines (system rows). */
+/** A chat as the engine saved it. */
+function savedChat(id: string, full: ApiChat): Chat {
+  const group = !!full.crew_ids?.length;
+  const messages = rowsToMessages(full.messages, group);
+  // A run that failed before its answer leaves a reply with no text;
+  // say so instead of showing a blank bubble.
+  const last = messages[messages.length - 1];
+  const unfinished = !group && !full.running && last?.role === "assistant" && !last.content.trim();
+  return {
+    id,
+    title: full.title,
+    updatedAt: full.updated_at,
+    messages,
+    activities: [...messages].reverse().find((m) => m.role === "assistant" && (m.activities || []).length > 0)?.activities || [],
+    projectId: full.project_id || null,
+    crewId: full.crew_id || null,
+    crewIds: group ? full.crew_ids : undefined,
+    replying: full.replying?.length ? full.replying : undefined,
+    groupBusy: !!full.group_busy,
+    error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
+  };
+}
+
 function rowsToMessages(rows: ApiMessage[], group: boolean): Message[] {
   const messages: Message[] = rows
     .filter((m) => m.role !== "system" || group)
@@ -2181,33 +2205,8 @@ export const useApp = create<AppState>((set, get) => ({
     if (!get().chats[id]) {
       try {
         const full = await api.getChat(id);
-        const messages = rowsToMessages(full.messages, !!full.crew_ids?.length);
-        const latestActivities = [...messages].reverse().find((m) => m.role === "assistant" && (m.activities || []).length > 0)?.activities || [];
-        const fetchedProjectId = (full as any).project_id || null;
-        // A run that failed before its answer leaves a reply with no text;
-        // say so instead of showing a blank bubble.
-        const last = messages[messages.length - 1];
-        const unfinished = !full.crew_ids?.length && !full.running && last?.role === "assistant" && !last.content.trim();
-        set((s) => ({
-          activeProjectId: fetchedProjectId,
-          view,
-          chats: {
-            ...s.chats,
-            [id]: {
-              id,
-              title: full.title,
-              updatedAt: full.updated_at,
-              messages,
-              activities: latestActivities,
-              projectId: fetchedProjectId,
-              crewId: full.crew_id || null,
-              crewIds: full.crew_ids?.length ? full.crew_ids : undefined,
-              replying: full.replying?.length ? full.replying : undefined,
-              groupBusy: !!full.group_busy,
-              error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
-            },
-          },
-        }));
+        const chat = savedChat(id, full);
+        set((s) => ({ activeProjectId: chat.projectId ?? null, view, chats: { ...s.chats, [id]: chat } }));
         // The run outlived a reload or a closed window: show it working and keep streaming it.
         if (full.crew_ids?.length) {
           // A group chat is followed by asking again while members are replying, not by a live stream.
@@ -2889,6 +2888,13 @@ export const useApp = create<AppState>((set, get) => ({
               });
               void emitChatListChanged();
             }
+          } else if (evt.type === "caught_up") {
+            set((s) => {
+              const c = s.chats[localId];
+              // Not if a newer message is already on its way.
+              if (!c || c.messages[c.messages.length - 1]?.id !== activeAsstId) return s;
+              return { chats: { ...s.chats, [localId]: { ...c, ...savedChat(localId, evt.chat) } } };
+            });
           } else if (evt.type === "connection_lost") {
             // The engine didn't answer and the send is retrying. If a quick
             // health check fails too, show the offline banner now rather than

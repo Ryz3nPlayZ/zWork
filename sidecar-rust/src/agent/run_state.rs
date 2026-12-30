@@ -8,7 +8,7 @@
 //! `CancelRequested` on the open operation, so a killed task reconciles as
 //! cancelled at startup instead of auto-resuming.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -115,6 +115,39 @@ pub fn register_run(chat_id: &str, run: LiveRun) {
 fn starting() -> &'static Mutex<HashMap<String, u64>> {
     static STARTING: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
     STARTING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The latest messages the app sent, as (the id it gave the message, chat).
+/// It sends one again, with the same id, when its connection drops first.
+fn messages() -> &'static Mutex<VecDeque<(String, String)>> {
+    static MESSAGES: OnceLock<Mutex<VecDeque<(String, String)>>> = OnceLock::new();
+    MESSAGES.get_or_init(Default::default)
+}
+
+pub fn note_message(message_id: &str, chat_id: &str) {
+    if message_id.is_empty() {
+        return;
+    }
+    let mut sent = messages().lock_unpoisoned();
+    if sent.len() >= 100 {
+        sent.pop_front();
+    }
+    sent.push_back((message_id.to_string(), chat_id.to_string()));
+}
+
+/// The chat a message went to, when it was already sent.
+pub fn chat_of_message(message_id: &str) -> Option<String> {
+    messages().lock_unpoisoned().iter().rev().find(|(id, _)| id == message_id).map(|(_, chat)| chat.clone())
+}
+
+/// Waits while the chat's turn has begun but has nothing to follow yet.
+pub async fn wait_for_start(chat_id: &str) {
+    for _ in 0..100 {
+        if live_run(chat_id).is_some() || !crate::watchdog::is_running(chat_id) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 /// How long a claim holds when its turn never registers (it failed first).
@@ -642,6 +675,19 @@ pub(crate) mod tests {
         .unwrap();
         let lane = harness.lane("main").await.unwrap();
         (harness, lane)
+    }
+
+    #[test]
+    fn a_message_sent_again_finds_its_chat() {
+        assert_eq!(chat_of_message("msg-a"), None);
+        note_message("msg-a", "chat-a");
+        note_message("", "chat-b");
+        assert_eq!(chat_of_message("msg-a").as_deref(), Some("chat-a"));
+        assert_eq!(chat_of_message(""), None, "no id, nothing to go by");
+        for i in 0..100 {
+            note_message(&format!("later-{i}"), "chat-c");
+        }
+        assert_eq!(chat_of_message("msg-a"), None, "old ones are let go");
     }
 
     #[test]

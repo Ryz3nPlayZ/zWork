@@ -855,6 +855,8 @@ pub struct GetChatQuery {
 pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>) -> impl IntoResponse {
     // Read before the chat: a member no longer marked as replying has already saved their last words.
     let replying = crate::crewgroup::replying(&chat_id);
+    // Asked first: a reply that ends while its chat is being read may not be all there.
+    let running = crate::agent::run_state::live_run(&chat_id).is_some() || crate::watchdog::is_running(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -874,7 +876,7 @@ pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>
             body["count"] = json!(count);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
-            body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
+            body["running"] = json!(running || crate::agent::run_state::live_run(&chat_id).is_some());
             // Group chat: which members are replying now (the app shows it and keeps asking).
             // ...and after it, in case a member started in between (the union only makes the app ask for more).
             let mut replying = replying;
@@ -1100,6 +1102,7 @@ pub async fn chat_run_live(
 ) -> impl IntoResponse {
     // `after=<seq>`: the events after seq; `after=-1`: every retained event; none: from now.
     let replay = params.get("after").and_then(|v| v.parse::<i64>().ok()).map(|n| u64::try_from(n).ok());
+    crate::agent::run_state::wait_for_start(&chat_id).await;
     let stream = crate::agent::run_state::attach_or_idle_replay(&chat_id, replay);
     let mapped = stream.map(|val| {
         let s = serde_json::to_string(&val).unwrap_or_default();
@@ -1184,17 +1187,31 @@ pub async fn remove_group_member(Path((chat_id, crew_id)): Path<(String, String)
 pub async fn chat_stream_route(
     Json(req): Json<ChatStreamRequest>,
 ) -> axum::response::Response {
+    use crate::agent::run_state;
+    let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
+    // Set when this very message came in before (see the second block below).
+    let repeat_of = run_state::chat_of_message(&req.run_id);
+
     // A group chat: the message is a row at once and an answer is queued (see crewgroup).
     if let Some(chat) = req.chat_id.as_deref().and_then(chatstore::get).filter(|c| !c.crew_ids.is_empty()) {
-        let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
         let error = group_text_error(&req.message).or(if req.attachments.is_empty() { None } else { Some("Files can't be shared in a group chat yet.") });
-        if error.is_none() {
+        if error.is_none() && repeat_of.is_none() {
             crate::crewgroup::send(&chat.id, &req.message, group_ctx(&req));
+            run_state::note_message(&req.run_id, &chat.id);
         }
         let mut events = vec![json!({ "type": "chat", "id": chat.id, "title": chat.title })];
         events.extend(error.map(|e| json!({ "type": "error", "text": e })));
         events.push(json!({ "type": "end" }));
         return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
+    }
+
+    // The same message again: the app's connection dropped before it heard back.
+    // It gets the reply that is already going, not a second one (or a second chat).
+    if let Some(chat) = repeat_of.as_deref().and_then(chatstore::get) {
+        run_state::wait_for_start(&chat.id).await;
+        let head = futures_util::stream::iter(vec![json!({ "type": "chat", "id": chat.id, "title": chat.title })]);
+        let live = run_state::attach_or_idle_replay(&chat.id, Some(None));
+        return Sse::new(head.chain(live).map(wire)).keep_alive(axum::response::sse::KeepAlive::default()).into_response();
     }
 
     // One run per chat: a message for a chat whose run is still going (a second
@@ -1204,24 +1221,24 @@ pub async fn chat_stream_route(
     // after the whole task. The client then keeps watching the run.
     // shortcut: attachments still start a new run (the queue carries text only); queue them too if that bites.
     if let (Some(existing), true) = (req.chat_id.as_deref(), req.attachments.is_empty()) {
-        let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
-        let mut outcome = crate::agent::run_state::steer(existing, &req.message).await;
+        let mut outcome = run_state::steer(existing, &req.message).await;
         // Another message for this chat is starting its run right now: wait
         // for that run to register, then join it.
-        while matches!(outcome, crate::agent::run_state::QueueOutcome::NotBusy) && !crate::agent::run_state::claim_start(existing) {
+        while matches!(outcome, run_state::QueueOutcome::NotBusy) && !run_state::claim_start(existing) {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            outcome = crate::agent::run_state::steer(existing, &req.message).await;
+            outcome = run_state::steer(existing, &req.message).await;
         }
         match outcome {
-            crate::agent::run_state::QueueOutcome::NotBusy => {}
-            crate::agent::run_state::QueueOutcome::Done(entry_id) => {
+            run_state::QueueOutcome::NotBusy => {}
+            run_state::QueueOutcome::Done(entry_id) => {
+                run_state::note_message(&req.run_id, existing);
                 let head = futures_util::stream::iter(vec![json!({ "type": "queued", "entry_id": entry_id })]);
-                let live = crate::agent::run_state::attach_or_idle(existing, None);
+                let live = run_state::attach_or_idle(existing, None);
                 return Sse::new(head.chain(live).map(wire))
                     .keep_alive(axum::response::sse::KeepAlive::default())
                     .into_response();
             }
-            crate::agent::run_state::QueueOutcome::Failed(error) => {
+            run_state::QueueOutcome::Failed(error) => {
                 let events = vec![
                     json!({ "type": "error", "text": format!("zWork is still working on this chat and couldn't queue your message: {error}") }),
                     json!({ "type": "end" }),
@@ -1244,7 +1261,6 @@ pub async fn chat_stream_route(
         crate::spend::Gate::Go => {}
         crate::spend::Gate::Warn(text) => heads.push(json!({ "type": "spend_warning", "text": text })),
         crate::spend::Gate::Stop(text) => {
-            let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
             let events = vec![json!({ "type": "spend_limit", "text": text }), json!({ "type": "end" })];
             return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
         }
@@ -1261,6 +1277,7 @@ pub async fn chat_stream_route(
         chatstore::save(&chat);
         chat.id
     });
+    run_state::note_message(&req.run_id, &chat_id);
 
     let project_id = req.project_id.unwrap_or_default();
 
