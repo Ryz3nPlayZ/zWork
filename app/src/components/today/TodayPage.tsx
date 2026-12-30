@@ -509,7 +509,7 @@ function Meetings({ data, now, onChanged, onConnect }: { data: TodayResponse; no
                   <RowIconButton
                     label={`Record ${m.title}`}
                     onClick={() => {
-                      void startRecording();
+                      void startRecording(m.id);
                       setView("meetings");
                     }}
                   >

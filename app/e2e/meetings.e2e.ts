@@ -26,7 +26,7 @@ test.afterEach(async ({ request }) => {
   const { meetings } = await (await request.get(`${backend}/api/meetings`, { headers })).json();
   for (const m of meetings ?? []) await request.delete(`${backend}/api/meetings/${m.id}`, { headers });
   const { events } = await (await request.get(`${backend}/api/events`, { headers })).json();
-  for (const e of events) if (e.title === "Design review") await request.delete(`${backend}/api/events/${e.id}`, { headers });
+  for (const e of events) if (["Design review", "Budget"].includes(e.title)) await request.delete(`${backend}/api/events/${e.id}`, { headers });
 });
 
 const qaDir = new URL("../../qa-shots/meetings/", import.meta.url).pathname;
@@ -172,6 +172,9 @@ test("Home records the meeting that's on, ties the recording to it, and opens it
   const end = new Date(Math.min(now.getTime() + 55 * 60_000, new Date(now).setHours(23, 59, 0, 0)));
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   await request.post(`${backend}/api/events`, { headers, data: { title: "Design review", date, start_time: hm(start), end_time: hm(end) } });
+  // The next meeting starts in a minute, nearer than the one that's on. It must not get the recording.
+  const next = new Date(Math.min(now.getTime() + 60_000, new Date(now).setHours(23, 58, 0, 0)));
+  await request.post(`${backend}/api/events`, { headers, data: { title: "Budget", date, start_time: hm(next), end_time: hm(end) } });
 
   // It's on now, so Home offers to record it, and the recording shows on Meetings.
   await openApp(page, { waitForModel: false });

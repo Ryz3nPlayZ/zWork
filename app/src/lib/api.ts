@@ -1441,8 +1441,9 @@ export const api = {
     ),
   deleteMeeting: (id: string) => localFetch(`/api/meetings/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
   meetingsStatus: () => localFetch("/api/meetings/status").then((r) => j<MeetingsStatus>(r)),
-  startMeeting: () =>
-    localFetch("/api/meetings/start", { method: "POST" }).then((r) =>
+  /** `event`: the calendar meeting being recorded, when the person pressed its Record button. */
+  startMeeting: (event = "") =>
+    localFetch(`/api/meetings/start?event=${encodeURIComponent(event)}`, { method: "POST" }).then((r) =>
       j<{ ok: boolean; id?: string; started_at?: number; system_audio?: boolean; error?: string }>(r),
     ),
   /** 16 kHz mono 16-bit little-endian microphone samples. */
