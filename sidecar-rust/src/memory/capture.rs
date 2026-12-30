@@ -400,17 +400,23 @@ fn nothing_to_keep(user: &str) -> bool {
         .all(|w| FILLER.contains(&w))
 }
 
+/// The chat's own model, or none. A chat on the person's ChatGPT plan makes no
+/// notes: the plan isn't used in the background without asking, and passing the
+/// chat to their default model instead would send it to another company.
+fn note_model(chat_model: &str) -> Option<String> {
+    crate::agent::harness_turn::usable_model(Some(chat_model)).filter(|m| m == chat_model)
+}
+
 /// After a finished chat turn: look for something to remember, in the
-/// background. Uses the cheap model of the chat's own provider (or of the
-/// person's default when that one can't run unattended), so a chat on an
-/// expensive model doesn't pay its price for this, and the exchange goes
+/// background. Uses the cheap model of the chat's own provider, so a chat on
+/// an expensive model doesn't pay its price for this, and the exchange goes
 /// nowhere new.
 pub fn spawn(model_id: String, user: String, reply: String) {
     if nothing_to_keep(&user) || !super::enabled() {
         return;
     }
     tokio::spawn(async move {
-        let Some(model) = crate::agent::harness_turn::usable_model(Some(&model_id)) else { return };
+        let Some(model) = note_model(&model_id) else { return };
         let titles: Vec<String> = store::all().into_iter().take(60).map(|e| e.title).collect();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let prompt = build_prompt(&user, &reply, &titles, &today);
@@ -443,6 +449,27 @@ mod tests {
         assert!(parse("<skip_summary reason=\"noise\" />").is_empty());
         assert!(parse("Nothing worth keeping here.").is_empty());
         assert_eq!(parse(&ONE.repeat(9)).len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn a_chat_is_never_passed_to_another_service_for_notes() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-notes-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"default_model":"mine","custom_models":[{"id":"mine","name":"Mine","shape":"openai","credential":"ollama","model_id":"m","base_url_override":"http://127.0.0.1:9/v1"}]}"#,
+        )
+        .unwrap();
+        std::env::set_var("ZWORK_HOME", &home);
+        let got = (note_model("mine"), note_model("chatgpt:gpt-5"));
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(got, (Some("mine".to_string()), None));
     }
 
     #[test]
