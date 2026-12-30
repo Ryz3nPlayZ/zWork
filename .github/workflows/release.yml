@@ -531,7 +531,7 @@ jobs:
           # macOS: read CFBundleShortVersionString from the .app.tar.gz
           MACOS_TGZ="$(ls dist/zWork-macos-*.app.tar.gz 2>/dev/null | head -n1 || true)"
           if [ -n "$MACOS_TGZ" ]; then
-            PLIST_VER="$(tar -xzOf "$MACOS_TGZ" '**/Info.plist' 2>/dev/null \
+            PLIST_VER="$(tar -xzOf "$MACOS_TGZ" --wildcards --no-wildcards-match-slash '*.app/Contents/Info.plist' 2>/dev/null \
               | grep -A1 'CFBundleShortVersionString' | grep '<string>' | head -n1 \
               | sed 's/.*<string>\([^<]*\)<\/string>.*/\1/' || true)"
             echo "macOS Info.plist version: ${PLIST_VER:-<not found>}"
@@ -540,12 +540,12 @@ jobs:
               exit 1
             fi
           fi
-          # Windows: the NSIS .sig's trusted-comment line embeds the
+          # Windows: the NSIS .sig (base64) has a trusted-comment line with the
           # installer filename, which Tauri derives from tauri.conf.json
           # at build time (zWork_<version>_x64-setup.exe).
           WIN_SIG="$(ls dist/zWork-windows-*-setup.exe.sig 2>/dev/null | head -n1 || true)"
           if [ -n "$WIN_SIG" ]; then
-            SIG_NAME="$(grep -oE 'file:zWork_[^ ]+_x64-setup\.exe' "$WIN_SIG" | head -n1 || true)"
+            SIG_NAME="$(base64 -d "$WIN_SIG" | grep -aoE 'file:zWork_[^ ]+_x64-setup\.exe' | head -n1 || true)"
             echo "Windows .sig embedded filename: ${SIG_NAME:-<not found>}"
             if [ -n "$SIG_NAME" ] && ! printf '%s' "$SIG_NAME" | grep -q "zWork_${EXPECTED}_"; then
               echo "::error::Windows installer signature references '$SIG_NAME' but release tag expects version '$EXPECTED'. The binary was built from a different version. Refusing to publish." >&2
