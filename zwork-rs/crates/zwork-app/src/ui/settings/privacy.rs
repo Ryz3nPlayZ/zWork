@@ -9,8 +9,8 @@ impl Root {
         let data_card = settings_card(&p)
                     .child(self.settings_toggle_row(
                         "set_telemetry",
-                        "Share anonymous usage stats",
-                        "Counts like how often zWork is opened and which features get used, so we know what to improve. Never your messages, replies, file names, keys, or screenshots.",
+                        "Share usage stats",
+                        "How often zWork is opened and which screens get used, so we know what to improve. Linked to your account when you're signed in. Never your messages, replies, file names, keys, or screenshots.",
                         "telemetry_enabled",
                         bool_setting("telemetry_enabled", true),
                         cx,
@@ -28,7 +28,7 @@ impl Root {
                     .child(self.settings_toggle_row(
                         "set_privacy_mask",
                         "Hide keys and card numbers from AI models",
-                        "Before a message leaves this computer, zWork swaps API keys, access tokens, card numbers and social security numbers for stand-ins like [[card-1]], then puts the real ones back in the reply.",
+                        "Before a message leaves this computer, zWork swaps the API keys, access tokens, card numbers and social security numbers it recognizes for stand-ins like [[card-1]], then puts the real ones back in the reply. It can miss some, so check before sharing anything sensitive.",
                         "privacy_mask",
                         bool_setting("privacy_mask", true),
                         cx,
@@ -54,14 +54,14 @@ impl Root {
                     ))
                     .child(divider(&p))
                     .child(self.setting_row(
-                        "Your content is never collected",
-                        "What you type, what zWork writes back, and your files are never sent to us. This can't be turned off.",
-                        badge(&p, "Always", Tone::Success),
+                        "What passes through zWork",
+                        "With zWork's own models, your messages and what they need from your files go through our server, and we keep a copy of that text until you ask us to delete it. With your own AI key or a model on this computer, they never reach us.",
+                        div().into_any_element(),
                     ));
         let policies_card = settings_card(&p)
             .child(self.setting_row(
                 "Privacy Policy",
-                "What zWork collects and what it never does.",
+                "What zWork receives, how long we keep it, and how to have it deleted.",
                 widgets::button("privacy_open_policy", "Open", BtnKind::Secondary, &p, false, cx, |_this, _w, _cx| {
                     let _ = open_url("https://tryzwork.app/privacy");
                 }),
@@ -82,7 +82,7 @@ impl Root {
             .child(panel_header(
                 &p,
                 "Privacy",
-                "Your chats and files stay on this computer. They only go to the AI model you picked, to get an answer.",
+                "Your chats and files are kept on this computer. To get an answer, zWork sends your message and whatever the job needs to the AI model you use.",
             ))
             .child(group(&p, "Your data", None, data_card))
             .child(group(&p, "Policies", None, policies_card))
