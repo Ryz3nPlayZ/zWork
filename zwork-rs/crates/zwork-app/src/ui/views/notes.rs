@@ -361,7 +361,7 @@ impl Root {
         // React always shows it, above the list.
         let search = self.notes_loaded.then(|| page::search_field("notes_search", &input, "Search notes", &p, window, cx));
         let new = page::button("note_new", "New note", page::Kind::Primary).icon(IconName::Plus).on(&p, window, cx, |this, w, cx| this.new_note(w, cx));
-        page::page_shell("notes_scroll", "Notes", "Meeting notes and anything else you want zWork to remember. They stay on this computer.")
+        page::page_shell("notes_scroll", "Notes", "Meeting notes and anything else you want zWork to remember. They're kept on this computer.")
             .search(search)
             .action(new)
             .body(self, content, window, cx)
