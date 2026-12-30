@@ -22,7 +22,7 @@ pub const WEB_FETCH_SNIPPET: &str = "Fetch a URL and read it as markdown, text, 
 const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 120;
-const BROWSER_UA: &str =
+pub(crate) const BROWSER_UA: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// Page chrome that is never the content the model asked for.
 const SKIP_TAGS: &[&str] = &["script", "style", "noscript", "template", "svg", "canvas", "iframe", "nav", "footer", "head", "button"];
@@ -226,6 +226,9 @@ async fn render(url: &str, format: Format, f: Fetched) -> Result<AgentToolResult
 
     let body = String::from_utf8_lossy(&f.bytes);
     let is_html = f.mime.contains("html") || (f.mime.is_empty() && body.trim_start().starts_with('<'));
+    if is_html {
+        crate::page_picture::read(url, &f.final_url, &body);
+    }
     let (text, ext) = match (is_html, format) {
         (true, Format::Markdown) => (absolutize_links(&html_to_markdown(main_content(&body)), &f.final_url), "md"),
         (true, Format::Text) => (markdown_to_text(&html_to_markdown(main_content(&body))), "txt"),

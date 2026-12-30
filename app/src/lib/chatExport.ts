@@ -4,6 +4,7 @@
  * export menu for the active chat.
  */
 
+import { writtenOut } from "../components/UiBlock";
 import type { Chat } from "./store";
 
 function download(filename: string, content: string, type: string): void {
@@ -25,7 +26,7 @@ function slug(chat: Chat): string {
 
 export function downloadChatMarkdown(chat: Chat): void {
   const markdown = chat.messages
-    .map((m) => `### ${m.role === "user" ? "User" : "Assistant"}\n\n${m.content}\n`)
+    .map((m) => `### ${m.role === "user" ? "User" : "Assistant"}\n\n${m.role === "user" ? m.content : writtenOut(m.content)}\n`)
     .join("\n---\n\n");
   download(`${slug(chat)}.md`, markdown, "text/markdown;charset=utf-8;");
 }

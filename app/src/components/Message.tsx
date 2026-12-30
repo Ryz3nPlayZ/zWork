@@ -2,6 +2,7 @@
 
 import { memo, useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense } from "react";
 import { Visual, isVisualLang, splitVisuals } from "./Visuals";
+import { writtenOut } from "./UiBlock";
 import { THINKING_WORDS, shuffled } from "../lib/thinkingWords";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -944,7 +945,7 @@ function MessageView({
             label={copied ? "Copied" : "Copy"}
             size="sm"
             onClick={() => {
-              navigator.clipboard.writeText(message.content).catch(() => {});
+              navigator.clipboard.writeText(writtenOut(message.content)).catch(() => {});
               setCopied(true);
               setTimeout(() => setCopied(false), 1800);
             }}
@@ -1376,7 +1377,7 @@ function GroupMessage({
               label={copied ? "Copied" : "Copy"}
               size="sm"
               onClick={() => {
-                navigator.clipboard.writeText(message.content).catch(() => {});
+                navigator.clipboard.writeText(writtenOut(message.content)).catch(() => {});
                 onCopied();
               }}
             />
