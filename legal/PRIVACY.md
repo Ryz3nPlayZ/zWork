@@ -48,7 +48,7 @@ By default, when something breaks, zWork sends us the kind of error, the AI comp
 
 ### Problems you report
 
-If you report a problem ("Send logs" in older versions), zWork sends us what you wrote, which part of the app you were in, your email address if you add it, and zWork's log files, with keys and chat text removed.
+If you report a problem ("Send logs" in older versions), zWork sends us what you wrote, which part of the app you were in, your email address if you add it, and zWork's log files, with keys and chat text removed. What you wrote also reaches us by email, and we keep that email until we no longer need it to help you.
 
 ### Replies you report
 
@@ -77,7 +77,7 @@ We may also share information if the law requires it, or to protect people's saf
 - **Saved text of requests to zWork's hosted models:** until you ask us to delete it.
 - **Web app chats:** until you delete them or ask us to.
 - **Group chats with other people:** until everyone has left the group.
-- **Problems, logs and replies you report:** 30 days. What you wrote also reaches us by email, and we keep that email until we no longer need it to help you.
+- **Problems, logs and replies you report:** 30 days.
 - **Error reports:** grouped by type and deleted 30 days after that error was last seen.
 - **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached.
 
