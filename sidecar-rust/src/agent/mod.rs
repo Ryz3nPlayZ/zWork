@@ -501,10 +501,10 @@ pub fn is_command_approved(chat_id: &str, command: &str) -> bool {
     map.get(chat_id).map(|set| set.contains(&normalized)).unwrap_or(false)
 }
 
-/// Strip a command down to its program + first arg so trivial env-var /
-/// whitespace differences don't defeat the allowlist.
+/// A yes covers the command the user saw, not every command that starts the
+/// same way: `rm -rf old` must not approve `rm -rf Photos`.
 fn normalize_command(command: &str) -> String {
-    command.trim().split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Clear a chat's approved-commands (called when a run ends).

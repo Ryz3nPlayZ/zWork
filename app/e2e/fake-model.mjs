@@ -343,6 +343,13 @@ function plan(req) {
       ? { text: REPLIES.toolDone }
       : { text: "Running it now.", tool: { name: "bash", args: { command: "echo e2e-tool-ok" } } };
   }
+  // Runs the command the test hands over, then says how it went.
+  const run = text.match(/\[e2e:run ([A-Za-z0-9+/=]+)\]/);
+  if (hasTools && run) {
+    if (!done) return { text: "", tool: { name: "bash", args: { command: Buffer.from(run[1], "base64").toString() } } };
+    const last = messages.filter((m) => m.role === "tool").at(-1);
+    return { text: /denied|refused|didn't allow|not allowed/i.test(JSON.stringify(last.content)) ? "I left everything as it was." : "All tidied up." };
+  }
   if (hasTools && text.includes("[e2e:picks]") && toolResultsSinceLastUser(messages) < 2) {
     return { text: "", tool: { name: "web_fetch", args: { url: `${self}/hotels/${["middle", "bund"][toolResultsSinceLastUser(messages)]}` } } };
   }

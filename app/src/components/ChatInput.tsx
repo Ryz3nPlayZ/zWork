@@ -1748,6 +1748,9 @@ function PermissionCardBody({
   onResolve?: (allow: boolean, otherText?: string) => void;
 }) {
   const [otherText, setOtherText] = useState("");
+  // The first line says what happens; the rest is the full path or command.
+  const [what, ...details] = reason.split("\n");
+  const detail = details.join("\n").trim();
 
   const submitOther = () => {
     if (otherText.trim()) onResolve?.(false, otherText.trim());
@@ -1757,10 +1760,13 @@ function PermissionCardBody({
     <div className="flex flex-col gap-3" data-no-drag>
       <div className="flex items-start gap-2.5">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-ink">zWork needs your OK</p>
-          {reason && (
-            <p className="mt-1 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-muted">{reason}</p>
+          {what && <p className="mt-1 text-[13px] leading-relaxed text-ink [overflow-wrap:anywhere]">{what}</p>}
+          {detail && (
+            <p className="mt-0.5 max-h-24 overflow-y-auto whitespace-pre-wrap text-[12px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
+              {detail}
+            </p>
           )}
         </div>
       </div>
