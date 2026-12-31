@@ -374,7 +374,14 @@ export async function logoutCloudSession() {
     }
   } finally {
     clearCloudToken();
+    // With only a cookie there was no token to clear, and nobody heard about it.
+    if (!token) window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
   }
+}
+
+/** Ends the plan and removes the account and everything our server holds about it. */
+export async function deleteCloudAccount(email: string) {
+  await cloudFetch("/api/account/delete", { method: "POST", body: JSON.stringify({ email }) });
 }
 
 /** Team codes ("team-…") unlock the team models; any other code is a plan code. */

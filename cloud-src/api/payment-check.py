@@ -19,7 +19,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB, SECRET = os.environ["DATABASE_URL"], "whsec_trial"
-subs, posts, mode = {}, [], {"portal": "ok", "read": "ok"}  # what Stripe has, what it was asked, how it behaves
+subs, posts, mode = {}, [], {"portal": "ok", "read": "ok", "delete": "ok"}  # what Stripe has, what it was asked, how it behaves
+apps = {"eve": ["ca_1", "ca_2"], "ann": ["ca_3"]}  # what each person connected at Composio
+forgotten = []  # whose name PostHog was told to drop
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -36,13 +38,33 @@ class Fake(BaseHTTPRequestHandler):
         if self.path.startswith("/get-session"):  # the cookie is the person's id
             who = self.headers.get("cookie", "")
             return self.send(200, {"user": {"id": who, "email": f"{who}@example.com", "name": who, "emailVerified": True}, "session": {}})
+        if self.path.startswith("/connected_accounts?user_ids="):  # one at a time, as if every page held one
+            return self.send(200, {"items": [{"id": id} for id in apps.get(self.path.split("=")[1], [])[:1]]})
         if mode["read"] == "down":
             return self.send(500, {"error": "down"})
         sub = subs.get(self.path.rsplit("/", 1)[-1])
         self.send(200, sub) if sub else self.send(404, {"error": {"code": "resource_missing"}})
 
+    def do_DELETE(self):
+        id = self.path.rsplit("/", 1)[-1]
+        posts.append(("deleted", id))
+        if self.path.startswith("/connected_accounts/"):
+            for mine in apps.values():
+                mine[:] = [app for app in mine if app != id]
+            return self.send(200, {})
+        if mode["delete"] == "down":
+            return self.send(500, {"error": "down"})
+        for s in subs.values():
+            if s["customer"] == id:
+                s["status"] = "canceled"
+        self.send(200, {"id": id, "deleted": True})
+
     def do_POST(self):
-        form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers.get("content-length") or 0)).decode()))
+        raw = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
+        if self.path == "/capture/":  # usage information
+            forgotten.append((json.loads(raw)["distinct_id"], json.loads(raw)["properties"]["$unset"]))
+            return self.send(200, {})
+        form = dict(urllib.parse.parse_qsl(raw))
         kind = self.path.removeprefix("/v1/")
         posts.append((kind, form))
         if kind == "customers":
@@ -59,11 +81,11 @@ threading.Thread(target=fake.serve_forever, daemon=True).start()
 api = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL, env=dict(
     os.environ, STRIPE_API_BASE=base, STRIPE_SECRET_KEY="sk_trial", STRIPE_WEBHOOK_SECRET=SECRET, ENABLE_BILLING="true",
     STRIPE_PRICE_PRO_MONTHLY="price_pro", STRIPE_PRICE_MAX_MONTHLY="price_max", STRIPE_PRICE_PRO_ANNUAL="price_pro_y", STRIPE_PRICE_MAX_ANNUAL="price_max_y",
-    AUTH_SESSION_URL=base + "/get-session", AUTH_INTERNAL_BASE=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+    AUTH_SESSION_URL=base + "/get-session", AUTH_INTERNAL_BASE=base, COMPOSIO_API_KEY="trial", COMPOSIO_API_BASE=base, POSTHOG_API_KEY="trial", POSTHOG_HOST=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
 
 
 def sql(query):
-    return subprocess.run(["psql", DB, "-tAc", query], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["psql", DB, "-v", "ON_ERROR_STOP=1", "-tAc", query], stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
 
 
 def call(path, body=None, headers={}):
@@ -171,6 +193,54 @@ try:
     check("the card was declined: still no second plan", buy("cat", "pro"), (CHANGE, [BILLING]))
     becomes("sub_3", "canceled", "deleted")
     check("cancelled, then back: a checkout", (plan("cat"), buy("cat", "pro")[0]), ("free", CHECKOUT))
+
+    print("Deleting an account")
+    # The sign-in server's tables, as it makes them. A made-up person's secret text goes everywhere the server keeps any.
+    sql("""create table if not exists "user" (id text primary key, name text not null, email text not null unique, "emailVerified" boolean not null default true, "createdAt" timestamptz not null default now(), "updatedAt" timestamptz not null default now())""")
+    sql("""create table if not exists "session" (id text primary key, "expiresAt" timestamptz not null, token text not null unique, "createdAt" timestamptz not null default now(), "updatedAt" timestamptz not null default now(), "userId" text not null references "user"(id))""")
+    sql("""create table if not exists "account" (id text primary key, "accountId" text not null, "providerId" text not null, "userId" text not null references "user"(id), "accessToken" text, "createdAt" timestamptz not null default now(), "updatedAt" timestamptz not null default now())""")
+    room, alone = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    for who in ("eve", "ann"):
+        call("/api/session", headers={"cookie": who})
+        sql(f"""insert into "user" (id, name, email, "emailVerified") values ('auth-{who}', '{who}', '{who.title()}@Example.com', true);
+            insert into "session" (id, "expiresAt", token, "userId", "updatedAt") values ('s-{who}', now(), 't-{who}', 'auth-{who}', now());
+            insert into "account" (id, "accountId", "providerId", "userId", "accessToken", "updatedAt") values ('a-{who}', 'x', 'google', 'auth-{who}', 'secret-{who}', now());
+            insert into app_user_aliases values ('auth-{who}', '{who}');
+            insert into desktop_access_tokens (token, user_id, expires_at) values ('d-{who}', '{who}', now() + interval '1 day');
+            insert into web_chats (id, user_id, title) values (gen_random_uuid(), '{who}', 'secret-{who}');
+            insert into log_reports values ('ZW-{who}', '{who}', '', '', '[{{"name":"x","text":"secret-{who}"}}]', 1);
+            insert into gateway_requests (user_id, run_id, request_kind, model_id, estimated_cost_usd, chat_id, request_payload, response_payload)
+              values ('{who}', 'r', 'root', 'm', 0.25, 'secret-{who}', '"secret-{who}"', '"secret-{who}"');
+            insert into gateway_attempts (request_id, provider_name, model_id, attempt_number, error_message) select id, 'p', 'm', 1, 'secret-{who}' from gateway_requests where user_id = '{who}'""")
+    sql(f"""insert into chat_rooms (id, title, owner_id) values ('{room}', 'Trip', 'eve'), ('{alone}', 'secret-eve', 'eve');
+        insert into chat_room_members (room_id, user_id) values ('{room}', 'eve'), ('{room}', 'ann'), ('{alone}', 'eve');
+        insert into chat_room_messages (room_id, author_id, client_id, body) values ('{room}', 'eve', '1', 'secret-eve'), ('{room}', 'ann', '2', 'secret-ann')""")
+    pays("eve", "sub_e", "price_max")
+
+    def traces(who):
+        """How many rows in the whole database still hold this person, table by table."""
+        tables = sql("select format('%I', tablename) from pg_tables where schemaname = 'public'").split()
+        found = {t: sql(f"select count(*) from {t} x where x::text ~* '\\m(auth-|secret-|d-|cus_)?{who}\\M'") for t in tables}
+        return {t: n for t, n in found.items() if n != "0"}
+
+    delete = lambda who, email, **by: call("/api/account/delete", {"email": email}, by or {"cookie": who})[0]
+    before, anns = traces("eve"), traces("ann")
+    check("this person is in every place the server keeps things", len(before) >= 13, True)
+    check("not signed in, or another address: nothing is deleted",
+          (call("/api/account/delete", {"email": "eve@example.com"})[0], delete("eve", "ann@example.com"), traces("eve") == before), (401, 400, True))
+    mode["delete"] = "down"
+    check("Stripe can't end the plan: the account stays", (delete("eve", "eve@example.com"), traces("eve") == before, subs["sub_e"]["status"]), (502, True, "active"))
+    mode["delete"] = "ok"
+    check("again, from the desktop app: done", delete("eve", "Eve@example.com ", authorization="Bearer d-eve"), 204)
+    check("the plan has ended and the apps are disconnected", (subs["sub_e"]["status"], apps["eve"]), ("canceled", []))
+    check("no trace is left", traces("eve"), {})
+    check("usage information loses their name and email", sorted(forgotten), [(id, ["email", "name", "access_code"]) for id in ("auth-eve", "eve")])
+    check("Stripe's last event doesn't bring them back", (hook("customer.subscription.deleted", subs["sub_e"]), traces("eve")), (200, {}))
+    check("what it cost stays, without the text",
+          sql("select model_id || ' ' || estimated_cost_usd || ' ' || (request_payload is null) from gateway_requests where user_id like 'deleted-%'"), "m 0.250000 true")
+    check("the group goes on with the other person, the empty one is gone", sql("select id || ' ' || owner_id from chat_rooms"), f"{room} ann")
+    anns["chat_rooms"] = "1"  # hers now
+    check("the other person has everything", (traces("ann"), apps["ann"]), (anns, ["ca_3"]))
 
     print("Two checkouts left open at once, both paid")
     pays("dan", "sub_5", "price_max")

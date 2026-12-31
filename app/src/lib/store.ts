@@ -23,7 +23,7 @@ import {
   type RoomLink,
   type ExtensionUpdate,
 } from "./api";
-import { fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
+import { deleteCloudAccount, fetchCloudSession, getCloudToken, logoutCloudSession, startDesktopGoogleSignIn } from "./cloud";
 import { isDemoMode } from "./preview";
 import { notifyInBackground } from "./notify";
 import { unreadMessages } from "./inbox";
@@ -785,6 +785,10 @@ interface AppState {
   isLoadingAuth: boolean;
   signInWithGoogle: () => Promise<void>;
   signOut: () => void;
+  /** Rejects when the account is still there. */
+  deleteAccount: () => Promise<void>;
+  /** Just deleted: the sign-in screen says so. */
+  accountDeleted: boolean;
 
   // Backend state
   providers: ProvidersResponse | null;
@@ -1316,6 +1320,14 @@ export const useApp = create<AppState>((set, get) => ({
     void logoutCloudSession().finally(() => {
       set({ user: null });
     });
+  },
+  accountDeleted: false,
+  deleteAccount: async () => {
+    const user = get().user;
+    if (!user) return;
+    await deleteCloudAccount(user.email);
+    set({ accountDeleted: true });
+    get().signOut();
   },
 
   providers: null,
