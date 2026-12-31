@@ -48,7 +48,7 @@ By default, when something breaks, zWork sends us the kind of error, the AI comp
 
 ### Problems you report
 
-If you report a problem in Settings ("Send logs" in older versions), zWork sends us what you wrote and its log files, with keys and chat text removed.
+If you report a problem ("Send logs" in older versions), zWork sends us what you wrote, which part of the app you were in, your email address if you add it, and zWork's log files, with keys and chat text removed.
 
 ### Replies you report
 

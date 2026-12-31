@@ -675,10 +675,10 @@ export function Field({
     <div>
       <label htmlFor={htmlFor} className="mb-1.5 block text-[12.5px] font-medium text-ink">
         {label}
-        {optional && <span className="ml-1 font-normal text-ink-faint">(optional)</span>}
+        {optional && <span className="ml-1 font-normal text-ink-muted">(optional)</span>}
       </label>
       {children}
-      {hint && <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-faint">{hint}</p>}
+      {hint && <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-muted">{hint}</p>}
     </div>
   );
 }

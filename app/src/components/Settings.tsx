@@ -67,7 +67,7 @@ import { WORD_FIXES_KEY } from "../lib/dictationText";
 import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
 import { detectUpdate, installUpdate, isStoreInstall, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
-import { ReportDialog } from "./ReportDialog";
+import { ReportProblem } from "./ReportProblem";
 import { DesktopControlSteps, HELPER_NAME, useDesktopControl } from "./DesktopControlSetup";
 
 type Section =
@@ -2896,7 +2896,7 @@ function AccountPanel() {
 
   return (
     <>
-      <PanelHeader title="Account" description="Sign in with Google to use zWork's own models and keep your data in sync." />
+      <PanelHeader title="Account" description="Sign in with Google to use zWork's own models." />
 
       <section className={cn(settingsCard, "p-4")}>
         {user ? (
@@ -2988,16 +2988,7 @@ function ProblemRow() {
         Open log folder
       </Button>
       <Button variant="primary" onClick={() => setOpen(true)}>Report</Button>
-      {open && (
-        <ReportDialog
-          title="Report a problem"
-          description="Sends your note and zWork's error logs to the zWork team. Your messages, replies, files and keys are left out."
-          noteLabel="What went wrong?"
-          placeholder="What were you doing, and what happened instead?"
-          send={api.reportProblem}
-          onClose={() => setOpen(false)}
-        />
-      )}
+      {open && <ReportProblem where="help" onClose={() => setOpen(false)} />}
     </Row>
   );
 }

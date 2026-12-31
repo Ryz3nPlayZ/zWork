@@ -10,7 +10,7 @@ interface Report {
   app_version: string | null;
   os: string | null;
   /** The person's words; null when only logs were sent. */
-  report: { note?: string; reason?: string; reply?: string; model?: string } | null;
+  report: { note?: string; email?: string; where?: string; reason?: string; reply?: string; model?: string } | null;
   created_at: string;
 }
 
@@ -21,6 +21,11 @@ const KIND: Record<Report["kind"], { label: string; tone: Tone }> = {
 };
 
 const REASON: Record<string, string> = { harmful: "Harmful", wrong: "Wrong", other: "Something else" };
+
+const WHERE: Record<string, string> = { "sign-in": "the sign-in screen", crash: "a crashed page", offline: "zWork without its engine" };
+
+/** The address to answer: the one they left, or their account's. */
+const from = (r: Report) => r.report?.email || r.email;
 
 const words = (r: Report) => {
   const { reason, note } = r.report ?? {};
@@ -67,7 +72,7 @@ export function ReportsTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refre
   if (!data) return <TabStatus loading={loading} error={error} onRetry={reload} />;
 
   const needle = q.trim().toLowerCase();
-  const rows = data.reports.filter((r) => [r.code, r.email, words(r), r.report?.reply].some((v) => v?.toLowerCase().includes(needle)));
+  const rows = data.reports.filter((r) => [r.code, r.email, r.report?.email, words(r), r.report?.reply].some((v) => v?.toLowerCase().includes(needle)));
   return (
     <div className="space-y-4">
       {data.reports.length >= 5 && <TabToolbar right={<SearchField value={q} onChange={setQ} placeholder="Search code, person, words" />} />}
@@ -81,6 +86,7 @@ export function ReportsTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refre
             <p>
               {formatDate(r.created_at)}, code <span className="select-text font-mono text-ink">{r.code}</span>
               {r.report?.model && <>, model {r.report.model}</>}
+              {WHERE[r.report?.where ?? ""] && <>, sent from {WHERE[r.report?.where ?? ""]}</>}
             </p>
             {r.report?.note && <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink">{r.report.note}</p>}
             {r.report?.reply && (
@@ -90,6 +96,16 @@ export function ReportsTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refre
                   {r.report.reply}
                 </p>
               </div>
+            )}
+            {from(r) && (
+              <p>
+                <a
+                  href={`mailto:${from(r)}?subject=${encodeURIComponent(`Your zWork report ${r.code}`)}`}
+                  className="ring-focus rounded text-ink underline underline-offset-2"
+                >
+                  Answer {from(r)}
+                </a>
+              </p>
             )}
             {r.kind !== "reply" && <Logs code={r.code} apiFetch={apiFetch} />}
           </div>
@@ -112,7 +128,7 @@ export function ReportsTab({ apiFetch, refreshKey }: { apiFetch: ApiFetch; refre
             value: words,
             render: (r) => <span className="block max-w-[220px] truncate text-ink" title={words(r)}>{words(r) || "—"}</span>,
           },
-          { key: "email", label: "Who", render: (r) => r.email ?? "Not signed in" },
+          { key: "email", label: "Who", render: (r) => from(r) || "Not signed in" },
           { key: "app_version", label: "Version", value: (r) => `${r.app_version ?? "?"} ${r.os ?? ""}` },
         ]}
       />

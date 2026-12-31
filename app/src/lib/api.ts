@@ -507,6 +507,27 @@ async function localFetch(path: string, init?: RequestInit) {
   return fetch(u(path), { ...WEB_CREDENTIALS, ...init });
 }
 
+/** What someone tells the zWork team, and where in the app they were. */
+export interface ProblemReport {
+  note: string;
+  email?: string;
+  where: "help" | "sign-in" | "crash" | "offline";
+}
+
+/** The words alone, straight to the zWork server: for when the engine, which adds the logs, is what's broken. */
+async function sendProblemDirectly(problem: ProblemReport): Promise<string> {
+  const os = /win/i.test(navigator.platform) ? "windows" : /mac/i.test(navigator.platform) ? "macos" : "linux";
+  const r = await fetch("https://api.tryzwork.app/api/logs/report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ app_version: APP_VERSION, os, files: [{ name: "problem.json", text: JSON.stringify(problem) }] }),
+  }).catch(() => null);
+  if (!r) throw new Error("Couldn't reach zWork. Check your internet connection and try again.");
+  const { code } = await r.json().catch(() => ({}));
+  if (!r.ok || !code) throw new Error("zWork couldn't take it right now. Try again later.");
+  return code;
+}
+
 export interface MeResponse {
   name: string;
   os: string;
@@ -1061,12 +1082,13 @@ export const api = {
 
   /** Sends the person's words and the app's error logs (keys and chat text
    *  removed) to the zWork team. Resolves to the report's code. */
-  reportProblem: async (note: string) => {
+  reportProblem: async (problem: ProblemReport) => {
     const r = await localFetch("/api/logs/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ note }),
-    });
+      body: JSON.stringify(problem),
+    }).catch(() => null);
+    if (!r) return sendProblemDirectly(problem);
     const body = await r.json().catch(() => ({}));
     if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the report. Try again.");
     return body.code as string;
