@@ -193,8 +193,10 @@ async fn delete_rows(db: &PgPool, ids: &[String], email: &str) -> Result<(), sql
     .execute(&mut *tx)
     .await?;
 
-    // The sign-in server's tables, and `users` from the first version.
+    // The sign-in server's tables, `users` from the first version, and emails to
+    // us that haven't gone out yet.
     for (table, sql) in [
+        ("owner_mail", "DELETE FROM owner_mail WHERE cardinality($1::text[]) > 0 AND lower(reply_to) = lower($2)"),
         ("\"session\"", "DELETE FROM \"session\" WHERE \"userId\" IN (SELECT id FROM \"user\" WHERE id = ANY($1) OR lower(email) = lower($2))"),
         ("\"account\"", "DELETE FROM \"account\" WHERE \"userId\" IN (SELECT id FROM \"user\" WHERE id = ANY($1) OR lower(email) = lower($2))"),
         ("\"user\"", "DELETE FROM \"user\" WHERE id = ANY($1) OR lower(email) = lower($2)"),
