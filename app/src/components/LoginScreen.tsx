@@ -55,6 +55,7 @@ function LeftVisual() {
 export function LoginScreen() {
   const isLoadingAuth = useApp((s) => s.isLoadingAuth);
   const signInWithGoogle = useApp((s) => s.signInWithGoogle);
+  const accountDeleted = useApp((s) => s.accountDeleted);
   const theme = useResolvedTheme();
   const [error, setError] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
@@ -167,17 +168,19 @@ export function LoginScreen() {
             >
               {/* Header copy */}
               <div className="mb-6">
-                <span className="mb-3 inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
-                  <span className="h-[1px] w-4 bg-line-strong" />
-                  Welcome
-                </span>
+                {!accountDeleted && (
+                  <span className="mb-3 inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-ink-muted">
+                    <span className="h-[1px] w-4 bg-line-strong" />
+                    Welcome
+                  </span>
+                )}
 
                 <h1 className="text-[25px] font-medium leading-[1.18] tracking-tight text-ink md:text-[28px]">
-                  Sign in to continue
+                  {accountDeleted ? "Your account is deleted" : "Sign in to continue"}
                 </h1>
 
                 <p className="mt-2.5 text-[14px] leading-6 text-ink-muted">
-                  Pick up where you left off
+                  {accountDeleted ? "If you sign in again, you start with a new account." : "Pick up where you left off"}
                 </p>
               </div>
 

@@ -24,6 +24,7 @@ use tower_http::trace::TraceLayer;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+mod account;
 mod admin_insights;
 mod client_ip;
 mod http_body;
@@ -9300,6 +9301,7 @@ async fn main() {
         .route("/api/auth/desktop/google", get(desktop_google_auth_start))
         .route("/api/auth/callback/google", get(desktop_google_callback))
         .route("/api/desktop/auth/logout", post(desktop_auth_logout))
+        .route("/api/account/delete", post(account::delete))
         .route("/api/analytics/summary", get(analytics_summary))
         .route("/api/users/:google_id", get(get_user_by_google_id))
         .route("/api/users", post(upsert_user))

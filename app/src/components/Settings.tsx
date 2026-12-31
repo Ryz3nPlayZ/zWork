@@ -2877,7 +2877,35 @@ function AccountPanel() {
   const isLoadingAuth = useApp((s) => s.isLoadingAuth);
   const signInWithGoogle = useApp((s) => s.signInWithGoogle);
   const signOut = useApp((s) => s.signOut);
+  const deleteAccount = useApp((s) => s.deleteAccount);
   const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [confirmDialog, askFirst] = useConfirm();
+
+  const handleDelete = async () => {
+    if (!user) return;
+    const plan = { free: "", pro: "Pro", max: "Max" }[user.tier ?? "free"];
+    const sure = await askFirst({
+      title: "Delete your account?",
+      body: [
+        `This can't be undone. Your account, ${IS_WEB ? "" : "web "}chats, group messages and connected apps are removed from zWork's servers.`,
+        plan && `Your ${plan} plan ends right away. To use what you've paid for, cancel it under Manage billing first and delete your account once it ends.`,
+        !IS_WEB && "Files and chats on this computer stay.",
+      ].filter(Boolean).join(" "),
+      confirmLabel: "Delete account",
+    });
+    if (!sure) return;
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await deleteAccount();
+    } catch {
+      setDeleteError("Couldn't delete your account. Try again, or write to privacy@tryzwork.app and we'll do it for you.");
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleSignIn = async () => {
     // Web build: the desktop invoke("begin_desktop_auth") path doesn't exist
@@ -2942,6 +2970,25 @@ function AccountPanel() {
         )}
         {error && <p className="mt-3 text-[12px] text-error">{error}</p>}
       </section>
+
+      {user && (
+        <Group>
+          <Row
+            label="Delete account"
+            hint={
+              <>
+                Ends your plan and removes what zWork's servers hold about you.
+                {deleteError && <span role="alert" className="mt-1 block text-ink">{deleteError}</span>}
+              </>
+            }
+          >
+            <Button onClick={handleDelete} disabled={deleting}>
+              {deleting ? "Deleting…" : "Delete account"}
+            </Button>
+          </Row>
+        </Group>
+      )}
+      {confirmDialog}
     </>
   );
 }

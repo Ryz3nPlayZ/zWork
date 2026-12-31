@@ -26,6 +26,7 @@ const ACTION_LABEL: Record<string, string> = {
   tier_change: "Changed tier",
   free_months_grant: "Gave free months",
   free_months_end: "Ended free months",
+  account_deleted: "Someone deleted their account",
 };
 
 const LIMIT = 200;

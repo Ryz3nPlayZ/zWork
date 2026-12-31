@@ -17,6 +17,7 @@ All notable changes to zWork are documented in this file.
 - **Your OpenCode in zWork.** If you use OpenCode on this computer, it can answer your chats. zWork starts it and never sees its login.
 - **For your paperwork.** Three new skills: plan first, questionnaire and handover note.
 - **Market watch.** A ready-made weekly job that tells you what people said online about you and your competitors.
+- **Delete your account.** Settings, Account now has a button for it. It ends your plan and removes what zWork's servers hold about you. Files and chats on your computer stay.
 
 ### Fixes
 - **One message, one reply.** When your connection drops as you send, zWork no longer sends the message twice.

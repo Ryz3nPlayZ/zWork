@@ -1,6 +1,6 @@
 # zWork Privacy Policy
 
-**Last updated: December 30, 2026**
+**Last updated: December 31, 2026**
 
 This policy covers the zWork desktop app, the zWork web app (app.tryzwork.app) and zWork accounts. It says what information leaves your computer, who gets it, how long it is kept and how to have it deleted. "We" and "us" mean zWork.
 
@@ -73,13 +73,13 @@ We may also share information if the law requires it, or to protect people's saf
 
 ## How long we keep it
 
-- **Account information:** until you ask us to delete your account.
-- **Saved text of requests to zWork's hosted models:** until you ask us to delete it.
-- **Web app chats:** until you delete them or ask us to.
-- **Group chats with other people:** until everyone has left the group.
+- **Account information:** until you delete your account.
+- **Saved text of requests to zWork's hosted models:** until you delete your account or ask us to delete it.
+- **Web app chats:** until you delete them or your account.
+- **Group chats with other people:** until everyone has left the group. What you wrote in them goes when you delete your account.
 - **Problems, logs and replies you report:** 30 days.
 - **Error reports:** grouped by type and deleted 30 days after that error was last seen.
-- **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached.
+- **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached. Deleting your account takes your name and email off your profile there.
 
 ## Your choices
 
@@ -87,6 +87,7 @@ We may also share information if the law requires it, or to protect people's saf
 - **Turn off** usage information and error reports in Settings → Privacy.
 - **Hide keys and card numbers.** zWork replaces API keys, card numbers and social security numbers it recognizes with stand-ins before a message leaves your computer. This is on by default. It can miss some, so check before sharing anything sensitive.
 - **Delete what's on your computer** by deleting your chats in the app.
+- **Delete your account** in Settings → Account. That ends your plan and removes what our server holds about you. Stripe keeps its record of your payments, and we keep counts of past requests (the model, the size and the cost) without your name or any text. Backups of our database can hold a copy for up to 14 more days.
 - **See, correct, export or delete** the information we hold about you by emailing [privacy@tryzwork.app](mailto:privacy@tryzwork.app) from the address on your account.
 
 Depending on where you live, for example the EU, the UK or California, the law may give you more rights over your information, including the right to complain to your local data protection authority. Email us to use them.
