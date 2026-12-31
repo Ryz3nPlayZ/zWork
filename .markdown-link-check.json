@@ -53,12 +53,13 @@
   "timeout": "10s",
   "retryOn429": true,
   "retryCount": 3,
-  "fallbackResponseStatus": [
+  "aliveStatusCodes": [
     200,
     301,
     302,
     308,
     401,
-    403
+    403,
+    429
   ]
 }

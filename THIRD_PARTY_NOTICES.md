@@ -105,3 +105,38 @@ matter `title` / `type` / `tags` / `permalink`, observations as
 so the two folders can be read by either tool. No basic-memory code was
 copied; zWork's parser and search index (`sidecar-rust/src/memory/store.rs`)
 were written separately.
+
+## Matt Pocock's skills
+
+- Source: https://github.com/mattpocock/skills (commit `558baad`)
+- Licence: MIT
+
+```
+MIT License
+
+Copyright (c) 2026 Matt Pocock
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+| zWork file | Based on | Changes |
+| --- | --- | --- |
+| `sidecar-rust/office-skills/questionnaire/SKILL.md` | `skills/productivity/to-questionnaire/SKILL.md` | Rewritten for office work: an email by default, fewer questions, nothing sent without a yes, own example |
+| `sidecar-rust/office-skills/handover-note/SKILL.md` | `skills/productivity/handoff/SKILL.md` | Rewritten for colleagues and scheduled jobs, own headings and example |
+| `sidecar-rust/office-skills/plan-first/SKILL.md` | `skills/productivity/grilling/SKILL.md` | Rewritten in plain words, shorter rounds, never holds up a scheduled job, own example |

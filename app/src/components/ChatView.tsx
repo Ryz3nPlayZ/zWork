@@ -9,6 +9,7 @@ const ADD_TO_HOME_ASK = "Add this to my Home as a widget.";
 import { api } from "../lib/api";
 import { ChatInput } from "./ChatInput";
 import { Message } from "./Message";
+import { NewestFirst } from "./NewestFirst";
 import { ConcurrentWorkBanner } from "./ConcurrentWorkBanner";
 import { TodoPanel } from "./TodoPanel";
 import { dragRegionAttrs, onDragMouseDown } from "../lib/drag";
@@ -510,12 +511,14 @@ export function ChatView({ embedded = false }: { embedded?: boolean } = {}) {
               return isGroup ? (
                 <GroupThread key={chat.id} chat={chat} members={groupMembers} renderMessage={renderMessage} />
               ) : (
-                chat.messages.map((m, idx) => renderMessage(m, idx))
+                <NewestFirst key={chat.id} count={chat.messages.length}>
+                  {(idx) => renderMessage(chat.messages[idx], idx)}
+                </NewestFirst>
               );
             })()}
             {chat.error && (
-              <div className="flex animate-fade-in items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="flex animate-fade-in items-start gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-[12.5px] text-ink">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                 <span className="break-words">{chat.error}</span>
               </div>
             )}

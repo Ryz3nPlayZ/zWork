@@ -29,7 +29,7 @@ used so far.
   - no half-written save files are left behind;
   - after the backend is killed, it starts again on the same port and the
     chat is still there;
-  - Send logs returns a code, includes the log files, and leaves out the
+  - Report a problem (Settings, Help) returns a code, includes the log files, and leaves out the
     access token and the home folder path.
 
   Its output (event stream, backend log, results) is kept as the

@@ -85,8 +85,8 @@ const TIERS: PricingTier[] = [
 ];
 
 const RETURN_NOTICE: Record<BillingReturn, { tone: "success" | "muted"; text: string }> = {
-  success: { tone: "success", text: "Payment received. Thanks for upgrading." },
-  cancel: { tone: "muted", text: "Checkout cancelled. Nothing was charged." },
+  success: { tone: "success", text: "All done. Your plan updates here in a moment." },
+  cancel: { tone: "muted", text: "Your plan stays as it is. Nothing was charged." },
   portal: { tone: "muted", text: "Your billing changes are saved." },
 };
 
@@ -135,6 +135,8 @@ export function PlanPage({
   };
 
   const handleUpgrade = async (tierId: string) => {
+    // Leaving a paid plan happens on the billing page too.
+    if (tierId === "free") return handleManage();
     if (tierId !== "pro" && tierId !== "max") return;
     setBusy(true);
     setError("");
@@ -256,7 +258,7 @@ export function PlanPage({
               )}
             >
               Annual
-              <span className="ml-1.5 rounded-full bg-success/10 px-1.5 py-0.5 text-[10px] font-bold text-success">
+              <span className={cn("ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold", isAnnual ? "bg-paper/15 text-paper" : "bg-success/15 text-ink")}>
                 Save 17%
               </span>
             </button>
@@ -290,7 +292,7 @@ export function PlanPage({
             <button
               type="button"
               onClick={() => { setShowCoupon(true); setCouponDone(""); }}
-              className="text-[12px] text-ink-faint hover:text-ink-muted underline underline-offset-2 transition-colors"
+              className="text-[12px] text-ink-muted hover:text-ink underline underline-offset-2 transition-colors"
             >
               Redeem access code
             </button>
@@ -323,7 +325,7 @@ export function PlanPage({
                 <button
                   type="button"
                   onClick={() => { setShowCoupon(false); setCouponCode(""); }}
-                  className="text-[12px] text-ink-faint hover:text-ink-muted"
+                  className="text-[12px] text-ink-muted hover:text-ink"
                 >
                   Cancel
                 </button>
@@ -402,7 +404,7 @@ function PricingCard({
           <span className="text-[15px] text-ink-muted">{periodLabel}</span>
         </div>
         {/* Always render the billing line so cards align, even for Free */}
-        <p className={cn("mt-1 text-[12px]", isFree ? "text-transparent" : "text-ink-faint")}>
+        <p className={cn("mt-1 text-[12px]", isFree ? "invisible" : "text-ink-muted")}>
           {isAnnual ? "Billed annually" : "Billed monthly"}
         </p>
       </div>
@@ -440,7 +442,7 @@ function PricingCard({
         >
           {busy && checkingOut ? "Opening…" : (
             <span className="inline-flex items-center justify-center gap-1.5">
-              {tier.cta}
+              {isPaid && tier.id !== "max" ? `Switch to ${tier.name}` : tier.cta}
               <ArrowUpRight className="h-3.5 w-3.5" />
             </span>
           )}

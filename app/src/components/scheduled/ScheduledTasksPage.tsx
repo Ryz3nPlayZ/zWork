@@ -5,6 +5,7 @@ import {
   CalendarDays,
   LogIn,
   Mail,
+  MessagesSquare,
   Pencil,
   Play,
   ReceiptText,
@@ -72,6 +73,16 @@ const IDEAS: (ScheduleDraft & { icon: typeof Mail; blurb: string })[] = [
       "Using my sent emails and calendar from this week, write a short summary of what I worked on and what's still open, as bullet points I could paste into a status update.",
     daily_time: "17:00",
     daily_weekdays: [5],
+  },
+  {
+    icon: MessagesSquare,
+    title: "Market watch",
+    blurb: "What people said online about you and your competitors",
+    prompt:
+      "Find what people said online in the past week about us, [your company or product], and about [two or three competitors]. Look at Reddit, Hacker News, forums, review sites and news. Start with anything that needs a reply or a decision, then group the rest by company, with a link, the date and a short quote for each. Leave out our own posts, ads and anything older than a week or without a date. Only report what you really found. If it was a quiet week, say so in one line.",
+    blanks: ["[your company or product]", "[two or three competitors]"],
+    daily_time: "09:00",
+    daily_weekdays: [1],
   },
 ];
 
@@ -307,6 +318,11 @@ export function ScheduledTasksPage() {
                   }
                 >
                   <p className="max-w-[68ch] whitespace-pre-wrap text-[13px] leading-relaxed text-ink-soft">{t.prompt}</p>
+                  {!!t.allowed?.length && (
+                    <p className="mt-2 max-w-[68ch] break-words text-[12.5px] text-ink-muted">
+                      Does without asking: {t.allowed.map((a) => a.label).join("; ")}
+                    </p>
+                  )}
                   <p className="mt-2 text-[12px] text-ink-faint">
                     {t.last_run_at ? `Last ran ${formatAgo(t.last_run_at)}` : "Hasn't run yet"}
                     {isStarted && " · running now, the result will show up in your Inbox"}

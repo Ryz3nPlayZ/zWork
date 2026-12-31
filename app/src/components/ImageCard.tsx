@@ -5,15 +5,18 @@
 // renderer (Remote Desktop, VMs, Linux software GL). On Windows the reveal
 // still froze the window after the img-fx patch removed its blocking read, so
 // it doesn't run there at all.
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Copy, Check, ExternalLink, FolderOpen, RotateCcw } from "lucide-react";
-import { ImageGeneration, type ImageGenerationHandle } from "img-fx";
+import type { ImageGenerationHandle } from "img-fx";
 import { api } from "../lib/api";
 import { useApp, type MessagePart } from "../lib/store";
 import { isWindows, needsLightweightRendering } from "../lib/platform";
 import { useResolvedTheme } from "../lib/theme";
 import { IconButton } from "./IconButton";
 import { Lightbox } from "./Lightbox";
+
+// It brings a 3D library along, so it loads with the first picture that needs it.
+const ImageGeneration = lazy(() => import("img-fx").then((m) => ({ default: m.ImageGeneration })));
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 /** No WebGL reveal: a still card while the image is made, then the plain image. */
@@ -36,7 +39,8 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
 
   const theme = useResolvedTheme();
   const send = useApp((s) => s.send);
-  const fxRef = useRef<ImageGenerationHandle>(null);
+  // Null until the effect has loaded, which can be after the image is there.
+  const [fx, setFx] = useState<ImageGenerationHandle | null>(null);
   // Only a card that was churning in this view animates in; history shows the image.
   const sawRunning = useRef(!part.done);
   const still = useRef(skipEffect()).current;
@@ -66,8 +70,8 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
   const animate = sawRunning.current && !still && blob?.type !== "image/gif";
   useEffect(() => {
     // Let the new image prop reach the effect before revealing it.
-    if (src && animate) requestAnimationFrame(() => fxRef.current?.triggerReveal({ hold: "manual" }));
-  }, [src, animate]);
+    if (src && animate && fx) requestAnimationFrame(() => fx.triggerReveal({ hold: "manual" }));
+  }, [src, animate, fx]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setNote(null);
@@ -128,17 +132,18 @@ export function ImageCard({ part }: { part: Extract<MessagePart, { kind: "tool" 
         <img src={src} alt={alt} className={`${frame} block object-cover`} style={{ aspectRatio: ratio }} />
       </button>
     );
-  } else if (still) {
-    picture = (
+  } else {
+    const stillCard = (
       <div className={`${frame} flex items-center justify-center text-[12.5px] text-ink-faint`} style={{ aspectRatio: ratio }}>
         Making the image…
       </div>
     );
-  } else {
-    picture = (
-      <ImageGeneration ref={fxRef} preset="pixels-organic" theme={theme} images={src ? [src] : []} className="block w-full">
-        <div role="img" aria-label={src ? alt : "Making the image…"} className={frame} style={{ aspectRatio: ratio }} />
-      </ImageGeneration>
+    picture = still ? stillCard : (
+      <Suspense fallback={stillCard}>
+        <ImageGeneration ref={setFx} preset="pixels-organic" theme={theme} images={src ? [src] : []} className="block w-full">
+          <div role="img" aria-label={src ? alt : "Making the image…"} className={frame} style={{ aspectRatio: ratio }} />
+        </ImageGeneration>
+      </Suspense>
     );
   }
 

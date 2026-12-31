@@ -7,20 +7,9 @@ import { GlideGroup } from "./Glide";
 import { IS_WEB } from "../lib/api";
 import { acceptTeamNotice, fetchAnalyticsSummary, getCloudToken } from "../lib/cloud";
 import { useApp, EFFORTS } from "../lib/store";
+import { HOSTED_TIERS, PLAN_RANK } from "../lib/chatModel";
 import { useConfirm } from "./page/Page";
 
-/**
- * Hosted tiers: how much of the allowance a message uses next to zWork's
- * everyday model (from typical-task cost at floor prices), and the plan that
- * unlocks it. zWork routes each task itself, so its cost varies; free users
- * get a few tasks a month on the stronger model.
- */
-const HOSTED_TIERS: Record<string, { multiplier: string; plan: 0 | 1 | 2 }> = {
-  "zwork-auto": { multiplier: "", plan: 0 },
-  "zwork-free": { multiplier: "", plan: 0 },
-  "zwork-apex": { multiplier: "30×", plan: 1 },
-};
-const PLAN_RANK = { free: 0, pro: 1, max: 2 } as const;
 /** Team-only models: listed by the cloud for zWork team accounts only. */
 const isTeam = (id: string) => id.startsWith("zwork-team-");
 const PLAN_NAME = ["Free", "Pro", "Max"] as const;
@@ -128,7 +117,9 @@ export function ModelPicker() {
 
   const models = providers?.models ?? [];
   const current = models.find((m) => m.id === model);
-  const thinksOnOnly = current?.credential === "zai" || /api\.z\.ai|open\.bigmodel\.cn/.test(current?.base_url_override ?? "");
+  // Another app on this computer (OpenCode) decides how hard its model thinks.
+  const otherApp = current?.credential === "other_app";
+  const thinksOnOnly = otherApp || current?.credential === "zai" || /api\.z\.ai|open\.bigmodel\.cn/.test(current?.base_url_override ?? "");
   const displayName = current?.name ?? (models.length === 0 ? "No models" : "Choose model");
   const effortLabel = EFFORTS.find((e) => e.id === effort)?.label ?? "Medium";
   // zWork's own models stay in the menu; the user's own models sit one step in,
@@ -209,7 +200,7 @@ export function ModelPicker() {
         className={cn(MENU_TRIGGER, "min-w-0 shrink", open && "bg-ink/5 text-ink")}
       >
         <span className="max-w-[200px] truncate text-ink">{displayName}</span>
-        <span className="hidden text-ink-muted [@container(min-width:440px)]:inline">{effortLabel}</span>
+        {!otherApp && <span className="hidden text-ink-muted [@container(min-width:440px)]:inline">{effortLabel}</span>}
         <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform", open && "rotate-180")} />
       </button>
 

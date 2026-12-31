@@ -1,0 +1,21 @@
+name: Uptime
+
+# Is zWork up? A failed run means something is down, and GitHub emails the owner.
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  pull_request:
+    paths: [scripts/uptime-check.py, .github/workflows/uptime.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  up:
+    name: zWork is up
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: python3 scripts/uptime-check.py

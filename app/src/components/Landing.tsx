@@ -286,7 +286,7 @@ export function Landing({
 
               {/* Error state */}
               {updateProgress.phase === "error" && (
-                <div className="mt-2 text-[11.5px] text-red-600">
+                <div className="mt-2 rounded-lg border border-error/30 bg-error/10 px-2.5 py-1.5 text-[11.5px] text-ink">
                   {updateProgress.message}
                 </div>
               )}

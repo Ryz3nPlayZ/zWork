@@ -48,3 +48,30 @@ test("a message sent while zWork works shows once, even when the engine's update
   await expect(chips).toHaveCount(2);
   await waitForTurnEnd(page);
 });
+
+test("a message zWork couldn't take while working goes back in the box", async ({ page }, testInfo) => {
+  await openApp(page);
+  // The first message is still on its way: the chat has no id to queue against.
+  await page.route("**/api/chat/stream", async (route) => {
+    await new Promise((r) => setTimeout(r, 2500));
+    await route.continue();
+  });
+  await send(page, "[e2e:slow] Count.");
+  await composer(page).fill("Also add a total.");
+  await composer(page).press("Enter");
+  await page.waitForTimeout(300);
+  await expect(composer(page)).toHaveValue("Also add a total.");
+  await shot(page, testInfo, "kept-text");
+  // Once the reply has started, a failed request gives the text back too.
+  await expect(page.getByText("part3.")).toBeVisible({ timeout: 15_000 });
+  await page.route("**/api/chats/*/steer", (route) => route.abort());
+  await composer(page).press("Enter");
+  await page.waitForTimeout(300);
+  await expect(composer(page)).toHaveValue("Also add a total.");
+  // And when zWork can take it, it goes.
+  await page.unroute("**/api/chats/*/steer");
+  await composer(page).press("Enter");
+  await expect(composer(page)).toHaveValue("");
+  await expect(page.locator("main").getByText("Also add a total.")).toBeVisible();
+  await waitForTurnEnd(page);
+});

@@ -517,7 +517,7 @@ pub async fn all_tool_schemas() -> Vec<Value> {
                 http_body::BodyError::Read(_) => "read failed",
                 http_body::BodyError::Json(_) => "not JSON",
             };
-            eprintln!("[composio] tool list unusable ({kind}): {e}");
+            tracing::warn!("composio: tool list unusable ({kind}): {e}");
             return Vec::new();
         }
     };

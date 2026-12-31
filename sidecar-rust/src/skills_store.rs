@@ -246,6 +246,16 @@ const OFFICE_PACK: &[&str] = &[
     "contract-review",
     "proposal-builder",
 ];
+/// The pack's own skills, written for zWork and built into the app, so they
+/// don't depend on skills.sh. Reworded from Matt Pocock's skills (MIT):
+/// to-questionnaire, handoff and grilling.
+const OWN_REPO: &str = "Ryz3nPlayZ/zWork";
+const OWN_SKILLS: &[(&str, &str)] = &[
+    ("plan-first", include_str!("../office-skills/plan-first/SKILL.md")),
+    ("questionnaire", include_str!("../office-skills/questionnaire/SKILL.md")),
+    ("handover-note", include_str!("../office-skills/handover-note/SKILL.md")),
+];
+const OWN_LICENSE: &str = include_str!("../office-skills/LICENSE");
 /// The plugin's `shared/` notes its skills point to as `../../shared/…`.
 /// skills.sh serves one skill folder at a time, so they're fetched from the
 /// plugin itself, at the commit checked on 2026-11-23, and copied into each
@@ -264,15 +274,35 @@ const PACK_SHARED: &[&str] = &[
     "voice-profile.md",
     "reference/artifact-example.html",
 ];
-/// The pack's license (the repo's LICENSE; its skills don't all say).
+/// The license of Anthropic's skills in the pack (the repo's LICENSE; its skills don't all say).
 const PACK_LICENSE: &str = "Apache-2.0";
 /// No shared note is near this; it stops a bad answer from filling the disk.
 const MAX_NOTE_BYTES: usize = 256 * 1024;
 /// Skills added at once when adding the pack.
 const PACK_PARALLEL: usize = 4;
 
+/// Every skill in the pack, Anthropic's first.
+fn pack_names() -> impl Iterator<Item = &'static str> {
+    OFFICE_PACK.iter().copied().chain(OWN_SKILLS.iter().map(|(n, _)| *n))
+}
+
 fn pack_id(name: &str) -> String {
-    format!("{PACK_REPO}/{name}")
+    let repo = if OWN_SKILLS.iter().any(|(n, _)| *n == name) { OWN_REPO } else { PACK_REPO };
+    format!("{repo}/{name}")
+}
+
+/// The text of one of the pack's own skills.
+fn own_skill(id: &str) -> Option<&'static str> {
+    let name = id.strip_prefix(OWN_REPO)?.strip_prefix('/')?;
+    OWN_SKILLS.iter().find(|(n, _)| *n == name).map(|(_, text)| *text)
+}
+
+/// The page to read a skill on.
+fn web_page(id: &str) -> String {
+    match own_skill(id) {
+        Some(_) => format!("https://github.com/{OWN_REPO}/tree/main/sidecar-rust/office-skills/{}", id.rsplit('/').next().unwrap_or_default()),
+        None => format!("{BASE}/{id}"),
+    }
 }
 
 fn in_pack(id: &str) -> bool {
@@ -334,7 +364,7 @@ pub fn shelf() -> Value {
             "title": "Small business pack",
             "source": format!("{PACK_REPO}/small-business"),
             "url": format!("https://github.com/{PACK_REPO}/tree/5e504ae/small-business"),
-            "skills": OFFICE_PACK.iter().map(|n| json!({ "id": pack_id(n), "name": n })).collect::<Vec<_>>(),
+            "skills": pack_names().map(|n| json!({ "id": pack_id(n), "name": n })).collect::<Vec<_>>(),
         },
     })
 }
@@ -491,7 +521,7 @@ static PACK_LAST: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 pub fn pack_progress() -> Value {
     json!({
         "done": PACK_DONE.load(std::sync::atomic::Ordering::Relaxed),
-        "total": OFFICE_PACK.len(),
+        "total": pack_names().count(),
         "running": PACK_RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         "last": PACK_LAST.lock().unwrap().clone(),
     })
@@ -545,7 +575,7 @@ pub async fn install_pack() -> Result<Value, String> {
 async fn install_pack_run() -> Result<Value, String> {
     pack_shared().await?;
     use futures_util::StreamExt;
-    let results: Vec<_> = futures_util::stream::iter(OFFICE_PACK.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+    let results: Vec<_> = futures_util::stream::iter(pack_names().map(|n| n.to_string()).collect::<Vec<_>>())
         .map(install_named)
         .buffered(PACK_PARALLEL)
         .collect()
@@ -679,10 +709,19 @@ fn first_sentence(text: &str) -> String {
     }
 }
 
-/// Every file of one skill, as skills.sh serves it.
+/// Every file of one skill, as skills.sh serves it, or from the app itself
+/// for the pack's own skills.
 async fn download(id: &str) -> Result<Value, String> {
     if !valid_id(id) {
         return Err("skill_id_invalid".into());
+    }
+    if let Some(text) = own_skill(id) {
+        use sha2::Digest;
+        let hash: String = sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        return Ok(json!({
+            "files": [{ "path": "SKILL.md", "contents": text }, { "path": "LICENSE", "contents": OWN_LICENSE }],
+            "hash": hash,
+        }));
     }
     if let Some(v) = cached(&DOWNLOAD_CACHE, id, DOWNLOAD_TTL) {
         return Ok(v);
@@ -915,7 +954,7 @@ pub async fn detail(id: &str) -> Result<Value, String> {
         "description": c.description,
         "license": c.license,
         "source": id.rsplitn(2, '/').nth(1).unwrap_or(""),
-        "url": format!("{BASE}/{id}"),
+        "url": web_page(id),
         "instructions": preview,
         "truncated": c.body.chars().count() > 6000,
         "files": c.files.iter().map(|(p, _)| p).collect::<Vec<_>>(),
@@ -983,7 +1022,7 @@ pub async fn install(id: &str) -> Result<Value, String> {
         }
         let note = json!({
             "id": id,
-            "url": format!("{BASE}/{id}"),
+            "url": web_page(id),
             "hash": c.hash,
             "license": c.license,
             "added_at": chrono::Utc::now().to_rfc3339(),
@@ -1019,7 +1058,7 @@ pub fn remove(name: &str) -> Result<Value, String> {
     std::fs::remove_dir_all(&dir).map_err(|_| "skill_remove_failed".to_string())?;
     // Removing a pack skill starts the pack over: the last install's report
     // would only be stale now.
-    if OFFICE_PACK.contains(&name) {
+    if pack_names().any(|n| n == name) {
         set_last(None);
     }
     Ok(json!({ "ok": true }))
@@ -1285,12 +1324,31 @@ mod tests {
                 assert!(valid_id(id), "{id}");
             }
         }
-        for name in OFFICE_PACK {
+        for name in pack_names() {
             assert!(valid_id(&pack_id(name)) && valid_name(name), "{name}");
         }
         assert!(in_pack("anthropics/knowledge-work-plugins/invoice-chase"));
         assert!(!in_pack("anthropics/knowledge-work-plugins/smb-router"));
         assert!(!in_pack("someone/knowledge-work-plugins/invoice-chase"));
+    }
+
+    #[tokio::test]
+    async fn the_packs_own_skills_come_with_the_app() {
+        for (name, text) in OWN_SKILLS {
+            let id = pack_id(name);
+            let v = download(&id).await.expect(name);
+            let c = check(&id, &v).expect(name);
+            assert_eq!((c.name.as_str(), c.license.as_deref()), (*name, Some("MIT")));
+            // The one line every chat carries stays short, and says when to use it.
+            assert!(c.description.contains("Use when") && c.description.chars().count() <= 400, "{name}: {}", c.description.chars().count());
+            assert!(text.contains("## Example"), "{name}");
+            assert!(c.files.iter().any(|(p, t)| p == "LICENSE" && t.contains("Matt Pocock")), "{name} keeps the MIT notice");
+            assert!(!in_pack(&id), "{name} doesn't need Anthropic's shared notes");
+            assert!(web_page(&id).ends_with(&format!("office-skills/{name}")));
+            assert_eq!(scan(&c.files), (vec![], false));
+        }
+        assert!(own_skill("someone/zWork/plan-first").is_none());
+        assert!(own_skill("Ryz3nPlayZ/zWork/other").is_none());
     }
 
     #[test]

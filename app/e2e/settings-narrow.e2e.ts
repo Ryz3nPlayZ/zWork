@@ -77,3 +77,32 @@ for (const dark of [false, true]) {
     await shot(page, testInfo, `settings-narrow-search-pick-${dark ? "dark" : "light"}`);
   });
 }
+
+// The hover highlight sat on the search result that was clicked. When the full
+// list came back it stayed there, as a grey box across two unrelated rows.
+for (const dark of [false, true]) {
+  test(`picking a search result leaves no stray highlight behind (${dark ? "dark" : "light"})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openApp(page, { dark });
+    await openSettings(page);
+    const search = page.getByRole("searchbox", { name: "Search settings" });
+    const nav = page.locator("nav").filter({ has: search });
+    await search.fill("Saved memories");
+    await nav.locator("button[data-glide]").first().click();
+    await expect(nav.locator('[aria-current="page"]')).toHaveText("Memory");
+    await page.waitForTimeout(500); // the highlight's own fade
+
+    // Either nothing is lit, or exactly the row under the pointer is.
+    const stray = await nav.evaluate((el) => {
+      const lit = el.querySelector<HTMLElement>("[data-glide-highlight]")!;
+      if (getComputedStyle(lit).backgroundColor === "rgba(0, 0, 0, 0)") return false;
+      const a = lit.getBoundingClientRect();
+      return ![...el.querySelectorAll("[data-glide]")].some((row) => {
+        const b = row.getBoundingClientRect();
+        return Math.abs(a.top - b.top) < 1.5 && Math.abs(a.height - b.height) < 1.5;
+      });
+    });
+    expect(stray, "a highlight that belongs to no row").toBe(false);
+    await shot(page, testInfo, `settings-search-picked-${dark ? "dark" : "light"}`);
+  });
+}

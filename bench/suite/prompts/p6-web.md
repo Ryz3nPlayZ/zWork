@@ -1,0 +1,1 @@
+Compare the current API pricing, context window, and flagship model names for Anthropic, OpenAI, and Google as of today. Only report numbers you directly verified from official docs/pricing pages, cite each URL, and summarize in one tight table plus a 3-sentence takeaway.

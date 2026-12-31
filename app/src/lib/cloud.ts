@@ -7,6 +7,7 @@ const CLOUD_BASE = "https://api.tryzwork.app";
 const WEB_APP_BASE = "https://app.tryzwork.app";
 const IS_TAURI = typeof window !== "undefined" && !!(window as any).__TAURI_INTERNALS__;
 const TOKEN_KEY = "zwork:cloud-token";
+const USER_KEY = "zwork:cloud-user";
 const AUTH_CHANGED_EVENT = "zwork:cloud-auth-changed";
 
 /** True when Google sign-in must use the web OAuth flow instead of the
@@ -238,12 +239,28 @@ function setToken(token: string) {
   window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
 }
 
+/** Who was signed in last, so the desktop app opens at once and also without
+ *  our server. Null when signed out. */
+export function rememberedCloudUser(): CloudUser | null {
+  if (!IS_TAURI || !getToken()) return null;
+  try {
+    return JSON.parse(window.localStorage.getItem(USER_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+
+function rememberCloudUser(user: CloudUser) {
+  if (IS_TAURI) window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+}
+
 export function clearCloudToken() {
   // Only fire the auth-changed event if there was actually a token to clear.
   // Otherwise every 401 (e.g. "not signed in yet" on the web) would re-trigger
   // session fetches and loop.
   const had = !!window.localStorage.getItem(TOKEN_KEY);
   window.localStorage.removeItem(TOKEN_KEY);
+  window.localStorage.removeItem(USER_KEY);
   if (had) {
     window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT));
   }
@@ -289,6 +306,7 @@ export async function startDesktopGoogleSignIn(): Promise<CloudUser> {
     method: "POST",
     body: JSON.stringify({ code }),
   }, "");
+  rememberCloudUser(result.user);
   setToken(result.token);
   return result.user;
 }
@@ -298,6 +316,7 @@ export async function startDesktopEmailSignIn(email: string, password: string): 
     method: "POST",
     body: JSON.stringify({ email, password }),
   }, "");
+  rememberCloudUser(result.user);
   setToken(result.token);
   return result.user;
 }
@@ -327,15 +346,19 @@ export async function fetchCloudSession(): Promise<CloudUser | null> {
   // production), so document.cookie can't tell us whether it's there.
   if (!token && IS_TAURI) return null;
   try {
-    return await cloudFetch<CloudUser>("/api/session", undefined, token || "");
+    const user = await cloudFetch<CloudUser>("/api/session", undefined, token || "");
+    rememberCloudUser(user);
+    return user;
   } catch (error) {
     if (error instanceof CloudFetchError && (error.status === 401 || error.status === 403)) {
       // Only clear + notify when we actually held a token. On the web with only
       // a cookie, a 401 just means "not signed in" — clearing would fire the
       // auth-changed event and re-trigger the fetch in an infinite loop.
       if (token) clearCloudToken();
+      return null;
     }
-    return null;
+    // Offline, or our server is down: that says nothing about the session.
+    return rememberedCloudUser();
   }
 }
 

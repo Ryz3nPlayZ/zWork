@@ -144,6 +144,21 @@ export const auth = betterAuth({
     },
   },
   trustedOrigins: TRUSTED_ORIGINS,
+  // Better Auth's limits per visitor (3 passwords in 10 seconds), kept in
+  // memory. Caddy tells us the visitor's address and drops one they made up.
+  // No address means our own API is asking: it does that for everyone at once
+  // and has its own limit per visitor, so it must never be stopped here.
+  rateLimit: {
+    enabled: true,
+    customRules: {
+      "/**": (request, usual) => {
+        if (!request.headers.has("x-forwarded-for")) return false;
+        // Only sends people on to Google, and an office shares one address.
+        if (new URL(request.url).pathname.endsWith("/sign-in/social")) return { window: 10, max: 30 };
+        return usual;
+      },
+    },
+  },
   // Session cookies are host-only on api.tryzwork.app, so the web app
   // (app.tryzwork.app) calls api.tryzwork.app cross-origin with credentials.
   // Don't share them across *.tryzwork.app: browsers that already hold the

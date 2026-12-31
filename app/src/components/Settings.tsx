@@ -53,10 +53,11 @@ import { IconButton } from "./IconButton";
 import { api, IS_WEB, type CatalogModel, type MemoryEntry, type CatalogProvider, type Integration, type RuntimeStatus, type SettingsProfile } from "../lib/api";
 import { KeybindRecorder } from "./KeybindRecorder";
 import { ChatGptPlan } from "./ChatGptPlan";
+import { OtherApps } from "./OtherApps";
 import { COMPANION_CREW_KEY, COMPANION_ENABLED, COMPANION_KEY, configureCompanion } from "../lib/companionBus";
 import { GlideGroup } from "./Glide";
 import { REDO_ONBOARDING_KEY } from "../lib/store";
-import { Badge, Button, EmbeddedPage, EmptyState, Fold, RowIconButton, SearchField, Switch, useConfirm } from "./page/Page";
+import { Badge, Button, EmbeddedPage, EmptyState, Fold, RowIconButton, SearchField, Select, Switch, useConfirm } from "./page/Page";
 import { AnalyticsPage } from "./AnalyticsPage";
 import { ConnectorsPage } from "./ConnectorsPage";
 import { SkillsPage } from "./SkillsPage";
@@ -64,8 +65,9 @@ import { KeyCombo, shortcutCategories } from "./KeybindingsModal";
 import { DICTATION_LANG_KEY, dictationSupported } from "../lib/dictation";
 import { WORD_FIXES_KEY } from "../lib/dictationText";
 import { notificationsSupported, saveNotifyPrefs, sendNotification, useNotifyPrefs } from "../lib/notify";
-import { detectUpdate, installUpdate, openReleaseUrl } from "../lib/update";
+import { detectUpdate, installUpdate, isStoreInstall, openReleaseUrl } from "../lib/update";
 import { Group, PanelHeader, Row, settingsCard } from "./settings/SettingsParts";
+import { ReportProblem } from "./ReportProblem";
 import { DesktopControlSteps, HELPER_NAME, useDesktopControl } from "./DesktopControlSetup";
 
 type Section =
@@ -288,7 +290,8 @@ export function SettingsPage() {
             {hits.length === 0 && (
               <p className="px-4 py-3 text-[12px] text-ink-muted lg:px-3 lg:py-2">Nothing matches “{query.trim()}”.</p>
             )}
-            <GlideGroup className="flex flex-row lg:flex-col lg:gap-0.5" highlightClassName="rounded-md">
+            {/* A new list each time, so the highlight on a picked search result goes with it. */}
+            <GlideGroup key={query ? "hits" : "pages"} className="flex flex-row lg:flex-col lg:gap-0.5" highlightClassName="rounded-md">
               {query
                 ? hits.map((hit) => <NavItem key={hit.page} section={hit.page} detail={hit.detail} active={false} onClick={() => openHit(hit)} />)
                 : NAV_GROUPS.map((group, gi) => (
@@ -488,7 +491,7 @@ function ProfilePanel({ onOpenMemory }: { onOpenMemory?: () => void }) {
 
         <div className="flex items-center justify-between gap-3 border-t border-line-soft pt-4">
           <p className={cn("text-[11.5px]", error ? "text-error" : "text-ink-faint")}>
-            {error ?? (dirty ? "Unsaved changes" : "Only you and the AI model you use see this.")}
+            {error ?? (dirty ? "Unsaved changes" : "Goes along with your chats to the AI model you use.")}
           </p>
           <div className="flex items-center gap-2">
             {dirty && <Button onClick={() => setDraft(saved)}>Discard</Button>}
@@ -901,9 +904,10 @@ function ModelsPanel({
       </div>
 
       <ChatGptPlan />
+      <OtherApps />
 
-      {/* Synthesized models (ChatGPT plan ones are covered by the card above) */}
-      {models.filter((m) => m.synthesized && m.credential !== "chatgpt_plan").map((m) => (
+      {/* Synthesized models (the cards above cover the ChatGPT plan and other apps) */}
+      {models.filter((m) => m.synthesized && !["chatgpt_plan", "other_app"].includes(m.credential)).map((m) => (
         <div key={m.id} className={cn(settingsCard, "p-4")}>
           <div className="flex items-start justify-between">
             <div>
@@ -1314,8 +1318,8 @@ function AiAppsSection({
       }
     >
       <Row
-        label="Use the Claude account on this computer"
-        hint="If you're already signed in to Claude here and haven't added a key, zWork can use that account."
+        label="Use the API key from Claude Code"
+        hint="If Claude Code on this computer has an Anthropic API key in its settings, zWork can use that key for your chats. Anthropic bills it. Your Claude login is never used."
       >
         <Switch
           checked={useClaude}
@@ -1324,7 +1328,7 @@ function AiAppsSection({
             setUseClaude(next);
             void onSave({ use_claude_code_config: next });
           }}
-          label="Use the Claude account on this computer"
+          label="Use the API key from Claude Code"
         />
       </Row>
       {integrations.map((i) => (
@@ -1366,20 +1370,6 @@ function AiAppsSection({
 }
 
 // ---------------- General ----------------
-
-const selectClass =
-  "ring-focus w-full cursor-pointer appearance-none rounded-lg border border-line bg-paper px-3 py-1.5 pr-9 text-[12.5px] text-ink transition-colors hover:border-line-strong focus:border-line-strong focus:outline-none";
-
-function Select({ value, onChange, children, label }: { value: string; onChange: (v: string) => void; children: React.ReactNode; label: string }) {
-  return (
-    <div className="relative w-56 max-w-full">
-      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className={selectClass}>
-        {children}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-    </div>
-  );
-}
 
 function GeneralPanel({ settings, onSave }: { settings: SettingsValue; onSave: SaveSettings }) {
   const providers = useApp((s) => s.providers);
@@ -1441,7 +1431,8 @@ function BackupModelsRow({ settings, onSave, defaultModel }: { settings: Setting
   // A model the person removed since has no name to show, and the chosen
   // model can't back itself up; saving drops both.
   const shown = backups.filter((id) => byId.has(id) && id !== defaultModel);
-  const addable = models.filter((m) => m.configured && m.id !== defaultModel && !shown.includes(m.id));
+  // Another app on this computer only answers when it's picked by hand.
+  const addable = models.filter((m) => m.configured && m.credential !== "other_app" && m.id !== defaultModel && !shown.includes(m.id));
 
   const save = (next: string[]) => {
     setBackups(next);
@@ -1582,6 +1573,8 @@ function UpdatesGroup() {
     | { phase: "installing"; card: NonNullable<Awaited<ReturnType<typeof detectUpdate>>> }
     | { phase: "error"; message: string };
   const [state, setState] = useState<State>({ phase: "idle" });
+  const [fromStore, setFromStore] = useState(false);
+  useEffect(() => void isStoreInstall().then(setFromStore), []);
 
   const check = async () => {
     setState({ phase: "checking" });
@@ -1617,6 +1610,14 @@ function UpdatesGroup() {
             : state.phase === "error"
               ? <span className="text-error">{state.message}</span>
               : "zWork also checks by itself every few hours.";
+
+  if (fromStore) {
+    return (
+      <Group title="Updates">
+        <Row label="zWork updates" hint="The Microsoft Store keeps zWork up to date." />
+      </Group>
+    );
+  }
 
   return (
     <Group title="Updates">
@@ -1827,7 +1828,12 @@ function HelpSection() {
 
   return (
     <Group title="Help">
-      {!IS_WEB && <LogsRow />}
+      <Row label="Guides" hint="Common jobs, step by step.">
+        <a href="https://tryzwork.app/guides" target="_blank" rel="noopener noreferrer" className={linkButton}>
+          Open <ExternalLink className="h-3 w-3" />
+        </a>
+      </Row>
+      {!IS_WEB && <ProblemRow />}
       {!IS_WEB && <RuntimeRow />}
       <Row
         label="Welcome screen"
@@ -1844,7 +1850,7 @@ function HelpSection() {
       </Row>
       <Row
         label="Version"
-        hint="zWork has two parts, and both should show the same number. If they differ after an update, quit zWork completely (Cmd+Q) and open it again."
+        hint="zWork has two parts, and both should show the same number. If they differ after an update, quit zWork completely and open it again."
       >
         <span className="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
           <span>app</span>
@@ -2084,13 +2090,13 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
     <>
       <PanelHeader
         title="Privacy"
-        description="Your chats and files stay on this computer. They only go to the AI model you picked, to get an answer."
+        description="Your chats and files are kept on this computer. To get an answer, zWork sends your message and whatever the job needs to the AI model you use."
       />
 
       <Group title="Your data">
         <Row
-          label="Share anonymous usage stats"
-          hint="Counts like how often zWork is opened and which features get used, so we know what to improve. Never your messages, replies, file names, keys, or screenshots."
+          label="Share usage stats"
+          hint="How often zWork is opened and which screens get used, so we know what to improve. Linked to your account when you're signed in. Never your messages, replies, file names, keys, or screenshots."
         >
           <Switch
             checked={telemetryEnabled}
@@ -2099,7 +2105,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
               setTelemetryEnabled(next);
               void onSave({ telemetry_enabled: next });
             }}
-            label="Share anonymous usage stats"
+            label="Share usage stats"
           />
         </Row>
         <Row
@@ -2118,7 +2124,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
         </Row>
         <Row
           label="Hide keys and card numbers from AI models"
-          hint="Before a message leaves this computer, zWork swaps API keys, access tokens, card numbers and social security numbers for stand-ins like [[card-1]], then puts the real ones back in the reply. zWork can still use them for you. The AI company never sees them."
+          hint="Before a message leaves this computer, zWork swaps the API keys, access tokens, card numbers and social security numbers it recognizes for stand-ins like [[card-1]], then puts the real ones back in the reply. zWork can still use them for you, and the AI company doesn't see them. It can miss some, so check before sharing anything sensitive."
         >
           <Switch
             checked={privacyMask}
@@ -2132,9 +2138,8 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
         </Row>
         <LearnRows on={!!settings?.learn_from_runs} onSave={onSave} />
         <Row
-          label="Your content is never collected"
-          badge={<Badge tone="success">Always</Badge>}
-          hint="What you type, what zWork writes back, and your files are never sent to us. This can't be turned off."
+          label="What passes through zWork"
+          hint="With zWork's own models, your messages and what they need from your files go through our server, and we keep a copy of that text until you ask us to delete it. With your own AI key or a model on this computer, they never reach us."
         />
         <Row
           label="Clear saved copy of chats"
@@ -2153,7 +2158,7 @@ function PrivacyPanel({ settings, onSave }: { settings: SettingsValue; onSave: S
       </Group>
 
       <Group title="Policies">
-        <Row label="Privacy Policy" hint="What zWork collects and what it never does.">
+        <Row label="Privacy Policy" hint="What zWork receives, how long we keep it, and how to have it deleted.">
           <a href="https://tryzwork.app/privacy" target="_blank" rel="noopener noreferrer" className={linkButton}>
             Open <ExternalLink className="h-3 w-3" />
           </a>
@@ -2213,7 +2218,7 @@ function LearnRows({ on, onSave }: { on: boolean; onSave: SaveSettings }) {
       {confirmNode}
       <Row
         label="Learn from chats that went well"
-        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. Notes keep the first words of your request, minus passwords and keys it can spot, and never what's in your files or on web pages. They stay on this computer."
+        hint="When a task works out and you carry on without complaining, zWork notes what you asked and which steps it took, and tries those steps first next time you ask something similar. Notes keep the first words of your request, minus passwords and keys it can spot, and never what's in your files or on web pages. They're kept on this computer."
       >
         <Switch
           checked={learn}
@@ -2338,7 +2343,7 @@ function GlobalShortcutRow() {
     <div className="py-3.5">
       <KeybindRecorder
         label="Keyboard shortcut"
-        description="Opens the companion's chat from any app, even when zWork isn't in front. Press it again to close. Use ⌘, ⌃, ⌥ or ⇧ plus one other key."
+        description={`Opens the companion's chat from any app, even when zWork isn't in front. Press it again to close. Use ${isMacOS() ? "⌘, ⌃, ⌥ or ⇧" : "Ctrl, Alt or Shift"} plus one other key.`}
         value={shortcut}
         onChange={handleChange}
       />
@@ -2548,7 +2553,7 @@ function MemoryPanel({
     <>
       <PanelHeader
         title="Memory"
-        description="What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It stays on this computer and only goes to the AI model you picked."
+        description="What zWork remembers between chats: how you like things done, the people you work with, and what you've decided. It's kept on this computer, and goes to the AI model you use when it helps with an answer."
       />
 
       <Group>
@@ -2891,7 +2896,7 @@ function AccountPanel() {
 
   return (
     <>
-      <PanelHeader title="Account" description="Sign in with Google to use zWork's own models and keep your data in sync." />
+      <PanelHeader title="Account" description="Sign in with Google to use zWork's own models." />
 
       <section className={cn(settingsCard, "p-4")}>
         {user ? (
@@ -2965,74 +2970,26 @@ function Field({
   );
 }
 
-/** "Send logs": one click uploads the error logs (no chat text, no keys)
- *  and shows a short code the user can pass to whoever is helping them. */
-function LogsRow() {
-  const [confirmNode, confirm] = useConfirm();
-  const [sending, setSending] = useState(false);
-  const [code, setCode] = useState<string | null>(null);
+/** Tells the zWork team what went wrong, with the error logs (no chat text, no keys). */
+function ProblemRow() {
+  const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const send = async () => {
-    const ok = await confirm({
-      title: "Send logs to the zWork team?",
-      body: "Only zWork's error logs. Your messages, replies, files and keys are left out.",
-      confirmLabel: "Send",
-      variant: "primary",
-    });
-    if (!ok) return;
-    setSending(true);
-    setError(null);
-    setCode(null);
-    try {
-      setCode(await api.sendLogs());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't send the logs. Try again.");
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const openFolder = async () => {
-    setError(null);
-    try {
-      await api.openLogFolder();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't open the log folder.");
-    }
-  };
-
   return (
-    <div className="py-3.5">
-      {confirmNode}
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-ink">Send logs</div>
-          <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-muted">
-            Something not working? Send the team a report of what went wrong. You get a code to give whoever is helping you.
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button onClick={openFolder}>Open log folder</Button>
-          <Button
-            variant="primary"
-            onClick={send}
-            disabled={sending}
-            icon={sending ? <RefreshCw className="animate-spin" /> : undefined}
-          >
-            {sending ? "Sending" : "Send logs"}
-          </Button>
-        </div>
-      </div>
-      {code && (
-        <p className="mt-3 text-[12px] text-ink-muted">
-          Sent. Your code is{" "}
-          <span className="select-text font-mono text-[12.5px] font-semibold text-ink">{code}</span>. Send it to whoever
-          is helping you.
-        </p>
-      )}
-      {error && <p className="mt-3 text-[12px] text-error">{error}</p>}
-    </div>
+    <Row
+      label="Report a problem"
+      hint={error ? <span role="alert" className="text-ink">{error}</span> : "Something not working, or missing? Tell the zWork team."}
+    >
+      <Button
+        onClick={() => {
+          setError(null);
+          api.openLogFolder().catch((e) => setError(e instanceof Error ? e.message : "Couldn't open the log folder."));
+        }}
+      >
+        Open log folder
+      </Button>
+      <Button variant="primary" onClick={() => setOpen(true)}>Report</Button>
+      {open && <ReportProblem where="help" onClose={() => setOpen(false)} />}
+    </Row>
   );
 }
 

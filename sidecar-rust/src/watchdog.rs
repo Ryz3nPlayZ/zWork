@@ -23,6 +23,11 @@ pub fn unregister_run(chat_id: &str) {
     active_runs().lock_unpoisoned().remove(chat_id);
 }
 
+/// Whether a turn for this chat is starting, working or saving its last words.
+pub fn is_running(chat_id: &str) -> bool {
+    active_runs().lock_unpoisoned().get(chat_id).is_some_and(|handle| !handle.is_finished())
+}
+
 /// Abort the chat's running turn. Returns whether one was running.
 pub fn cancel_run(chat_id: &str) -> bool {
     match active_runs().lock_unpoisoned().remove(chat_id) {

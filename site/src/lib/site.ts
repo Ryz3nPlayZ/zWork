@@ -9,7 +9,7 @@ export const DISCUSSIONS_URL = `${REPO_URL}/discussions`;
 export const DOCS_URL = `${REPO_URL}/blob/main/docs/WIKI.md`;
 export const CONTRIBUTING_URL = `${REPO_URL}/blob/main/CONTRIBUTING.md`;
 export const PRIVACY_URL = "/privacy";
-export const TERMS_URL = `${REPO_URL}/blob/main/legal/TERMS.md`;
+export const TERMS_URL = "/terms";
 /** The real app, built for the web. Signing in there is the same account as
  *  the desktop app's, so it is also where plans are bought and managed. */
 export const DEMO_URL = "https://app.tryzwork.app";

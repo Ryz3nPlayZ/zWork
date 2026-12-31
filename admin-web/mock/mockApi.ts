@@ -707,6 +707,12 @@ function overview() {
 
 const tierOverrides = new Map<string, string>();
 const freeMonths = new Map<string, { free_pro_until: string | null; free_pro_note: string | null }>();
+const reports = [
+  { code: "ZW-AAA222", kind: "problem", email: "ada@example.com", app_version: "0.8.8", os: "windows", report: { note: "My invoice opens as an empty page. It worked last week." }, created_at: new Date(Date.now() - 3600_000).toISOString() },
+  { code: "ZW-BBB333", kind: "reply", email: null, app_version: "0.8.8", os: "macos", report: { reason: "wrong", note: "The date is wrong.", reply: "Rent is due on the 31st of February.", model: "mock" }, created_at: new Date(Date.now() - 9 * 3600_000).toISOString() },
+  { code: "ZW-CCC444", kind: "logs", email: null, app_version: "0.8.7", os: "macos", report: null, created_at: new Date(Date.now() - 50 * 3600_000).toISOString() },
+];
+
 const audit: Record<string, unknown>[] = [
   { id: "a1", actor_email: "owner@example.com", action: "admin_login", target_user_id: null, metadata: { ip: "203.0.113.7" }, created_at: iso(Date.now() - 3 * 3600_000) },
   { id: "a2", actor_email: "owner@example.com", action: "tier_change", target_user_id: "usr_0000000000", metadata: { from: "free", to: "pro" }, created_at: iso(Date.now() - 2 * DAY) },
@@ -763,6 +769,8 @@ export function mockAdminApi(): Plugin {
         if (path === "/api/admin/usage/by-time") return send(res, 200, usageByTime(Math.min(days, 365)));
         if (path === "/api/admin/usage/by-model") return send(res, 200, usageByModel(Math.min(days, 365)));
         if (path === "/api/admin/audit") return send(res, 200, audit);
+        if (path === "/api/admin/reports") return send(res, 200, { reports });
+        if (path.startsWith("/api/admin/log-reports/")) return send(res, 200, { files: [{ name: "backend.log", text: "could not open invoice" }] });
         if (path === "/api/admin/users") {
           return send(res, 200, users().map((u) => ({ ...u, tier: tierOverrides.get(u.user_id) ?? u.tier, ...freeMonths.get(u.user_id) })));
         }

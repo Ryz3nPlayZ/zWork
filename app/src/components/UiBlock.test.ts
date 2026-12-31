@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseUi } from "./UiBlock";
+import { parseUi, writtenOut } from "./UiBlock";
 import { splitVisuals } from "./Visuals";
 
 describe("parseUi", () => {
@@ -28,6 +28,69 @@ describe("parseUi", () => {
     expect(parseUi('not json\n{"type":"mystery"}\n{"type":"item","text":"Milk","note":"$3"}')).toEqual([
       { kind: "list", items: [{ type: "item", text: "Milk", note: "$3" }] },
     ]);
+  });
+});
+
+describe("cards for places, products and people", () => {
+  it("puts neighbours in one row and leaves plain cards alone", () => {
+    const code = [
+      '{"type":"card","title":"The Middle House","url":"https://hotel.example/a","meta":"Jing\'an, 4.7 stars","tags":["Pool",24],"text":"Quiet"}',
+      '{"type":"card","title":"Bund Hotel","meta":"$180"}',
+      '{"type":"card","title":"My tip","text":"Book early"}',
+    ].join("\n");
+    expect(parseUi(code)).toEqual([
+      {
+        kind: "picks",
+        items: [
+          { title: "The Middle House", text: "Quiet", url: "https://hotel.example/a", meta: "Jing'an, 4.7 stars", tags: ["Pool", "24"] },
+          { title: "Bund Hotel", text: undefined, meta: "$180" },
+        ],
+      },
+      { kind: "card", title: "My tip", text: "Book early" },
+    ]);
+  });
+
+  it("drops a link that isn't a web page", () => {
+    expect(parseUi('{"type":"card","title":"A","url":"javascript:alert(1)"}')).toEqual([{ kind: "card", title: "A", text: undefined }]);
+  });
+});
+
+describe("writtenOut", () => {
+  it("writes a block out as text and leaves the rest of the reply alone", () => {
+    const reply = [
+      "Two hotels:",
+      "```ui",
+      '{"type":"card","title":"The Middle House","url":"https://hotel.example/a","meta":"$310","tags":["Pool","Gym"]}',
+      '{"type":"card","title":"Lane 88","text":"No website"}',
+      '{"type":"stat","label":"Nights","value":3,"note":"in May"}',
+      '{"type":"table","columns":["Day","Plan"]}',
+      '{"type":"row","cells":["Mon","Arrive"]}',
+      '{"type":"choice","text":"Book it"}',
+      "```",
+      "```js",
+      "let ui = 1;",
+      "```",
+    ].join("\n");
+    expect(writtenOut(reply)).toBe(
+      [
+        "Two hotels:",
+        "- [The Middle House](https://hotel.example/a). $310. Pool, Gym",
+        "",
+        "**Lane 88**",
+        "No website",
+        "",
+        "- Nights: 3, in May",
+        "",
+        "| Day | Plan |",
+        "| --- | --- |",
+        "| Mon | Arrive |",
+        "",
+        "- Book it",
+        "```js",
+        "let ui = 1;",
+        "```",
+      ].join("\n"),
+    );
   });
 });
 

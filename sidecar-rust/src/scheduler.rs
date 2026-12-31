@@ -319,8 +319,9 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
             "- You can read the user's files anywhere. Never change or overwrite them on a scheduled \
                run: save what you make in {outputs}.\n\
              - Anything that sends, posts or changes something in a connected app goes to the user's \
-               inbox for approval and does not happen during this run. Prepare each one anyway.\n",
-            outputs = crate::paths::workspace_outputs_dir().display()
+               inbox for approval and does not happen during this run. Prepare each one anyway.\n{allowed}",
+            outputs = crate::paths::workspace_outputs_dir().display(),
+            allowed = allowed_lines(&task.allowed),
         )
     };
     extra.push_str(&format!(
@@ -408,6 +409,15 @@ async fn run_task(task: ScheduledTask, mail: Option<crate::email_triggers::Email
 
     report_run(&task, &chat.id, stream, started_at, mail_from.as_deref()).await;
     crate::email_triggers::forget_sender(&run_id);
+}
+
+/// What the user lets this job do without asking, for its prompt.
+fn allowed_lines(allowed: &[crate::standing::StandingYes]) -> String {
+    if allowed.is_empty() {
+        return String::new();
+    }
+    let list: String = allowed.iter().map(|a| format!("  - {}\n", a.label)).collect();
+    format!("- Except these, which the user allowed for this job. Each happens right away, once per run, exactly to that place and without attachments:\n{list}")
 }
 
 /// The title of a failed run's inbox note, naming the email that started it.

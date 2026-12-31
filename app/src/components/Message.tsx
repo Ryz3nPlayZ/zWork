@@ -2,20 +2,16 @@
 
 import { memo, useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense } from "react";
 import { Visual, isVisualLang, splitVisuals } from "./Visuals";
+import { writtenOut } from "./UiBlock";
 import { THINKING_WORDS, shuffled } from "../lib/thinkingWords";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { useResolvedTheme } from "../lib/theme";
 import {
   Copy,
   Check as CheckIcon,
   RefreshCcw,
-  ThumbsDown,
   ChevronDown,
   Edit2,
   CheckCircle2,
@@ -29,6 +25,7 @@ import {
   Gauge,
 } from "lucide-react";
 import { cn } from "../lib/cn";
+import { ReportReply } from "./ReportReply";
 import { protectCurrency } from "../lib/markdown";
 import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import { getIcon } from "./ActivityBlocks";
@@ -57,6 +54,17 @@ function localPath(href: string): string | null {
 }
 
 // recharts is heavy; load it only when a reply actually contains a chart.
+const CodeColors = lazy(() => import("./CodeColors"));
+const CODE_STYLE = {
+  margin: 0,
+  borderRadius: 0,
+  fontSize: "13px",
+  lineHeight: "1.5",
+  background: "transparent",
+  padding: "12px 16px",
+  overflow: "auto",
+  fontFamily: "var(--font-mono, monospace)",
+} as const;
 const FinanceShow = lazy(() => import("./finance/FinanceShow").then((m) => ({ default: m.FinanceShow })));
 
 function formatTime(ts: number): string {
@@ -92,10 +100,6 @@ function CodeBlock({
   );
   const [runOutput, setRunOutput] = useState<{ stdout: string; stderr: string } | null>(null);
   const [running, setRunning] = useState(false);
-  // Pick the syntax theme for the live (resolved) color scheme so code blocks
-  // flip with dark mode instead of staying pinned to oneLight.
-  const resolvedTheme = useResolvedTheme();
-  const syntaxStyle = resolvedTheme === "dark" ? oneDark : oneLight;
 
   const copy = useCallback(() => {
     navigator.clipboard.writeText(code).catch(() => {});
@@ -199,20 +203,9 @@ function CodeBlock({
       </div>
 
       {activeTab === "code" ? (
-        <SyntaxHighlighter
-          language={language || "text"}
-          style={syntaxStyle as Record<string, React.CSSProperties>}
-          customStyle={{
-            margin: 0,
-            borderRadius: 0,
-            fontSize: "13px",
-            background: "transparent",
-            padding: "12px 16px",
-          }}
-          codeTagProps={{ style: { fontFamily: "var(--font-mono, monospace)" } }}
-        >
-          {code}
-        </SyntaxHighlighter>
+        <Suspense fallback={<pre style={CODE_STYLE}><code style={{ fontFamily: CODE_STYLE.fontFamily }}>{code}</code></pre>}>
+          <CodeColors code={code} language={language} style={CODE_STYLE} />
+        </Suspense>
       ) : (
         <div className="bg-paper p-4 overflow-auto min-h-[150px] max-h-[400px]">
           {isPreviewable ? (
@@ -944,7 +937,7 @@ function MessageView({
             label={copied ? "Copied" : "Copy"}
             size="sm"
             onClick={() => {
-              navigator.clipboard.writeText(message.content).catch(() => {});
+              navigator.clipboard.writeText(writtenOut(message.content)).catch(() => {});
               setCopied(true);
               setTimeout(() => setCopied(false), 1800);
             }}
@@ -965,13 +958,7 @@ function MessageView({
             />
           )}
           {onAddToHome && <IconButton icon={<LayoutDashboard className="h-3.5 w-3.5" />} label="Add to Home" size="sm" onClick={onAddToHome} />}
-          <IconButton
-            icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
-            label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
-            size="sm"
-            active={message.feedback === "bad"}
-            onClick={() => onBadResponse?.(message.id)}
-          />
+          <ReportReply message={message} onBadResponse={onBadResponse} />
           <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>
           {message.usage && (
             <span className="min-w-0 truncate text-[11px] text-ink-faint">
@@ -1376,7 +1363,7 @@ function GroupMessage({
               label={copied ? "Copied" : "Copy"}
               size="sm"
               onClick={() => {
-                navigator.clipboard.writeText(message.content).catch(() => {});
+                navigator.clipboard.writeText(writtenOut(message.content)).catch(() => {});
                 onCopied();
               }}
             />
@@ -1386,13 +1373,7 @@ function GroupMessage({
                 <IconButton icon={<GitFork className="h-3.5 w-3.5" />} label="Fork from here" size="sm" onClick={() => onFork?.(message.id)} />
                 {onSaveSkill && <IconButton icon={<BookmarkPlus className="h-3.5 w-3.5" />} label="Save as a skill" size="sm" onClick={onSaveSkill} />}
                 {onAddToHome && <IconButton icon={<LayoutDashboard className="h-3.5 w-3.5" />} label="Add to Home" size="sm" onClick={onAddToHome} />}
-                <IconButton
-                  icon={<ThumbsDown className={cn(message.feedback === "bad" && "text-error fill-error/20")} />}
-                  label={message.feedback === "bad" ? "Feedback logged" : "Bad response"}
-                  size="sm"
-                  active={message.feedback === "bad"}
-                  onClick={() => onBadResponse?.(message.id)}
-                />
+                <ReportReply message={message} onBadResponse={onBadResponse} />
               </>
             )}
             <span className="mx-1 shrink-0 text-[11px] text-ink-faint">{formatTime(message.createdAt)}</span>

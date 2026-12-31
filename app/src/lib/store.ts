@@ -18,6 +18,7 @@ import {
   type ScheduledTask,
   type InboxItem,
   type QueuedItem,
+  type ApiChat,
   type ApiMessage,
   type RoomLink,
   type ExtensionUpdate,
@@ -27,6 +28,7 @@ import { isDemoMode } from "./preview";
 import { notifyInBackground } from "./notify";
 import { unreadMessages } from "./inbox";
 import { invoke } from "@tauri-apps/api/core";
+import { modelForChat, pickAvailableModel } from "./chatModel";
 import { answerCard, attachCard, parseCard, type ActionCardData, type CardAnswer } from "./cards";
 import { setTelemetryEnabled, trackError, recordTelemetry } from "./telemetry";
 import {
@@ -792,6 +794,8 @@ interface AppState {
   composioApps: ComposioApp[];
   settings: SettingsPublic | null;
   chatSummaries: ApiChatSummary[];
+  /** The list has been read at least once, so an empty one means there are no chats. */
+  chatsLoaded: boolean;
   me: MeResponse | null;
   searchOpen: boolean;
   setSearchOpen: (v: boolean) => void;
@@ -808,6 +812,8 @@ interface AppState {
 
   // Composer state
   model: string;
+  /** What a new chat starts with: the last model picked by hand, "" for the default one. */
+  newChatModel: string;
   setModel: (m: string) => void;
   webSearch: boolean;
   toggleWeb: () => void;
@@ -1068,22 +1074,6 @@ interface AppState {
 const uid = () =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-function pickAvailableModel(providers: ProvidersResponse | null, current = "") {
-  if (!providers) return current;
-  const configuredModels = providers.models.filter((m) => m.configured);
-  if (current && configuredModels.some((m) => m.id === current)) {
-    return current;
-  }
-  if (providers.default_model && configuredModels.some((m) => m.id === providers.default_model)) {
-    return providers.default_model;
-  }
-  return (
-    configuredModels[0]?.id ||
-    providers.models[0]?.id ||
-    ""
-  );
-}
-
 const SIDEBAR_OPEN_KEY = "zwork:sidebar-open";
 /** "today" (default on desktop) or "chat": what the app opens on. */
 export const START_VIEW_KEY = "zwork:start-view";
@@ -1107,8 +1097,33 @@ function loadSidebarOpen(): boolean {
 }
 
 let bridgeCheckFailed = false;
+/** Counts presses of "Continue with Google", so only the newest one reports back. */
+let signInAttempt = 0;
 
 /** Rows from the server as messages. A group chat keeps its "Sam joined" lines (system rows). */
+/** A chat as the engine saved it. */
+function savedChat(id: string, full: ApiChat): Chat {
+  const group = !!full.crew_ids?.length;
+  const messages = rowsToMessages(full.messages, group);
+  // A run that failed before its answer leaves a reply with no text;
+  // say so instead of showing a blank bubble.
+  const last = messages[messages.length - 1];
+  const unfinished = !group && !full.running && last?.role === "assistant" && !last.content.trim();
+  return {
+    id,
+    title: full.title,
+    updatedAt: full.updated_at,
+    messages,
+    activities: [...messages].reverse().find((m) => m.role === "assistant" && (m.activities || []).length > 0)?.activities || [],
+    projectId: full.project_id || null,
+    crewId: full.crew_id || null,
+    crewIds: group ? full.crew_ids : undefined,
+    replying: full.replying?.length ? full.replying : undefined,
+    groupBusy: !!full.group_busy,
+    error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
+  };
+}
+
 function rowsToMessages(rows: ApiMessage[], group: boolean): Message[] {
   const messages: Message[] = rows
     .filter((m) => m.role !== "system" || group)
@@ -1275,6 +1290,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ isLoadingAuth: false });
       throw new Error("Web sign-in must use the browser Google OAuth flow.");
     }
+    const attempt = ++signInAttempt;
     set({ isLoadingAuth: true });
     try {
       const cloudUser = await startDesktopGoogleSignIn();
@@ -1290,6 +1306,8 @@ export const useApp = create<AppState>((set, get) => ({
         isLoadingAuth: false,
       });
     } catch (error) {
+      // A tab the person gave up on says nothing about the newer attempt.
+      if (attempt !== signInAttempt) return;
       set({ isLoadingAuth: false });
       throw error;
     }
@@ -1307,6 +1325,7 @@ export const useApp = create<AppState>((set, get) => ({
   composioApps: [],
   settings: null,
   chatSummaries: [],
+  chatsLoaded: false,
   me: null,
   searchOpen: false,
   setSearchOpen: (v) => set({ searchOpen: v }),
@@ -1339,7 +1358,13 @@ export const useApp = create<AppState>((set, get) => ({
   backendOffline: false,
 
   model: "",
-  setModel: (m) => set({ model: m }),
+  newChatModel: "",
+  setModel: (m) =>
+    set((s) => ({
+      model: m,
+      newChatModel: m,
+      chatSummaries: s.chatSummaries.map((c) => (c.id === s.activeChatId ? { ...c, model: m } : c)),
+    })),
   webSearch: false,
   toggleWeb: () => set((s) => ({ webSearch: !s.webSearch })),
   focusChatInput: 0,
@@ -2028,7 +2053,7 @@ export const useApp = create<AppState>((set, get) => ({
     // store (hydrated from the localStorage cache at bootstrap) — derive the
     // sidebar list from it so new/deleted/renamed demo chats show up.
     if (isDemoMode()) {
-      set({ chatSummaries: demoSummariesFromChats(get().chats) });
+      set({ chatSummaries: demoSummariesFromChats(get().chats), chatsLoaded: true });
       return;
     }
     // Don't clear backendOffline here: only the banner's retry may, since it also re-runs bootstrap (providers, settings).
@@ -2037,7 +2062,7 @@ export const useApp = create<AppState>((set, get) => ({
       // Filter out automation chats (scheduled-task runs) — they surface inside
       // the scheduled task's run history, not in the main chat list.
       const visible = chats.filter((c) => c.kind !== "automation");
-      set({ chatSummaries: visible });
+      set({ chatSummaries: visible, chatsLoaded: true });
     } catch (e) {
       console.warn("refreshChats failed:", e);
       // The offline banner is about the desktop's local backend.
@@ -2149,18 +2174,29 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) { console.warn("refreshMe failed:", e) }
   },
 
-  openLanding: () => set({ activeChatId: null, view: "chat", activeProjectId: null, newChatCrewId: "" }),
+  openLanding: () =>
+    set((s) => ({
+      activeChatId: null,
+      view: "chat",
+      activeProjectId: null,
+      newChatCrewId: "",
+      model: modelForChat(undefined, s.newChatModel, s.providers),
+    })),
 
   openChat: async (id) => {
     const existing = get().chats[id];
     const projectId = existing?.projectId || null;
     // A finance chat opened from the Finance page stays in that page's side panel.
-    const crew = existing?.crewId ?? get().chatSummaries.find((c) => c.id === id)?.crew_id;
+    const summary = get().chatSummaries.find((c) => c.id === id);
+    const crew = existing?.crewId ?? summary?.crew_id;
     const view: View = get().view === "finance" && crew === "finance" ? "finance" : "chat";
+    const { activeChatId, model, newChatModel, providers, user } = get();
+    const opened = id === activeChatId ? model : modelForChat(summary?.model, newChatModel, providers, user?.tier);
     set({
       activeChatId: id,
       view,
       activeProjectId: projectId,
+      model: opened,
     });
     if (get().backendOffline) {
       const allChats = readCachedChats();
@@ -2181,32 +2217,14 @@ export const useApp = create<AppState>((set, get) => ({
     if (!get().chats[id]) {
       try {
         const full = await api.getChat(id);
-        const messages = rowsToMessages(full.messages, !!full.crew_ids?.length);
-        const latestActivities = [...messages].reverse().find((m) => m.role === "assistant" && (m.activities || []).length > 0)?.activities || [];
-        const fetchedProjectId = (full as any).project_id || null;
-        // A run that failed before its answer leaves a reply with no text;
-        // say so instead of showing a blank bubble.
-        const last = messages[messages.length - 1];
-        const unfinished = !full.crew_ids?.length && !full.running && last?.role === "assistant" && !last.content.trim();
+        const chat = savedChat(id, full);
         set((s) => ({
-          activeProjectId: fetchedProjectId,
+          activeProjectId: chat.projectId ?? null,
           view,
-          chats: {
-            ...s.chats,
-            [id]: {
-              id,
-              title: full.title,
-              updatedAt: full.updated_at,
-              messages,
-              activities: latestActivities,
-              projectId: fetchedProjectId,
-              crewId: full.crew_id || null,
-              crewIds: full.crew_ids?.length ? full.crew_ids : undefined,
-              replying: full.replying?.length ? full.replying : undefined,
-              groupBusy: !!full.group_busy,
-              error: unfinished ? "This reply didn't finish. Send your message again to retry." : undefined,
-            },
-          },
+          // The list can be behind (the Chrome panel answers in the same chats) or not have this
+          // chat at all (a scheduled job's), so what comes with the chat counts, unless they just picked one.
+          ...(s.activeChatId === id && s.model === opened && { model: modelForChat(full.model, s.newChatModel, s.providers, s.user?.tier) }),
+          chats: { ...s.chats, [id]: chat },
         }));
         // The run outlived a reload or a closed window: show it working and keep streaming it.
         if (full.crew_ids?.length) {
@@ -2253,7 +2271,7 @@ export const useApp = create<AppState>((set, get) => ({
       void _;
       return {
         chats: rest,
-        activeChatId: wasActive ? null : s.activeChatId,
+        ...(wasActive && { activeChatId: null, model: modelForChat(undefined, s.newChatModel, s.providers) }),
       };
     });
     await get().refreshChats();
@@ -2383,17 +2401,17 @@ export const useApp = create<AppState>((set, get) => ({
     const trimmed = text.trim();
     if (!trimmed) return;
     const id = get().activeChatId;
-    if (!id || id.startsWith("tmp_")) return; // no server chat → no live run to queue against
+    // The composer is already empty: text the run didn't take goes back into it.
+    const giveBack = () => set({ draftInject: { chatId: id ?? "", text: trimmed, nonce: Date.now() } });
+    if (!id || id.startsWith("tmp_")) return giveBack(); // no server chat yet → no live run to queue against
     const call = kind === "steer" ? api.steerChat : kind === "next_run" ? api.queueNextRun : api.queueFollowUp;
     try {
       const res = await call(id, trimmed);
       if (!res.queued) {
         // Race lost: the run finished between typing and sending. A normal
-        // send is exactly what the user meant. (Errors fall through silently —
-        // the message stays in the composer for a deliberate retry.)
-        if (res.reason === "not-busy") {
-          await get().send(trimmed);
-        }
+        // send is exactly what the user meant.
+        if (res.reason === "not-busy") await get().send(trimmed);
+        else giveBack();
         return;
       }
       // Optimistic chip; the next `queue` event brings the authoritative list.
@@ -2405,6 +2423,7 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } catch (e) {
       console.warn("queue-while-busy failed:", e);
+      giveBack();
     }
   },
 
@@ -2888,6 +2907,13 @@ export const useApp = create<AppState>((set, get) => ({
               });
               void emitChatListChanged();
             }
+          } else if (evt.type === "caught_up") {
+            set((s) => {
+              const c = s.chats[localId];
+              // Not if a newer message is already on its way.
+              if (!c || c.messages[c.messages.length - 1]?.id !== activeAsstId) return s;
+              return { chats: { ...s.chats, [localId]: { ...c, ...savedChat(localId, evt.chat) } } };
+            });
           } else if (evt.type === "connection_lost") {
             // The engine didn't answer and the send is retrying. If a quick
             // health check fails too, show the offline banner now rather than

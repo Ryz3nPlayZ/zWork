@@ -17,7 +17,7 @@ import { loadZoom, applyZoom, zoomIn, zoomOut, zoomReset } from "./lib/zoom";
 import { useTranslucencyPref, nativeVibrancySupported } from "./lib/translucency";
 import { recordTelemetry, setTelemetryEnabled, startTelemetrySession, stopTelemetrySession } from "./lib/telemetry";
 import { fallbackAppVersion, resolveAppVersion } from "./lib/appVersion";
-import { fetchCloudSession, onCloudAuthChanged, handleOAuthTokenCallback, takeReturnPath, type CloudUser } from "./lib/cloud";
+import { fetchCloudSession, onCloudAuthChanged, handleOAuthTokenCallback, rememberedCloudUser, takeReturnPath, type CloudUser } from "./lib/cloud";
 import { identifyPostHogUser, resetPostHogUser } from "./lib/posthog";
 import { getPreviewMode } from "./lib/preview";
 import { PreviewAppShell, PreviewAuthShell } from "./components/PreviewShell";
@@ -62,7 +62,9 @@ const DesktopBillingReturn = lazy(() => import("./components/DesktopBillingRetur
 import { isDesktopBillingReturn, isPlanPath, opensPlanPage, readBillingReturn, type BillingReturn } from "./lib/billingReturn";
 import { KeybindingsModal } from "./components/KeybindingsModal";
 import { PermissionPrompt } from "./components/PermissionPrompt";
+import { PaymentNotice } from "./components/PaymentNotice";
 import { BootProgress } from "./components/BootProgress";
+import { ReportProblem } from "./components/ReportProblem";
 import { RecordingIndicator } from "./components/meetings/Recording";
 import { resumeIfRecording } from "./lib/meetingRecorder";
 import { EarlyScreenChrome, WindowControls } from "./components/TitleBar";
@@ -72,6 +74,7 @@ function OfflineBanner() {
   const offline = useApp((s) => s.backendOffline);
   const bootstrap = useApp((s) => s.bootstrap);
   const [reconnecting, setReconnecting] = useState(false);
+  const [reporting, setReporting] = useState(false);
 
   // Reconnect on its own once the backend answers again, so nobody has to restart the app.
   useEffect(() => {
@@ -90,8 +93,6 @@ function OfflineBanner() {
     return () => clearInterval(t);
   }, [offline, bootstrap]);
 
-  if (!offline) return null;
-
   const handleRetry = async () => {
     setReconnecting(true);
     try {
@@ -101,24 +102,38 @@ function OfflineBanner() {
   };
 
   return (
-    <div className="shrink-0 border-b border-warning/20 bg-warning/5 px-4 py-2 flex items-center justify-between text-[11px] text-warning animate-in fade-in duration-200">
-      <div className="flex items-center gap-2">
-        <span className="font-semibold flex items-center gap-1.5">
-          <AlertTriangle className="h-3.5 w-3.5 text-warning" />
-          Running Offline:
-        </span>
-        <span className="text-warning/90">
-          zWork can't reach its engine right now. Trying again every few seconds; your chats are still here.
-        </span>
-      </div>
-      <button
-        onClick={handleRetry}
-        disabled={reconnecting}
-        className="px-2.5 py-1 text-[10.5px] font-semibold bg-warning/10 hover:bg-warning/20 text-warning rounded-lg transition-colors border border-warning/30 disabled:opacity-50 cursor-pointer"
-      >
-        {reconnecting ? "Connecting..." : "Reconnect"}
-      </button>
-    </div>
+    <>
+      {offline && (
+        <div className="shrink-0 border-b border-warning/20 bg-warning/5 px-4 py-2 flex items-center justify-between gap-3 text-[11.5px] text-ink animate-in fade-in duration-200">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold flex shrink-0 items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 text-warning" />
+              Running Offline:
+            </span>
+            <span className="text-ink-muted">
+              zWork can't reach its engine right now. Trying again every few seconds; your chats are still here.
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              onClick={() => setReporting(true)}
+              className="ring-focus cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold text-ink transition-colors hover:bg-state-hover"
+            >
+              Report a problem
+            </button>
+            <button
+              onClick={handleRetry}
+              disabled={reconnecting}
+              className="px-2.5 py-1 text-[11px] font-semibold bg-warning/10 hover:bg-warning/20 text-ink rounded-lg transition-colors border border-warning/30 disabled:opacity-50 cursor-pointer"
+            >
+              {reconnecting ? "Connecting..." : "Reconnect"}
+            </button>
+          </div>
+        </div>
+      )}
+      {/* Outside the banner: it goes away when the engine is back, and what they were writing shouldn't. */}
+      {reporting && <ReportProblem where="offline" onClose={() => setReporting(false)} />}
+    </>
   );
 }
 
@@ -293,12 +308,12 @@ export default function App() {
       tier: "free",
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
-    } : isBrowserDevMode ? localStubUser : null
+    } : isBrowserDevMode ? localStubUser : rememberedCloudUser()
   );
-  const [cloudLoading, setCloudLoading] = useState(previewMode || isBrowserDevMode ? false : true);
+  const [cloudLoading, setCloudLoading] = useState(!cloudUser && !previewMode);
   const showLanding = view === "chat" && active === null;
 
-  const syncStoreUser = (user: CloudUser | null) => {
+  const showUser = (user: CloudUser | null) =>
     useApp.setState({
       user: user
         ? {
@@ -311,6 +326,8 @@ export default function App() {
           }
         : null,
     });
+  const syncStoreUser = (user: CloudUser | null) => {
+    showUser(user);
     if (!previewMode) void syncTeamModels(user?.team_models ?? []).catch((e) => console.warn("team models:", e));
   };
 
@@ -406,6 +423,7 @@ export default function App() {
     // Browser dev mode: stub already set, skip cloud fetch entirely
     if (previewMode || isBrowserDevMode) return;
     let cancelled = false;
+    if (cloudUser) showUser(cloudUser);
     void fetchCloudSession()
       .then((user) => {
         if (!cancelled) {
@@ -752,6 +770,7 @@ export default function App() {
           />
         )}
         <OfflineBanner />
+        <PaymentNotice user={cloudUser} onUserChanged={(u) => { setCloudUser(u); syncStoreUser(u); }} />
         <div className="relative flex flex-1 min-h-0 overflow-clip">
           {view === "settings" ? (
             <Suspense fallback={panelFallback}>

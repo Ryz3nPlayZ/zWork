@@ -76,8 +76,9 @@ async function seedWeek(request: APIRequestContext) {
   await request.post(`${backend}/api/schedules`, {
     headers,
     // Every day, late: the week block drops runs from before the task was created, so a weekday-only
-    // or early task has nothing left to show when the suite runs on a weekend or after 08:00.
-    data: { title: "Evening email summary", prompt: "List the emails that need a reply.", daily_time: "23:30", daily_weekdays: [0, 1, 2, 3, 4, 5, 6] },
+    // or early task has nothing left to show when the suite runs on a weekend or after 08:00. The
+    // day's last minute, or a run late on a Sunday finds the whole week already over.
+    data: { title: "Evening email summary", prompt: "List the emails that need a reply.", daily_time: "23:59", daily_weekdays: [0, 1, 2, 3, 4, 5, 6] },
   });
   const d = new Date(NOW);
   const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

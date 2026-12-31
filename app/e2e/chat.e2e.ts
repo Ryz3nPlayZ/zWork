@@ -1,5 +1,6 @@
 // The core loop a person relies on: ask, see the answer stream in, let zWork
 // use a tool, get a file back. Real UI + real backend, fake model.
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./test";
 import { REPLIES } from "./fake-model.mjs";
 import { openApp, send, shot, waitForTurnEnd } from "./helpers";
@@ -65,6 +66,27 @@ test("lays out a long answer with a list, table and code", async ({ page }, test
   await shot(page, testInfo, "long-answer");
 });
 
+test("program code is readable at once, and nothing moves when its colors arrive", async ({ page }) => {
+  // The colors load with the first code block. Hold them back for a moment.
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  await page.route("**/CodeColors*", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await send(page, "[e2e:long] Give me the plan.");
+  const code = page.locator("pre", { hasText: "console.log('e2e code block');" });
+  await expect(code).toBeVisible({ timeout: 30_000 });
+  await waitForTurnEnd(page);
+  await expect(code.locator("span")).toHaveCount(0);
+  const plain = await code.boundingBox();
+  release();
+  await expect(code.locator("span").first()).toBeVisible();
+  const colored = await code.boundingBox();
+  expect(colored!.height).toBeCloseTo(plain!.height, 0);
+  expect(colored!.width).toBeCloseTo(plain!.width, 0);
+});
+
 test("a model error reads as plain words, and the next message still works", async ({ page }, testInfo) => {
   await send(page, "[e2e:bad-request] Summarise this.");
   const banner = page.getByText(/couldn't handle this message/);
@@ -73,7 +95,17 @@ test("a model error reads as plain words, and the next message still works", asy
   const text = (await banner.textContent()) ?? "";
   expect(text).not.toMatch(/[{}]|\b400\b|invalid_request|tool_use/);
   await waitForTurnEnd(page);
-  await shot(page, testInfo, "plain-model-error");
+  // Readable in light and dark, on the theme's own error color.
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), theme === "dark");
+    const box = banner.locator("xpath=..");
+    await expect(box).toHaveCSS("background-color", theme === "dark" ? "rgba(248, 113, 113, 0.1)" : "rgba(239, 68, 68, 0.1)");
+    await box.evaluate((el) => el.setAttribute("data-e2e", "error-box"));
+    const { violations } = await new AxeBuilder({ page }).include("[data-e2e=error-box]").withRules(["color-contrast"]).analyze();
+    expect(violations.map((v) => v.nodes.map((n) => n.failureSummary))).toEqual([]);
+    await shot(page, testInfo, `plain-model-error-${theme}`);
+  }
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
   // A failed reply does not leave the chat stuck.
   await send(page, "Are you there now?");
   await expect(page.getByText(REPLIES.hello)).toBeVisible({ timeout: 30_000 });

@@ -149,9 +149,36 @@ fn zwork_data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("ZWORK_HOME") {
         return PathBuf::from(v);
     }
+    // Windows hides a Store app's AppData writes from other programs, so Chrome
+    // and Word could not open what zWork puts there.
+    if is_store_install() {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(".zwork");
+        }
+    }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("zWork")
+}
+
+/// Installed from the Microsoft Store (MSIX): the Store updates it, and login
+/// start goes through the package's startup task.
+#[tauri::command]
+fn is_store_install() -> bool {
+    cfg!(windows)
+        && std::env::current_exe().is_ok_and(|p| p.components().any(|c| c.as_os_str() == "WindowsApps"))
+}
+
+/// The package's startup task; the id matches windows/AppxManifest.xml.
+#[cfg(windows)]
+fn store_startup_task() -> windows::core::Result<windows::ApplicationModel::StartupTask> {
+    windows::ApplicationModel::StartupTask::GetAsync(&"zWorkStartup".into())?.get()
+}
+
+#[cfg(windows)]
+fn store_startup_on(state: windows::ApplicationModel::StartupTaskState) -> bool {
+    use windows::ApplicationModel::StartupTaskState as S;
+    state == S::Enabled || state == S::EnabledByPolicy
 }
 
 fn zwork_sidecar_home() -> PathBuf {
@@ -1036,12 +1063,26 @@ fn request_screen_capture() -> bool {
 }
 
 #[tauri::command]
-fn get_launch_at_login(app: tauri::AppHandle) -> bool {
+async fn get_launch_at_login(app: tauri::AppHandle) -> bool {
+    #[cfg(windows)]
+    if is_store_install() {
+        return store_startup_task().and_then(|t| t.State()).is_ok_and(store_startup_on);
+    }
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
 #[tauri::command]
-fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+async fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    if is_store_install() {
+        let task = store_startup_task().map_err(|e| e.to_string())?;
+        if !enabled {
+            return task.Disable().map_err(|e| e.to_string());
+        }
+        let state = task.RequestEnableAsync().and_then(|op| op.get()).map_err(|e| e.to_string())?;
+        // Turned off in Task Manager: only the person can turn it back on.
+        return if store_startup_on(state) { Ok(()) } else { Err("Windows has this turned off".into()) };
+    }
     let auto = app.autolaunch();
     if enabled { auto.enable() } else { auto.disable() }.map_err(|e| e.to_string())
 }
@@ -1051,11 +1092,28 @@ fn set_launch_at_login(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
 #[tauri::command]
 fn notify(app: tauri::AppHandle, title: String, body: String, sound: Option<bool>) -> Result<(), String> {
     use tauri_plugin_notification::NotificationExt;
+    // The plugin sends toasts under the installer's app id, which a Store
+    // install doesn't have, so Windows would drop them.
+    #[cfg(windows)]
+    if is_store_install() {
+        return store_notify(&title, &body).map_err(|e| e.to_string());
+    }
     let mut n = app.notification().builder().title(title).body(body);
     if sound.unwrap_or(false) {
         n = n.sound("Default");
     }
     n.show().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn store_notify(title: &str, body: &str) -> windows::core::Result<()> {
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastTemplateType};
+    let xml = ToastNotificationManager::GetTemplateContent(ToastTemplateType::ToastText02)?;
+    let lines = xml.GetElementsByTagName(&"text".into())?;
+    for (i, line) in [title, body].into_iter().enumerate() {
+        lines.Item(i as u32)?.AppendChild(&xml.CreateTextNode(&line.into())?)?;
+    }
+    ToastNotificationManager::CreateToastNotifier()?.Show(&ToastNotification::CreateToastNotification(&xml)?)
 }
 
 /// The system's "choose a folder" window, for a project's folder. None when cancelled.
@@ -1229,21 +1287,42 @@ async fn begin_desktop_auth(app: tauri::AppHandle, start_url: String) -> Result<
         .open(launch_url, None)
         .map_err(|err| format!("failed to open browser: {err}"))?;
 
-    let accept = tokio::time::timeout(Duration::from_secs(240), listener.accept())
-        .await
-        .map_err(|_| "sign-in timed out".to_string())?
-        .map_err(|err| format!("failed to accept auth callback: {err}"))?;
-    let (socket, _) = accept;
+    wait_for_sign_in(listener, nonce).await
+}
 
+/// The first answer that carries our code word. Browsers also open spare, empty
+/// connections, and other programs may knock: none of those ends the sign-in.
+async fn wait_for_sign_in(listener: tokio::net::TcpListener, nonce: String) -> Result<String, String> {
+    let (tx, mut answers) = tauri::async_runtime::channel(1);
+    let accepting = tauri::async_runtime::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (tx, nonce) = (tx.clone(), nonce.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Some(answer) = answer_browser(socket, &nonce).await {
+                    let _ = tx.send(answer).await;
+                }
+            });
+        }
+    });
+    let answer = tokio::time::timeout(Duration::from_secs(240), answers.recv()).await;
+    accepting.abort();
+    answer
+        .map_err(|_| "sign-in timed out".to_string())?
+        .unwrap_or_else(|| Err("failed to accept auth callback".to_string()))
+}
+
+/// Show the browser its page. None when the request wasn't the answer to `nonce`.
+async fn answer_browser(socket: tokio::net::TcpStream, nonce: &str) -> Option<Result<String, String>> {
     let mut request = vec![0u8; 8192];
-    let size = tokio::time::timeout(Duration::from_secs(15), socket.readable())
-        .await
-        .map_err(|_| "auth callback stalled".to_string())
-        .and_then(|_| {
-            socket
-                .try_read(&mut request)
-                .map_err(|err| format!("failed to read auth callback: {err}"))
-        })?;
+    let size = loop {
+        tokio::time::timeout(Duration::from_secs(15), socket.readable()).await.ok()?.ok()?;
+        match socket.try_read(&mut request) {
+            Ok(0) => return None,
+            Ok(size) => break size,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(_) => return None,
+        }
+    };
 
     let raw = String::from_utf8_lossy(&request[..size]);
     let path = raw
@@ -1269,7 +1348,7 @@ async fn begin_desktop_auth(app: tauri::AppHandle, start_url: String) -> Result<
         }
     }
 
-    let nonce_ok = callback_nonce.as_deref() == Some(nonce.as_str());
+    let nonce_ok = callback_nonce.as_deref() == Some(nonce);
     let ok = code.is_some() && error_message.is_none() && nonce_ok;
     let html = if ok {
         auth_callback_page(
@@ -1288,15 +1367,13 @@ async fn begin_desktop_auth(app: tauri::AppHandle, start_url: String) -> Result<
     let _ = tokio::time::timeout(Duration::from_secs(5), socket.writable()).await;
     let _ = socket.try_write(response.as_bytes());
 
-    if let Some(message) = error_message {
-        return Err(message);
-    }
-
     if !nonce_ok {
-        return Err("auth callback nonce mismatch".to_string());
+        return None;
     }
-
-    code.ok_or_else(|| "missing auth code".to_string())
+    Some(match error_message {
+        Some(message) => Err(message),
+        None => code.ok_or_else(|| "missing auth code".to_string()),
+    })
 }
 
 /// Re-register the global overlay shortcut.
@@ -1492,6 +1569,40 @@ mod is_http_url_tests {
         assert!(!is_http_url("http://"));
         assert!(!is_http_url("https://"));
         assert!(!is_http_url("http:///etc/passwd"));
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn ask(port: u16, path: &str) -> String {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut page = String::new();
+        c.read_to_string(&mut page).unwrap();
+        page
+    }
+
+    #[test]
+    fn a_spare_connection_or_a_stranger_does_not_end_the_sign_in() {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let ours = nonce.clone();
+        let (port_tx, port_rx) = std::sync::mpsc::channel();
+        let waiting = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+                wait_for_sign_in(listener, nonce).await
+            })
+        });
+        let port = port_rx.recv().unwrap();
+        let _spare = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(ask(port, "/favicon.ico").contains("Sign-in didn't finish"));
+        assert!(ask(port, "/?code=stolen&nonce=other").contains("Sign-in didn't finish"));
+        assert!(ask(port, &format!("/?code=a%2Fb&nonce={ours}")).contains("You're signed in"));
+        assert_eq!(waiting.join().unwrap(), Ok("a/b".to_string()));
     }
 }
 
@@ -1838,6 +1949,7 @@ fn main() {
             register_overlay_shortcut,
             get_overlay_shortcut,
             get_sidecar_token,
+            is_store_install,
             get_launch_at_login,
             set_launch_at_login,
             dictation_start,
@@ -1885,6 +1997,9 @@ fn main() {
                 }
             }
             // The pointer only shows where to click; clicks go through it to the app below.
+            // Not on Linux: there this ends the app while the window has never been shown
+            // (pilotWindow.ts asks for it right after showing it).
+            #[cfg(not(target_os = "linux"))]
             if let Some(pointer) = app.get_webview_window("pointer") {
                 let _ = pointer.set_ignore_cursor_events(true);
             }

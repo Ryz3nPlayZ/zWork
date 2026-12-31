@@ -67,7 +67,8 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   skills: [{ label: "Skills", keywords: "skills teach how to task playbook" }],
   help: [
     { label: "zWork updates", keywords: "update check new version upgrade install", desktop: true },
-    { label: "Send logs", keywords: "problem bug report help error support crash logs", desktop: true },
+    { label: "Guides", keywords: "help how to tutorial learn documentation" },
+    { label: "Report a problem", keywords: "problem bug help error support contact feedback crash send logs", desktop: true },
     { label: "Office file support", keywords: "built-in tools python node runtime install set up word excel powerpoint pdf", desktop: true },
     { label: "Welcome screen", keywords: "onboarding redo start over setup intro" },
     { label: "Version", keywords: "update about release number" },
@@ -97,7 +98,8 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
     { label: "Skip the check before risky actions", keywords: "approve approval confirm delete destructive ask safety", desktop: true },
   ],
   privacy: [
-    { label: "Share anonymous usage stats", keywords: "analytics telemetry tracking opt out data collected" },
+    { label: "Share usage stats", keywords: "analytics telemetry tracking opt out data collected anonymous" },
+    { label: "What passes through zWork", keywords: "server copy collected stored content messages delete" },
     { label: "Clear saved copy of chats", keywords: "cache clear reset local storage" },
     { label: "Privacy Policy", keywords: "policy legal data" },
     { label: "Terms of Service", keywords: "terms legal" },
@@ -110,8 +112,9 @@ export const SETTINGS_TOPICS: Record<SettingsPage, Topic[]> = {
   models: [
     { label: "Models", keywords: "add model provider api key openai anthropic google openrouter ollama protocol advanced own" },
     { label: "Use your ChatGPT subscription", keywords: "chatgpt subscription plan sign in codex openai account" },
+    { label: "Use OpenCode", keywords: "opencode open code ai app on this computer own account model" },
     { label: "Accounts on this computer", keywords: "ai apps claude code codex installed reuse rescan integrations" },
-    { label: "Use the Claude account on this computer", keywords: "claude code sign in login reuse credentials" },
+    { label: "Use the API key from Claude Code", keywords: "claude account sign in login reuse credentials anthropic" },
   ],
 };
 

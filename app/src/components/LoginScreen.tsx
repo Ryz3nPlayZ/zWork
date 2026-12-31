@@ -6,6 +6,7 @@ import LightRays from "./LightRays";
 import { useResolvedTheme } from "../lib/theme";
 import { useApp } from "../lib/store";
 import { startWebGoogleSignIn, isWebAuthClient } from "../lib/cloud";
+import { ReportProblem } from "./ReportProblem";
 import { cn } from "../lib/cn";
 import { needsLightweightRendering } from "../lib/platform";
 import { ROTATING_WORDS } from "../lib/constants";
@@ -56,6 +57,7 @@ export function LoginScreen() {
   const signInWithGoogle = useApp((s) => s.signInWithGoogle);
   const theme = useResolvedTheme();
   const [error, setError] = useState<string | null>(null);
+  const [reporting, setReporting] = useState(false);
 
   // Web vs Tauri detection — shared with the Settings account panel via
   // cloud.ts (see the comment there for why known web origins short-circuit
@@ -116,7 +118,7 @@ export function LoginScreen() {
       <EarlyScreenChrome controlsInCard />
 
       {/* Content area */}
-      <div className="relative z-20 flex h-full flex-1 items-center p-5 md:p-6">
+      <main className="relative z-20 flex h-full flex-1 items-center p-5 md:p-6">
 
         {/* Left side visual */}
         <div className="absolute inset-y-0 left-0 right-[548px] hidden select-none lg:block xl:right-[596px]">
@@ -170,9 +172,9 @@ export function LoginScreen() {
                   Welcome
                 </span>
 
-                <h2 className="text-[25px] font-medium leading-[1.18] tracking-tight text-ink md:text-[28px]">
+                <h1 className="text-[25px] font-medium leading-[1.18] tracking-tight text-ink md:text-[28px]">
                   Sign in to continue
-                </h2>
+                </h1>
 
                 <p className="mt-2.5 text-[14px] leading-6 text-ink-muted">
                   Pick up where you left off
@@ -193,7 +195,7 @@ export function LoginScreen() {
                 {isLoadingAuth ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Connecting to Google…
+                    Waiting for your browser…
                   </>
                 ) : (
                   <>
@@ -207,6 +209,19 @@ export function LoginScreen() {
                   </>
                 )}
               </button>
+
+              {isLoadingAuth && (
+                <p className="mt-4 text-center text-[13px] text-ink-muted">
+                  Closed the page, or nothing opened?{" "}
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    className="rounded text-ink underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    Try again
+                  </button>
+                </p>
+              )}
 
               {/* Error message */}
               {error && (
@@ -223,13 +238,32 @@ export function LoginScreen() {
               )} */}
 
               {/* Footer note */}
-              <p className="mt-6 text-center text-[11.5px] text-ink-faint">
+              <p className="mt-6 text-center text-[11.5px] text-ink-muted">
                 Free to start • No credit card required
               </p>
+              <p className="mt-1.5 text-center text-[11.5px] text-ink-muted">
+                <a
+                  href="https://tryzwork.app/privacy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded underline underline-offset-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  Privacy Policy
+                </a>
+                {" • "}
+                <button
+                  type="button"
+                  onClick={() => setReporting(true)}
+                  className="rounded underline underline-offset-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  Report a problem
+                </button>
+              </p>
+              {reporting && <ReportProblem where="sign-in" onClose={() => setReporting(false)} />}
             </motion.div>
           </div>
         </motion.div>
-      </div>
+      </main>
     </div>
   );
 }

@@ -162,6 +162,46 @@ pub async fn admin_get(
     })))
 }
 
+/// What a report is about, by its first file. The app gives them these names
+/// (sidecar-rust/src/logs_report.rs).
+fn kind(first_file: &str) -> &'static str {
+    match first_file {
+        "problem.json" => "problem",
+        "reply-report.json" => "reply",
+        _ => "logs",
+    }
+}
+
+/// `GET /api/admin/reports` for owners: the problems and replies people
+/// reported, newest first, with their words but without the logs.
+pub async fn admin_list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    ensure_owner_or_service(&state, &headers).await?;
+    let rows = sqlx::query(
+        "SELECT r.code, r.app_version, r.os, r.created_at, u.email, r.files->0->>'name' AS first_file, \
+         CASE WHEN r.files->0->>'name' IN ('problem.json', 'reply-report.json') THEN r.files->0->>'text' END AS report \
+         FROM log_reports r LEFT JOIN app_users u ON u.user_id = r.user_id \
+         ORDER BY r.created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let reports: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "code": r.get::<String, _>("code"),
+                "kind": kind(&r.get::<Option<String>, _>("first_file").unwrap_or_default()),
+                "email": r.get::<Option<String>, _>("email"),
+                "app_version": r.get::<Option<String>, _>("app_version"),
+                "os": r.get::<Option<String>, _>("os"),
+                "report": serde_json::from_str::<Value>(&r.get::<Option<String>, _>("report").unwrap_or_default()).unwrap_or(Value::Null),
+                "created_at": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "reports": reports })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

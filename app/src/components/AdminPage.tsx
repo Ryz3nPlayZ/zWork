@@ -9,6 +9,7 @@ import {
   HeartPulse,
   LayoutDashboard,
   LogOut,
+  MessageSquareWarning,
   Moon,
   Radio,
   RefreshCw,
@@ -25,6 +26,7 @@ import { RevenueTab } from "./admin/RevenueTab";
 import { EngagementTab } from "./admin/EngagementTab";
 import { LiveTab } from "./admin/LiveTab";
 import { AuditTab } from "./admin/AuditTab";
+import { ReportsTab } from "./admin/ReportsTab";
 import { UsersTab, type FreeMonths } from "./admin/UsersTab";
 import { ModelsTab, UsageTab } from "./admin/UsageTab";
 import { OverviewTab } from "./admin/OverviewTab";
@@ -83,6 +85,7 @@ const GROUPS: { label: string | null; tabs: TabDef[] }[] = [
   {
     label: "Ops",
     tabs: [
+      { id: "reports", label: "Reports", icon: MessageSquareWarning, blurb: "What people told us: problems, and replies that were harmful or wrong. Kept for 30 days." },
       { id: "health", label: "Health", icon: HeartPulse, blurb: "Gateway errors, latency and provider saturation." },
       { id: "live", label: "Live", icon: Radio, blurb: "What's happening right now." },
       { id: "status", label: "Status", icon: Globe, blurb: "Every public surface, the database and server integrations." },
@@ -413,6 +416,7 @@ export function AdminPage({ standalone = false }: { standalone?: boolean }) {
             {tab === "health" && <HealthTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "live" && <LiveTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "status" && <StatusTab apiFetch={apiFetch} refreshKey={refreshKey} />}
+            {tab === "reports" && <ReportsTab apiFetch={apiFetch} refreshKey={refreshKey} />}
             {tab === "audit" && <AuditTab apiFetch={apiFetch} refreshKey={refreshKey} />}
           </div>
         </main>

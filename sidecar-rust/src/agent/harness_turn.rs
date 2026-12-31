@@ -43,6 +43,8 @@ use super::{
     run_state, DoomLoopDetector, ErrorClass, RepeatVerdict, RunGuard,
 };
 
+mod other_app;
+
 const DEFAULT_MAX_TURNS: u32 = 80;
 const GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// How long a question a connector asks mid-call waits for an answer (the
@@ -383,6 +385,9 @@ impl TurnShared {
         // Nobody is watching a scheduled run, so a prompt would only stall it
         // until it timed out. Leave the decision in the inbox instead.
         if self.unattended() {
+            if crate::schedulestore::use_allowed(&self.chat_id, &self.run_id, tool, params) {
+                return true;
+            }
             self.leave_for_inbox(tool, reason, params);
             return false;
         }
@@ -1955,13 +1960,19 @@ async fn drive_durable_attempts(
         }
         let model = &cur.model;
         let error_message = record.error.map(|e| e.message).unwrap_or_default();
+        // Another app's failure is already in plain words, and is about the
+        // person's own account there: nothing to retry, shorten or report.
+        if model.provider == crate::acp::PROVIDER {
+            fail_turn(shared, error_message).await;
+            return compacted_on_overflow;
+        }
         let mut probe = AssistantMessage::pending(model);
         probe.stop_reason = StopReason::Error;
         probe.error_message = Some(error_message.clone());
         if hoverflow::is_context_overflow(&probe, Some(model.context_window)) && !compacted_on_overflow {
             compacted_on_overflow = true;
             llm_trace(&shared.chat_id, shared.turn(), "context_overflow_compaction", json!({ "error": error_message }));
-            match compact_history(shared, &cur.compaction, &cur.api_key, &stream_fn, &history).await {
+            match compact_history(shared, cur, &stream_fn, &history).await {
                 Some(compacted) => {
                     history = compacted;
                     continue;
@@ -1997,16 +2008,21 @@ async fn drive_durable_attempts(
         tracing::warn!(provider = %model.provider, model = %model.id, "model call failed: {cause}");
         llm_trace(&shared.chat_id, shared.turn(), "turn_error", json!({ "error": error_message }));
         crate::error_reports::report(crate::error_reports::kind_of(&error_message), &model.provider, &error_message);
-        // A reply that failed before any text was saved as an empty message:
-        // after a reload the chat showed nothing at all. Keep the reason.
-        let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
-        if empty {
-            *shared.accumulated_text.lock_unpoisoned() = friendly.clone();
-            shared.persist().await;
-        }
-        let _ = shared.send(json!({ "type": "error", "text": friendly })).await;
+        fail_turn(shared, friendly).await;
         return compacted_on_overflow;
     }
+}
+
+/// End a failed turn with `why`, in words for the person.
+async fn fail_turn(shared: &TurnShared, why: String) {
+    // A reply that failed before any text was saved as an empty message:
+    // after a reload the chat showed nothing at all. Keep the reason.
+    let empty = shared.accumulated_text.lock_unpoisoned().trim().is_empty();
+    if empty {
+        *shared.accumulated_text.lock_unpoisoned() = why.clone();
+        shared.persist().await;
+    }
+    let _ = shared.send(json!({ "type": "error", "text": why })).await;
 }
 
 /// Move the turn to a backup model: tell the app which model answers now and
@@ -2048,21 +2064,30 @@ fn save_compaction(shared: &TurnShared, result: &hcompaction::CompactionResult) 
 /// Same behavior as the agent-loop `ZworkHooks::compact`.
 async fn compact_history(
     shared: &Arc<TurnShared>,
-    compaction_model: &Model,
-    api_key: &str,
+    run: &RunModel,
     stream_fn: &StreamFn,
     messages: &[AgentMessage],
 ) -> Option<Vec<AgentMessage>> {
     let settings = hcompaction::CompactionSettings::default();
     let prep = hcompaction::prepare_compaction(messages, settings)?;
     let opts = hcompaction::SummarizationOptions {
-        api_key: Some(api_key.to_string()),
+        api_key: Some(run.api_key.clone()),
         signal: None,
         session_id: Some(shared.chat_id.clone()),
         max_retries: Some(2),
         ..Default::default()
     };
-    match hcompaction::compact(&prep, compaction_model, None, &opts, stream_fn).await {
+    // The cheap model's id is a guess: a gateway or a company's own server may
+    // not have it. The chat's model surely works, so a long chat never gets
+    // stuck because of the cheap one.
+    let mut model = &run.compaction;
+    let mut done = hcompaction::compact(&prep, model, None, &opts, stream_fn).await;
+    if let (Err(e), true) = (&done, run.compaction.id != run.model.id) {
+        llm_trace(&shared.chat_id, shared.turn(), "compaction_retry", json!({ "error": e, "model": run.model.id }));
+        model = &run.model;
+        done = hcompaction::compact(&prep, model, None, &opts, stream_fn).await;
+    }
+    match done {
         Ok(result) => {
             let compacted = hcompaction::apply_compaction(messages, &result);
             save_compaction(shared, &result);
@@ -2073,14 +2098,14 @@ async fn compact_history(
                     "status": "complete",
                     "before_tokens": result.tokens_before,
                     "after_tokens": after,
-                    "model": compaction_model.id,
+                    "model": model.id,
                 }))
                 .await;
             llm_trace(
                 &shared.chat_id,
                 shared.turn(),
                 "compaction",
-                json!({ "before_tokens": result.tokens_before, "after_tokens": after, "model": compaction_model.id }),
+                json!({ "before_tokens": result.tokens_before, "after_tokens": after, "model": model.id }),
             );
             Some(compacted)
         }
@@ -2321,6 +2346,11 @@ fn resolve_model(model_id: &str, s: &settings::Settings) -> Resolved {
         }
         return Resolved { api_key: crate::chatgpt::KEY_PLACEHOLDER.into(), configured: true, ..r };
     }
+    // Another app on this computer answers chats only (`other_app`): nothing
+    // else may reach it, and it must not fall through to the router either.
+    if let Some(app) = crate::acp::app_for(model_id) {
+        return unconfigured(crate::acp::PROVIDER, "", None, app.id.to_string(), app.name);
+    }
     if model_id == "__claude_code__" {
         let cc_model = crate::server::read_claude_code_model().unwrap_or_default();
         let real = if cc_model.is_empty() || cc_model == "(default)" { "claude-sonnet-4-5".to_string() } else { cc_model };
@@ -2369,14 +2399,19 @@ struct RunModel {
     identity: String,
 }
 
+/// The cheap model on the same provider, for background chores.
+fn cheap_model_id(r: &Resolved) -> String {
+    // A plan only offers its own list, so stay on the same model.
+    if r.provider == crate::chatgpt::PROVIDER {
+        r.real_model_id.clone()
+    } else {
+        compaction_model_id(r.shape(), &r.real_model_id)
+    }
+}
+
 impl RunModel {
     fn new(product_id: &str, r: &Resolved, tag: &RouterTag, s: &settings::Settings) -> Self {
-        // A plan only offers its own list, so summarize on the same model.
-        let compaction_id = if r.provider == crate::chatgpt::PROVIDER {
-            r.real_model_id.clone()
-        } else {
-            compaction_model_id(r.shape(), &r.real_model_id)
-        };
+        let compaction_id = cheap_model_id(r);
         let model = build_model(r, &r.real_model_id, Some(tag));
         RunModel {
             product_id: product_id.to_string(),
@@ -2438,6 +2473,12 @@ fn build_model(r: &Resolved, model_id: &str, tag: Option<&RouterTag>) -> Model {
         model.reasoning = true;
         model.cost = Default::default();
     }
+    if r.provider == crate::acp::PROVIDER {
+        // The app picks its own model and keeps its own history short.
+        model.context_window = 100_000_000;
+        model.input = vec![InputType::Text, InputType::Image];
+        model.cost = Default::default();
+    }
     // Router / gateway keys aren't Anthropic keys: they authenticate with a
     // bearer token in addition to x-api-key (matches the legacy loop).
     if model.api == Api::AnthropicMessages && !r.api_key.is_empty() && !r.api_key.starts_with("sk-ant-") {
@@ -2482,7 +2523,7 @@ fn spawn_title(chat_id: String, model_id: String, first_message: String, tx: mps
         // Thinking models (your own GPT-5, DeepSeek, Kimi...) spend hidden
         // reasoning tokens before the title: 400 left them with nothing to say,
         // so their chats kept the cut-off first line. The title itself is short.
-        let call = complete_text_on(Some(&model_id), TITLE_PROMPT, &prompt, TITLE_MAX_TOKENS);
+        let call = complete_text_cheap(Some(&model_id), TITLE_PROMPT, &prompt, TITLE_MAX_TOKENS);
         let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(TITLE_TIMEOUT_SECS), call).await else { return };
         let Some(title) = clean_title(&raw) else { return };
         // The user may have renamed it while we waited: only an untouched title is replaced.
@@ -2537,18 +2578,45 @@ pub async fn complete_text(system: &str, prompt: &str, max_tokens: u64) -> Resul
 /// model, else the first model the user has a key for — so side features
 /// work for BYOK users whose default is still the (unconfigured) router.
 pub(crate) async fn complete_text_on(preferred: Option<&str>, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
+    let resolved = resolve_configured(preferred)?;
+    complete_text_with(&resolved, &resolved.real_model_id, system, prompt, max_tokens).await
+}
+
+/// `complete_text_on` for chores that run on every message (memory notes, chat
+/// names): the cheap model on the same provider and key, so nothing goes to a
+/// new company. When that provider doesn't have it, the model itself.
+pub(crate) async fn complete_text_cheap(preferred: Option<&str>, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
+    complete_cheap_with(&resolve_configured(preferred)?, system, prompt, max_tokens).await
+}
+
+async fn complete_cheap_with(resolved: &Resolved, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
+    let cheap = cheap_model_id(resolved);
+    if cheap != resolved.real_model_id {
+        match complete_text_with(resolved, &cheap, system, prompt, max_tokens).await {
+            Ok(text) => return Ok(text),
+            Err(e) => tracing::debug!(model = %cheap, "cheap model failed, using the chat's: {e}"),
+        }
+    }
+    complete_text_with(resolved, &resolved.real_model_id, system, prompt, max_tokens).await
+}
+
+fn resolve_configured(preferred: Option<&str>) -> Result<Resolved, String> {
     let s = settings::load();
     let default = if s.default_model.is_empty() { "zwork-auto" } else { s.default_model.as_str() };
-    let resolved = preferred
+    let found = preferred
         .into_iter()
         .chain([default])
         .chain(s.custom_models.iter().map(|m| m.id.as_str()))
         .map(|id| resolve_model(id, &s))
         .find(|r| r.configured)
-        .ok_or_else(|| "No model credentials configured. Add an API key in Settings.".to_string())?;
+        .ok_or_else(|| "No model credentials configured. Add an API key in Settings.".to_string());
+    found
+}
+
+async fn complete_text_with(resolved: &Resolved, model_id: &str, system: &str, prompt: &str, max_tokens: u64) -> Result<String, String> {
     let run_id = uuid::Uuid::new_v4().to_string();
     let tag = RouterTag { run_id: &run_id, chat_id: "", project_id: "", trigger: "background" };
-    let model = build_model(&resolved, &resolved.real_model_id, Some(&tag));
+    let model = build_model(resolved, model_id, Some(&tag));
     let context = crate::harness::transcript::normalize_context(Some(system), None, vec![Message::user_text(prompt)]);
     let options = crate::harness::types::StreamOptions {
         api_key: Some(resolved.api_key.clone()),
@@ -2769,6 +2837,9 @@ pub fn run_agent_turn(
         // resolved/created (a caller may pass an unknown id; the wire
         // `chat` event tells it the real one) — not the id it asked for.
         let chat_id = chat.id.clone();
+        if group.is_none() {
+            chatstore::set_model(&chat_id, &model_id);
+        }
         // A group turn answers a row that is already in the chat (or a hand-off): it never adds a user row.
         let is_dup = group.is_some()
             || chat
@@ -2792,11 +2863,14 @@ pub fn run_agent_turn(
         if learning && !is_dup {
             crate::lessons::learn(&chat.messages);
         }
-        if first_message && !user_message.trim().is_empty() {
+        // Another app on this computer answers. Names and notes are made by a
+        // zWork model, and this chat is meant for the app's own account only.
+        let other_app = crate::acp::app_for(&model_id);
+        if first_message && !user_message.trim().is_empty() && other_app.is_none() {
             spawn_title(chat.id.clone(), model_id.clone(), user_message.clone(), tx.clone());
         }
         // Only what the person typed into a chat feeds memory: not jobs, emails or crew relays.
-        let remember = (!is_dup && chat.kind == "chat" && trigger_for(&run_id) == "chat").then(|| (model_id.clone(), user_message.clone()));
+        let remember = (!is_dup && other_app.is_none() && chat.kind == "chat" && trigger_for(&run_id) == "chat").then(|| (model_id.clone(), user_message.clone()));
 
         // ── Credentials / model ─────────────────────────────────────────
         let resolved = resolve_model(&model_id, &s);
@@ -2814,18 +2888,24 @@ pub fn run_agent_turn(
                 "upstream_provider": resolved.shape(),
             }))
             .await;
-        if !resolved.configured {
-            let message = if resolved.provider == crate::chatgpt::PROVIDER {
-                "Your ChatGPT plan isn't connected. Connect it in Settings → Models, or pick another model."
+        let other_app = other_app.map(|app| crate::acp::ready(app, &s));
+        let missing = match &other_app {
+            Some(ready) => ready.as_ref().err().cloned(),
+            None if resolved.configured => None,
+            None if resolved.provider == crate::chatgpt::PROVIDER => {
+                Some("Your ChatGPT plan isn't connected. Connect it in Settings → Models, or pick another model.".to_string())
+            }
+            None => Some("No model credentials are configured. Add an API key in Settings to start chatting.".to_string()),
+        };
+        let other_app = other_app.and_then(Result::ok);
+        if let Some(message) = missing {
+            // The app's setup notice is about adding a model; another app says its own reason.
+            let event = if resolved.provider == crate::acp::PROVIDER {
+                json!({ "type": "error", "text": message })
             } else {
-                "No model credentials are configured. Add an API key in Settings to start chatting."
+                json!({ "type": "needs_setup", "message": message })
             };
-            let _ = tx
-                .send(json!({
-                    "type": "needs_setup",
-                    "message": message
-                }))
-                .await;
+            let _ = tx.send(event).await;
             let _ = tx.send(json!({ "type": "done" })).await;
             let _ = tx.send(json!({ "type": "end" })).await;
             return;
@@ -2836,7 +2916,7 @@ pub fn run_agent_turn(
         let backups: Vec<RunModel> = s
             .backup_models
             .iter()
-            .filter(|id| **id != model_id)
+            .filter(|id| **id != model_id && other_app.is_none())
             .filter_map(|id| {
                 let r = resolve_model(id, &s);
                 r.configured.then(|| RunModel::new(id, &r, &tag, &s))
@@ -2848,8 +2928,10 @@ pub fn run_agent_turn(
         let cwd = turn_cwd(&project_id);
 
         let crew_member = crate::crewstore::get(&chat.crew_id);
-        let mut composio_schemas = crate::connectors::composio::all_tool_schemas().await;
-        let mut composio_apps = crate::connectors::composio::connected_apps().await;
+        // The app brings its own tools: zWork's stay out of the way.
+        let own_tools = other_app.is_none();
+        let mut composio_schemas = if own_tools { crate::connectors::composio::all_tool_schemas().await } else { Vec::new() };
+        let mut composio_apps = if own_tools { crate::connectors::composio::connected_apps().await } else { Vec::new() };
         // Composio lists accounts and tools in no promised order; the apps block
         // in the system prompt must not reshuffle between turns.
         composio_schemas.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
@@ -2865,7 +2947,7 @@ pub fn run_agent_turn(
             }
         }
         let connected_apps_block = crate::connectors::composio::build_connected_apps_block(&composio_schemas, &composio_apps);
-        let mut mcp = crate::connectors::mcp::toolset().await;
+        let mut mcp = if own_tools { crate::connectors::mcp::toolset().await } else { Default::default() };
         // Plan mode keeps the connector tools the server marks read-only.
         if plan_mode {
             mcp.tools.retain(|t| t.read_only);
@@ -2925,7 +3007,11 @@ pub fn run_agent_turn(
         let mut prefix = vec![turn_ctx];
         prefix.extend(orientation::zwork_context_block(&turn_extras));
         prefix.extend(orientation::earlier_results_block(&turn_data));
-        let prefix = prefix.join("\n\n");
+        let mut prefix = prefix.join("\n\n");
+        if other_app.is_some() {
+            // Only who it answers as: the rest is about zWork's own tools.
+            prefix = crew_member.as_ref().map(crate::crewstore::prompt_block).unwrap_or_default();
+        }
 
         // History = everything before the message we're about to send.
         let group_cut = group
@@ -2949,14 +3035,22 @@ pub fn run_agent_turn(
             starts.insert(0, 0);
         }
 
+        // Not in a group: there, others answer in between.
+        let resume = other_app
+            .as_ref()
+            .filter(|_| group.is_none())
+            .and_then(|o| other_app::conversation_for(o.app.id, &chat_id, &cwd, history_rows));
+
         // `/command args` → the prompt it stands for (the chat keeps what was typed).
         let prompt_text = crate::commands::expand(&user_message).unwrap_or_else(|| user_message.clone());
         let prompt_message: AgentMessage = if attachments.is_empty() {
-            AgentMessage::user_text(format!("{prefix}\n\n{prompt_text}"))
+            AgentMessage::user_text(format!("{prefix}\n\n{prompt_text}").trim_start().to_string())
         } else {
             let mut blocks = blocks_to_user_content(&prompts::build_user_content(&prompt_text, &attachments));
             // First, as the system prompt says: only blocks at the very start of the message count.
-            blocks.insert(0, UserContent::text(prefix));
+            if !prefix.is_empty() {
+                blocks.insert(0, UserContent::text(prefix));
+            }
             AgentMessage::Llm(Message::user_blocks(blocks))
         };
 
@@ -3034,16 +3128,24 @@ pub fn run_agent_turn(
         // Stable name-sort so the tool list (and thus the tool-order
         // sensitive prompt-cache prefix) doesn't reshuffle across turns.
         tools.sort_by(|a, b| a.name().cmp(b.name()));
+        let other_app = other_app.map(|ready| other_app::OtherApp::new(ready, shared.clone(), resume));
+        let system_prompt = if own_tools { system_prompt } else { String::new() };
+        if !own_tools {
+            tools.clear();
+        }
 
         // ── Drive (durable AgentHarness) ────────────────────────────────
-        let stream_fn: StreamFn = Arc::new(crate::harness::providers::stream);
+        let stream_fn: StreamFn = match &other_app {
+            Some(app) => app.stream(),
+            None => Arc::new(crate::harness::providers::stream),
+        };
         // Pre-run compaction: a long-lived chat may already be over budget
         // before the first request of this turn.
         let mut seed_history = history;
         {
             let tokens = hcompaction::estimate_context_tokens(&seed_history).tokens;
             if hcompaction::should_compact(tokens, model.context_window, &hcompaction::CompactionSettings::default()) {
-                if let Some(compacted) = compact_history(&shared, &chosen.compaction, &chosen.api_key, &stream_fn, &seed_history).await {
+                if let Some(compacted) = compact_history(&shared, &chosen, &stream_fn, &seed_history).await {
                     seed_history = compacted;
                 }
             }
@@ -3062,6 +3164,9 @@ pub fn run_agent_turn(
         // Mid-reply saves are batched; whatever way the run ended (done,
         // error, a failed model), the newest text is on disk before `done`.
         shared.persist().await;
+        if let Some(app) = other_app.filter(|_| group.is_none()) {
+            app.remember(&shared.assistant_row());
+        }
 
         if shared.doomed.load(Ordering::SeqCst) {
             // Emit a real assistant text so the persisted turn isn't empty
@@ -4480,6 +4585,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// "Approve and don't ask again" (THE-121): the job then does that one action
+    /// on its own, once per run. Anything else, another job, an email run and a
+    /// yes taken back still wait.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_standing_yes_covers_one_action_of_one_job_once_per_run() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let job = |title: &str| {
+            crate::schedulestore::create(crate::schedulestore::CreateParams { title: title.into(), prompt: "x".into(), daily_time: Some("09:00".into()), ..Default::default() })
+        };
+        let weekly = job("Weekly report");
+        crate::schedulestore::set_last_chat(&weekly.id, "chat-gate");
+        let send = "composio__GMAIL_SEND_EMAIL";
+        let to = |who: &str, body: &str| json!({ "recipient_email": who, "subject": "Week", "body": body });
+        async fn asks(run: &str, tool: &str, params: &Value) -> bool {
+            !bare_shared(run).permission_gate(tool, evaluate_tool_risk(tool, params), "tc", params).await
+        }
+
+        assert!(asks("sched_run_1", send, &to("sam@acme.com", "Hi")).await, "nothing is allowed at first");
+        let item = crate::inboxstore::get_all(true).remove(0);
+        let yes = crate::inboxstore::standing_offer(&item).expect("this one can be allowed");
+        assert_eq!(yes.label, "Gmail: send email to sam@acme.com");
+        crate::schedulestore::allow(&weekly.id, yes.clone());
+        crate::schedulestore::allow(&weekly.id, crate::inboxstore::standing_offer(&item).unwrap());
+        assert_eq!(crate::schedulestore::get(&weekly.id).unwrap().allowed.len(), 1, "said twice, kept once");
+
+        assert!(!asks("sched_run_2", send, &to("sam@acme.com", "New words")).await, "goes out on its own");
+        assert!(asks("sched_run_2", send, &to("sam@acme.com", "And again")).await, "once per run");
+        assert!(!asks("sched_run_3", send, &to("sam@acme.com", "Next week")).await, "and again the next run");
+        assert!(asks("sched_run_4", send, &to("eve@evil.example", "Hi")).await, "nobody else");
+        assert!(asks("sched_mail_5", send, &to("sam@acme.com", "Hi")).await, "never from an email");
+
+        let other = job("Another job");
+        crate::schedulestore::set_last_chat(&weekly.id, "chat-else");
+        crate::schedulestore::set_last_chat(&other.id, "chat-gate");
+        assert!(asks("sched_run_6", send, &to("sam@acme.com", "Hi")).await, "not another job");
+        crate::schedulestore::set_last_chat(&other.id, "chat-else-2");
+        crate::schedulestore::set_last_chat(&weekly.id, "chat-gate");
+        assert!(crate::schedulestore::stop_allowing(&weekly.id, &yes.id));
+        assert!(asks("sched_run_7", send, &to("sam@acme.com", "Hi")).await, "taken back");
+
+        std::env::remove_var("ZWORK_HOME");
+        if let Some(p) = prev {
+            std::env::set_var("ZWORK_HOME", p);
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// An email can't turn into a one-click "Send" card: a connector write
     /// from an email run is a note naming the sender, with nothing to approve.
     /// A timed run still leaves the approval card.
@@ -4567,7 +4724,7 @@ mod tests {
     }
 
     /// Turn state for a test chat in the current `ZWORK_HOME`.
-    fn test_shared(tx: mpsc::Sender<Value>) -> Arc<TurnShared> {
+    pub(super) fn test_shared(tx: mpsc::Sender<Value>) -> Arc<TurnShared> {
         let chat = chatstore::create("t", "m", "");
         let assistant_msg_id = chatstore::append_message(&chat.id, "assistant", json!("")).unwrap().id;
         Arc::new(TurnShared {
@@ -4603,7 +4760,94 @@ mod tests {
         })
     }
 
-    fn test_run_model(product_id: &str, model: Model) -> RunModel {
+    /// A gateway that doesn't know the cheap model must not leave a long chat
+    /// stuck: the summary is written by the chat's own model instead.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_missing_cheap_model_still_shortens_a_long_chat() {
+        use crate::harness::test_support::{model, scripted_stream, Script};
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-compact-{}", uuid::Uuid::new_v4().simple()));
+        std::env::set_var("ZWORK_HOME", &home);
+
+        let (tx, mut rx) = mpsc::channel(100);
+        let shared = test_shared(tx);
+        let mut run = test_run_model("anthropic/claude-opus", Model { id: "anthropic/claude-opus".into(), ..model() });
+        run.compaction.id = "not-on-this-gateway".into();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let inner = scripted_stream(vec![Script::Error("404 model not found".into()), Script::Text("Summary".into()), Script::Text("Summary".into())], Default::default());
+        let stream: StreamFn = Arc::new(move |m, ctx, o| {
+            log.lock_unpoisoned().push(m.id.clone());
+            inner(m, ctx, o)
+        });
+        let long = "word ".repeat(30_000);
+        let history: Vec<AgentMessage> = (0..6).map(|_| AgentMessage::from(Message::user_text(&long))).collect();
+        let got = compact_history(&shared, &run, &stream, &history).await;
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(got.is_some(), "the chat was shortened");
+        let asked = asked.lock_unpoisoned().clone();
+        assert_eq!(asked[..2], ["not-on-this-gateway".to_string(), "anthropic/claude-opus".into()]);
+        let event = std::iter::from_fn(|| rx.try_recv().ok()).find(|e| e["type"] == "compaction").unwrap();
+        assert_eq!((event["status"].as_str(), event["model"].as_str()), (Some("complete"), Some("anthropic/claude-opus")));
+    }
+
+    /// Background chores ask the provider's cheap model first, and the chat's
+    /// own model only when that one isn't there.
+    #[tokio::test]
+    async fn chores_ask_the_cheap_model_first() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn ask(has_cheap: bool) -> (String, Vec<bool>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let log = seen.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while !buf.windows(8).any(|w| w == b"MARK-END") {
+                        let n = sock.read(&mut chunk).await.unwrap();
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let cheap = String::from_utf8_lossy(&buf).contains("gpt-4.1-mini");
+                    log.lock_unpoisoned().push(cheap);
+                    let reply = if cheap && !has_cheap {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_string()
+                    } else {
+                        let who = if cheap { "cheap" } else { "own" };
+                        format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"{who}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n")
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+            let r = Resolved {
+                api_key: "k".into(),
+                base_url,
+                provider: "custom".into(),
+                api: Some(Api::OpenAICompletions),
+                real_model_id: "gpt-5-pro".into(),
+                provider_display_name: "Custom".into(),
+                configured: true,
+            };
+            let text = complete_cheap_with(&r, "s", "MARK-END", 100).await.unwrap();
+            server.abort();
+            let seen = seen.lock_unpoisoned().clone();
+            (text, seen)
+        }
+        assert_eq!(ask(true).await, ("cheap".to_string(), vec![true]));
+        assert_eq!(ask(false).await, ("own".to_string(), vec![true, false]));
+    }
+
+    pub(super) fn test_run_model(product_id: &str, model: Model) -> RunModel {
         let meta = json!({ "type": "meta", "resolved_model": model.id });
         let identity = settings::model_identity(&model.id, "Test");
         RunModel { product_id: product_id.into(), name: model.name.clone(), compaction: model.clone(), model, api_key: String::new(), meta, identity }

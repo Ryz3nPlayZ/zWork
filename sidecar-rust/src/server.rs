@@ -302,6 +302,9 @@ pub(crate) fn model_display_name(product_id: &str, s: &crate::settings::Settings
     if let Some(slug) = product_id.strip_prefix(crate::chatgpt::MODEL_PREFIX) {
         return crate::chatgpt::models().into_iter().find(|m| m.slug == slug).map(|m| m.name);
     }
+    if let Some(app) = crate::acp::app_for(product_id) {
+        return Some(app.name.to_string());
+    }
     s.custom_models.iter().find(|m| m.id == product_id).map(|m| saved_model_name(m).to_string())
 }
 
@@ -529,7 +532,7 @@ pub async fn get_providers() -> impl IntoResponse {
             synthesized_cc = Some(serde_json::json!({
                 "id": "__claude_code__",
                 "name": name,
-                "subtitle": "Your Claude Code sign-in",
+                "subtitle": "Your API key from Claude Code",
                 "shape": "anthropic",
                 "credential": "claude_code",
                 "model_id": if cc_model.is_empty() { "(default)".to_string() } else { cc_model },
@@ -602,6 +605,7 @@ pub async fn get_providers() -> impl IntoResponse {
             "synthesized": true,
         }));
     }
+    models.extend(crate::acp::menu_entries(&s));
 
     // Prefer: 1) saved default_model if valid, 2) first configured model, 3) first model overall
     let default_model = if !s.default_model.is_empty() && models.iter().any(|m| m.get("id").and_then(|v| v.as_str()) == Some(&s.default_model)) {
@@ -803,6 +807,28 @@ pub async fn list_chats() -> impl IntoResponse {
     Json(serde_json::json!({ "chats": list }))
 }
 
+#[derive(Deserialize)]
+pub struct ChatSearch {
+    #[serde(default)]
+    q: String,
+}
+
+/// `GET /api/chats/search?q=`: the chats in which every word was said, best first,
+/// each with a piece of the message around it. For the search window.
+pub async fn search_chats(Query(ChatSearch { q }): Query<ChatSearch>) -> impl IntoResponse {
+    let hits = tokio::task::spawn_blocking(move || chatstore::search(&q, "", 50)).await.unwrap_or_default();
+    let chats: Vec<Value> = hits
+        .into_iter()
+        // A scheduled run opens from its job, not from the list of chats.
+        .filter(|h| h.kind != "automation")
+        .map(|h| {
+            let said = h.excerpts.first().map(|e| e.split_once(": ").map_or(e.as_str(), |(_, text)| text));
+            json!({ "id": h.id, "excerpt": said.unwrap_or_default() })
+        })
+        .collect();
+    Json(json!({ "chats": chats }))
+}
+
 pub async fn create_chat(Json(req): Json<CreateChatRequest>) -> axum::response::Response {
     use axum::http::StatusCode;
     let model = req.model.unwrap_or_default();
@@ -851,6 +877,8 @@ pub struct GetChatQuery {
 pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>) -> impl IntoResponse {
     // Read before the chat: a member no longer marked as replying has already saved their last words.
     let replying = crate::crewgroup::replying(&chat_id);
+    // Asked first: a reply that ends while its chat is being read may not be all there.
+    let running = crate::agent::run_state::live_run(&chat_id).is_some() || crate::watchdog::is_running(&chat_id);
     // Streamed text is saved in batches. Opening a chat mid-reply resumes the
     // live stream from now, so the file must already hold everything before it.
     let live = crate::agent::harness_turn::save_live_reply(&chat_id).await;
@@ -870,7 +898,7 @@ pub async fn get_chat(Path(chat_id): Path<String>, Query(q): Query<GetChatQuery>
             body["count"] = json!(count);
             // Lets the app tell a reply still being written apart from one
             // that ended without any text (a failed run).
-            body["running"] = json!(crate::agent::run_state::live_run(&chat_id).is_some());
+            body["running"] = json!(running || crate::agent::run_state::live_run(&chat_id).is_some());
             // Group chat: which members are replying now (the app shows it and keeps asking).
             // ...and after it, in case a member started in between (the union only makes the app ask for more).
             let mut replying = replying;
@@ -1096,6 +1124,7 @@ pub async fn chat_run_live(
 ) -> impl IntoResponse {
     // `after=<seq>`: the events after seq; `after=-1`: every retained event; none: from now.
     let replay = params.get("after").and_then(|v| v.parse::<i64>().ok()).map(|n| u64::try_from(n).ok());
+    crate::agent::run_state::wait_for_start(&chat_id).await;
     let stream = crate::agent::run_state::attach_or_idle_replay(&chat_id, replay);
     let mapped = stream.map(|val| {
         let s = serde_json::to_string(&val).unwrap_or_default();
@@ -1180,17 +1209,31 @@ pub async fn remove_group_member(Path((chat_id, crew_id)): Path<(String, String)
 pub async fn chat_stream_route(
     Json(req): Json<ChatStreamRequest>,
 ) -> axum::response::Response {
+    use crate::agent::run_state;
+    let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
+    // Set when this very message came in before (see the second block below).
+    let repeat_of = run_state::chat_of_message(&req.run_id);
+
     // A group chat: the message is a row at once and an answer is queued (see crewgroup).
     if let Some(chat) = req.chat_id.as_deref().and_then(chatstore::get).filter(|c| !c.crew_ids.is_empty()) {
-        let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
         let error = group_text_error(&req.message).or(if req.attachments.is_empty() { None } else { Some("Files can't be shared in a group chat yet.") });
-        if error.is_none() {
+        if error.is_none() && repeat_of.is_none() {
             crate::crewgroup::send(&chat.id, &req.message, group_ctx(&req));
+            run_state::note_message(&req.run_id, &chat.id);
         }
         let mut events = vec![json!({ "type": "chat", "id": chat.id, "title": chat.title })];
         events.extend(error.map(|e| json!({ "type": "error", "text": e })));
         events.push(json!({ "type": "end" }));
         return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
+    }
+
+    // The same message again: the app's connection dropped before it heard back.
+    // It gets the reply that is already going, not a second one (or a second chat).
+    if let Some(chat) = repeat_of.as_deref().and_then(chatstore::get) {
+        run_state::wait_for_start(&chat.id).await;
+        let head = futures_util::stream::iter(vec![json!({ "type": "chat", "id": chat.id, "title": chat.title })]);
+        let live = run_state::attach_or_idle_replay(&chat.id, Some(None));
+        return Sse::new(head.chain(live).map(wire)).keep_alive(axum::response::sse::KeepAlive::default()).into_response();
     }
 
     // One run per chat: a message for a chat whose run is still going (a second
@@ -1200,24 +1243,24 @@ pub async fn chat_stream_route(
     // after the whole task. The client then keeps watching the run.
     // shortcut: attachments still start a new run (the queue carries text only); queue them too if that bites.
     if let (Some(existing), true) = (req.chat_id.as_deref(), req.attachments.is_empty()) {
-        let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
-        let mut outcome = crate::agent::run_state::steer(existing, &req.message).await;
+        let mut outcome = run_state::steer(existing, &req.message).await;
         // Another message for this chat is starting its run right now: wait
         // for that run to register, then join it.
-        while matches!(outcome, crate::agent::run_state::QueueOutcome::NotBusy) && !crate::agent::run_state::claim_start(existing) {
+        while matches!(outcome, run_state::QueueOutcome::NotBusy) && !run_state::claim_start(existing) {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            outcome = crate::agent::run_state::steer(existing, &req.message).await;
+            outcome = run_state::steer(existing, &req.message).await;
         }
         match outcome {
-            crate::agent::run_state::QueueOutcome::NotBusy => {}
-            crate::agent::run_state::QueueOutcome::Done(entry_id) => {
+            run_state::QueueOutcome::NotBusy => {}
+            run_state::QueueOutcome::Done(entry_id) => {
+                run_state::note_message(&req.run_id, existing);
                 let head = futures_util::stream::iter(vec![json!({ "type": "queued", "entry_id": entry_id })]);
-                let live = crate::agent::run_state::attach_or_idle(existing, None);
+                let live = run_state::attach_or_idle(existing, None);
                 return Sse::new(head.chain(live).map(wire))
                     .keep_alive(axum::response::sse::KeepAlive::default())
                     .into_response();
             }
-            crate::agent::run_state::QueueOutcome::Failed(error) => {
+            run_state::QueueOutcome::Failed(error) => {
                 let events = vec![
                     json!({ "type": "error", "text": format!("zWork is still working on this chat and couldn't queue your message: {error}") }),
                     json!({ "type": "end" }),
@@ -1240,7 +1283,6 @@ pub async fn chat_stream_route(
         crate::spend::Gate::Go => {}
         crate::spend::Gate::Warn(text) => heads.push(json!({ "type": "spend_warning", "text": text })),
         crate::spend::Gate::Stop(text) => {
-            let wire = |val: Value| Ok::<Event, Infallible>(Event::default().data(serde_json::to_string(&val).unwrap_or_default()));
             let events = vec![json!({ "type": "spend_limit", "text": text }), json!({ "type": "end" })];
             return Sse::new(futures_util::stream::iter(events).map(wire)).into_response();
         }
@@ -1257,6 +1299,7 @@ pub async fn chat_stream_route(
         chatstore::save(&chat);
         chat.id
     });
+    run_state::note_message(&req.run_id, &chat_id);
 
     let project_id = req.project_id.unwrap_or_default();
 
@@ -1755,22 +1798,16 @@ pub async fn put_project_context(
 pub async fn list_integrations() -> impl IntoResponse {
     let mut integrations: Vec<serde_json::Value> = Vec::new();
 
-    // Detect Claude Code (claude CLI + ~/.claude/settings.json)
+    // Claude Code. Its settings file is only opened when the person lets zWork use the key in it.
     let claude_path = which_tool("claude");
-    let cc_settings = dirs::home_dir()
-        .map(|h| h.join(".claude").join("settings.json"))
-        .filter(|p| p.exists());
-    let cc_detected = claude_path.is_some() || cc_settings.is_some();
-    let cc_can_reuse = cc_settings.is_some();
-    let cc_detail = if cc_can_reuse {
-        format!(
-            "claude CLI detected{}. Credentials available in ~/.claude/settings.json.",
-            claude_path.as_deref().map(|p| format!(" at {p}")).unwrap_or_default()
-        )
-    } else if cc_detected {
-        "claude CLI detected but no ~/.claude/settings.json found.".to_string()
-    } else {
-        "Claude Code is not installed on this machine.".to_string()
+    let cc_detected = claude_path.is_some() || dirs::home_dir().is_some_and(|h| h.join(".claude").join("settings.json").exists());
+    let s = settings::load();
+    let cc_can_reuse = resolve("claude_code", &s, "").is_some();
+    let cc_detail = match (cc_detected, s.use_claude_code_config, cc_can_reuse) {
+        (_, _, true) => "zWork uses the API key in its settings.",
+        (true, true, _) => "It's on this computer, but there's no API key in its settings.",
+        (true, false, _) => "It's on this computer. zWork doesn't use its API key.",
+        _ => "Not found on this computer.",
     };
     integrations.push(serde_json::json!({
         "id": "claude_code",
@@ -3379,7 +3416,16 @@ pub struct InboxQuery {
 }
 
 pub async fn list_inbox(Query(q): Query<InboxQuery>) -> impl IntoResponse {
-    let items = crate::inboxstore::get_all(q.unread.unwrap_or(false));
+    let items: Vec<Value> = crate::inboxstore::get_all(q.unread.unwrap_or(false))
+        .iter()
+        .map(|item| {
+            let mut row = json!(item);
+            if let Some(yes) = crate::inboxstore::standing_offer(item) {
+                row["standing_offer"] = json!(yes.label);
+            }
+            row
+        })
+        .collect();
     Json(json!({ "items": items, "unread_count": crate::inboxstore::get_all(true).len() }))
 }
 
@@ -3393,8 +3439,16 @@ pub async fn mark_all_inbox_read() -> impl IntoResponse {
     Json(json!({ "success": true, "marked_read": changed }))
 }
 
+#[derive(Deserialize)]
+pub struct ApproveQuery {
+    /// Let the job do this on its own from now on (see `standing`).
+    #[serde(default)]
+    always: bool,
+}
+
 /// The user approved what a scheduled run left waiting.
-pub async fn approve_inbox_item(Path(item_id): Path<String>) -> impl IntoResponse {
+pub async fn approve_inbox_item(Path(item_id): Path<String>, Query(q): Query<ApproveQuery>) -> impl IntoResponse {
+    let item = crate::inboxstore::get(&item_id);
     let Some(action) = crate::inboxstore::take_pending(&item_id) else {
         return Json(json!({ "ok": false, "error": "This has already been handled." }));
     };
@@ -3404,7 +3458,17 @@ pub async fn approve_inbox_item(Path(item_id): Path<String>) -> impl IntoRespons
         return Json(json!({ "ok": false, "error": "That didn't go through. Check the app is still connected, then try again." }));
     }
     crate::inboxstore::mark_action_done(&item_id);
+    if q.always {
+        if let Some((task_id, yes)) = item.as_ref().and_then(|i| i.task_id.clone().zip(crate::inboxstore::standing_offer(i))) {
+            crate::schedulestore::allow(&task_id, yes);
+        }
+    }
     Json(json!({ "ok": true }))
+}
+
+/// Take a job's standing yes back.
+pub async fn stop_allowing(Path((task_id, rule_id)): Path<(String, String)>) -> impl IntoResponse {
+    Json(json!({ "ok": crate::schedulestore::stop_allowing(&task_id, &rule_id) }))
 }
 
 pub async fn delete_inbox_item(Path(item_id): Path<String>) -> impl IntoResponse {

@@ -18,6 +18,9 @@ for (const dark of [false, true]) {
       const toggle = page.getByRole("switch", { name: "Send error reports" });
       await expect(toggle).toHaveAttribute("aria-checked", "true");
       await expect(page.getByText(/Never your messages, file names, or keys/)).toBeVisible();
+      // Same facts as the privacy policy (legal/PRIVACY.md): zWork's own models go through our server.
+      await expect(page.getByText(/we keep a copy of that text until you ask us to delete it/)).toBeVisible();
+      await expect(page.getByText(/linked to your account when you're signed in/i)).toBeVisible();
 
       await toggle.click();
       await expect(toggle).toHaveAttribute("aria-checked", "false");

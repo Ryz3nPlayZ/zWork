@@ -150,6 +150,18 @@ pub fn create(p: CreateParams) -> InboxItem {
     item
 }
 
+/// The standing yes this waiting action could become: only for a job the clock
+/// starts, and only for an action `standing` knows how to limit.
+pub fn standing_offer(item: &InboxItem) -> Option<crate::standing::StandingYes> {
+    let action = item.pending_action.as_ref()?;
+    crate::schedulestore::get(item.task_id.as_deref()?).filter(|t| t.trigger_type == "time")?;
+    crate::standing::offer(&action.tool, &action.params)
+}
+
+pub fn get(item_id: &str) -> Option<InboxItem> {
+    load_data().items.into_iter().find(|i| i.id == item_id)
+}
+
 /// Claim an item's waiting action. Clearing it under the lock is what stops a
 /// double click sending the same email twice.
 pub fn take_pending(item_id: &str) -> Option<PendingAction> {

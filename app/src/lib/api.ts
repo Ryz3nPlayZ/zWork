@@ -128,6 +128,7 @@ export interface ApiChat {
   crew_id?: string;
   /** A crew group chat's members (empty or absent for other chats). */
   crew_ids?: string[];
+  project_id?: string;
   messages: ApiMessage[];
   /** True while a run is still writing this chat's reply. */
   running?: boolean;
@@ -227,6 +228,23 @@ export interface CredentialStatus {
   base_url: string | null;
   shape: string;
   api?: string;
+}
+
+/** Another AI app on this computer that can answer chats (OpenCode). */
+export interface OtherApp {
+  id: string;
+  name: string;
+  installed: boolean;
+  on: boolean;
+  /** Empty: the model the app itself is set to. */
+  model: string;
+}
+
+export interface OtherAppModel {
+  id: string;
+  name: string;
+  /** The company or account it comes from, as the app calls it. */
+  from: string;
 }
 
 export interface ChatGptPlanStatus {
@@ -489,6 +507,27 @@ async function localFetch(path: string, init?: RequestInit) {
   return fetch(u(path), { ...WEB_CREDENTIALS, ...init });
 }
 
+/** What someone tells the zWork team, and where in the app they were. */
+export interface ProblemReport {
+  note: string;
+  email?: string;
+  where: "help" | "sign-in" | "crash" | "offline";
+}
+
+/** The words alone, straight to the zWork server: for when the engine, which adds the logs, is what's broken. */
+async function sendProblemDirectly(problem: ProblemReport): Promise<string> {
+  const os = /win/i.test(navigator.platform) ? "windows" : /mac/i.test(navigator.platform) ? "macos" : "linux";
+  const r = await fetch("https://api.tryzwork.app/api/logs/report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ app_version: APP_VERSION, os, files: [{ name: "problem.json", text: JSON.stringify(problem) }] }),
+  }).catch(() => null);
+  if (!r) throw new Error("Couldn't reach zWork. Check your internet connection and try again.");
+  const { code } = await r.json().catch(() => ({}));
+  if (!r.ok || !code) throw new Error("zWork couldn't take it right now. Try again later.");
+  return code;
+}
+
 export interface MeResponse {
   name: string;
   os: string;
@@ -522,6 +561,8 @@ export interface ScheduledTask {
   crew_id?: string;
   /** Post to the Inbox only when the result changed since the last run. */
   only_when_changed?: boolean;
+  /** App actions it may do without asking, once per run ("Gmail: send email to sam@acme.com"). */
+  allowed?: { id: string; label: string }[];
   created_at: number;
   updated_at: number;
   last_run_at: number | null;
@@ -544,6 +585,8 @@ export interface InboxItem {
   read: boolean;
   /** Present while an action waits for the user's OK. */
   pending_action?: { tool: string; params: unknown };
+  /** What its job could do without asking from now on, if the user says so. */
+  standing_offer?: string;
   /** Finished files this item is about. */
   files?: string[];
   /** When it was acted on or marked done; it then shows under Done. */
@@ -1031,12 +1074,35 @@ export const api = {
     if (!r.ok) throw new Error("Couldn't delete it. Try again.");
   },
 
-  /** Sends the app's error logs (keys and chat text removed) to the zWork
-   *  team. Resolves to the short code the user passes on. */
-  sendLogs: async () => {
-    const r = await localFetch("/api/logs/send", { method: "POST" });
+  /** The chats in which every word was said, best first, with a piece of the message around it. */
+  searchChats: async (q: string): Promise<{ id: string; excerpt: string }[]> => {
+    const r = await localFetch(`/api/chats/search?q=${encodeURIComponent(q)}`);
+    return r.ok ? (await r.json()).chats ?? [] : [];
+  },
+
+  /** Sends the person's words and the app's error logs (keys and chat text
+   *  removed) to the zWork team. Resolves to the report's code. */
+  reportProblem: async (problem: ProblemReport) => {
+    const r = await localFetch("/api/logs/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(problem),
+    }).catch(() => null);
+    if (!r) return sendProblemDirectly(problem);
     const body = await r.json().catch(() => ({}));
-    if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the logs. Try again.");
+    if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the report. Try again.");
+    return body.code as string;
+  },
+
+  /** Tells the zWork team about one harmful or wrong reply. Resolves to its code. */
+  reportReply: async (report: { reason: string; note: string; reply: string; model: string }) => {
+    const r = await localFetch("/api/replies/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(report),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || !body.code) throw new Error(body.error || "Couldn't send the report. Try again.");
     return body.code as string;
   },
 
@@ -1070,6 +1136,13 @@ export const api = {
     });
     if (!r.ok) throw new Error("That image isn't there anymore. It may have been moved or deleted.");
     return r.blob();
+  },
+
+  /** The picture a web page offers for sharing, as a URL for an <img>. Null when it has none, or zWork never saw that page. */
+  pagePicture: async (page: string): Promise<string | null> => {
+    if (IS_WEB) return null;
+    const r = await localFetch(`/api/page-picture?url=${encodeURIComponent(page)}`).catch(() => null);
+    return r?.ok ? URL.createObjectURL(await r.blob()) : null;
   },
 
   /** A web page zWork made, as a URL an iframe can load without the token (see fileopen.rs). */
@@ -1322,6 +1395,10 @@ export const api = {
       j<{ success: boolean }>(r),
     ),
 
+  /** Take back what a job may do without asking. */
+  stopAllowing: (id: string, rule: string) =>
+    localFetch(`/api/schedules/${id}/allowed/${rule}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
+
   /** Manually trigger a scheduled task run ("Run now"). */
   runScheduleNow: (id: string) =>
     localFetch(`/api/schedules/${id}/run`, { method: "POST" }).then((r) =>
@@ -1344,8 +1421,9 @@ export const api = {
       j<{ success: boolean; marked_read: number }>(r),
     ),
 
-  approveInboxItem: (id: string) =>
-    localFetch(`/api/inbox/${id}/approve`, { method: "POST" }).then((r) =>
+  /** `always`: its job may do this on its own from now on. */
+  approveInboxItem: (id: string, always = false) =>
+    localFetch(`/api/inbox/${id}/approve${always ? "?always=true" : ""}`, { method: "POST" }).then((r) =>
       j<{ ok: boolean; error?: string }>(r),
     ),
 
@@ -1441,8 +1519,9 @@ export const api = {
     ),
   deleteMeeting: (id: string) => localFetch(`/api/meetings/${id}`, { method: "DELETE" }).then((r) => j<{ ok: boolean }>(r)),
   meetingsStatus: () => localFetch("/api/meetings/status").then((r) => j<MeetingsStatus>(r)),
-  startMeeting: () =>
-    localFetch("/api/meetings/start", { method: "POST" }).then((r) =>
+  /** `event`: the calendar meeting being recorded, when the person pressed its Record button. */
+  startMeeting: (event = "") =>
+    localFetch(`/api/meetings/start?event=${encodeURIComponent(event)}`, { method: "POST" }).then((r) =>
       j<{ ok: boolean; id?: string; started_at?: number; system_audio?: boolean; error?: string }>(r),
     ),
   /** 16 kHz mono 16-bit little-endian microphone samples. */
@@ -1511,6 +1590,18 @@ export const api = {
 
   providers: () =>
     localFetch("/api/providers").then((r) => j<ProvidersResponse>(r)),
+
+  otherApps: () => localFetch("/api/other-apps").then((r) => j<{ apps: OtherApp[] }>(r)),
+
+  setOtherApp: (id: string, patch: { on?: boolean; model?: string }) =>
+    localFetch(`/api/other-apps/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).then((r) => j<{ apps: OtherApp[] }>(r)),
+
+  otherAppModels: (id: string) =>
+    localFetch(`/api/other-apps/${id}/models`).then((r) => j<{ models: OtherAppModel[] }>(r)),
 
   chatGptPlan: () =>
     localFetch("/api/chatgpt").then((r) => j<ChatGptPlanStatus>(r)),
@@ -2177,7 +2268,9 @@ export type StreamEvent =
   | { type: "message_ids"; user?: string | null; assistant?: string }
   | { type: "run_state"; live: boolean; run_id?: string; cursor?: number; started_at?: number }
   /** Client-side only: an attempt to reach the local engine failed and streamChat is about to retry. */
-  | { type: "connection_lost" };
+  | { type: "connection_lost" }
+  /** Client-side only: the connection dropped during the reply. This is the saved chat, whole, now that the reply is over. */
+  | { type: "caught_up"; chat: ApiChat };
 
 /** The web app's only context: who it is and the current date and time. */
 function webSystemPrompt(): string {
@@ -2657,6 +2750,8 @@ export async function streamChat(
     body.chat_id && !body.chat_id.startsWith("tmp_") ? body.chat_id : undefined;
   let lastSeq: number | undefined;
   let runGone = false;
+  // The connection broke at least once during this reply.
+  let dropped = false;
   const noteEvent = (evt: any) => {
     sawEvent = true;
     if (evt.type === "chat" && typeof evt.id === "string" && !evt.id.startsWith("tmp_")) {
@@ -2680,6 +2775,8 @@ export async function streamChat(
       try {
         const evt = JSON.parse(data) as StreamEvent;
         noteEvent(evt);
+        // After a break, `settled` says it's over, once the reply is whole on screen.
+        if (sawTerminal && dropped) return;
         onEvent(evt);
       } catch {
         /* ignore malformed partial event */
@@ -2734,10 +2831,11 @@ export async function streamChat(
   // Re-attach to the live run's event bus after a connection drop: the
   // durable run keeps going server-side, so instead of re-POSTing the
   // message (a duplicate run, billed twice) we resume the SAME run's event
-  // stream from the last bus seq we saw. Returns true when a live run was
-  // attached (even if that attachment also dropped — caller re-loops);
-  // false when there is no live run to attach to.
+  // stream from the last bus seq we saw. Returns true when the engine answered
+  // (even if that attachment also dropped, or the run is over: `runGone`);
+  // false when it couldn't be reached.
   const attachLive = async (): Promise<boolean> => {
+    runGone = false;
     if (!liveChatId) return false;
     const sidecarToken = await getSidecarToken();
     // Attach from the last seq we saw; with none yet (dropped before the
@@ -2754,8 +2852,10 @@ export async function streamChat(
           ...clientHeaders(),
           ...(sidecarToken ? { "x-zwork-token": sidecarToken } : {}),
         },
+        signal,
       });
-    } catch {
+    } catch (e) {
+      if (signal?.aborted) throw e;
       return false;
     }
     if (!resp.ok || !resp.body) return false;
@@ -2778,14 +2878,15 @@ export async function streamChat(
           headerSeen = true;
           if (!evt.live) {
             runGone = true;
-            // No live run (finished while we were disconnected) — cancel
-            // the read; the caller falls back to its normal retry path.
+            // No live run (finished while we were disconnected).
             void reader.cancel().catch(() => {});
             return;
           }
           return;
         }
         noteEvent(evt);
+        // After a break, `settled` says it's over, once the reply is whole on screen.
+        if (sawTerminal && dropped) return;
         onEvent(evt as StreamEvent);
       }
     };
@@ -2806,6 +2907,28 @@ export async function streamChat(
     return headerSeen;
   };
 
+  // Show the reply as it was saved, once the engine has finished with it.
+  const catchUp = async () => {
+    for (let tries = 0; liveChatId && tries < 10; tries++) {
+      const chat = await api.getChat(liveChatId).catch(() => null);
+      if (chat && !chat.running) return onEvent({ type: "caught_up", chat });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+
+  // True when there is nothing left to follow. "Not running" counts the second
+  // time: an engine that just restarted needs a moment to pick replies up again.
+  let gone = 0;
+  const settled = async (): Promise<boolean> => {
+    if (sawServerError) return true;
+    if (!sawTerminal && !(runGone && sawEvent && ++gone > 1)) return false;
+    if (dropped) {
+      await catchUp();
+      onEvent({ type: "end" });
+    }
+    return true;
+  };
+
   if (body.resume) {
     for (let tries = 0; tries < 5; tries++) {
       const attached = await attachLive();
@@ -2813,6 +2936,7 @@ export async function streamChat(
       if (!attached || runGone) break;
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+    if (runGone) await catchUp();
     onEvent({ type: "end" } as StreamEvent);
     return;
   }
@@ -2822,8 +2946,16 @@ export async function streamChat(
       if (IS_TAURI) {
         await api.waitForBackend(attemptedRecovery ? 30 : 12).catch(() => {});
       }
-      await readStream();
-      return;
+      // Once anything has come back, the engine has the message: from then on
+      // only follow its reply. Sending again would ask, and bill, twice.
+      if (!sawEvent || !liveChatId) {
+        await readStream();
+        if (!sawTerminal) return; // refused or failed, and it said so
+      } else if (!(await attachLive())) throw new Error("The engine didn't answer.");
+      if (await settled()) return;
+      // The attachment itself dropped without a terminal event: try again after
+      // a beat (never hot-loop a server accepting then dropping connections).
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         throw error;
@@ -2831,6 +2963,7 @@ export async function streamChat(
       if (sawTerminal || sawServerError) {
         return;
       }
+      dropped = true;
       // Let the app check right away whether the engine is down, so the
       // offline banner doesn't wait for every retry below (about 15 s).
       onEvent({ type: "connection_lost" });
@@ -2843,15 +2976,9 @@ export async function streamChat(
         continue;
       }
 
-      // Prefer re-attaching to the still-running durable run over
-      // re-sending the message.
+      // Follow the still-running reply right away, without the wait below.
       if (await attachLive()) {
-        if (sawTerminal || sawServerError) {
-          return;
-        }
-        // The attachment itself dropped without a terminal event — try
-        // again after a beat (never hot-loop a server accepting then
-        // dropping connections).
+        if (await settled()) return;
         await new Promise((resolve) => setTimeout(resolve, 1000));
         continue;
       }

@@ -1,0 +1,1 @@
+Without modifying any files, trace how a user message flows from input to final streamed response in this repo. Give exact file paths and function names, then identify the 2 most fragile edge cases or failure modes in that pipeline and explain how each would actually trigger.

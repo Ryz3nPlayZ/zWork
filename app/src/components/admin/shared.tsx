@@ -31,6 +31,7 @@ export type AdminTabId =
   | "usage"
   | "models"
   | "engagement"
+  | "reports"
   | "health"
   | "live"
   | "status"

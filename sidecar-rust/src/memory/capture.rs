@@ -377,19 +377,50 @@ pub fn apply(items: Vec<Observation>, source: &str) -> Vec<String> {
     saved
 }
 
+/// Words that only acknowledge or push the work along.
+const FILLER: &[&str] = &[
+    "a", "again", "ahead", "all", "alright", "amazing", "and", "are", "awesome", "bye", "can", "carry", "continue", "cool", "correct",
+    "do", "done", "exactly", "fine", "for", "go", "going", "good", "got", "great", "hello", "hey", "hi", "is", "it", "just", "keep", "lot", "love",
+    "lovely", "much", "next", "nice", "no", "now", "ok", "okay", "on", "one", "perfect", "please", "proceed", "really", "right", "so",
+    "sounds", "sure", "thank", "thanks", "that", "thats", "the", "then", "this", "to", "try", "very", "well", "yeah", "yep", "yes", "you",
+    "your",
+];
+
+/// True when the message plainly has nothing to remember ("thanks so much!",
+/// "yes please go ahead"), so no model is asked. Anything with one real word
+/// in it still goes to the observer.
+fn nothing_to_keep(user: &str) -> bool {
+    if user.trim().chars().count() < MIN_USER_CHARS {
+        return true;
+    }
+    user.to_lowercase()
+        .replace(['\'', '’'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .all(|w| FILLER.contains(&w))
+}
+
+/// The chat's own model, or none. A chat on the person's ChatGPT plan makes no
+/// notes: the plan isn't used in the background without asking, and passing the
+/// chat to their default model instead would send it to another company.
+fn note_model(chat_model: &str) -> Option<String> {
+    crate::agent::harness_turn::usable_model(Some(chat_model)).filter(|m| m == chat_model)
+}
+
 /// After a finished chat turn: look for something to remember, in the
-/// background. Uses the chat's own model (or the person's default when that
-/// one can't run unattended), so the exchange goes nowhere new.
+/// background. Uses the cheap model of the chat's own provider, so a chat on
+/// an expensive model doesn't pay its price for this, and the exchange goes
+/// nowhere new.
 pub fn spawn(model_id: String, user: String, reply: String) {
-    if user.trim().chars().count() < MIN_USER_CHARS || !super::enabled() {
+    if nothing_to_keep(&user) || !super::enabled() {
         return;
     }
     tokio::spawn(async move {
-        let Some(model) = crate::agent::harness_turn::usable_model(Some(&model_id)) else { return };
+        let Some(model) = note_model(&model_id) else { return };
         let titles: Vec<String> = store::all().into_iter().take(60).map(|e| e.title).collect();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let prompt = build_prompt(&user, &reply, &titles, &today);
-        let call = crate::agent::harness_turn::complete_text_on(Some(&model), SYSTEM, &prompt, MAX_TOKENS);
+        let call = crate::agent::harness_turn::complete_text_cheap(Some(&model), SYSTEM, &prompt, MAX_TOKENS);
         let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(TIMEOUT_SECS), call).await else { return };
         // The person may have turned memory off while the model was thinking.
         if super::enabled() {
@@ -418,6 +449,37 @@ mod tests {
         assert!(parse("<skip_summary reason=\"noise\" />").is_empty());
         assert!(parse("Nothing worth keeping here.").is_empty());
         assert_eq!(parse(&ONE.repeat(9)).len(), MAX_ITEMS);
+    }
+
+    #[test]
+    fn a_chat_is_never_passed_to_another_service_for_notes() {
+        let _env_guard = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ZWORK_HOME").ok();
+        let home = std::env::temp_dir().join(format!("zwork-notes-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"default_model":"mine","custom_models":[{"id":"mine","name":"Mine","shape":"openai","credential":"ollama","model_id":"m","base_url_override":"http://127.0.0.1:9/v1"}]}"#,
+        )
+        .unwrap();
+        std::env::set_var("ZWORK_HOME", &home);
+        let got = (note_model("mine"), note_model("chatgpt:gpt-5"));
+        match prev {
+            Some(v) => std::env::set_var("ZWORK_HOME", v),
+            None => std::env::remove_var("ZWORK_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(got, (Some("mine".to_string()), None));
+    }
+
+    #[test]
+    fn small_talk_asks_no_model() {
+        for s in ["thanks", "Thanks so much, that's great!", "yes please, go ahead and do it", "👍👍👍👍👍👍👍👍👍👍👍👍👍", "Ok, keep going then."] {
+            assert!(nothing_to_keep(s), "{s}");
+        }
+        for s in ["I'm a vegetarian", "call me Sam please", "yes, vendor B", "make it shorter next time", "谢谢你,我叫小明,我在上海工作呢"] {
+            assert!(!nothing_to_keep(s), "{s}");
+        }
     }
 
     #[test]

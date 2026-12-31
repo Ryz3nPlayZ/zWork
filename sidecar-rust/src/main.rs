@@ -103,6 +103,7 @@ fn cors_layer() -> CorsLayer {
         .allow_private_network(AllowPrivateNetwork::yes())
 }
 
+mod page_picture;
 mod paths;
 mod http_body;
 mod sync_util;
@@ -123,6 +124,7 @@ mod agent;
 mod harness;
 mod taskstore;
 mod schedulestore;
+mod standing;
 mod crewgroup;
 mod crewstore;
 mod finance;
@@ -131,6 +133,7 @@ mod scheduler;
 mod email_triggers;
 mod server;
 mod chatgpt;
+mod acp;
 mod cua;
 mod pilot;
 mod zbctl;
@@ -180,6 +183,9 @@ async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        // On by default, it reports a failed log line on stderr, and when the app
+        // is gone that fails too: a panic, in the middle of someone's reply.
+        .log_internal_errors(false)
         .init();
 
     let host = std::env::var("ZWORK_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -222,11 +228,15 @@ async fn run() {
         .route("/api/chatgpt", get(chatgpt::get_status))
         .route("/api/chatgpt/sign-in", post(chatgpt::post_sign_in))
         .route("/api/chatgpt/sign-out", post(chatgpt::post_sign_out))
+        .route("/api/other-apps", get(acp::get_apps))
+        .route("/api/other-apps/:id", axum::routing::put(acp::put_app))
+        .route("/api/other-apps/:id/models", get(acp::get_app_models))
         .route("/api/providers/catalog", get(server::get_provider_catalog))
         .route("/api/providers/catalog/:id", get(server::get_provider_catalog_models))
         .route("/api/settings", get(server::get_settings).put(server::put_settings))
         .route("/api/lessons", get(server::lessons_status).delete(server::lessons_clear))
         .route("/api/chats", get(server::list_chats).post(server::create_chat))
+        .route("/api/chats/search", get(server::search_chats))
         .route(
             "/api/chats/:chat_id",
             get(server::get_chat)
@@ -339,6 +349,7 @@ async fn run() {
             patch(server::update_schedule).delete(server::delete_schedule),
         )
         .route("/api/schedules/:task_id/run", post(server::run_schedule_now))
+        .route("/api/schedules/:task_id/allowed/:rule_id", axum::routing::delete(server::stop_allowing))
         .route("/api/inbox", get(server::list_inbox))
         .route("/api/inbox/all-read", post(server::mark_all_inbox_read))
         .route("/api/inbox/delete", post(server::delete_inbox_items))
@@ -389,10 +400,12 @@ async fn run() {
         .route("/api/uploads/:filename", get(server::get_upload))
         .route("/api/files/open", post(fileopen::open_file))
         .route("/api/logs/send", post(logs_report::send_logs))
+        .route("/api/replies/report", post(logs_report::report_reply))
         .route("/api/errors/render", post(error_reports::render_handler))
         .route("/api/logs/open", post(logs_report::open_log_folder))
         .route("/api/files/stat", post(fileopen::stat_files))
         .route("/api/files/output-image", post(fileopen::output_file))
+        .route("/api/page-picture", get(page_picture::get))
         .route("/api/files/page", post(fileopen::html_page_id))
         .route("/api/files/page/:page_id", get(fileopen::html_page))
         .route("/api/files/page/:page_id/", get(fileopen::html_page))

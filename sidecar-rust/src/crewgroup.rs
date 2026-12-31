@@ -382,6 +382,7 @@ pub fn send(chat_id: &str, text: &str, ctx: SendCtx) -> Option<ChatMessage> {
     let (row, start) = {
         let mut all = lock();
         let row = crate::chatstore::append_message(chat_id, "user", json!(text))?;
+        crate::chatstore::set_model(chat_id, &ctx.model_id);
         let start = enqueue(&mut all, chat_id, &row, ctx);
         (row, start)
     };

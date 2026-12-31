@@ -2,6 +2,44 @@
 
 All notable changes to zWork are documented in this file.
 
+## v0.8.8
+
+### New
+- **Quick control.** Press Cmd+Shift+Space on a Mac, or Ctrl+Shift+Space on Windows and Linux, to open a small bar over any app. Ask where something is and zWork puts a ring around it. Or ask it to do the task: it works in the app in front, and stops for your OK before a risky step such as Send, Delete or Pay.
+- **Meetings know your calendar.** A recording made during a calendar meeting is tied to it, so its notes know the meeting's name and who was invited. Start one with the Record button on Home, or from the zWork icon in your menu bar or tray.
+- **Fix meeting notes.** Edit a meeting's title and notes after zWork writes them.
+- **Report a reply.** If a reply is harmful or wrong, press the thumbs-down under it to tell the zWork team. Only that reply and your note are sent.
+- **Report a problem.** In Settings, Help you can now write what went wrong. You can also do it from the sign-in screen, or when zWork stops working. Your note goes to the zWork team with the error logs, and your messages, files and keys are left out. The guides are one click away there too.
+- **Search finds more.** Quick search (Cmd+K, or Ctrl+K) now also looks at what was said in your chats, takes words in any order, and goes to every page. It no longer misses the first letters you type.
+- **Words as you speak.** Dictation with the speech model on your computer now shows your words while you talk.
+- **Places, products and people as cards.** Ask for hotels or a gift and you get pictures, prices and links side by side instead of a table.
+- **Routine emails without asking each time.** When a scheduled job wants to send an email, you can choose "Approve and don't ask again" for that same job. The job's page shows what it does without asking, and you can take it back there.
+- **Your OpenCode in zWork.** If you use OpenCode on this computer, it can answer your chats. zWork starts it and never sees its login.
+- **For your paperwork.** Three new skills: plan first, questionnaire and handover note.
+- **Market watch.** A ready-made weekly job that tells you what people said online about you and your competitors.
+
+### Fixes
+- **One message, one reply.** When your connection drops as you send, zWork no longer sends the message twice.
+- **Opens without internet.** zWork opens with your chats when you're offline or our servers have trouble. It used to ask you to sign in again.
+- **Signing in.** If you close Google's page, you can try again at once.
+- **Small screens.** On a small laptop, the message box is no longer hidden behind the taskbar.
+- **Quicker on slow computers.** zWork starts faster and no longer freezes for a second while it does. Long chats open quickly too.
+- **Recordings go to the right meeting.** When one meeting follows another, a recording stays with the one whose Record button you pressed. It could end up under the next one.
+- **Every chat keeps its model.** A chat goes on with the model you last used in it, also after a restart.
+- **A declined card.** zWork tells you when a payment didn't go through, so you can fix it before your plan ends.
+- **Your message stays.** If zWork can't take a message while it's working, the message stays in the box.
+- **Privacy, in plain words.** Settings now says exactly what happens to your messages, on your computer and on our servers.
+- **Claude Code's key.** On a new install, zWork uses it only if you turn that on.
+- **Linux.** zWork starts again on Ubuntu 24.04 and similar systems. If yours only ever says "Running Offline", run the install command once more.
+- **Apps that are still opening.** When zWork works in another app, it gives a new window a moment before it decides it can't use it.
+- **Replies that stop halfway.** When a reply goes quiet, zWork asks for it again instead of waiting forever.
+- **A reply that isn't done no longer looks done.** While zWork works on, it keeps saying so, and a message you send in the meantime shows once.
+- **Group chats.** Someone you removed can come back with a new invite link.
+- **Safety checks.** Your choice in Settings stays after a restart.
+- **Older projects.** Deleting one keeps the files in its folder.
+- **Pictures on Windows.** Showing a new picture no longer freezes zWork.
+- **Web pages.** zWork can read very complicated pages it used to fail on.
+
 ## v0.8.1
 
 ### New

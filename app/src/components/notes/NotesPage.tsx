@@ -82,7 +82,7 @@ export function NotesPage() {
   return (
     <PageShell
       title="Notes"
-      subtitle="Meeting notes and anything else you want zWork to remember. They stay on this computer."
+      subtitle="Meeting notes and anything else you want zWork to remember. They're kept on this computer."
       actions={
         <Button variant="primary" icon={<Plus />} onClick={() => void newNote()}>
           New note

@@ -128,7 +128,7 @@ function micError(e: unknown): string {
   return "The microphone couldn't be opened. Check that no other app is holding it, then try again.";
 }
 
-export async function startRecording(): Promise<void> {
+export async function startRecording(event?: string): Promise<void> {
   if (state.phase !== "idle") return;
   set({ phase: "starting", error: null });
   // ask for the microphone first: if that's refused, nothing is left half-open
@@ -140,7 +140,7 @@ export async function startRecording(): Promise<void> {
     return;
   }
   try {
-    const r = await api.startMeeting();
+    const r = await api.startMeeting(event);
     if (!r.ok || !r.id) throw new Error(r.error || "The recording couldn't start.");
     set({ phase: "recording", id: r.id, startedAt: r.started_at ?? Date.now(), systemAudio: !!r.system_audio });
   } catch (e) {
