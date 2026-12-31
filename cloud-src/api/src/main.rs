@@ -28,6 +28,7 @@ mod admin_insights;
 mod client_ip;
 mod http_body;
 mod log_reports;
+mod owner_mail;
 mod error_reports;
 mod rooms;
 
@@ -2256,6 +2257,7 @@ async fn bootstrap_schema(db: &PgPool) -> Result<(), sqlx::Error> {
 
     log_reports::ensure_table(db).await?;
     error_reports::ensure_table(db).await?;
+    owner_mail::ensure_table(db).await?;
     rooms::ensure_tables(db).await?;
 
     Ok(())

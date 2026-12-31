@@ -20,9 +20,13 @@ Object.assign(process.env, {
   SMTP_PASS: "p",
 });
 
-const mail: { to: string; subject: string; text: string }[] = [];
+const mail: { to: string; subject: string; text: string; replyTo?: string }[] = [];
+let mailBroken = false;
 mock.module("nodemailer", () => ({
-  default: { createTransport: () => ({ sendMail: async (m: (typeof mail)[number]) => void mail.push(m) }) },
+  default: { createTransport: () => ({ sendMail: async (m: (typeof mail)[number]) => {
+    if (mailBroken) throw new Error("mail server down");
+    mail.push(m);
+  } }) },
 }));
 
 // Whoever Google says is signing in next.
@@ -178,3 +182,43 @@ test("guessing passwords is stopped per visitor, never for our own API", async (
   const google = () => guess("203.0.113.9", "/api/auth/sign-in/social", { provider: "google", callbackURL: WEB });
   expect(await times(10, google)).toEqual(Array(10).fill(200));
 }, 20_000);
+
+test("the owner's emails go out once, together when several come in, and wait when mail is down", async () => {
+  const { sendOwnerMail } = await import("./index");
+  const minutes = (n: number) => Date.now() + n * 60_000;
+  const owners = () => mail.filter((m) => m.to === "owner@example.com");
+  const add = (subject: string, reply: string | null = null) =>
+    db.query("INSERT INTO owner_mail (recipients, subject, body, reply_to) VALUES ('owner@example.com', $1, $2, $3)", [
+      subject,
+      `What happened in ${subject}\nReply to this email to answer them.`,
+      reply,
+    ]);
+  await db.query("DROP TABLE IF EXISTS owner_mail");
+  await sendOwnerMail(minutes(0)); // no table yet: nothing breaks
+  await db.query(
+    "CREATE TABLE owner_mail (id BIGSERIAL PRIMARY KEY, recipients TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, reply_to TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+  );
+
+  await add("Problem report ZW-1", "ann@example.com");
+  await sendOwnerMail(minutes(0));
+  expect(owners()).toHaveLength(1);
+  expect(owners()[0]).toMatchObject({ subject: "zWork: Problem report ZW-1", replyTo: "ann@example.com" });
+
+  await add("Problem report ZW-2", "bob@example.com");
+  await add("Problem report ZW-3");
+  await sendOwnerMail(minutes(5));
+  expect(owners()).toHaveLength(1);
+
+  mailBroken = true;
+  await sendOwnerMail(minutes(11));
+  mailBroken = false;
+  await sendOwnerMail(minutes(22));
+  expect(owners()).toHaveLength(2);
+  expect(owners()[1].subject).toBe("zWork: 2 new reports");
+  expect(owners()[1].replyTo).toBeUndefined();
+  expect(owners()[1].text).toContain("What happened in Problem report ZW-2");
+  expect(owners()[1].text).not.toContain("Reply to this email");
+
+  await sendOwnerMail(minutes(40));
+  expect(owners()).toHaveLength(2);
+});

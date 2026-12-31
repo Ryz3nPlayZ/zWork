@@ -8,7 +8,8 @@
 //! the app versions it showed up on. With `LINEAR_API_KEY` set, each new kind
 //! opens a Linear issue in team `LINEAR_TEAM_KEY` (default THE) and later
 //! reports update its count, at most hourly. Without the key, reports are
-//! still stored and grouped, and filing is skipped.
+//! still stored and grouped, and filing is skipped. Either way the owner gets
+//! one email about each kind (owner_mail.rs).
 
 use crate::http_body::{self, CappedBody};
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 
-use super::{ensure_owner_or_service, AppState};
+use super::{ensure_owner_or_service, owner_mail, AppState};
 
 const KINDS: &[&str] = &["rate_limit", "provider_error", "run_stopped", "crash"];
 /// Reports one install may send per hour (the app sends at most 10).
@@ -67,6 +68,7 @@ pub async fn ensure_table(db: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query("ALTER TABLE error_kinds ADD COLUMN IF NOT EXISTS installs TEXT[] NOT NULL DEFAULT '{}';")
         .execute(db)
         .await?;
+    sqlx::query("ALTER TABLE error_kinds ADD COLUMN IF NOT EXISTS mailed_at TIMESTAMPTZ;").execute(db).await?;
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_error_kinds_last_seen ON error_kinds(last_seen DESC);")
         .execute(db)
         .await?;
@@ -244,6 +246,21 @@ pub async fn submit(State(state): State<AppState>, Json(r): Json<ErrorReport>) -
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "could not save the report" })));
         }
     };
+    if ready_to_file(installs.len()) {
+        // Once for each kind: whoever sets `mailed_at` writes the email.
+        let first = sqlx::query(
+            "UPDATE error_kinds SET mailed_at = NOW() WHERE fingerprint = $1 AND mailed_at IS NULL \
+             RETURNING kind, provider, message, app_versions",
+        )
+        .bind(&fp)
+        .fetch_optional(&state.db)
+        .await;
+        if let Ok(Some(row)) = first {
+            let (kind, provider, message): (String, String, String) = (row.get("kind"), row.get("provider"), row.get("message"));
+            let mail = owner_mail::for_error(&issue_title(&kind, &provider, &message), &message, &row.get::<Vec<String>, _>("app_versions"));
+            owner_mail::queue(&state, mail).await;
+        }
+    }
     let key = filing_key(std::env::var("LINEAR_API_KEY").ok());
     if let (Some(key), true) = (key, ready_to_file(installs.len()) && fp != OVERFLOW_FINGERPRINT) {
         let state = state.clone();

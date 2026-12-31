@@ -356,6 +356,12 @@ error reports" turns it off (`error_reports_enabled`).
   `LINEAR_TEAM_KEY` (default `THE`) once at least 2 installs reported it, and later reports update its count and
   versions, at most once an hour. Without the key nothing is filed. The key is
   a server secret: never in the repo or logs.
+- **Email:** each kind also sends the addresses in `OWNER_EMAILS` one email once
+  at least 2 installs reported it, and so does every problem, reply or log
+  report. The API writes them to `owner_mail` (`owner_mail.rs`); the sign-in
+  server, which has the `SMTP_*` settings, sends them within a minute, or
+  together when several came within ten minutes. Logs and reported replies stay
+  in the dashboard. Update both containers for this to work.
 - **Admin:** `GET /api/admin/errors` lists kinds seen in the last 7 days; the
   Health tab shows them with a link to the Linear issue.
 

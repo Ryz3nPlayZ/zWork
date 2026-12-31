@@ -1,4 +1,4 @@
-"""Payments, tried for real: the API server and a Postgres against a stand-in Stripe and sign-in.
+"""Payments and the owner's alerts, tried for real: the API server and a Postgres against a stand-in Stripe and sign-in.
 
     DATABASE_URL=postgres://... python3 payment-check.py target/debug/zwork-api
 
@@ -57,7 +57,7 @@ fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
 base = f"http://127.0.0.1:{fake.server_port}"
 threading.Thread(target=fake.serve_forever, daemon=True).start()
 api = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL, env=dict(
-    os.environ, STRIPE_API_BASE=base, STRIPE_SECRET_KEY="sk_trial", STRIPE_WEBHOOK_SECRET=SECRET, ENABLE_BILLING="true",
+    os.environ, STRIPE_API_BASE=base, STRIPE_SECRET_KEY="sk_trial", STRIPE_WEBHOOK_SECRET=SECRET, ENABLE_BILLING="true", OWNER_EMAILS="owner@example.com",
     STRIPE_PRICE_PRO_MONTHLY="price_pro", STRIPE_PRICE_MAX_MONTHLY="price_max", STRIPE_PRICE_PRO_ANNUAL="price_pro_y", STRIPE_PRICE_MAX_ANNUAL="price_max_y",
     AUTH_SESSION_URL=base + "/get-session", AUTH_INTERNAL_BASE=base, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
 
@@ -177,6 +177,27 @@ try:
     pays("dan", "sub_6", "price_pro")
     check("the higher plan stays", (plan("dan"), sql("select subscription_id from app_users where user_id='dan'")), ("max", "sub_5"))
     check("the extra one is on record for the admin", sql("select metadata->>'subscription' from admin_audit_log where action='extra_subscription'"), "sub_6")
+
+    print("The owner hears about it")
+    def report(name, text, headers={}):
+        files = [{"name": name, "text": text}, {"name": "backend.log", "text": "a log line"}]
+        return call("/api/logs/report", {"app_version": "0.8.8", "os": "macos", "files": files}, headers)[0]
+
+    def waiting(what):
+        return sql(f"select {what} from owner_mail order by id desc limit 1")
+
+    check("a problem report is taken", report("problem.json", json.dumps({"note": "It's stuck", "where": "crash"}), {"cookie": "ann"}), 200)
+    check("one email waits, and a reply reaches the person", waiting("recipients || ' ' || reply_to"), "owner@example.com ann@example.com")
+    check("it holds their words, not their logs", waiting("body like '%It''s stuck%' and body not like '%a log line%'"), "t")
+    error = {"kind": "crash", "provider": "", "message": "index out of bounds", "app_version": "0.8.8"}
+    count = lambda: sql("select count(*) from owner_mail")
+    call("/api/errors/report", {**error, "install_id": "one"})
+    check("an error on one computer: no email", count(), "1")
+    for install in ("two", "two", "three"):
+        call("/api/errors/report", {**error, "install_id": install})
+    check("on a second computer: one email, and only one", (count(), waiting("subject")), ("2", "App error · Crash: index out of bounds"))
+    sql("insert into owner_mail (recipients, subject, body) select 'o', 's', 'b' from generate_series(1, 600)")
+    check("a flood: the report is still saved, no more email rows", (report("problem.json", '{"note":"x"}'), count()), (200, "602"))
 finally:
     api.terminate()
     api.wait()

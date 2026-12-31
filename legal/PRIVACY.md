@@ -1,6 +1,6 @@
 # zWork Privacy Policy
 
-**Last updated: December 30, 2026**
+**Last updated: December 31, 2026**
 
 This policy covers the zWork desktop app, the zWork web app (app.tryzwork.app) and zWork accounts. It says what information leaves your computer, who gets it, how long it is kept and how to have it deleted. "We" and "us" mean zWork.
 
@@ -77,7 +77,7 @@ We may also share information if the law requires it, or to protect people's saf
 - **Saved text of requests to zWork's hosted models:** until you ask us to delete it.
 - **Web app chats:** until you delete them or ask us to.
 - **Group chats with other people:** until everyone has left the group.
-- **Problems, logs and replies you report:** 30 days.
+- **Problems, logs and replies you report:** 30 days. What you wrote also reaches us by email, and we keep that email until we no longer need it to help you.
 - **Error reports:** grouped by type and deleted 30 days after that error was last seen.
 - **Usage information:** until you ask us to delete it, or until PostHog's own time limit is reached.
 
