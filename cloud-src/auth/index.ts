@@ -88,6 +88,51 @@ async function sendTransactionalEmail({
   });
 }
 
+// The API server can't send mail. It leaves the owner's emails (a problem
+// report came in, a new kind of error) in the owner_mail table, and they go out
+// from here: at once, or together when several came within ten minutes.
+const OWNER_MAIL_EVERY_MS = 10 * 60_000;
+const OWNER_MAIL_AT_ONCE = 50;
+let ownerMailAfter = 0;
+
+export async function sendOwnerMail(now = Date.now()) {
+  if (!mailTransport || now < ownerMailAfter) return;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      "SELECT id, recipients, subject, body, reply_to FROM owner_mail ORDER BY id FOR UPDATE SKIP LOCKED",
+    );
+    if (rows.length > 0) {
+      // Also after a failure, so a broken mail server isn't asked every minute.
+      ownerMailAfter = now + OWNER_MAIL_EVERY_MS;
+      const shown = rows.slice(0, OWNER_MAIL_AT_ONCE);
+      const more = rows.length - shown.length;
+      await mailTransport.sendMail({
+        from: SMTP_FROM,
+        to: rows[rows.length - 1].recipients,
+        replyTo: rows.length === 1 ? rows[0].reply_to || undefined : undefined,
+        subject: rows.length === 1 ? `zWork: ${rows[0].subject}` : `zWork: ${rows.length} new reports`,
+        text:
+          rows.length === 1
+            ? rows[0].body
+            : shown
+                .map((r) => `${r.subject}\n\n${r.body.replace("\nReply to this email to answer them.", "")}`)
+                .join("\n\n----------\n\n") + (more ? `\n\nAnd ${more} more in the dashboard.` : ""),
+      });
+      await client.query("DELETE FROM owner_mail WHERE id = ANY($1)", [rows.map((r) => r.id)]);
+    }
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    // 42P01: the API server hasn't made the table yet.
+    if ((e as { code?: string }).code !== "42P01") console.error("[zwork-auth] owner mail not sent:", (e as Error).message);
+  } finally {
+    client.release();
+  }
+}
+setInterval(() => void sendOwnerMail().catch((e) => console.error("[zwork-auth] owner mail:", e.message)), 60_000).unref?.();
+
 export const auth = betterAuth({
   appName: "zWork",
   baseURL: BETTER_AUTH_URL,

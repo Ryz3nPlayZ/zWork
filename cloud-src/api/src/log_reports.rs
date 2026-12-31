@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 
-use super::{ensure_gateway_access, ensure_owner_or_service, AppState, GatewayAccess};
+use super::{ensure_gateway_access, ensure_owner_or_service, owner_mail, AppState, GatewayAccess};
 
 const MAX_FILES: usize = 8;
 const MAX_TOTAL_BYTES: usize = 1_500_000;
@@ -97,10 +97,10 @@ pub async fn submit(
         Ok(t) => t,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     };
-    let user_id = match ensure_gateway_access(&state, &headers).await {
-        Ok(GatewayAccess::DesktopToken(u)) => Some(u.user_id),
-        Ok(GatewayAccess::CookieSession(u)) => Some(u.id),
-        _ => None,
+    let (user_id, email) = match ensure_gateway_access(&state, &headers).await {
+        Ok(GatewayAccess::DesktopToken(u)) => (Some(u.user_id), Some(u.email)),
+        Ok(GatewayAccess::CookieSession(u)) => (Some(u.id), u.email),
+        _ => (None, None),
     };
     let files: Value = body.files.iter().map(|f| json!({ "name": f.name, "text": f.text })).collect();
 
@@ -125,7 +125,12 @@ pub async fn submit(
         .execute(&state.db)
         .await;
         match inserted {
-            Ok(r) if r.rows_affected() == 1 => return (StatusCode::OK, Json(json!({ "code": code }))),
+            Ok(r) if r.rows_affected() == 1 => {
+                let first = &body.files[0];
+                let mail = owner_mail::for_report(&code, kind(&first.name), &first.text, email.as_deref(), &body.app_version, &body.os);
+                owner_mail::queue(&state, mail).await;
+                return (StatusCode::OK, Json(json!({ "code": code })));
+            }
             Ok(_) => continue,
             Err(e) => {
                 tracing::error!("log report insert failed: {e}");

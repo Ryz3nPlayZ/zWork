@@ -1,6 +1,6 @@
 # zWork Privacy Policy
 
-**Last updated: December 30, 2026**
+**Last updated: December 31, 2026**
 
 This policy covers the zWork desktop app, the zWork web app (app.tryzwork.app) and zWork accounts. It says what information leaves your computer, who gets it, how long it is kept and how to have it deleted. "We" and "us" mean zWork.
 
@@ -48,7 +48,7 @@ By default, when something breaks, zWork sends us the kind of error, the AI comp
 
 ### Problems you report
 
-If you report a problem ("Send logs" in older versions), zWork sends us what you wrote, which part of the app you were in, your email address if you add it, and zWork's log files, with keys and chat text removed.
+If you report a problem ("Send logs" in older versions), zWork sends us what you wrote, which part of the app you were in, your email address if you add it, and zWork's log files, with keys and chat text removed. What you wrote also reaches us by email, and we keep that email until we no longer need it to help you.
 
 ### Replies you report
 
