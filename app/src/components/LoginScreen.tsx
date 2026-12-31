@@ -6,6 +6,7 @@ import LightRays from "./LightRays";
 import { useResolvedTheme } from "../lib/theme";
 import { useApp } from "../lib/store";
 import { startWebGoogleSignIn, isWebAuthClient } from "../lib/cloud";
+import { ReportProblem } from "./ReportProblem";
 import { cn } from "../lib/cn";
 import { needsLightweightRendering } from "../lib/platform";
 import { ROTATING_WORDS } from "../lib/constants";
@@ -56,6 +57,7 @@ export function LoginScreen() {
   const signInWithGoogle = useApp((s) => s.signInWithGoogle);
   const theme = useResolvedTheme();
   const [error, setError] = useState<string | null>(null);
+  const [reporting, setReporting] = useState(false);
 
   // Web vs Tauri detection — shared with the Settings account panel via
   // cloud.ts (see the comment there for why known web origins short-circuit
@@ -248,7 +250,16 @@ export function LoginScreen() {
                 >
                   Privacy Policy
                 </a>
+                {" • "}
+                <button
+                  type="button"
+                  onClick={() => setReporting(true)}
+                  className="rounded underline underline-offset-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  Report a problem
+                </button>
               </p>
+              {reporting && <ReportProblem where="sign-in" onClose={() => setReporting(false)} />}
             </motion.div>
           </div>
         </motion.div>

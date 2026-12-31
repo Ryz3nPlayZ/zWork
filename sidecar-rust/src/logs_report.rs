@@ -196,12 +196,24 @@ pub struct Problem {
     /// What went wrong, in the person's own words.
     #[serde(default)]
     note: String,
+    /// Where to answer, if they left an address.
+    #[serde(default)]
+    email: String,
+    /// The part of the app they reported from: "sign-in", "crash"…
+    #[serde(default, rename = "where")]
+    place: String,
 }
 
 /// The person's words go first: the owner's list shows the first file.
 fn problem_file(p: &Problem, secrets: &[String], user_home: Option<&str>) -> Option<LogFile> {
-    let note: String = p.note.trim().chars().take(NOTE_CHARS).collect();
-    (!note.is_empty()).then(|| LogFile { name: "problem.json", text: json!({ "note": redact(&note, secrets, user_home) }).to_string() })
+    let clean = |s: &str, max: usize| redact(&s.trim().chars().take(max).collect::<String>(), secrets, user_home);
+    let mut said = json!({ "note": clean(&p.note, NOTE_CHARS) });
+    for (name, value) in [("email", clean(&p.email, 200)), ("where", clean(&p.place, 20))] {
+        if !value.is_empty() {
+            said[name] = value.into();
+        }
+    }
+    (said["note"] != "").then(|| LogFile { name: "problem.json", text: said.to_string() })
 }
 
 /// `POST /api/logs/send` → `{ code }`, or `{ error }` in plain words.
@@ -324,11 +336,14 @@ mod tests {
 
     #[test]
     fn a_problem_holds_the_persons_words_and_no_keys() {
-        let p = |note: &str| problem_file(&Problem { note: note.into() }, &["my-saved-key-123".into()], Some("/home/ann"));
+        let p = |note: &str| problem_file(&Problem { note: note.into(), ..Default::default() }, &["my-saved-key-123".into()], Some("/home/ann"));
         assert!(p("  ").is_none(), "nothing written, nothing added");
         let f = p(" Opening /home/ann/x fails with my-saved-key-123 ").unwrap();
         assert_eq!(f.name, "problem.json");
         assert_eq!(serde_json::from_str::<Value>(&f.text).unwrap(), json!({ "note": "Opening ~/x fails with [removed]" }));
+        let p = Problem { note: "stuck".into(), email: " ann@example.com ".into(), place: "sign-in".into() };
+        let v: Value = serde_json::from_str(&problem_file(&p, &[], None).unwrap().text).unwrap();
+        assert_eq!(v, json!({ "note": "stuck", "email": "ann@example.com", "where": "sign-in" }));
     }
 
     #[test]
