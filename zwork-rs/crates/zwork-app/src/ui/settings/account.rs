@@ -1,6 +1,8 @@
 //! Account: signing in and out.
 
 use super::*;
+use super::connectors::error_line;
+use crate::app::AccountDelete;
 
 impl Root {
     pub(super) fn settings_account(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -79,45 +81,51 @@ impl Root {
                     .child(self.value_row("Plan", &format!("{tier} tier"), false)),
             )
             .child(divider(&p))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .w_full()
-                    .py(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(220.))
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(p.ink_muted)
-                            .child(if signed {
-                                "Signing out keeps your chats, notes and settings on this computer."
-                            } else {
-                                "Sign in to sync your plan and usage across computers."
-                            }),
-                    )
-                    .child(widgets::button(
-                        "account_signout",
-                        if signed { "Sign out" } else { "Sign in with zWork" },
-                        BtnKind::Secondary,
+            .child(line(
+                &p,
+                if signed {
+                    "Signing out keeps your chats, notes and settings on this computer."
+                } else {
+                    "Sign in to sync your plan and usage across computers."
+                },
+                widgets::button(
+                    "account_signout",
+                    if signed { "Sign out" } else { "Sign in with zWork" },
+                    BtnKind::Secondary,
+                    &p,
+                    false,
+                    cx,
+                    |this, _w, cx| {
+                        if this.user.is_some() {
+                            this.sign_out(cx)
+                        } else {
+                            this.login_google(cx)
+                        }
+                    },
+                ),
+            ))
+            .when(signed, |d| {
+                let deleting = self.account_delete == AccountDelete::Running;
+                let failed = self.account_delete == AccountDelete::Failed;
+                let question = delete_question(tier);
+                d.child(divider(&p))
+                    .child(line(
                         &p,
-                        false,
-                        cx,
-                        |this, _w, cx| {
-                            if this.user.is_some() {
-                                this.sign_out(cx)
-                            } else {
-                                this.login_google(cx)
-                            }
-                        },
-                    )),
-            );
+                        "Deleting your account ends your plan and removes what zWork's servers hold about you.",
+                        widgets::button(
+                            "account_delete",
+                            if deleting { "Deleting…" } else { "Delete account" },
+                            BtnKind::Secondary,
+                            &p,
+                            deleting,
+                            cx,
+                            move |this, _, cx| this.ask(question.clone(), cx),
+                        ),
+                    ))
+                    .children(failed.then(|| {
+                        div().pb(px(12.)).child(error_line(&p, "Couldn't delete your account. Try again, or write to privacy@tryzwork.app and we'll do it for you.".into()))
+                    }))
+            });
         div()
             .flex()
             .flex_col()
@@ -130,5 +138,52 @@ impl Root {
             ))
             .child(group(&p, "Your account", None, card))
             .into_any_element()
+    }
+}
+
+/// What a button at the foot of the card does, and the button.
+fn line(p: &Palette, what: &'static str, button: AnyElement) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .w_full()
+        .py(px(14.))
+        .child(div().flex_1().min_w(px(220.)).text_size(px(12.)).line_height(px(18.)).text_color(p.ink_muted).child(what))
+        .child(button)
+}
+
+fn delete_question(tier: &str) -> page::Confirm {
+    let plan = match tier {
+        "pro" => "Your Pro plan ends right away. To use what you've paid for, cancel it under Manage billing first and delete your account once it ends. ",
+        "max" => "Your Max plan ends right away. To use what you've paid for, cancel it under Manage billing first and delete your account once it ends. ",
+        _ => "",
+    };
+    page::Confirm {
+        title: "Delete your account?".into(),
+        body: format!(
+            "This can't be undone. Your account, web chats, group messages and connected apps are removed from zWork's servers. \
+             {plan}Files and chats on this computer stay."
+        )
+        .into(),
+        keep: "Keep account".into(),
+        confirm: "Delete account".into(),
+        action: page::act(|this, _, cx| this.delete_account(cx)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_question_mentions_a_plan_only_when_there_is_one() {
+        assert!(delete_question("max").body.contains("Your Max plan ends right away."));
+        let free = delete_question("free").body;
+        assert!(!free.contains("plan") && free.ends_with("servers. Files and chats on this computer stay."));
     }
 }

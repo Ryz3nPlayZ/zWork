@@ -684,33 +684,36 @@ impl Root {
             .child(self.card_caption_cluster(window, cx));
 
         // Header copy: eyebrow rule + WELCOME, headline, subtitle.
+        let deleted = self.account_delete == crate::app::AccountDelete::Done;
         let header_copy = div()
             .flex()
             .flex_col()
             .w_full()
             .mb(px(24.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .mb(px(12.))
-                    .child(div().w(px(16.)).h(px(1.)).bg(p.line_strong))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.ink_muted)
-                            .child("WELCOME"),
-                    ),
-            )
+            .when(!deleted, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .mb(px(12.))
+                        .child(div().w(px(16.)).h(px(1.)).bg(p.line_strong))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink_muted)
+                                .child("WELCOME"),
+                        ),
+                )
+            })
             .child(
                 div()
                     .text_size(px(28.))
                     .line_height(px(33.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.ink)
-                    .child("Sign in to continue"),
+                    .child(if deleted { "Your account is deleted" } else { "Sign in to continue" }),
             )
             .child(
                 div()
@@ -718,7 +721,7 @@ impl Root {
                     .text_size(px(14.))
                     .line_height(px(24.))
                     .text_color(p.ink_muted)
-                    .child("Pick up where you left off"),
+                    .child(if deleted { "If you sign in again, you start with a new account." } else { "Pick up where you left off" }),
             );
 
         // Error banner (line-strong on paper-sunken, ink text — upstream error style).

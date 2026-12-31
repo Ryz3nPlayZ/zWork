@@ -95,6 +95,15 @@ pub enum SettingsTab {
     About,
 }
 
+/// Where deleting the account stands. `Done` stays until the next sign-in, so the sign-in screen can say it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum AccountDelete {
+    No,
+    Running,
+    Failed,
+    Done,
+}
+
 pub enum AppEvent {
     BackendReady { healthy: bool, crashed: bool, detail: Option<String> },
     /// The backend stopped answering, or answers again, after the app had started.
@@ -110,6 +119,8 @@ pub enum AppEvent {
     AuthSuccess { token: String, user: Value },
     AuthError(String),
     SignedOut,
+    /// Whether the account is gone; if not, it's still there.
+    AccountDeleted(bool),
     /// The cloud's answer to the team-model notice: the account as it is now, then model `id` is picked.
     TeamNoticeSaved { id: String, user: Result<Value, String> },
     /// One event of a quick-control run (`seq` names the run).
@@ -321,6 +332,7 @@ pub struct Root {
     pub user: Option<Value>,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
+    pub account_delete: AccountDelete,
     pub onboard_job: Option<String>,
 
     // Core data
@@ -915,6 +927,7 @@ impl Root {
             user: None,
             auth_busy: false,
             auth_error: None,
+            account_delete: AccountDelete::No,
             onboard_job: None,
             settings: Value::Null,
             providers: Value::Null,
@@ -1591,6 +1604,7 @@ impl Root {
             }
             AppEvent::AuthSuccess { token, user } => {
                 self.auth_busy = false;
+                self.account_delete = AccountDelete::No;
                 self.auth_error = None;
                 self.analytics = Value::Null;
                 self.analytics_loaded = false;
@@ -1620,6 +1634,13 @@ impl Root {
             AppEvent::AuthError(e) => {
                 self.auth_busy = false;
                 self.auth_error = Some(e);
+            }
+            AppEvent::AccountDeleted(gone) => {
+                self.account_delete = if gone { AccountDelete::Done } else { AccountDelete::Failed };
+                if gone {
+                    self.sign_out(cx);
+                }
+                cx.notify();
             }
             AppEvent::SignedOut => {
                 // The next account may not be on the team.
@@ -5993,6 +6014,24 @@ impl Root {
         } else {
             let _ = tx.try_send(AppEvent::SignedOut);
         }
+        cx.notify();
+    }
+
+    /// Asked and agreed to: see `settings_account`.
+    pub fn delete_account(&mut self, cx: &mut Context<Self>) {
+        let email = self.user.as_ref().map(|u| s(u, "email")).unwrap_or_default();
+        if self.account_delete == AccountDelete::Running || email.is_empty() {
+            return;
+        }
+        self.account_delete = AccountDelete::Running;
+        let (cloud, token, tx) = (self.cloud.clone(), self.prefs.cloud_token.clone(), self.tx.clone());
+        runtime().spawn(async move {
+            let gone = cloud.delete_account(&token, &email).await;
+            if let Err(e) = &gone {
+                eprintln!("the account wasn't deleted: {e}");
+            }
+            let _ = tx.send(AppEvent::AccountDeleted(gone.is_ok())).await;
+        });
         cx.notify();
     }
 

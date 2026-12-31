@@ -296,10 +296,15 @@ def market(path):
     return None
 
 
+ANN = {"user_id": "ann", "email": "ann@example.com", "name": "Ann Lee", "tier": "pro"}  # who is signed in for `delete-account`
+
+
 def front(real_port):
     """Answers market data itself and passes every other call to the backend."""
 
     class Front(BaseHTTPRequestHandler):
+        tried = False
+
         def log_message(self, *_):
             pass
 
@@ -315,6 +320,8 @@ def front(real_port):
                 return self.fake_pilot(body)
             if self.path == "/api/chat/stream" and (b"over my limit" in (body or b"") or b"no model yet" in (body or b"")):
                 return self.fake_stop(body)
+            if self.path in ("/api/session", "/api/account/delete", "/api/desktop/auth/logout"):
+                return self.fake_account()
             if self.path in ("/api/logs/send", "/api/replies/report"):
                 return self.fake_report(body)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
@@ -334,6 +341,16 @@ def front(real_port):
                     self.wfile.flush()
             except OSError:
                 pass
+
+        def fake_account(self):
+            """Our server, for `delete-account`: the first try fails, the second works."""
+            deleting = self.path == "/api/account/delete"
+            refused = deleting and not Front.tried
+            Front.tried = Front.tried or deleting
+            self.send_response(502 if refused else 200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(ANN if self.path == "/api/session" else {}).encode())
 
         def fake_report(self, body):
             """Reports must not leave this box. A note with "offline" in it is refused."""
@@ -546,13 +563,16 @@ class Stage:
                               {"id": "zwork-team-kimi", "name": "Team test model", "shape": "openai", "credential": "ollama", "model_id": "test", "base_url_override": url}]}))
         (data / "prefs.json").write_text(json.dumps({
             "theme": "dark" if self.args.dark else "light", "local_mode": True, "onboarding_done": True,
-            "model": "test", "show_finance": True, **json.loads(self.args.prefs)}))
+            "model": "test", "show_finance": True, **json.loads(self.args.prefs),
+            **({"local_mode": False, "cloud_token": "demo", "cloud_user": ANN} if self.args.only == "delete-account" else {})}))
         dead = "http://127.0.0.1:9"
         env = {**os.environ, "HOME": str(self.tmp), "ZWORK_HOME": str(home), "ZWORK_APP_HOME": str(data), "ZWORK_HOST": "127.0.0.1",
                "ZWORK_SIDECAR_TOKEN": TOKEN, "ZWORK_DISABLE_MODELS_FETCH": "1", "ZWORK_NO_RUNTIME": "1", "ZWORK_ERROR_REPORTS": "0",
                "ZWORK_FAKE_TRANSCRIPT": "We agreed to move the launch to Friday. Sam will send the deck by Wednesday.",
                "HTTP_PROXY": dead, "HTTPS_PROXY": dead, "ALL_PROXY": dead, "http_proxy": dead, "https_proxy": dead, "all_proxy": dead,
                "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+        if self.args.only == "delete-account":
+            env["ZWORK_CLOUD_API_BASE"] = f"http://127.0.0.1:{port}"
         env.pop("WAYLAND_DISPLAY", None)
         # A stand-in OpenCode, so Settings shows the card for other AI apps (`other-apps`).
         env["PATH"] = f"{ROOT / 'crates/zwork-backend/fixtures/bin'}:{env['PATH']}"
@@ -1105,6 +1125,22 @@ def report(s):
     s.shot("report-closed")
 
 
+def delete_account(s):
+    """Settings, Account, signed in (run it alone): asks, fails once, then works and lands on the sign-in screen."""
+    nav(s, "home")
+    s.key("ctrl+comma")
+    settings_tab(s, "account")
+    s.shot("account")
+    button = tuple(map(int, os.environ.get("DELETE_XY", "1000,447").split(",")))
+    for name in ("account-kept", "account-deleted"):
+        s.click(*button)
+        s.shot(name + "-question")
+        time.sleep(0.7)  # a yes right after the question doesn't count
+        s.key("Tab", "Return")
+        time.sleep(1.5)
+        s.shot(name)
+
+
 def settings(s):
     nav(s, "home")
     s.key("ctrl+comma")
@@ -1208,7 +1244,7 @@ def fades(s):
 
 
 SCREENS = {"new-chat": new_chat, "home": home, "home-drag": home_drag, "chat": chat, "chat-menu": chat_menu, "quiet": quiet, "attach": attach, "artifacts": artifacts, "finance": finance, "meetings": page("meetings"),
-           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "search": search, "settings": settings, "report": report, "other-apps": other_apps, "appearance": appearance,
+           "crew": page("crew"), "crew-forms": crew_forms, "week": week, "group": group, "project": project, "shortcuts": shortcuts, "search": search, "settings": settings, "delete-account": delete_account, "report": report, "other-apps": other_apps, "appearance": appearance,
            "scheduled": page("scheduled"), "notes": page("notes"), "inbox": page("inbox"), "motes": page("motes"), "keyboard": keyboard, "models": models, "motes-mic": motes_mic, "steps": steps, "recording": recording, "menus": menus, "fades": fades, "banners": banners, "live": live, "cards": cards, "pilot": pilot, "swipe": swipe, "grow": grow}
 
 
@@ -1232,7 +1268,7 @@ def main():
         if args.serve:
             print(f"port={stage.port} DISPLAY={stage.env['DISPLAY']} window={stage.win} files={stage.tmp}", flush=True)
             threading.Event().wait()
-        for name in filter(None, args.only.split(",")) if args.only else [n for n in SCREENS if n != "quiet"]:
+        for name in filter(None, args.only.split(",")) if args.only else [n for n in SCREENS if n not in ("quiet", "delete-account")]:
             SCREENS[name](stage)
     except KeyboardInterrupt:
         pass

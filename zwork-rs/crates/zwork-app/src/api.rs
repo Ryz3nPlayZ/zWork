@@ -591,7 +591,9 @@ pub struct CloudApi {
 impl CloudApi {
     pub fn new() -> Self {
         let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().expect("reqwest client");
-        CloudApi { client, base: CLOUD_BASE.to_string() }
+        // Test builds can talk to a stand-in, the same one as the backend's.
+        let stand_in = std::env::var("ZWORK_CLOUD_API_BASE").ok().filter(|b| cfg!(debug_assertions) && !b.is_empty());
+        CloudApi { client, base: stand_in.unwrap_or_else(|| CLOUD_BASE.to_string()) }
     }
 
     pub fn with_base(base: impl Into<String>) -> Self {
@@ -635,6 +637,11 @@ impl CloudApi {
 
     pub async fn logout(&self, token: &str) -> ApiResult<Value> {
         self.call(reqwest::Method::POST, "/api/desktop/auth/logout", Some(token), Some(json!({}))).await
+    }
+
+    /// Ends the plan and removes the account and everything our server holds about it.
+    pub async fn delete_account(&self, token: &str, email: &str) -> ApiResult<Value> {
+        self.call(reqwest::Method::POST, "/api/account/delete", Some(token), Some(json!({ "email": email }))).await
     }
 
     /// Stripe checkout for a plan; the answer's `url` opens in the browser (cloud.ts createBillingCheckoutSession).
