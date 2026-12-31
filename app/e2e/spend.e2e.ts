@@ -26,6 +26,8 @@ for (const { dark, size } of [
     });
     const paidId: string = (await made.json()).id;
     await request.put(`${backend}/api/settings`, { headers, data: { default_model: paidId, monthly_limit_usd: 0 } });
+    // In the chat only: the sidebar shows the last line of group chats, other tests' included.
+    const replies = page.getByRole("main").getByText(HELLO);
     const usage = page.locator("[data-e2e-spend]");
     const openUsage = async () => {
       await openSettings(page);
@@ -38,7 +40,7 @@ for (const { dark, size } of [
       await openApp(page, { dark, waitForModel: false });
       await expect(page.getByRole("button", { name: /Paid model/ }).first()).toBeVisible({ timeout: 30_000 });
       await send(page, "[e2e:big-bill] Write me a long report.");
-      await expect(page.getByText(HELLO).last()).toBeVisible({ timeout: 30_000 });
+      await expect(replies.last()).toBeVisible({ timeout: 30_000 });
       await waitForTurnEnd(page);
 
       // The page: this month's total, the day it happened, and the chat it came from.
@@ -70,7 +72,7 @@ for (const { dark, size } of [
 
       await top.getByRole("button").first().click(); // the top chat opens
       await send(page, "One more thing.");
-      await expect(page.getByText(HELLO)).toHaveCount(2, { timeout: 30_000 });
+      await expect(replies).toHaveCount(2, { timeout: 30_000 });
       await waitForTurnEnd(page);
       const note = page.getByText("You've spent $1.60 of your $1.90 monthly limit.");
       await expect(note).toBeVisible();
@@ -86,7 +88,7 @@ for (const { dark, size } of [
       const card = page.getByTestId("spend-limit-card");
       await expect(card).toContainText("You've reached your monthly limit of $1. Raise it in Settings → Usage.");
       await waitForTurnEnd(page);
-      await expect(page.getByText(HELLO)).toHaveCount(2);
+      await expect(replies).toHaveCount(2);
       await expectInsideViewport(page, card, "limit card");
       await shot(page, testInfo, `usage-limit-reached-${dark ? "dark" : "light"}`);
 
@@ -97,7 +99,7 @@ for (const { dark, size } of [
       await expect(usage.getByText("Off", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Back to chat" }).click();
       await send(page, "Now?");
-      await expect(page.getByText(HELLO)).toHaveCount(3, { timeout: 30_000 });
+      await expect(replies).toHaveCount(3, { timeout: 30_000 });
       await waitForTurnEnd(page);
       await expect(card).toHaveCount(0);
     } finally {
