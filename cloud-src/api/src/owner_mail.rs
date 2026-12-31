@@ -5,7 +5,7 @@
 //! deletes the rows, several at a time when a lot comes in. Without mail set
 //! up the rows wait, and go after `KEEP_DAYS`.
 
-use serde_json::Value;
+use serde::Deserialize;
 use sqlx::PgPool;
 
 use super::AppState;
@@ -71,26 +71,51 @@ fn address(text: &str) -> Option<String> {
     (text.len() <= 254 && plain(name) && plain(domain) && domain.contains('.')).then(|| text.to_string())
 }
 
+/// The words in a report's first file. Only these are read: the reply someone
+/// reported isn't one of them, and anything of another shape counts as no words.
+#[derive(Deserialize, Default)]
+struct Said {
+    note: Option<String>,
+    reason: Option<String>,
+    email: Option<String>,
+    #[serde(rename = "where")]
+    place: Option<String>,
+}
+
+/// Room for the longest reply the app reports (100,000 characters, any
+/// alphabet). Anyone can send anything.
+const MAX_SAID_BYTES: usize = 1_000_000;
+
+fn said(kind: &str, first: &str) -> Said {
+    if kind == "logs" || first.len() > MAX_SAID_BYTES {
+        return Said::default();
+    }
+    serde_json::from_str(first).unwrap_or_default()
+}
+
+fn short(text: Option<String>) -> String {
+    text.unwrap_or_default().trim().chars().take(2000).collect()
+}
+
 /// The email for a report from the app. `first` is its first file: the
 /// person's own words. The logs, and the reply a person reported, stay in the
 /// dashboard.
 pub fn for_report(code: &str, kind: &str, first: &str, account: Option<&str>, app_version: &str, os: &str) -> Mail {
-    let said: Value = if kind == "logs" { Value::Null } else { serde_json::from_str(first).unwrap_or(Value::Null) };
-    let text = |key: &str| said[key].as_str().unwrap_or("").trim().chars().take(2000).collect::<String>();
+    let Said { note, reason, email, place } = said(kind, first);
     let (what, happened) = match kind {
         "problem" => ("Problem report", "Someone reported a problem."),
         "reply" => ("Reported reply", "Someone reported one of zWork's replies."),
         _ => ("Logs", "Someone sent their logs."),
     };
-    let place = match text("where").as_str() {
+    let place = match short(place).as_str() {
         "sign-in" => ", from the sign-in screen",
         "crash" => ", from a page that crashed",
         "offline" => ", while zWork wasn't working",
         _ => "",
     };
-    let from = address(account.unwrap_or("")).or_else(|| address(&text("email")));
+    let from = address(account.unwrap_or("")).or_else(|| address(&short(email)));
     let mut body = vec![happened.to_string()];
-    let said: Vec<String> = [text("reason"), text("note")].into_iter().filter(|s| !s.is_empty()).collect();
+    let said: Vec<String> = [short(reason), short(note)].into_iter().filter(|s| !s.is_empty()).collect();
     if !said.is_empty() {
         body.push(said.join("\n"));
     }
@@ -144,6 +169,15 @@ mod tests {
         assert!(mail.body.contains("Wrong\nIt made this up.") && !mail.body.contains("private words"));
         let logs = for_report("ZW-ABC234", "logs", "secret log line", None, "0.8.8", "macos");
         assert!(!logs.body.contains("secret") && logs.subject.starts_with("Logs"));
+    }
+
+    #[test]
+    fn anything_else_counts_as_no_words() {
+        let long = format!(r#"{{"note":"{}"}}"#, "x".repeat(MAX_SAID_BYTES));
+        for odd in ["", "not json", "[1]", r#"{"note":["a"]}"#, r#"{"note":null}"#, &"[".repeat(5000), &long] {
+            let mail = for_report("ZW-ABC234", "problem", odd, None, "0.8.8", "macos");
+            assert!(mail.body.starts_with("Someone reported a problem.\n\nFrom: someone who left no email address\n\n"), "{}", mail.body);
+        }
     }
 
     #[test]
