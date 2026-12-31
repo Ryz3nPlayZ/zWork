@@ -525,7 +525,7 @@ mod tests {
             format!("Delete or move \u{201c}Photos\u{201d} in your {} folder", Path::new("Documents").join("2024").display())
         );
         let full = user_file_written("~/Documents/a.txt", &zwork()).unwrap().describe();
-        assert_eq!(full.lines().nth(1).unwrap(), user_home().join("Documents/a.txt").display().to_string());
+        assert_eq!(full.lines().nth(1).unwrap(), user_home().join("Documents").join("a.txt").display().to_string());
     }
 
     #[test]
