@@ -282,6 +282,7 @@ fn credential_label(cred: &str) -> String {
         "anthropic" | "direct_claude" | "claude_code" => "Claude".into(),
         "openai" | "direct_codex" | "chatgpt_plan" => "OpenAI".into(),
         "openrouter" => "OpenRouter".into(),
+        "other_app" => "On this computer".into(),
         "google" | "gemini" => "Google".into(),
         "deepseek" => "DeepSeek".into(),
         "xai" => "xAI".into(),
@@ -604,7 +605,7 @@ impl Root {
         }
         let copy_key = format!("msg:{chat_key}:{idx}");
         let copied = self.copied_key() == Some(copy_key.as_str());
-        let text = msg.text.clone();
+        let text = crate::ui_blocks::written_out(&msg.text);
         bar = bar.child(message_action_button(format!("{prefix}_copy").into(), format!("msgact.{prefix}.copy"), if copied { IconName::Check } else { IconName::Copy }, false, if copied { "Copied" } else { "Copy" }, &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             this.copy_feedback(&copy_key, cx);
@@ -621,8 +622,8 @@ impl Root {
         }));
         let bad = msg.feedback.as_deref() == Some("bad");
         let (k, id) = (key, msg.id.clone());
-        bar = bar.child(message_action_button(format!("{prefix}_bad").into(), format!("msgact.{prefix}.bad"), IconName::ThumbsDown, bad, if bad { "Feedback logged" } else { "Bad response" }, &p, window, cx, move |this, _ev: &ClickEvent, _w, cx| {
-            this.flag_bad_response(&k, idx, &id, cx)
+        bar = bar.child(message_action_button(format!("{prefix}_bad").into(), format!("msgact.{prefix}.bad"), IconName::ThumbsDown, bad, "Report this reply", &p, window, cx, move |this, _ev: &ClickEvent, window, cx| {
+            this.flag_bad_response(&k, idx, &id, window, cx)
         }));
         bar.child(div().mx(px(4.)).text_size(px(11.)).text_color(p.ink_faint).child(time)).into_any_element()
     }
@@ -3238,7 +3239,7 @@ impl Root {
                     let copy_key = format!("msg:{chat_key}:{idx}");
                     let copied = self.copied_key() == Some(copy_key.as_str());
                     let copy_id: SharedString = format!("copy_msg_{}_{}", sanitize_id(chat_key), idx).into();
-                    let copy_text = msg.text.clone();
+                    let copy_text = crate::ui_blocks::written_out(&msg.text);
                     let key_for_copy = copy_key.clone();
                     let mut actions = div()
                         .flex()
@@ -3329,12 +3330,12 @@ impl Root {
                         format!("msgact.{prefix}.bad"),
                         IconName::ThumbsDown,
                         is_bad,
-                        if is_bad { "Feedback logged" } else { "Bad response" },
+                        "Report this reply",
                         &p,
                         window,
                         cx,
-                        move |this, _ev: &ClickEvent, _w, cx| {
-                            this.flag_bad_response(&bad_chat_key, idx, &bad_msg_id, cx);
+                        move |this, _ev: &ClickEvent, window, cx| {
+                            this.flag_bad_response(&bad_chat_key, idx, &bad_msg_id, window, cx);
                         },
                     ));
                     actions = actions.child(div().flex_1());
@@ -5217,7 +5218,7 @@ impl Root {
         .into_any_element()
     }
 
-    /// Dedicated "Connect your model" window: direct connections, model picker,
+    /// Dedicated "Connect your model" window: other AI apps, model picker,
     /// effort and web search in one centered dialog so the composer menu stays short.
     pub(crate) fn render_model_connect_modal(
         &self,
@@ -5275,111 +5276,9 @@ impl Root {
                 .child(text)
         };
 
-        // Direct connections.
-        let direct = self.providers.get("direct").cloned().unwrap_or(Value::Null);
-        let direct_rows: [(&str, &str, &str, &str); 3] = [
-            ("claude", "claude", "Claude Code", "claude auth login"),
-            ("codex", "openai", "Codex", "codex login"),
-            ("opencode", "opencode", "OpenCode", "opencode auth login"),
-        ];
-        let mut direct_card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(p.line_soft)
-            .bg(p.paper)
-            .overflow_hidden();
-        for (di, (key, brand, title, cmd)) in direct_rows.iter().enumerate() {
-            let info = direct.get(*key).cloned().unwrap_or(Value::Null);
-            let connected = info.get("connected").and_then(Value::as_bool).unwrap_or(false);
-            let installed = info.get("installed").and_then(Value::as_bool).unwrap_or(false);
-            let models_n = info.get("models").and_then(Value::as_u64).unwrap_or(0);
-            let sub = if connected {
-                match *key {
-                    "claude" => "Your Claude Code sign-in on this computer.".to_string(),
-                    "codex" => "Your ChatGPT sign-in through Codex.".to_string(),
-                    _ => format!("{} models from your OpenCode sign-in.", models_n),
-                }
-            } else if installed {
-                format!("Run {} in a terminal to connect.", cmd)
-            } else {
-                format!("Install it and run {} in a terminal.", cmd)
-            };
-            let status = div()
-                .flex()
-                .flex_none()
-                .flex_row()
-                .items_center()
-                .gap(px(5.))
-                .rounded_full()
-                .px(px(7.))
-                .py(px(2.5))
-                .bg(if connected {
-                    with_alpha(p.success, 0.12)
-                } else {
-                    with_alpha(p.ink, 0.05)
-                })
-                .child(
-                    div()
-                        .size(px(5.))
-                        .rounded_full()
-                        .bg(if connected { p.success } else { p.ink_faint }),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if connected { p.success } else { p.ink_faint })
-                        .child(if connected { "Connected" } else { "Not connected" }),
-                );
-            let row = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(10.))
-                .w_full()
-                .px(px(12.))
-                .py(px(9.))
-                .when(di > 0, |d| d.border_t_1().border_color(p.line_soft))
-                .child(widgets::provider_icon(*brand, &p, 17.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .line_height(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink)
-                                .child(*title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(p.ink_muted)
-                                .whitespace_normal()
-                                .child(sub),
-                        ),
-                )
-                .child(status);
-            direct_card = direct_card.child(row);
+        if let Some(card) = self.other_apps_card(window, cx) {
+            body = body.child(div().flex().flex_col().gap(px(7.)).w_full().child(section_label("Other AI apps on this computer")).child(card));
         }
-        body = body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(7.))
-                .w_full()
-                .child(section_label("Direct connections"))
-                .child(direct_card),
-        );
 
         // Models, grouped by provider so the provider name isn't repeated on
         // every row (and compact rows keep the list scannable).
@@ -6201,17 +6100,17 @@ impl Root {
             });
         }
 
-        // Fit the whole popover inside the window above the composer so the top
-        // rows are never clipped; the model list takes the remaining space.
+        // Fit the whole popover between the message box and the window's edge so no
+        // row is ever clipped; the model list takes the remaining space.
         let vh = f32::from(window.viewport_size().height);
-        let panel_max_h = (vh - 170.0).clamp(180.0, 360.0);
-        let list_max_h = (panel_max_h - 54.0).max(96.0);
+        let panel_max_h = crate::ui::views::mention::button_menu_room(below, vh).min(vh - 170.0).clamp(180.0, 440.0);
 
         // One highlight slides between the rows (React's GlideGroup). It lives inside the
         // scroll container so it scrolls with them; subtitles wrap, so rows are measured.
         let glide = crate::ui::motion::Glide::new("composer.model.glide", window, cx);
         let active = rows.iter().position(|r| r.selected);
         let hl = glide.highlight(|i| glide.measured(i).0, active, |i| glide.measured(i).1, &p, window, cx).rounded(px(8.));
+        let list_max_h = list_cut((panel_max_h - 54.0).max(96.0), (0..rows.len()).map(|i| glide.measured(i)));
         let mut list = div()
             .id("model_picker_scroll")
             .relative()
@@ -6403,6 +6302,32 @@ impl Root {
 // Free helpers
 // ---------------------------------------------------------------------------
 
+/// Where a list that is taller than `max` ends: halfway a row, so it shows there is more.
+/// `rows` are each row's top and height.
+fn list_cut(max: f32, rows: impl DoubleEndedIterator<Item = (f32, f32)>) -> f32 {
+    let mut rows = rows.rev().peekable();
+    if rows.peek().is_none_or(|(top, h)| top + h <= max) {
+        return max; // everything fits
+    }
+    rows.map(|(top, h)| top + h * 0.5).find(|cut| *cut <= max).unwrap_or(max)
+}
+
+#[cfg(test)]
+mod list_cut_tests {
+    use super::list_cut;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_list_that_goes_on_ends_halfway_a_row() {
+        let rows = [(0., 60.), (60., 60.), (120., 40.), (160., 40.)];
+        assert_eq!(list_cut(200., rows.into_iter()), 200., "all of it fits");
+        assert_eq!(list_cut(160., rows.into_iter()), 140., "not between two rows, where it looks finished");
+        assert_eq!(list_cut(185., rows.into_iter()), 180.);
+        assert_eq!(list_cut(100., [(0., 0.); 3].into_iter()), 100., "not measured yet");
+        assert_eq!(list_cut(100., std::iter::empty()), 100.);
+    }
+}
+
 /// Tool accordion "INPUT" / "OUTPUT" block: uppercase 11px medium faint label + a
 /// rounded-md border-line bg-paper-sunken px-2.5 py-1.5 12px/20px mono pre.
 /// `scroll_key` = Some → input (scrolls horizontally, nowrap); None → output (wraps, max-h 72).
@@ -6522,7 +6447,7 @@ fn chat_to_markdown(chat: &UiChat) -> String {
                     out.push('\n');
                 }
                 if !m.text.trim().is_empty() {
-                    out.push_str(m.text.trim());
+                    out.push_str(crate::ui_blocks::written_out(&m.text).trim());
                     out.push_str("\n\n");
                 }
                 if let Some(err) = &m.error {

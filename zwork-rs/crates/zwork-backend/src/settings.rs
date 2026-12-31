@@ -43,6 +43,8 @@ pub struct Settings {
     pub provider_config: HashMap<String, HashMap<String, String>>,
     #[serde(default)]
     pub default_model: String,
+    /// Use the API key in Claude Code's own settings file. Off unless the person
+    /// switches it on; a file saved before that was the rule keeps it on.
     #[serde(default = "default_true")]
     pub use_claude_code_config: bool,
     #[serde(default = "default_true")]
@@ -68,6 +70,9 @@ pub struct Settings {
     /// is down, rate limited or out of credit (THE-126). Empty: no backup.
     #[serde(default)]
     pub backup_models: Vec<String>,
+    /// Other AI apps on this computer that may answer chats, by id (`acp.rs`).
+    #[serde(default)]
+    pub other_apps: std::collections::BTreeMap<String, crate::acp::AppChoice>,
     #[serde(default)]
     pub telegram_chat_id: String,
     /// Account tier for free-tier gating of scheduled tasks. The desktop app
@@ -178,7 +183,7 @@ impl Default for Settings {
             api_keys: HashMap::new(),
             provider_config: HashMap::new(),
             default_model: String::new(),
-            use_claude_code_config: true,
+            use_claude_code_config: false,
             telemetry_enabled: true,
             telemetry_install_id: String::new(),
             error_reports_enabled: true,
@@ -187,6 +192,7 @@ impl Default for Settings {
             privacy_mask: true,
             custom_models: Vec::new(),
             backup_models: Vec::new(),
+            other_apps: Default::default(),
             telegram_chat_id: String::new(),
             account_tier: default_free_tier(),
             profile: Profile::default(),
@@ -606,11 +612,11 @@ Body text here.
 
 `kind` is `doc` (markdown), `sheet` (tab-separated rows), `graph` (include the source data), `code` or `preview`. Put the whole deliverable inside the block.
 
-The block syntax is machine format: never mention it. Say "document" or "spreadsheet", or "I've put this in the sidebar". Never say "artifact", never mention `.sidecar/` paths, and never mention Claude or any AI product name. This app is zWork.
+Never mention the block syntax, `.sidecar/` paths, Claude or any AI product name, and never say "artifact": say "document", "spreadsheet" or "I've put this in the sidebar". This app is zWork.
 
 ## Charts, diagrams and interactive pages
 
-Draw one unasked when it beats words, at most two per reply, never for one number or a list. Numbers or a trend: a ```chart of real figures, JSON like {"type":"bar","x":"item","series":["usd"],"data":[{"item":"Rent","usd":1450}]}; type is bar, line, area or donut. A flow or process: a ```mermaid diagram, 12 boxes max, short labels, maths as `$$v^2/r$$`, key box `:::emph`. Something to try, like a calculator: one self-contained page in a ```html block. Options to compare, key numbers or a pick you need: a ```ui block, one JSON per line, like {"type":"stat","label":"Spent","value":"$1,240","note":"…"}; other types: card (title, text), table (columns) then row (cells), item (text, note), choice (text; a tap sends it as the user's reply, so still ask in words)."#;
+Draw one unasked when it beats words, at most two per reply, never for one number or a list. Numbers or a trend: a ```chart of real figures, JSON like {"type":"bar","x":"item","series":["usd"],"data":[{"item":"Rent","usd":1450}]}; type is bar, line, area or donut. A flow or process: a ```mermaid diagram, 12 boxes max, short labels, maths as `$$v^2/r$$`, key box `:::emph`. Something to try, like a calculator: one self-contained page in a ```html block. Options, key numbers, a pick you need, or places, products and people (a card each, not a table): a ```ui block, one JSON per line: {"type":"stat","label":"Spent","value":"$1,240","note":"…"}; also card (title, text; for those three also its page url, meta like "Jing'an, $180", tags), table (columns) then row (cells), item (text, note), choice (text; a tap sends it, so still ask in words)."#;
 
 /// Artifact guidance for Mote conversations. The Motes page renders plain
 /// markdown only (no side panel, no live preview cards, no permission or
@@ -1037,6 +1043,15 @@ mod added_model_prompt_tests {
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    /// Claude Code's API key is only borrowed when asked to, and nobody who
+    /// already relied on it loses it.
+    #[test]
+    fn claude_codes_key_is_off_for_new_people_and_kept_for_others() {
+        assert!(!Settings::default().use_claude_code_config);
+        let old: Settings = serde_json::from_str(r#"{"default_model":"m"}"#).unwrap();
+        assert!(old.use_claude_code_config);
+    }
 
     #[test]
     fn old_settings_files_load_with_an_empty_profile() {

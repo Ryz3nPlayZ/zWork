@@ -1126,7 +1126,7 @@ pub(crate) fn row_menu(
     let at = Rc::new(Cell::new(Bounds::default()));
     let seen = at.clone();
     let el = icon_box(id.into(), IconName::Ellipsis, label.into(), p, window, cx, move |this, window, cx| this.open_menu_at(at.get(), &items, window, cx));
-    done(el.child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().size_full()))
+    done(el.child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()))
 }
 
 /// A text button that opens a menu under it (Home's "Add to Home").
@@ -1134,7 +1134,7 @@ pub(crate) fn button_menu(btn: Btn, items: Vec<MenuItem>, p: &Palette, window: &
     let at = Rc::new(Cell::new(Bounds::default()));
     let seen = at.clone();
     let el = btn.on(p, window, cx, move |this, window, cx| this.open_menu_at(at.get(), &items, window, cx));
-    div().relative().flex_none().child(el).child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().size_full()).into_any_element()
+    div().relative().flex_none().child(el).child(canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).into_any_element()
 }
 
 fn menu_height(items: usize, dividers: usize) -> f32 {

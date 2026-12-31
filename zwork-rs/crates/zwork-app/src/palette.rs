@@ -1,19 +1,30 @@
-//! Ctrl/Cmd+K quick search: a few actions plus the chat list, filtered by what
-//! the user types. UI-free so the filter is unit-tested.
+//! Ctrl/Cmd+K quick search: the chats, by name or by what was said in them, and
+//! every place in the app. UI-free so the filter is unit-tested.
+
+use std::ops::Range;
 
 use crate::model::ChatSummaryUi;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewChat,
+    Home,
+    Motes,
+    Inbox,
+    Notes,
+    Meetings,
+    Scheduled,
+    Crew,
+    Finance,
+    Projects,
     Settings,
     Models,
     Memory,
-    Usage,
     Connectors,
     Skills,
-    Plan,
-    Projects,
+    Usage,
+    Keys,
+    Help,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,41 +37,80 @@ pub enum Target {
 pub struct Entry {
     pub target: Target,
     pub label: String,
-    /// Chat preview line; empty for actions.
+    /// A line from the chat; empty for places.
     pub detail: String,
-    /// A chat's last change, for "Today" / "This week" / "Earlier"; 0 for actions.
+    /// A chat's last change, for "Today" / "This week" / "Earlier"; 0 for places.
     pub updated_at: i64,
 }
 
-/// (action, label, words that also find it): React's SearchModal list, in its order.
-const ACTIONS: [(Action, &str, &str); 9] = [
-    (Action::NewChat, "New Chat", "new chat start fresh"),
-    (Action::Settings, "Open Settings", "settings preferences config"),
-    (Action::Models, "Manage Models & API Keys", "models api keys provider anthropic openai"),
-    (Action::Memory, "See what zWork remembers", "memory memories remember forget personalization"),
-    (Action::Usage, "View usage", "analytics usage stats"),
-    (Action::Connectors, "Connectors & Integrations", "connectors integrations mcp composio"),
-    (Action::Skills, "Skills", "skills store add teach skills.sh"),
-    (Action::Plan, "Upgrade Plan", "plan upgrade billing"),
-    (Action::Projects, "Projects", "projects folders"),
+/// (place, its name in the sidebar or in Settings, other words people type for it).
+const PLACES: [(Action, &str, &str); 18] = [
+    (Action::NewChat, "New chat", "start fresh"),
+    (Action::Home, "Home", "today calendar week"),
+    (Action::Motes, "Motes", "voice companion"),
+    (Action::Inbox, "Inbox", "results approve"),
+    (Action::Notes, "Notes", "write"),
+    (Action::Meetings, "Meetings", "record transcript call"),
+    (Action::Scheduled, "Scheduled", "tasks jobs automation repeat"),
+    (Action::Crew, "Crew", "members helpers group"),
+    (Action::Finance, "Finance", "money stocks portfolio"),
+    (Action::Projects, "Projects", "folders files"),
+    (Action::Settings, "Settings", "preferences options"),
+    (Action::Models, "Models", "ai provider api keys"),
+    (Action::Memory, "Memory", "remember forget memories"),
+    (Action::Connectors, "Connected apps", "connectors integrations gmail calendar slack"),
+    (Action::Skills, "Skills", "teach store"),
+    (Action::Usage, "Usage & plan", "limit cost spending upgrade pro max pay billing price"),
+    (Action::Keys, "Keyboard shortcuts", "keys"),
+    (Action::Help, "Help & about", "report problem guides version update support"),
 ];
 
-const MAX_CHATS: usize = 60;
+const RECENT: usize = 6;
+const MAX_CHATS: usize = 40;
 
-/// Actions first, then chats (newest first, as given). An empty query lists all.
-pub fn results(chats: &[ChatSummaryUi], query: &str) -> Vec<Entry> {
-    let q = query.trim().to_lowercase();
-    let has = |s: &str| s.to_lowercase().contains(&q);
-    let actions = ACTIONS
+pub fn words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+fn has_all(text: &str, words: &[String]) -> bool {
+    let text = text.to_lowercase();
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+/// `chats` newest first; `said`: (chat id, a piece of the message) from the engine for this
+/// query; `open`: the chat on screen, which the list of recent ones leaves out.
+/// Nothing typed: recent chats, then every place. Else chats by name, by their last
+/// message and by what was said earlier, then places; a place whose name is being typed
+/// comes first.
+pub fn results(chats: &[ChatSummaryUi], said: &[(String, String)], open: Option<&str>, finance: bool, query: &str) -> Vec<Entry> {
+    let q = words(query);
+    let last = |c: &ChatSummaryUi| if c.last_preview.is_empty() { c.preview.clone() } else { c.last_preview.clone() };
+    let chat = |c: &ChatSummaryUi, detail: &str| Entry { target: Target::Chat(c.id.clone()), label: c.title.clone(), detail: around(&plain(detail), &q), updated_at: c.updated_at };
+    let there: Vec<Entry> = PLACES
         .iter()
-        .filter(|(_, label, words)| q.is_empty() || has(label) || words.contains(&q))
-        .map(|(a, label, _)| Entry { target: Target::Action(*a), label: (*label).into(), detail: String::new(), updated_at: 0 });
-    let found = chats
-        .iter()
-        .filter(|c| q.is_empty() || has(&c.title) || has(&c.preview))
-        .take(MAX_CHATS)
-        .map(|c| Entry { target: Target::Chat(c.id.clone()), label: c.title.clone(), detail: c.preview.clone(), updated_at: c.updated_at });
-    actions.chain(found).collect()
+        .filter(|(a, name, other)| (finance || *a != Action::Finance) && has_all(&format!("{name} {other}"), &q))
+        .map(|(a, name, _)| Entry { target: Target::Action(*a), label: (*name).into(), detail: String::new(), updated_at: 0 })
+        .collect();
+    if q.is_empty() {
+        let recent = chats.iter().filter(|c| Some(c.id.as_str()) != open).take(RECENT).map(|c| chat(c, &last(c)));
+        return recent.chain(there).collect();
+    }
+
+    let named = |c: &&ChatSummaryUi| has_all(&c.title, &q);
+    let lately = |c: &&ChatSummaryUi| !named(c) && has_all(&format!("{} {} {}", c.title, c.last_preview, c.preview), &q);
+    let mut found: Vec<Entry> = chats.iter().filter(named).chain(chats.iter().filter(lately)).map(|c| chat(c, &last(c))).collect();
+    for (id, line) in said {
+        let target = Target::Chat(id.clone());
+        if let Some(c) = chats.iter().find(|c| c.id == *id).filter(|_| !found.iter().any(|e| e.target == target)) {
+            found.push(chat(c, line));
+        }
+    }
+    found.truncate(MAX_CHATS);
+    if there.iter().any(|e| e.label.to_lowercase().starts_with(&q[0])) {
+        there.into_iter().chain(found).collect()
+    } else {
+        found.into_iter().chain(there).collect()
+    }
 }
 
 /// "Today", "This week" or "Earlier", as React's `bucketFor`. Takes seconds or milliseconds.
@@ -73,20 +123,39 @@ pub fn bucket(ts: i64, now: chrono::DateTime<chrono::Local>) -> &'static str {
     }
 }
 
-/// Where the first case-blind match of `q` sits in `text`, as byte offsets, for highlighting.
-pub fn find_match(text: &str, q: &str) -> Option<(usize, usize)> {
-    let q = q.trim();
-    if q.is_empty() {
-        return None;
+/// A piece of a message without its bold, code, table and heading marks.
+fn plain(text: &str) -> String {
+    let text = text.replace("**", "").replace(['`', '|'], " ");
+    text.split_whitespace().filter(|w| !w.chars().all(|c| matches!(c, '#' | '-' | ':'))).collect::<Vec<_>>().join(" ")
+}
+
+/// `text` from just before the first match, so a match late in a message is in sight.
+fn around(text: &str, words: &[String]) -> String {
+    let at = matches(text, words).first().map_or(0, |r| text[..r.start].chars().count());
+    if at <= 40 {
+        return text.to_string();
     }
+    let rest: String = text.chars().skip(at - 30).collect();
+    format!("\u{2026}{}", rest.split_once(' ').map_or(rest.as_str(), |(_, r)| r))
+}
+
+/// Where the words sit in `text`, as byte ranges in order, for highlighting.
+pub fn matches(text: &str, words: &[String]) -> Vec<Range<usize>> {
     let lower = text.to_lowercase();
     // Lowercasing can change byte lengths outside ASCII; only highlight when it doesn't.
     if lower.len() != text.len() {
-        return None;
+        return Vec::new();
     }
-    let ql = q.to_lowercase();
-    let start = lower.find(&ql)?;
-    Some((start, start + ql.len())).filter(|(s, e)| text.is_char_boundary(*s) && text.is_char_boundary(*e))
+    let mut found: Vec<Range<usize>> = words.iter().flat_map(|w| lower.match_indices(w.as_str()).map(|(i, m)| i..i + m.len())).collect();
+    found.retain(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+    found.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    let mut end = 0;
+    found.retain(|r| {
+        let free = r.start >= end;
+        end = if free { r.end } else { end };
+        free
+    });
+    found
 }
 
 #[cfg(test)]
@@ -97,46 +166,63 @@ mod tests {
         ChatSummaryUi { id: id.into(), title: title.into(), preview: preview.into(), ..Default::default() }
     }
 
-    #[test]
-    fn empty_query_lists_everything() {
-        let r = results(&[chat("1", "Taxes", ""), chat("2", "Lunch", "")], "  ");
-        assert_eq!(r.len(), ACTIONS.len() + 2);
-        assert_eq!(r[0].target, Target::Action(Action::NewChat));
+    fn ids(r: &[Entry]) -> Vec<String> {
+        r.iter()
+            .map(|e| match &e.target {
+                Target::Chat(id) => id.clone(),
+                Target::Action(a) => format!("{a:?}"),
+            })
+            .collect()
     }
 
     #[test]
-    fn matches_title_or_preview_ignoring_case() {
-        let chats = [chat("1", "Taxes 2026", ""), chat("2", "Lunch", "ask about INVOICE"), chat("3", "Other", "")];
-        let ids: Vec<_> = results(&chats, "invoice")
-            .into_iter()
-            .filter_map(|e| if let Target::Chat(id) = e.target { Some(id) } else { None })
-            .collect();
-        assert_eq!(ids, ["2"]);
-        assert!(results(&chats, "TAX").iter().any(|e| e.target == Target::Chat("1".into())));
+    fn nothing_typed_lists_recent_chats_then_places() {
+        let chats: Vec<_> = (0..10).map(|i| chat(&i.to_string(), "Same", "")).collect();
+        let r = ids(&results(&chats, &[], Some("1"), false, "  "));
+        assert_eq!(r[..RECENT], ["0", "2", "3", "4", "5", "6"]);
+        assert_eq!(r[RECENT], "NewChat");
+        assert!(!r.contains(&"Finance".to_string()));
+        assert_eq!(r.len(), RECENT + PLACES.len() - 1);
     }
 
     #[test]
-    fn actions_match_label_or_keywords() {
-        let r = results(&[], "api keys");
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].target, Target::Action(Action::Models));
-        assert!(results(&[], "zzz").is_empty());
+    fn finds_words_in_any_order_by_name_last_message_and_earlier_ones() {
+        let chats = [chat("last", "Lunch", "ask Sam about the BIRTHDAY"), chat("name", "Birthday ideas for Sam", ""), chat("said", "Offsite", ""), chat("no", "Other", "")];
+        let said = [("name".to_string(), String::new()), ("said".to_string(), "| **Sam** | has a birthday |".to_string()), ("gone".to_string(), String::new())];
+        let r = results(&chats, &said, None, false, "sam birthday");
+        assert_eq!(ids(&r), ["name", "last", "said"]);
+        assert_eq!(r[2].detail, "Sam has a birthday");
+        assert!(results(&chats, &[], None, false, "zebra").is_empty());
     }
 
     #[test]
-    fn says_when_and_where_it_matched() {
+    fn a_place_being_typed_comes_before_chats_that_have_the_word() {
+        let chats = [chat("1", "Settings for the printer", ""), chat("2", "Billing question", "")];
+        assert_eq!(ids(&results(&chats, &[], None, false, "sett")), ["Settings", "1"]);
+        assert_eq!(ids(&results(&chats, &[], None, false, "billing")), ["2", "Usage"]);
+        assert_eq!(ids(&results(&[], &[], None, true, "money")), ["Finance"]);
+    }
+
+    #[test]
+    fn a_late_match_stays_in_sight() {
+        let long = format!("{}and Harbour Hall was the cheapest", "We went through every supplier. ".repeat(4));
+        let line = around(&long, &words("harbour"));
+        assert!(line.starts_with('\u{2026}') && line.contains("Harbour Hall was") && line.len() < 80, "{line}");
+        assert_eq!(around("Harbour Hall", &words("hall")), "Harbour Hall");
+    }
+
+    #[test]
+    fn marks_every_word_once() {
+        assert_eq!(matches("Venue quotes, venue", &words("QUO ven venue")), [0..5, 6..9, 14..19]);
+        assert!(matches("Venue", &[]).is_empty());
+    }
+
+    #[test]
+    fn says_when() {
         use chrono::TimeZone;
         let now = chrono::Local.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
         assert_eq!(bucket(now.timestamp_millis() - 3_600_000, now), "Today");
         assert_eq!(bucket(now.timestamp_millis() - 3 * 86_400_000, now), "This week");
         assert_eq!(bucket(now.timestamp_millis() - 30 * 86_400_000, now), "Earlier");
-        assert_eq!(find_match("Venue quotes", "QUO"), Some((6, 9)));
-        assert_eq!(find_match("Venue", ""), None);
-    }
-
-    #[test]
-    fn caps_chat_results() {
-        let chats: Vec<_> = (0..100).map(|i| chat(&i.to_string(), "same", "")).collect();
-        assert_eq!(results(&chats, "same").len(), MAX_CHATS);
     }
 }

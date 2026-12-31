@@ -1,10 +1,9 @@
-//! Help & about, with "Send logs".
+//! Help & about.
 
 use super::connectors::error_line;
-use super::extras::{str_of, with};
+use super::extras::with;
 use super::*;
 use crate::app::api_error_text;
-use crate::ui::views::{ui_expanded, ui_set_expanded};
 
 impl Root {
     pub(super) fn settings_about(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -94,7 +93,15 @@ impl Root {
                 }),
             ))
             .child(divider(&p))
-            .child(self.logs_rows(cx));
+            .child(self.setting_row(
+                "Guides",
+                "Common jobs, step by step.",
+                widgets::button("about_guides", "Open", BtnKind::Secondary, &p, false, cx, |_this, _w, _cx| {
+                    let _ = open_url("https://tryzwork.app/guides");
+                }),
+            ))
+            .child(divider(&p))
+            .child(self.problem_row(cx));
 
         let links_card = settings_card(&p)
             .py(px(14.))
@@ -104,7 +111,7 @@ impl Root {
                     .text_size(px(12.5))
                     .line_height(px(20.))
                     .text_color(p.ink_soft)
-                    .child("zWork is open source. Follow along, report a problem, or suggest a feature on GitHub."),
+                    .child("zWork is open source. Follow along or suggest a feature on GitHub."),
             )
             .child(
                 div()
@@ -137,26 +144,7 @@ impl Root {
             .into_any_element()
     }
 
-    // -- Help: send logs -------------------------------------------------------
-
-    fn logs_send(&self, cx: &mut Context<Self>) {
-        with(|s| {
-            s.logs_sending = true;
-            s.logs_code = None;
-            s.logs_error = None;
-        });
-        self.extras_run(cx, |api, _ping| async move {
-            let r = api.post("/api/logs/send", json!({})).await;
-            with(|s| {
-                s.logs_sending = false;
-                match r.as_ref().ok().map(|v| str_of(v, "code")).filter(|c| !c.is_empty()) {
-                    Some(code) => s.logs_code = Some(code),
-                    None => s.logs_error = Some(r.err().map(|e| api_error_text(&e)).unwrap_or_else(|| "Couldn't send the logs. Try again.".into())),
-                }
-            });
-        });
-        cx.notify();
-    }
+    // -- Help: report a problem ------------------------------------------------
 
     fn logs_open(&self, cx: &mut Context<Self>) {
         with(|s| s.logs_error = None);
@@ -167,53 +155,24 @@ impl Root {
         });
     }
 
-    /// Help: "Send logs" with "Open log folder". Sending asks first, like React.
-    pub(super) fn logs_rows(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn problem_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let (sending, code, error) = with(|s| (s.logs_sending, s.logs_code.clone(), s.logs_error.clone()));
-        let asking = ui_expanded("logs_send");
-        let controls: Vec<AnyElement> = if asking {
-            vec![
-                widgets::button("logs_send_yes", "Send", BtnKind::Primary, &p, false, cx, |this, _w, cx| {
-                    ui_set_expanded("logs_send", false);
-                    this.logs_send(cx)
-                }),
-                widgets::button("logs_send_no", "Cancel", BtnKind::Ghost, &p, false, cx, |_this, _w, cx| {
-                    ui_set_expanded("logs_send", false);
-                    cx.notify()
-                }),
-            ]
-        } else {
-            vec![
-                widgets::button("logs_open", "Open log folder", BtnKind::Secondary, &p, false, cx, |this, _w, cx| this.logs_open(cx)),
-                widgets::button("logs_send", if sending { "Sending" } else { "Send logs" }, BtnKind::Primary, &p, sending, cx, |_this, _w, cx| {
-                    ui_set_expanded("logs_send", true);
-                    cx.notify()
-                }),
-            ]
-        };
-        let desc = if asking {
-            "Only zWork's error logs go to the zWork team. Your messages, replies, files and keys are left out."
-        } else {
-            "Something not working? Send the team a report of what went wrong. You get a code to give whoever is helping you."
-        };
-        let mut col = div()
+        let error = with(|s| s.logs_error.clone());
+        let controls = div()
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .child(widgets::button("logs_open", "Open log folder", BtnKind::Secondary, &p, false, cx, |this, _w, cx| this.logs_open(cx)))
+            .child(widgets::button("report_problem", "Report", BtnKind::Primary, &p, false, cx, |this, window, cx| {
+                clear_hover_state();
+                this.report_open(None, window, cx)
+            }));
+        div()
             .flex()
             .flex_col()
             .w_full()
-            .child(self.setting_row("Send logs", desc, div().flex().flex_row().gap(px(6.)).children(controls).into_any_element()));
-        if let Some(code) = code {
-            col = col.child(
-                div()
-                    .pb(px(12.))
-                    .text_size(px(12.))
-                    .text_color(p.ink_muted)
-                    .child(format!("Sent. Your code is {code}. Send it to whoever is helping you.")),
-            );
-        }
-        if let Some(e) = error {
-            col = col.child(div().pb(px(12.)).child(error_line(&p, e)));
-        }
-        col.into_any_element()
+            .child(self.setting_row("Report a problem", "Something not working, or missing? Tell the zWork team.", controls.into_any_element()))
+            .children(error.map(|e| div().pb(px(12.)).child(error_line(&p, e))))
+            .into_any_element()
     }
 }

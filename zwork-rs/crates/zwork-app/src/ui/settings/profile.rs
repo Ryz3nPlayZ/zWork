@@ -116,7 +116,7 @@ impl Root {
                             .min_w(px(200.))
                             .text_size(px(11.5))
                             .text_color(p.ink_muted)
-                            .child("Only you and the AI model you use see this."),
+                            .child("Goes along with your chats to the AI model you use."),
                     )
                     .child(widgets::button(
                         "profile_save",

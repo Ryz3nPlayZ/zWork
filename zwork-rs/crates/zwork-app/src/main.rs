@@ -59,6 +59,30 @@ fn load_fonts(cx: &mut App) {
     theme.mono_font_size = px(12.5);
 }
 
+/// In the middle of the screen, and never larger than what the taskbar or dock
+/// leaves free: the message box is at the bottom of the window.
+fn first_bounds(free: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let wanted = size(px(1180.0), px(760.0));
+    match free {
+        Some(free) => Bounds::centered_at(free.center(), wanted.min(&free.size)),
+        None => Bounds::new(point(px(0.0), px(0.0)), wanted),
+    }
+}
+
+#[cfg(test)]
+mod first_bounds_tests {
+    // Not `super::*`: gpui has its own `test`.
+    use super::{first_bounds, point, px, size, Bounds};
+
+    #[test]
+    fn the_window_fits_above_the_taskbar_of_a_small_laptop() {
+        let free = |w, h| Some(Bounds::new(point(px(0.0), px(0.0)), size(px(w), px(h))));
+        assert_eq!(first_bounds(free(1093.0, 574.0)), free(1093.0, 574.0).unwrap());
+        let large = first_bounds(free(1920.0, 1040.0));
+        assert_eq!(large, Bounds::new(point(px(370.0), px(140.0)), size(px(1180.0), px(760.0))));
+    }
+}
+
 fn main() {
     crash::install();
     std::sync::LazyLock::force(&backend::STARTED);
@@ -80,7 +104,7 @@ fn main() {
             })
             .detach();
             cx.bind_keys(shortcuts::bindings());
-            let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+            let bounds = first_bounds(cx.primary_display().map(|d| d.visible_bounds()));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(860.0), px(560.0))),

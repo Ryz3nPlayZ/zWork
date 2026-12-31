@@ -939,7 +939,7 @@ impl UiChat {
     pub fn take_gates_for_file_changes(&mut self) -> Vec<PendingGate> {
         let (edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_gates)
             .into_iter()
-            .partition(|g| matches!(g.tool.as_str(), "write" | "edit") && g.reason.starts_with(crate::plain::OUTSIDE_FILE));
+            .partition(|g| matches!(g.tool.as_str(), "write" | "edit") && g.reason.starts_with(crate::plain::SAVES_FILE));
         self.pending_gates = rest;
         for gate in &edits {
             self.unmark_gate(gate);
@@ -1259,7 +1259,7 @@ mod tests {
 
     #[test]
     fn a_reopened_chat_still_knows_the_command() {
-        let gate = json!({"gate_id":"g","tool":"bash","reason":"Changing a file outside the zWork workspace: /b","tool_use_id":"t","input":{"command":"cp a /b && x"}});
+        let gate = json!({"gate_id":"g","tool":"bash","reason":"Save or change \u{201c}b\u{201d} in /\n/b","tool_use_id":"t","input":{"command":"cp a /b && x"}});
         let c = UiChat::from_json(&json!({"id":"c1","messages":[],"gates":[gate]}));
         let g = &c.pending_gates[0];
         assert_eq!(crate::plain::ask(&g.reason, &g.tool, g.input.as_ref()).detail, "cp a /b && x");
@@ -1393,10 +1393,10 @@ mod tests {
     fn only_plain_file_changes_pass_without_asking() {
         let gate = |id: &str, tool: &str, reason: &str| json!({"gate_id":id,"tool":tool,"reason":reason,"tool_use_id":id});
         let mut c = UiChat::from_json(&json!({"id":"c1","messages":[],"gates":[
-            gate("1", "write", "Changing a file outside the zWork workspace: /home/me/Documents/a.txt"),
-            gate("2", "bash", "Changing a file outside the zWork workspace: /home/me/Documents/a.txt"),
+            gate("1", "write", "Save or change \u{201c}a.txt\u{201d} in your Documents folder\n/home/me/Documents/a.txt"),
+            gate("2", "bash", "Save or change \u{201c}a.txt\u{201d} in your Documents folder\n/home/me/Documents/a.txt"),
             gate("3", "edit", "Writing to sensitive backend configuration file: 'settings.json'"),
-            gate("4", "bash", "Executing potentially destructive command: 'rm -rf x'"),
+            gate("4", "bash", "Run a command that may not be undoable\nrm -rf x"),
         ]}));
         let ids = |g: &[PendingGate]| g.iter().map(|g| g.gate_id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&c.take_gates_for_file_changes()), ["1"]);

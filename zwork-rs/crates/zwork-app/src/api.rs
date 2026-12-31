@@ -130,8 +130,16 @@ impl Api {
 
     /// POST with a JSON body, answer as raw bytes (a picture from `/api/files/output-image`).
     pub async fn post_bytes(&self, path: &str, body: Value) -> ApiResult<Vec<u8>> {
-        let rb = self.apply_headers(self.client.post(format!("{}{}", self.base, path)), None, None, None);
-        let resp = rb.json(&body).send().await?;
+        self.bytes(self.client.post(format!("{}{}", self.base, path)).json(&body)).await
+    }
+
+    /// GET, answer as raw bytes (a picture from `/api/page-picture`).
+    pub async fn get_bytes(&self, path: &str) -> ApiResult<Vec<u8>> {
+        self.bytes(self.client.get(format!("{}{}", self.base, path))).await
+    }
+
+    async fn bytes(&self, rb: reqwest::RequestBuilder) -> ApiResult<Vec<u8>> {
+        let resp = self.apply_headers(rb, None, None, None).send().await?;
         let status = resp.status();
         if !status.is_success() {
             return Err(ApiError::Status { status: status.as_u16(), body: resp.text().await.unwrap_or_default() });

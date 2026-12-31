@@ -1,14 +1,14 @@
 //! Smaller Settings pieces that mirror React's Settings.tsx. Privacy: "What
 //! zWork learned" (LearnRows). Usage: Stripe checkout / portal.
 //!
-//! The state behind these, the plans and models in `models.rs` and "Send logs"
+//! The state behind these, the plans and models in `models.rs` and the log folder
 //! in `about.rs` lives here, like `memory.rs`; each piece loads the first time
 //! its page renders after the page was opened from the sub-nav.
 
 use std::future::Future;
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::*;
 use crate::app::AppEvent;
@@ -42,6 +42,9 @@ pub(super) struct State {
     pub(super) chatgpt_busy: bool,
     pub(super) chatgpt_error: Option<String>,
     pub(super) chatgpt_polling: bool,
+    /// (app, its models once it has answered).
+    pub(super) other_app_models: Option<(String, Option<Vec<Value>>)>,
+    pub(super) other_app_error: Option<String>,
     pub(super) integrations: Option<Vec<Value>>,
     pub(super) integrations_asked: bool,
     /// None until loaded (or while the credential isn't ollama).
@@ -55,8 +58,6 @@ pub(super) struct State {
     pub(super) lessons: Option<(String, u64)>,
     pub(super) lessons_for: Option<bool>,
     pub(super) lessons_error: Option<String>,
-    pub(super) logs_sending: bool,
-    pub(super) logs_code: Option<String>,
     pub(super) logs_error: Option<String>,
     pub(super) billing_busy: bool,
 }
@@ -67,6 +68,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     chatgpt_busy: false,
     chatgpt_error: None,
     chatgpt_polling: false,
+    other_app_models: None,
+    other_app_error: None,
     integrations: None,
     integrations_asked: false,
     ollama: None,
@@ -77,8 +80,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     lessons: None,
     lessons_for: None,
     lessons_error: None,
-    logs_sending: false,
-    logs_code: None,
     logs_error: None,
     billing_busy: false,
 });
@@ -92,15 +93,16 @@ pub(crate) fn reset() {
     with(|s| {
         s.chatgpt_asked = false;
         s.integrations_asked = false;
+        s.other_app_models = None;
+        s.other_app_error = None;
         s.lessons_for = None;
-        s.logs_code = None;
         s.logs_error = None;
     });
 }
 
 impl Root {
     /// Runs `job` on the runtime; the page re-renders each time it pings and when it ends.
-    pub(super) fn extras_run<F, Fut>(&self, cx: &mut Context<Self>, job: F)
+    pub(crate) fn extras_run<F, Fut>(&self, cx: &mut Context<Self>, job: F)
     where
         F: FnOnce(crate::api::Api, async_channel::Sender<()>) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
