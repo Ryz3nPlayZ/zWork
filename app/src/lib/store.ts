@@ -3022,7 +3022,8 @@ export const useApp = create<AppState>((set, get) => ({
                   kind: "tool",
                   id: evt.id,
                   tool: evt.name,
-                  label: `Running ${evt.name}`,
+                  // Until the step's own words arrive, which is after any "needs your OK".
+                  label: "Working on the next step",
                   input: evt.input,
                   done: false,
                 };

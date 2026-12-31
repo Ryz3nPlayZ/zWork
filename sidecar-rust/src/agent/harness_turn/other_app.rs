@@ -907,7 +907,7 @@ mod reply_tests {
 
         let outside = dirs::home_dir().unwrap().join(format!("zwork-test-{}.txt", uuid::Uuid::new_v4().simple()));
         let (events, _, _) = send(&place, &format!("[oc:write {}]", outside.display()), Ask::default()).await;
-        assert!(events[at(&events, "permission")]["reason"].as_str().unwrap().contains("outside the zWork workspace"));
+        assert!(events[at(&events, "permission")]["reason"].as_str().unwrap().starts_with("Save or change files in your"));
         assert!(!outside.exists());
     }
 

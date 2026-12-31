@@ -11,6 +11,7 @@ pub mod doc_extract;
 pub mod stock;
 pub mod todos;
 pub mod file_guard;
+mod script_guard;
 pub mod home_scan;
 
 // Risk evaluation for permission checking
@@ -28,20 +29,14 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
                     reason: "Refusing to run a command that kills the zWork local backend on port 8787. Restart or inspect the backend instead of killing the app's own service.".to_string(),
                 }
             } else {
-                let cmd_lower = cmd.to_lowercase();
                 let cwd = params.get("cwd").and_then(|v| v.as_str());
-                // Check for potentially destructive patterns. This is a
-                // permission GATE (matches route to the user-approval flow),
-                // not a silent block — so it errs on the side of catching
-                // suspicious shapes.
-                if is_destructive_command(&cmd_lower) {
-                    Risk::Destructive {
-                        reason: format!("Executing potentially destructive command: '{}'", cmd),
-                    }
-                } else if let Some(path) = file_guard::user_file_changed_by(cmd, &risk_cwd(cwd)) {
-                    Risk::Destructive {
-                        reason: format!("Changing a file outside the zWork workspace: {}", path.display()),
-                    }
+                // A permission GATE (matches route to the user-approval flow),
+                // not a silent block, so it errs on the side of asking. The
+                // user's own files come first: that question names them.
+                if let Some(change) = file_guard::user_file_changed_by(cmd, &risk_cwd(cwd)) {
+                    Risk::Destructive { reason: change.describe() }
+                } else if is_destructive_command(&cmd.to_lowercase()) {
+                    Risk::Destructive { reason: format!("Run a command that may not be undoable\n{cmd}") }
                 } else {
                     Risk::Safe
                 }
@@ -54,10 +49,8 @@ pub fn evaluate_tool_risk(name: &str, params: &Value) -> Risk {
                 Risk::Destructive {
                     reason: format!("Writing to sensitive backend configuration file: '{}'", path),
                 }
-            } else if let Some(path) = file_guard::user_file_written(path, &risk_cwd(None)) {
-                Risk::Destructive {
-                    reason: format!("Changing a file outside the zWork workspace: {}", path.display()),
-                }
+            } else if let Some(change) = file_guard::user_file_written(path, &risk_cwd(None)) {
+                Risk::Destructive { reason: change.describe() }
             } else {
                 Risk::Safe
             }
@@ -412,6 +405,9 @@ fn is_destructive_command(cmd_lower: &str) -> bool {
         r":\(\)\s*\{",
         // find ... -delete
         r"\bfind\s[^;&|\n]*\s-delete\b",
+        // Throwing away work git doesn't have yet.
+        r"\bgit\s+(?:-\S+\s+\S+\s+)*clean\s[^;&|\n]*-[a-z]*f",
+        r"\bgit\s+(?:-\S+\s+\S+\s+)*reset\s[^;&|\n]*--hard\b",
         // git push --force / --force-with-lease / -f
         r"\bgit\s+push\s[^;&|\n]*(--force\b|-f\b)",
         // chmod -R / --recursive
@@ -423,6 +419,10 @@ fn is_destructive_command(cmd_lower: &str) -> bool {
         // Windows (the shell tool runs PowerShell there): recursive deletes,
         // disk/power cmdlets, and downloads piped into Invoke-Expression.
         r"\b(?:remove-item|ri|rmdir|rd|del|erase)\s[^;&|\n]*?(?:-r[a-z]*\b|/s\b)",
+        r"\[(?:system\.)?io\.(?:file|directory)\]::(?:delete|move|replace)\b",
+        r"\brobocopy\s[^;&|\n]*/(?:mir|purge|mov|move)\b",
+        // A Mac script that deletes or moves things in Finder, Mail, Notes...
+        r"(?s)\bosascript\b.*\b(?:(?:delete|move)\s|empty(?:\s+the)?\s+trash\b)",
         r"\b(?:format-volume|clear-disk|initialize-disk|stop-computer|restart-computer)\b",
         r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\s[^;\n]*\|\s*(?:iex|invoke-expression)\b",
     ];
@@ -2467,6 +2467,20 @@ mod tests {
             evaluate_tool_risk("bash", &json!({ "command": cmd, "cwd": cwd })),
             Risk::Destructive { .. }
         )
+    }
+
+    #[test]
+    fn catches_other_ways_to_lose_files() {
+        let _lock = crate::paths::HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(gated("git clean -fdx"));
+        assert!(gated("git -C app reset --hard HEAD~1"));
+        assert!(gated("osascript -e 'tell application \"Finder\" to delete folder \"Photos\" of desktop'"));
+        assert!(gated("osascript -e 'tell application \"Finder\" to empty the trash'"));
+        assert!(gated(r"[System.IO.Directory]::Delete('C:\Users\me\Desktop\Photos', $true)"));
+        assert!(gated(r"robocopy empty C:\Users\me\Desktop /MIR"));
+        assert!(!gated("git reset HEAD a.txt"));
+        assert!(!gated("git clean -n"));
+        assert!(!gated("osascript -e 'display notification \"Report ready\"'"));
     }
 
     #[test]

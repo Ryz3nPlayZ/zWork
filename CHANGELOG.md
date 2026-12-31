@@ -20,6 +20,7 @@ All notable changes to zWork are documented in this file.
 
 ### Fixes
 - **One message, one reply.** When your connection drops as you send, zWork no longer sends the message twice.
+- **Asks before your files are deleted.** With "Ask before changes" on, zWork now also asks when a step deletes, moves or saves over your files with a loop or a small script, and with Windows commands. The question names the file and the folder, and a yes covers that one step only.
 - **Opens without internet.** zWork opens with your chats when you're offline or our servers have trouble. It used to ask you to sign in again.
 - **Signing in.** If you close Google's page, you can try again at once.
 - **Small screens.** On a small laptop, the message box is no longer hidden behind the taskbar.
